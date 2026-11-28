@@ -88,7 +88,7 @@ cargo bench --bench reference --features counters -- --scenario conveyor-line
 
 **AI-native** comes second: anything a person can do with crabsim, an AI agent can do too, through the same operations: build a model, run it, read the results, manage models. No feature exists only behind a mouse. Like performance, it is a guideline that can be overruled case by case with real reasoning. See ADR 0007.
 
-- **One operation catalogue:** every capability is an operation with typed input, typed output and a description, offered to agents through front-ends. The MCP server is the first, and in-app agents with the user's own LLM endpoint come later on the same catalogue.
+- **One operation catalogue:** every capability is an operation with typed input, typed output and a description, offered to agents through front-ends. The MCP server is the first, and a chat in crabsim's window that hosts existing agents over the Agent Client Protocol comes later, its agent using the same catalogue (ADR 0031).
 - **Models are readable text,** changed only through operations: in the UI, the CLI or an agent's harness. One editor changes a model file at a time: an agent claims it, saying its goal and what it's doing, and is refused if someone holds it. The user controls the claims, which is the pillar's first deliberate exception: agents can't over MCP (ADR 0011, ADR 0013).
 - **Every attribute can change during a run,** as an intervention, so a person or agent can experiment with a running model (ADR 0008).
 - **Agents act from outside a simulation run,** as a user does. AI decisions inside a run are a possible later opt-in that keeps runs reproducible through a decision log. See `docs/design/ai-decisions-in-runs.md`.

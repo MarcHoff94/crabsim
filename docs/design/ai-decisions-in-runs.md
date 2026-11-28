@@ -24,4 +24,4 @@ By default no LLM runs inside a simulation run: agents act from outside, as a us
 
 ## When to design it
 
-After the MCP server and the in-app agents, because it needs their LLM client, and after the exit and distribution strategy seams from build step 7, because those are where most decisions would plug in.
+After the MCP server and the in-app agents, because it needs their LLM client, and after the exit and distribution strategy seams from build step 7, because those are where most decisions would plug in. Since ADR 0031 (2026-11-28) crabsim hosts existing agents rather than running its own, there will be no in-app LLM client to borrow: deciding inside a run would need a client of its own, or a way to ask the hosted agent, which is part of designing it.

@@ -509,7 +509,15 @@ _Avoid_: Script, code, policy
 ### Working with agents
 
 **Agent**:
-An AI that uses crabsim through its operations, either from a harness outside crabsim, such as a coding assistant, or inside crabsim itself. It acts from outside a simulation run, as a person does.
+An AI that uses crabsim through its operations, either from a harness outside crabsim, such as a coding assistant, or in crabsim's chat, which hosts an existing agent rather than being one (ADR 0031). It acts from outside a simulation run, as a person does.
+
+**Chat**:
+The panel in crabsim's window where the user talks to a hosted agent, docked beside the canvas or popped out into a window of its own. It shows everything the agent does, takes the user's answers to requests on cards, and speaks to the agent over the Agent Client Protocol (ADR 0031).
+_Avoid_: Assistant, copilot (names of other products)
+
+**Conversation**:
+One exchange between the user and a hosted agent in the chat, from New conversation until the next, kept by the agent so it can be resumed. One runs at a time.
+_Avoid_: Session (an agent's session with crabsim, which its claims belong to), thread (a request's comments)
 
 **Operation**:
 One thing crabsim can do for a person or an agent, such as validating a model or starting a simulation run. Anything a person can do is an operation an agent can use too. Several changes to one model, such as adding an instance and connecting it, can be made together as one operation, all or nothing.

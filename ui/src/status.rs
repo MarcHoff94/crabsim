@@ -1,7 +1,8 @@
 //! Where the open model stands, as the Status tab shows it (ADR 0030): its stage, each stage's
-//! latest check, the user's requests, every expectation with its state and verdict, and the next
-//! step, read with `get_status`. The user accepts what an agent proposed here, and checks a stage.
-//! Plain Rust with no egui types, so it is tested without a window.
+//! latest check, the requests with their drafts and what was said, every agreed expectation with
+//! its verdict, and the next step, read with `get_status`. The user answers a waiting request
+//! here, accepting it, asking for changes or declining it, and checks a stage. Plain Rust with no
+//! egui types, so it is tested without a window.
 
 use serde_json::Value;
 
@@ -17,28 +18,98 @@ pub struct StageCheck {
     pub summary: String,
 }
 
+/// An answer or a note in a request's thread.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SaidLine {
+    pub at: String,
+    /// `user`, or the agent's name.
+    pub by: String,
+    /// accept, ask_for_changes or decline, or none for a note of what changed.
+    pub answer: Option<String>,
+    pub comment: Option<String>,
+}
+
+impl SaidLine {
+    /// As the tab words it, such as "user asked for changes: 160/h".
+    pub fn text(&self) -> String {
+        let said = match self.answer.as_deref() {
+            Some("accept") => "accepted",
+            Some("ask_for_changes") => "asked for changes",
+            Some("decline") => "declined",
+            _ => "changed",
+        };
+        match &self.comment {
+            Some(comment) if self.answer.is_some() => format!("{} {said}: {comment}", self.by),
+            Some(comment) => format!("{}: {comment}", self.by),
+            None => format!("{} {said}", self.by),
+        }
+    }
+}
+
 /// A request as the tab shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RequestLine {
     pub id: String,
-    pub words: String,
+    /// The user's own words, when the user asked for it.
+    pub words: Option<String>,
+    /// Why, when it is an agent's own suggestion.
+    pub reason: Option<String>,
+    pub agent: Option<String>,
     pub restatement: Option<String>,
-    pub expectations: Vec<String>,
-    pub accepted: bool,
-    /// open, built, met or broken.
+    /// waiting, declined, superseded, met, broken or not_met_yet.
     pub state: String,
+    /// While waiting: user or agent.
+    pub waiting_for: Option<String>,
+    /// Its draft lines.
+    pub drafts: Vec<ExpectationLine>,
+    /// The agreed lines it removes, by id.
+    pub removes: Vec<String>,
+    /// Once accepted, the agreed lines that came from it.
+    pub lines: Vec<String>,
+    pub superseded_by: Vec<String>,
+    pub thread: Vec<SaidLine>,
 }
 
-/// An expectation as the tab shows it.
+impl RequestLine {
+    /// It waits for the user's answer.
+    pub fn awaits_user(&self) -> bool {
+        self.waiting_for.as_deref() == Some("user")
+    }
+
+    /// Declined or superseded: the tab folds those away.
+    pub fn folded(&self) -> bool {
+        matches!(self.state.as_str(), "declined" | "superseded")
+    }
+
+    /// Where it stands, as the tab words it, such as "waiting for your answer".
+    pub fn state_text(&self) -> String {
+        match (self.state.as_str(), self.waiting_for.as_deref()) {
+            ("waiting", Some("user")) => "waiting for your answer".to_string(),
+            ("waiting", _) => "waiting for its agent to work in your changes".to_string(),
+            ("superseded", _) => format!("superseded by {}", self.superseded_by.join(", ")),
+            ("not_met_yet", _) => "accepted, not met yet".to_string(),
+            ("met" | "broken", _) => format!("accepted, {}", self.state),
+            (state, _) => state.to_string(),
+        }
+    }
+
+    /// The user's words in quotes, or the agent's own suggestion with its reason.
+    pub fn origin(&self) -> String {
+        match (&self.words, &self.reason) {
+            (Some(words), _) => format!("\"{words}\""),
+            (None, Some(reason)) => format!("{}'s own suggestion: {reason}", self.agent.as_deref().unwrap_or("an agent")),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// An agreed expectation or a draft line, as the tab shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExpectationLine {
     pub id: String,
     pub text: String,
     /// verification or validation.
     pub stage: String,
-    /// proposed, accepted or questioned.
-    pub state: String,
-    pub question: Option<String>,
     /// met, not_met, undecided or error, from its stage's latest check.
     pub verdict: Option<String>,
     /// The verdict is of the model as it is now.
@@ -49,6 +120,10 @@ pub struct ExpectationLine {
     pub cannot_be_met: Option<String>,
     /// Where it comes from; for a reference figure, where it was measured.
     pub source: Option<String>,
+    /// An agreed line's request, none for the user's own.
+    pub request: Option<String>,
+    /// A draft's agreed line it replaces.
+    pub replaces: Option<String>,
 }
 
 impl ExpectationLine {
@@ -61,9 +136,20 @@ impl ExpectationLine {
         }
     }
 
-    /// Waiting for the user: proposed by an agent, or questioned.
-    pub fn awaits_user(&self) -> bool {
-        self.state != "accepted"
+    fn from_json(line: &Value) -> ExpectationLine {
+        ExpectationLine {
+            id: text(&line["id"]),
+            text: text(&line["text"]),
+            stage: text(&line["stage"]),
+            verdict: optional(&line["verdict"]),
+            current: line["current"] == true,
+            found: optional(&line["found"]),
+            note: optional(&line["note"]),
+            cannot_be_met: optional(&line["cannot_be_met"]),
+            source: optional(&line["source"]),
+            request: optional(&line["request"]),
+            replaces: optional(&line["replaces"]),
+        }
     }
 }
 
@@ -75,6 +161,7 @@ pub struct Status {
     pub verification: StageCheck,
     pub validation: StageCheck,
     pub requests: Vec<RequestLine>,
+    /// The agreed expectations.
     pub expectations: Vec<ExpectationLine>,
     pub next: String,
 }
@@ -105,31 +192,25 @@ impl Status {
                 .flatten()
                 .map(|request| RequestLine {
                     id: text(&request["id"]),
-                    words: text(&request["words"]),
+                    words: optional(&request["words"]),
+                    reason: optional(&request["reason"]),
+                    agent: optional(&request["agent"]),
                     restatement: optional(&request["restatement"]),
-                    expectations: texts(&request["expectations"]),
-                    accepted: request["accepted"] == true,
                     state: text(&request["state"]),
+                    waiting_for: optional(&request["waiting_for"]),
+                    drafts: request["drafts"].as_array().into_iter().flatten().map(ExpectationLine::from_json).collect(),
+                    removes: texts(&request["removes"]),
+                    lines: texts(&request["lines"]),
+                    superseded_by: texts(&request["superseded_by"]),
+                    thread: request["thread"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|said| SaidLine { at: text(&said["at"]), by: text(&said["by"]), answer: optional(&said["answer"]), comment: optional(&said["comment"]) })
+                        .collect(),
                 })
                 .collect(),
-            expectations: status["expectations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|expectation| ExpectationLine {
-                    id: text(&expectation["id"]),
-                    text: text(&expectation["text"]),
-                    stage: text(&expectation["stage"]),
-                    state: text(&expectation["state"]),
-                    question: optional(&expectation["question"]),
-                    verdict: optional(&expectation["verdict"]),
-                    current: expectation["current"] == true,
-                    found: optional(&expectation["found"]),
-                    note: optional(&expectation["note"]),
-                    cannot_be_met: optional(&expectation["cannot_be_met"]),
-                    source: optional(&expectation["source"]),
-                })
-                .collect(),
+            expectations: status["expectations"].as_array().into_iter().flatten().map(ExpectationLine::from_json).collect(),
             next: text(&status["next"]),
         }
     }
@@ -139,33 +220,25 @@ impl Status {
         !self.verification.running.is_empty() || !self.validation.running.is_empty()
     }
 
-    /// Everything waiting for the user's acceptance, by id: requests not accepted, and
-    /// expectations proposed or questioned that no such request lists, since accepting the
-    /// request accepts them.
-    pub fn to_accept(&self) -> Vec<String> {
-        let requests: Vec<&RequestLine> = self.requests.iter().filter(|request| !request.accepted).collect();
-        let mut ids: Vec<String> = requests.iter().map(|request| request.id.clone()).collect();
-        ids.extend(
-            self.expectations
-                .iter()
-                .filter(|expectation| expectation.awaits_user() && !requests.iter().any(|request| request.expectations.contains(&expectation.id)))
-                .map(|expectation| expectation.id.clone()),
-        );
-        ids
+    /// The requests waiting for the user's answer, by id.
+    pub fn to_answer(&self) -> Vec<String> {
+        self.requests.iter().filter(|request| request.awaits_user()).map(|request| request.id.clone()).collect()
     }
 
-    /// The expectations a request lists, as the tab shows them under it.
+    /// The agreed expectations that came from a request, as the tab shows them under it.
     pub fn expectations_of(&self, request: &RequestLine) -> Vec<&ExpectationLine> {
-        request.expectations.iter().filter_map(|id| self.expectations.iter().find(|expectation| &expectation.id == id)).collect()
+        self.expectations.iter().filter(|expectation| expectation.request.as_deref() == Some(request.id.as_str())).collect()
     }
 
-    /// The expectations no request lists.
+    /// The agreed expectations no request brought, the user's own.
     pub fn unrequested(&self) -> Vec<&ExpectationLine> {
-        self.expectations.iter().filter(|expectation| !self.requests.iter().any(|request| request.expectations.contains(&expectation.id))).collect()
+        self.expectations.iter().filter(|expectation| expectation.request.is_none()).collect()
     }
 
-    /// Whether the model has expectations at `stage`, so it can be checked.
+    /// Whether the model has lines at `stage`, agreed or drafts of a waiting request, so it can
+    /// be checked.
     pub fn has_stage(&self, stage: &str) -> bool {
         self.expectations.iter().any(|expectation| expectation.stage == stage)
+            || self.requests.iter().filter(|request| request.state == "waiting").flat_map(|request| &request.drafts).any(|draft| draft.stage == stage)
     }
 }

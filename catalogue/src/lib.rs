@@ -379,6 +379,16 @@ impl Catalogue {
         })
     }
 
+    /// Who this catalogue is as an agent, as `agent_key` says, without taking a process lock: an
+    /// agent over MCP that hasn't taken one has claimed nothing in this process.
+    pub(crate) fn known_agent_key(&self) -> Option<String> {
+        match (self.source, &self.agent_name) {
+            (Source::CliAgent, Some(name)) => Some(format!("{CLI_AGENT_PREFIX}{name}")),
+            (Source::Mcp, _) => self.process.get().map(|lock| lock.id().to_string()),
+            _ => None,
+        }
+    }
+
     /// This process's lock id, taking the lock on first use.
     pub(crate) fn process_lock(&self) -> Result<&str, OperationError> {
         if let Some(lock) = self.process.get() {

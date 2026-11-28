@@ -1,5 +1,5 @@
 {
-  "format_version": 2,
+  "format_version": 3,
   "classes": [],
   "instances": [
     { "name": "Source", "class": "Source", "attributes": { "interval": "0:10" } },

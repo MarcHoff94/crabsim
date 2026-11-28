@@ -122,6 +122,7 @@ impl Model {
                 );
             }
         }
+        warnings.extend(self.request_warnings());
         warnings.extend(self.reference_warnings());
         warnings.extend(self.expectation_bounds());
         warnings
@@ -132,13 +133,14 @@ impl Model {
     /// and a reference figure, an `=` with a tolerance, that doesn't say where it came from.
     fn reference_warnings(&self) -> Vec<Problem> {
         let mut warnings = Vec::new();
-        for (index, expectation) in self.expectations.iter().enumerate() {
+        for line in self.lines() {
+            let (expectation, pointer) = (line.expectation, line.place.pointer());
             if expectation.stage != crate::CheckStage::Validation {
                 continue;
             }
             let Ok(check) = crate::expect::Check::parse(&expectation.text) else { continue };
             let numeric = matches!(check.target, crate::expect::Target::Number { .. });
-            let warn = |at: &str, message: String| Problem { pointer: format!("/expectations/{index}{at}"), name: Some(expectation.id.clone()), message };
+            let warn = |at: &str, message: String| Problem { pointer: format!("{pointer}{at}"), name: Some(expectation.id.clone()), message };
             if numeric && check.comparison == crate::expect::Comparison::Equal && check.tolerance.is_none() && !check.is_limit() {
                 warnings.push(warn(
                     "/text",

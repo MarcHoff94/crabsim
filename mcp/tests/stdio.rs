@@ -144,7 +144,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
     assert_eq!(tools.len(), 35, "{listed}");
-    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro"] {
+    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
     for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures"] {

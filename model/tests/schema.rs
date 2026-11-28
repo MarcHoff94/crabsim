@@ -25,7 +25,7 @@ fn valid_files() -> Vec<Value> {
     let demo: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../models/demo.json")).unwrap()).unwrap();
     let everything = json!({
         "$schema": "https://example.com/model-file.schema.json",
-        "format_version": 2,
+        "format_version": 3,
         "description": "every field there is",
         "classes": [
             { "name": "Mill", "parent": "Station", "attributes": {
@@ -75,13 +75,40 @@ fn valid_files() -> Vec<Value> {
             { "from": "Belt", "to": "Out", "exit": 1, "entrance": 1 },
         ],
     });
+    let mut everything = everything;
+    everything["stages"] = json!({ "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } });
+    everything["requests"] = json!([
+        { "id": "r1", "words": "keep the mills busy", "agent": "claude-code", "restatement": "every Mill working at least half the time",
+          "drafts": [{ "id": "busy", "text": "every Mill.working_share since start >= 50%", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 }],
+          "thread": [{ "at": "2026-11-28T10:00:00Z", "by": "user", "answer": "accept" }], "state": "accepted" },
+        { "id": "r2", "reason": "the Store fills", "agent": "claude-code",
+          "drafts": [{ "id": "store", "text": "S.mus always <= 4", "stage": "validation", "replaces": "busy" }, { "removes": "out" }],
+          "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "less" }, { "at": "2026-11-28T11:05:00Z", "by": "claude-code", "comment": "changed store" }] },
+        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] }
+    ]);
+    everything["expectations"] = json!([
+        { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },
+        { "id": "out", "text": "Out.throughput_per_hour since start = 100/h ± 3%", "stage": "validation", "source": "MES" }
+    ]);
+    // A file of the older version, whose lines each had a state and whose requests listed them.
+    let older = json!({
+        "format_version": 2,
+        "instances": [{ "name": "In", "class": "Source", "attributes": { "interval": "10" } }, { "name": "Out", "class": "Drain" }],
+        "connections": [{ "from": "In", "to": "Out", "exit": 1, "entrance": 1 }],
+        "requests": [{ "id": "r1", "words": "ship", "restatement": "one at least", "expectations": ["out", "more"], "accepted": true, "state": "built" }, { "id": "r2", "words": "more", "state": "open" }],
+        "expectations": [
+            { "id": "out", "text": "Out.mus_in since start >= 1", "state": "accepted" },
+            { "id": "more", "text": "Out.mus_in since start >= 2", "state": "questioned", "question": "why?" },
+            { "id": "most", "text": "Out.mus_in since start >= 3", "state": "proposed" }
+        ]
+    });
     let cross: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../models/cross-line.json")).unwrap()).unwrap();
     let mut code: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../code-examples/routing/every-nth.json")).unwrap()).unwrap();
     code["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "0:30" } }, "at": ["front", "rear"] });
     code["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "routing.shortest_queue" } });
     code["instances"][3]["attributes"]["distribution"] = json!({ "code": { "function": "routing.shortest_queue" }, "default": { "weighted": { "by": "process_time" } }, "asked_on_entry": "booking_point" });
     code["hooks"]["before_reset"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00" } } });
-    vec![demo, everything, cross, code]
+    vec![demo, everything, cross, code, older]
 }
 
 // ---------- The committed file ----------
@@ -178,6 +205,11 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a direction there is none of", Box::new(|file| file["instances"][9]["attributes"]["direction"] = json!("sideways"))),
         ("a min_radius of 0", Box::new(|file| file["instances"][9]["attributes"]["min_radius"] = json!(0))),
         ("a max_incline of 90", Box::new(|file| file["instances"][9]["attributes"]["max_incline"] = json!(90))),
+        ("a request in a state there is none of", Box::new(|file| file["requests"][0]["state"] = json!("met"))),
+        ("an answer there is none of", Box::new(|file| file["requests"][0]["thread"][0]["answer"] = json!("maybe"))),
+        ("a removal with a line's fields", Box::new(|file| file["requests"][1]["drafts"][1]["text"] = json!("S.mus always <= 4"))),
+        ("a draft line without its text", Box::new(|file| { file["requests"][1]["drafts"][0].as_object_mut().unwrap().remove("text"); })),
+        ("a thread entry without when", Box::new(|file| { file["requests"][0]["thread"][0].as_object_mut().unwrap().remove("at"); })),
     ];
     let cross = || valid_files().remove(2);
     let cross_mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
@@ -203,7 +235,7 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
 #[test]
 fn times_the_reader_takes_match_the_schemas_pattern() {
     let with_interval = |time: &str| {
-        json!({ "format_version": 2, "instances": [{ "name": "S", "class": "Station", "attributes": { "process_time": time } }] })
+        json!({ "format_version": 3, "instances": [{ "name": "S", "class": "Station", "attributes": { "process_time": time } }] })
     };
     let saved: Vec<String> = [0, 1, 999, 59_000, 90_000, 3_599_999, 86_400_000, 86_401_250, 400 * 86_400_000 + 59_000]
         .into_iter()
@@ -221,3 +253,4 @@ fn times_the_reader_takes_match_the_schemas_pattern() {
         assert!(!passes_schema(&file), "the schema refuses {not_a_time:?}");
     }
 }
+

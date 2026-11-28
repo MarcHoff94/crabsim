@@ -755,19 +755,22 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     };
     assert!(call(None, "adopt_model", r#"{"path": "demo.json"}"#).status.success());
     // An agent through the CLI needs a claim, as over MCP.
-    let refused = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    let propose = r#"{"path": "demo.json", "changes": [{"change": "add_request", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h"}]}]}"#;
+    let refused = call(Some("tester"), "edit_model", propose);
     assert!(!refused.status.success());
     assert_eq!(json_out(&refused)["kind"], "not_editor");
     let claimed = call(Some("tester"), "claim_model", r#"{"path": "demo.json", "goal": "try the CLI", "doing": "proposing"}"#);
     let agent = json_out(&claimed)["file"]["claim"]["agent"].clone();
-    let edited = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    let edited = call(Some("tester"), "edit_model", propose);
     assert!(edited.status.success(), "the claim lasts from one command to the next: {edited:?}");
     let editors = json_out(&call(Some("tester"), "get_editors", "{}"));
     assert_eq!(editors["you"], agent, "the same agent");
-    // The user's own operations are refused to it, and accepting too.
+    // The user's own operations are refused to it, answering too, and so is writing an agreed line.
     assert!(!call(Some("tester"), "revoke_claim", r#"{"path": "demo.json"}"#).status.success());
-    let accept = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": [{"change": "accept_expectation", "id": "e1"}]}"#);
-    assert!(stdout(&accept).contains("only the user accepts"), "{accept:?}");
+    let answer = call(Some("tester"), "answer_request", r#"{"path": "demo.json", "request": "r1", "answer": "accept"}"#);
+    assert!(stdout(&answer).contains("only for the user"), "{answer:?}");
+    let agreed = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    assert!(stdout(&agreed).contains("an agent doesn't add an agreed expectation"), "{agreed:?}");
     // Its own change it may undo, in another command.
     let history = json_out(&call(Some("tester"), "get_history", r#"{"path": "demo.json"}"#));
     assert_eq!(history["entries"][0]["yours"], true, "{history:#}");
@@ -779,26 +782,34 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
 }
 
 #[test]
-fn the_user_sees_the_status_accepts_and_checks() {
-    let models = Models::new("accept");
+fn the_user_sees_the_status_answers_and_checks() {
+    let models = Models::new("answer");
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent(
-        "edit_model",
-        r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "id": "out", "text": "model.throughput_per_hour since start >= 1/h"}, {"change": "add_request", "words": "ship something", "expectations": ["out"]}]}"#,
-    );
+    let proposed = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_request", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h"}]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.starts_with("demo.json: draft"), "{status}");
-    assert!(status.contains("r1  open   not accepted"), "{status}");
-    let accepted = crabsim(&["accept", "--models", models.arg(), "demo.json", "r1"]);
-    assert!(accepted.status.success(), "the user accepts past the agent's claim: {accepted:?}");
+    assert!(status.contains("r1  waiting for the user  out"), "{status}");
+    assert!(status.contains("Drafts\n"), "{status}");
+    let asked = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "ask-for-changes"]);
+    assert!(!asked.status.success(), "asking for changes says which");
+    let asked = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "ask-for-changes", "--comment", "one an hour"]);
+    assert!(asked.status.success(), "the user answers past the agent's claim: {asked:?}");
+    let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
+    assert!(status.contains("waiting for the agent") && status.contains("user said ask for changes: one an hour"), "{status}");
+    let revised = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    assert!(revised.status.success(), "the answer doesn't refuse the agent's change: {revised:?}");
+    let accepted = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "accept"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(stdout(&accepted).starts_with("Accepted r1 in demo.json: out agreed"), "{accepted:?}");
+    assert!(!crabsim(&["accept", "--models", models.arg(), "demo.json", "r1"]).status.success(), "`accept` became `answer`");
     let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
     assert!(checked.status.success(), "{checked:?}");
     let printed = stdout(&checked);
     assert!(printed.starts_with("demo.json: verified"), "{printed}");
-    assert!(printed.contains("out  verification  accepted  met"), "{printed}");
+    assert!(printed.contains("out  verification  r1       met"), "{printed}");
 }
 
 #[test]
@@ -807,9 +818,9 @@ fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "id": "fast", "text": "model.throughput_per_hour since start >= 100000/h"}]}"#);
+    let proposed = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_request", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h"}]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.contains("it can't be met: at most"), "{status}");
-    assert!(status.contains("Next: crabsim works out that fast, which an agent proposed, can't be met as the model is"), "{status}");
+    assert!(status.contains("Next: crabsim works out that fast, which r1 proposes, can't be met as the model is"), "{status}");
 }

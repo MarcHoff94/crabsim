@@ -1,78 +1,127 @@
-//! What the user agreed, kept from agents (ADR 0030): an agent may propose expectations and
-//! requests, change its own proposals, question an accepted expectation and mark a request built,
-//! but never accept anything, nor change or remove what the user accepted, nor change how an
-//! accepted expectation is checked. Every operation that changes a model file asks here before it
-//! writes, comparing the file before and after, so no way round it, such as writing the whole
-//! file, adopting one written outside or deleting it, lets an agent move the goalposts.
+//! What the user agreed, kept from agents (ADR 0030, amended on 2026-11-28 after two agent
+//! trials): an agent proposes only through requests, writing its own requests and revising them
+//! while they wait, but never answers one, changes an answered one or another agent's, nor adds,
+//! changes or removes an agreed expectation, nor how one is checked. The user answers a request
+//! with `answer_request`: accept it whole, ask for changes or decline it. Every operation that
+//! changes a model file asks here before it writes, comparing the file before and after, so no way
+//! round it, such as writing the whole file, adopting one written outside or deleting it, lets an
+//! agent move the goalposts.
 
 use crate::error::{ErrorKind, OperationError};
-use crate::Catalogue;
+use crate::model_files::read_file;
+use crate::{entry, Catalogue, Effect, Entry, Operation};
+use crabsim_model::agree::USER;
 use crabsim_model::expect::{Aggregate, Check, CheckSubject};
-use crabsim_model::{Expectation, Model};
+use crabsim_model::{Answer, Draft, Expectation, Model, Request, RequestState, Said};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub(crate) fn entries() -> Vec<Entry> {
+    vec![entry::<AnswerRequest>()]
+}
 
 /// Refuses an agent a change from `before` to `after`, each a model file's text, `None` for no
-/// file, that touches what the user agreed. The user may change anything.
+/// file, that touches what the user agreed or answered, or another agent's request. The user may
+/// change anything.
 pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, after: Option<&str>) -> Result<(), OperationError> {
     if catalogue.source().is_user() {
         return Ok(());
     }
     let read = |text: Option<&str>| text.map(|text| crabsim_model::load_what_can_be_read(text).0).unwrap_or_default();
-    let touched = touches(&read(before), &read(after));
+    let touched = touches(&read(before), &read(after), &catalogue.client_name());
     if touched.is_empty() {
         return Ok(());
     }
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed in `{path}`: it {}. Only the user does that. Question an accepted expectation with question_expectation, saying why, and tell your user",
+            "this would change what the user agreed or answered in `{path}`: it {}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it",
             touched.join(", ")
         ),
     ))
 }
 
-/// What a change from `before` to `after` does to what the user agreed, each as a phrase.
-pub(crate) fn touches(before: &Model, after: &Model) -> Vec<String> {
+/// What a change from `before` to `after`, made by the agent `me`, does to what the user agreed or
+/// answered, or to another agent's request, each as a phrase.
+pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
     let mut touched = Vec::new();
-    for (index, was) in before.expectations.iter().enumerate().filter(|(_, expectation)| expectation.state.in_force()) {
+    for (index, was) in before.expectations.iter().enumerate() {
         let id = &was.id;
         let Some(at) = after.expectations.iter().position(|expectation| &expectation.id == id) else {
-            touched.push(format!("removes the expectation `{id}`, which the user accepted"));
+            touched.push(format!("removes the agreed expectation `{id}`"));
             continue;
         };
         let now = &after.expectations[at];
-        if !now.state.in_force() {
-            touched.push(format!("takes back the user's acceptance of `{id}`"));
-        } else if was.state == crabsim_model::Agreement::Questioned && now.state == crabsim_model::Agreement::Accepted {
-            touched.push(format!("accepts `{id}` again, answering its question"));
-        }
-        if (&was.stage, &was.assumptions, &was.source) != (&now.stage, &now.assumptions, &now.source) || !same_check(before, was, after, now) {
-            touched.push(format!("changes the expectation `{id}`, which the user accepted"));
+        if (&was.stage, &was.assumptions, &was.source, &was.request) != (&now.stage, &now.assumptions, &now.source, &now.request) || !same_check(before, was, after, now) {
+            touched.push(format!("changes the agreed expectation `{id}`"));
         } else if before.settings_of(index) != after.settings_of(at) {
             touched.push(format!("changes how `{id}` is checked"));
         }
     }
-    for now in after.expectations.iter().filter(|expectation| expectation.state.in_force()) {
-        if !before.expectations.iter().any(|was| was.id == now.id && was.state.in_force()) {
-            touched.push(format!("accepts the expectation `{}`", now.id));
+    for now in &after.expectations {
+        if !before.expectations.iter().any(|was| was.id == now.id) {
+            touched.push(format!("adds `{}` to the agreed expectations", now.id));
         }
     }
-    for was in before.requests.iter().filter(|request| request.accepted) {
+    for was in &before.requests {
         let id = &was.id;
-        match after.request(id) {
-            None => touched.push(format!("removes the request `{id}`, which the user accepted")),
-            Some(now) if !now.accepted => touched.push(format!("takes back the user's acceptance of `{id}`")),
-            Some(now) if (&was.words, &was.restatement, &was.expectations) != (&now.words, &now.restatement, &now.expectations) => {
-                touched.push(format!("changes the request `{id}`, which the user accepted"))
+        let Some(now) = after.request(id) else {
+            if !(was.revisable_by(me) && was.thread.is_empty()) {
+                touched.push(format!("removes the request `{id}`, which {}", if was.state == RequestState::Waiting { "isn't yours to withdraw" } else { "the user answered" }));
             }
-            Some(_) => {}
+            continue;
+        };
+        if now.state != was.state {
+            touched.push(format!("{} the request `{id}`", match now.state {
+                RequestState::Accepted => "accepts",
+                RequestState::Declined => "declines",
+                RequestState::Waiting => "takes back the user's answer to",
+            }));
+        }
+        if now.agent != was.agent {
+            touched.push(format!("changes who wrote the request `{id}`"));
+        }
+        // Notes of the agent's own come and go with its changes; what anyone else said stays.
+        let others = |request: &Request| -> Vec<Said> { request.thread.iter().filter(|said| said.by != me || said.answer.is_some()).cloned().collect() };
+        if others(was) != others(now) {
+            touched.push(format!("changes what the user said in the thread of `{id}`"));
+        }
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone());
+        if content(was) != content(now) || !same_drafts(before, was, after, now) {
+            if was.state != RequestState::Waiting {
+                touched.push(format!("changes the request `{id}`, which the user answered"));
+            } else if !was.revisable_by(me) {
+                touched.push(format!("changes the request `{id}` of {}", was.agent.as_deref().unwrap_or("another agent")));
+            }
         }
     }
-    for now in after.requests.iter().filter(|request| request.accepted) {
-        if !before.request(&now.id).is_some_and(|was| was.accepted) {
-            touched.push(format!("accepts the request `{}`", now.id));
+    for now in after.requests.iter().filter(|now| before.request(&now.id).is_none()) {
+        if now.state != RequestState::Waiting {
+            touched.push(format!("adds the request `{}` as {}", now.id, now.state.name()));
+        }
+        if now.agent.as_deref().is_some_and(|agent| agent != me) {
+            touched.push(format!("adds the request `{}` as {}'s", now.id, now.agent.as_deref().unwrap_or_default()));
+        }
+        if now.thread.iter().any(|said| said.by != me || said.answer.is_some()) {
+            touched.push(format!("writes what the user said into the thread of `{}`", now.id));
         }
     }
     touched
+}
+
+/// Whether two requests' drafts are the same but for names a rename changed in their lines.
+fn same_drafts(before: &Model, was: &Request, after: &Model, now: &Request) -> bool {
+    was.drafts.len() == now.drafts.len()
+        && was.drafts.iter().zip(&now.drafts).all(|(old, new)| {
+            // A request keeps the names it was written with, which a rename may have taken away.
+            old == new
+                || old.replaces == new.replaces
+                && match (&old.line, &new.line) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => (&old.id, &old.stage, &old.assumptions, &old.source, &old.run) == (&new.id, &new.stage, &new.assumptions, &new.source, &new.run) && same_check(before, old, after, new),
+                    _ => false,
+                }
+        })
 }
 
 /// Whether two expectations check the same thing of the same subject: the same line but for its
@@ -97,5 +146,160 @@ fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectatio
             old_name == new_name || (after.class(old_name).is_none() && before.class(new_name).is_none() && after.class(new_name).is_some())
         }
         _ => false,
+    }
+}
+
+// ---------- Notes in a request's thread ----------
+
+/// Notes in each waiting request's thread what `by`, the user or an agent, changed in it from
+/// `before` to `after`, at the time `at`: always the user's changes, so the agent learns of them,
+/// and an agent's once the user has said something, so the user sees what was revised. Drafting
+/// before anyone answered isn't noted.
+pub(crate) fn note_changes(before: &Model, after: &mut Model, by: &str, at: &str) {
+    for request in after.requests.iter_mut().filter(|request| request.state == RequestState::Waiting) {
+        let Some(was) = before.request(&request.id).filter(|was| was.state == RequestState::Waiting) else { continue };
+        let changes = changes(was, request);
+        if changes.is_empty() || (by != USER && request.thread.is_empty()) {
+            continue;
+        }
+        request.thread.push(Said { at: at.to_string(), by: by.to_string(), answer: None, comment: Some(changes.join("; ")) });
+    }
+}
+
+/// What changed in a request, each as a phrase, such as "changed `rate` from `… >= 150/h` to
+/// `… >= 160/h`".
+fn changes(was: &Request, now: &Request) -> Vec<String> {
+    let mut changes = Vec::new();
+    for (what, old, new) in [("the words are", &was.words, &now.words), ("the reason is", &was.reason, &now.reason), ("the restatement is", &was.restatement, &now.restatement)] {
+        match (old, new) {
+            (old, Some(new)) if old.as_ref() != Some(new) => changes.push(format!("{what} now \"{new}\"")),
+            (Some(_), None) => changes.push(format!("{what} gone")),
+            _ => {}
+        }
+    }
+    let key = |draft: &Draft| draft.id().map_or_else(|| format!("the removal of `{}`", draft.replaces.as_deref().unwrap_or_default()), |id| format!("`{id}`"));
+    for draft in &now.drafts {
+        let name = key(draft);
+        match (was.drafts.iter().find(|old| key(old) == name), &draft.line) {
+            (None, Some(line)) => changes.push(match &draft.replaces {
+                Some(out) => format!("added {name}: `{}`, replacing `{out}`", line.text),
+                None => format!("added {name}: `{}`", line.text),
+            }),
+            (None, None) => changes.push(format!("added {name}")),
+            (Some(old), Some(line)) => {
+                let Some(old_line) = &old.line else { continue };
+                if old_line.text != line.text {
+                    changes.push(format!("changed {name} from `{}` to `{}`", old_line.text, line.text));
+                }
+                let fields: Vec<&str> = [
+                    ("stage", old_line.stage != line.stage),
+                    ("assumptions", old_line.assumptions != line.assumptions),
+                    ("source", old_line.source != line.source),
+                    ("check settings", old_line.run != line.run),
+                    ("what it replaces", old.replaces != draft.replaces),
+                ]
+                .into_iter()
+                .filter(|(_, changed)| *changed)
+                .map(|(field, _)| field)
+                .collect();
+                if !fields.is_empty() {
+                    changes.push(format!("changed {name}'s {}", fields.join(", ")));
+                }
+            }
+            (Some(_), None) => {}
+        }
+    }
+    for draft in &was.drafts {
+        let name = key(draft);
+        if !now.drafts.iter().any(|new| key(new) == name) {
+            changes.push(format!("took out {name}"));
+        }
+    }
+    changes
+}
+
+// --- answer_request ---
+
+pub struct AnswerRequest;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerRequestInput {
+    /// The model file, in the models folder, such as `line.json`.
+    pub path: String,
+    /// The waiting request, such as `r1`.
+    pub request: String,
+    /// `accept` it whole, `ask_for_changes`, or `decline` it.
+    pub answer: Answer,
+    /// What you want changed, to ask for changes; why, to decline; anything you want to say, to
+    /// accept. Kept in the request's thread with its time.
+    pub comment: Option<String>,
+    /// The hash of the file as you read it: the answer is refused as a conflict if the file
+    /// changed since.
+    pub expected_hash: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AnswerRequestOutput {
+    pub path: String,
+    /// SHA-256 of the file as saved.
+    pub file_hash: String,
+    pub request: String,
+    /// waiting, after asking for changes; accepted; or declined.
+    pub state: RequestState,
+    /// The lines accepting it made agreed, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agreed: Vec<String>,
+    /// The agreed lines accepting it replaced or removed, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<String>,
+}
+
+impl Operation for AnswerRequest {
+    const NAME: &'static str = "answer_request";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    const USER_ONLY: bool = true;
+    type Input = AnswerRequestInput;
+    type Output = AnswerRequestOutput;
+
+    fn run(catalogue: &Catalogue, input: AnswerRequestInput) -> Result<AnswerRequestOutput, OperationError> {
+        if !catalogue.source().is_user() {
+            return Err(OperationError::invalid_input(format!("`{}` is only for the user, through the UI or the CLI: ask your user to answer the request", Self::NAME)));
+        }
+        // The agent holding the file waits for the answer, so it needn't be taken from it.
+        let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
+        let (file, text) = read_file(catalogue, &input.path)?;
+        let mut model = crabsim_model::load(&text).map_err(|problems| {
+            let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
+            error.message = format!("{}, so its requests can't be answered: fix it first", error.message);
+            error
+        })?;
+        let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
+        model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
+        let edited = model.save();
+        std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
+        editing.record(&edited);
+        editing.carry_claim(&before_hash, &after_hash);
+        let comment = input.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());
+        let wording = match (input.answer, comment) {
+            (Answer::Accept, _) => format!("accept the request {}", input.request),
+            (Answer::AskForChanges, comment) => format!("ask for changes to {}: {}", input.request, comment.unwrap_or_default()),
+            (Answer::Decline, comment) => format!("decline the request {}: {}", input.request, comment.unwrap_or_default()),
+        };
+        let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording: crate::edit::shortened(&wording, 1) };
+        crate::history::keep(catalogue, &editing, &input.path, change);
+        let agreed_now: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
+        let request = model.request(&input.request).expect("answered");
+        Ok(AnswerRequestOutput {
+            path: input.path,
+            file_hash: after_hash,
+            request: input.request.clone(),
+            state: request.state,
+            agreed: request.lines().map(|line| line.id.clone()).filter(|id| request.state == RequestState::Accepted && agreed_now.contains(id)).collect(),
+            taken_out: agreed_before.into_iter().filter(|id| !agreed_now.contains(id)).collect(),
+        })
     }
 }

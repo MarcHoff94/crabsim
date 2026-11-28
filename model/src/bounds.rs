@@ -125,29 +125,39 @@ struct Analysis<'a> {
 impl Model {
     /// Every expectation that can't be met or contradicts another, as a warning at its line,
     /// worked out from the model without running it. For a model without problems.
+    ///
+    /// A draft of a waiting request is warned of as an agreed line is, but contradicts only the
+    /// agreed lines its request leaves and its request's other drafts: drafts of other requests
+    /// are other proposals, and a draft never contradicts the line it replaces.
     pub fn expectation_bounds(&self) -> Vec<Problem> {
-        if self.expectations.is_empty() {
+        let lines = self.lines();
+        if lines.is_empty() {
             return Vec::new();
         }
         let analysis = Analysis::new(self);
         let bound = self.bound_expectations();
-        let mut warnings = Vec::new();
-        let mut warn = |index: usize, message: String| {
-            warnings.push(Problem { pointer: format!("/expectations/{index}/text"), name: Some(self.expectations[index].id.clone()).filter(|id| !id.is_empty()), message });
-        };
+        let mut found: Vec<(usize, String)> = Vec::new();
         for expectation in &bound {
             if let Some(message) = analysis.cannot_be_met(expectation) {
-                warn(expectation.index, format!("it can't be met: {message}"));
+                found.push((expectation.index, format!("it can't be met: {message}")));
             }
         }
-        for (index, message) in analysis.contradictions(&bound) {
-            warn(index, message);
+        let agreed = self.expectations.len();
+        let lines = &lines;
+        let of = |request: usize| move |index: usize| matches!(lines[index].place, crate::LinePlace::Draft { request: at, .. } if at == request);
+        let together: Vec<Bound> = bound.iter().filter(|bound| bound.index < agreed).cloned().collect();
+        found.extend(analysis.contradictions(&together));
+        for (at, request) in self.requests.iter().enumerate().filter(|(_, request)| request.state == crate::RequestState::Waiting) {
+            let drafted = of(at);
+            let out: Vec<&str> = request.takes_out().collect();
+            let together: Vec<Bound> = bound.iter().filter(|bound| if bound.index < agreed { !out.contains(&lines[bound.index].expectation.id.as_str()) } else { drafted(bound.index) }).cloned().collect();
+            found.extend(analysis.contradictions(&together).into_iter().filter(|(index, _)| drafted(*index)));
         }
-        warnings.sort_by_key(|warning| {
-            let index: usize = warning.pointer.split('/').nth(2).and_then(|index| index.parse().ok()).unwrap_or(0);
-            index
-        });
-        warnings
+        found.sort_by_key(|(index, _)| *index);
+        found
+            .into_iter()
+            .map(|(index, message)| Problem { pointer: format!("{}/text", lines[index].place.pointer()), name: Some(lines[index].expectation.id.clone()).filter(|id| !id.is_empty()), message })
+            .collect()
     }
 }
 
@@ -585,7 +595,7 @@ impl<'a> Analysis<'a> {
     fn cannot_be_met(&self, expectation: &Bound) -> Option<String> {
         let check = &expectation.check;
         let index = expectation.index;
-        let stage = self.model.expectations[index].stage;
+        let stage = self.model.line(index).stage;
         let settings = self.model.settings_of(index);
         let accepted = check.accepted()?;
         // A figure's own range first: a share is from 0% to 100%, a count never below 0.
@@ -629,7 +639,7 @@ impl<'a> Analysis<'a> {
         let mut found: Vec<(usize, String)> = Vec::new();
         let keys = |expectation: &Bound| -> Vec<Key> {
             let check = &expectation.check;
-            let stage = self.model.expectations[expectation.index].stage;
+            let stage = self.model.line(expectation.index).stage;
             let settings = self.model.settings_of(expectation.index);
             // The most MUs held at any moment is the most an object held since start.
             let (figure, scope) = if (check.figure, check.scope) == (Figure::Mus, Scope::Always) { (Figure::MaxMus, Scope::SinceStart) } else { (check.figure, check.scope) };
@@ -657,7 +667,7 @@ impl<'a> Analysis<'a> {
             }
             if let Some((at, subject)) = against {
                 let other = &bound[at];
-                let id = &self.model.expectations[other.index].id;
+                let id = &self.model.line(other.index).id;
                 let check = &expectation.check;
                 found.push((
                     expectation.index,
@@ -727,7 +737,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let last = *places.iter().max().expect("one at least");
-            let others: Vec<&str> = places.iter().filter(|&&place| place != last).map(|&place| self.model.expectations[bound[place].index].id.as_str()).collect();
+            let others: Vec<&str> = places.iter().filter(|&&place| place != last).map(|&place| self.model.line(bound[place].index).id.as_str()).collect();
             let name = &self.objects[id as usize].name;
             let with = if others.is_empty() { String::new() } else { format!(" with {}", others.join(", ")) };
             if low > 1.0 + ROUNDING {

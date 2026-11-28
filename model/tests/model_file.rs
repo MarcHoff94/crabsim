@@ -111,7 +111,7 @@ fn a_hand_written_file_is_saved_in_canonical_form_and_then_stays_the_same() {
     ]));
     let saved = load(&text).unwrap().save();
     let expected = r#"{
-  "format_version": 2,
+  "format_version": 3,
   "instances": [
     {
       "name": "In",
@@ -345,7 +345,7 @@ fn a_name_one_or_two_edits_from_a_known_one_gets_a_did_you_mean() {
 fn a_file_that_isnt_json_or_has_the_wrong_version_is_refused() {
     assert_found("{ \"format_version\": 2, ", "", "this isn't JSON");
     assert_found(&json!({ "instances": [] }).to_string(), "", "`format_version` is missing");
-    assert_found(&json!({ "format_version": 3, "instances": [] }).to_string(), "/format_version", "format version 3 isn't supported");
+    assert_found(&json!({ "format_version": 4, "instances": [] }).to_string(), "/format_version", "format version 4 isn't supported");
     assert_found(&json!({ "format_version": 2 }).to_string(), "", "`instances` is missing");
     assert_found(&json!({ "format_version": 2, "instances": [], "seed": 3 }).to_string(), "/seed", "unknown field `seed`");
 }

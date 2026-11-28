@@ -1,0 +1,14 @@
+# PROTOTYPE, throwaway: crabsim hosting Claude Code over the Agent Client Protocol. See README.md.
+# Its own workspace, so the root workspace's build, tests and benchmark never see it.
+[package]
+name = "crabsim-acp-chat-prototype"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+eframe = "0.37.0"
+serde_json = "1.0.154"
+
+[workspace]

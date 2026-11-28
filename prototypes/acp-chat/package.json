@@ -1,0 +1,8 @@
+{
+  "name": "crabsim-acp-chat-prototype",
+  "private": true,
+  "description": "PROTOTYPE, throwaway: the ACP adapter the prototype window starts Claude Code through",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.113.0"
+  }
+}

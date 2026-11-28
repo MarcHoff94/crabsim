@@ -49,10 +49,15 @@ Learnt for the real design:
 - **Some requests are only checks,** such as a reference figure: r3 stays open, with nothing
   to build.
 - **Claude Code's plumbing shows,** such as ToolSearch calls loading crabsim's tools.
-- **Needs for shipping:** Node.js, the adapter (about 420 MB with Claude Code's own binary) and
-  a Claude login of its own. The adapter's `--hide-claude-auth` says an integration must never
-  bill a claude.ai subscription except Enterprise, so crabsim for others means API keys,
-  Console accounts or Enterprise.
+- **Needs for shipping:** Node.js on Windows (the ACP registry has the adapter as a download
+  for macOS and Linux only), the adapter (about 420 MB with Claude Code's own binary) and a
+  Claude login of its own. Logins, corrected after the chat's design round: Anthropic's terms
+  for Claude Code let a user sign in to the unmodified Claude Code binary with their own
+  subscription, also where a product hosts it, and forbid a product restricting its logins,
+  offering its own claude.ai login, handling credentials or paying for usage. The adapter is
+  built on the Agent SDK, whose developers the terms point to API keys, so crabsim asks
+  Anthropic before it goes to others. `--hide-claude-auth`, which hides the subscription login,
+  is not the answer: hiding a login is the restricting the terms forbid.
 
 Not tried: Ask for changes, any agent but Claude, the chat inside the Bevy window.
 

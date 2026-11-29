@@ -22,6 +22,7 @@ pub mod bottleneck;
 pub mod commands;
 pub mod macros;
 mod agreeing;
+mod answers;
 mod compare;
 mod edit;
 mod editing;

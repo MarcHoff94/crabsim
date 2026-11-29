@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 /// Source every 10 s, Press A 8 s, Buffer, Press B 12 s, Drain: Press B is the slowest.
 fn line(expectations: Value) -> Value {
     json!({
-        "format_version": 2,
+        "format_version": 3,
         "classes": [{ "name": "Press", "parent": "Station" }],
         "instances": [
             { "name": "Source", "class": "Source", "attributes": { "interval": "10" } },
@@ -347,7 +347,7 @@ fn a_throughput_since_start_counts_from_the_drains_first_mu() {
     // Ten places of an hour each over two hours: the first ten MUs come at 1:00, the next ten at
     // 2:00, so 19 after the first in the hour since it, 19/h, though the Station does 10/h.
     let file = json!({
-        "format_version": 2,
+        "format_version": 3,
         "instances": [
             { "name": "Source", "class": "Source" },
             { "name": "Oven", "class": "Station", "attributes": { "process_time": "1:00:00", "capacity": 10 } },

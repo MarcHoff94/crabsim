@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 /// Split's distribution is `distribution`.
 fn line(distribution: Value) -> String {
     json!({
-        "format_version": 2,
+        "format_version": 3,
         "classes": [
             { "name": "Frame", "parent": "MU", "attributes": { "length": 1.2 } },
             { "name": "Big frame", "parent": "Frame" },

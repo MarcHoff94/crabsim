@@ -731,36 +731,69 @@ pub fn status(status: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|request| {
-            let accepted = if request["accepted"] == true { "accepted" } else { "not accepted" };
-            let ids: Vec<String> = request["expectations"].as_array().into_iter().flatten().map(cell).collect();
-            let said = match request["restatement"].as_str() {
-                Some(restatement) => format!("\"{}\": {restatement}", cell(&request["words"])),
-                None => format!("\"{}\"", cell(&request["words"])),
+            let state = match request["waiting_for"].as_str() {
+                Some(whom) => format!("waiting for the {whom}"),
+                None => cell(&request["state"]).replace('_', " "),
             };
-            vec![cell(&request["id"]), cell(&request["state"]), accepted.to_string(), ids.join(", "), said]
+            let lines: Vec<String> = match request["state"].as_str() {
+                Some("waiting" | "declined") => request["drafts"].as_array().into_iter().flatten().map(|draft| cell(&draft["id"])).chain(request["removes"].as_array().into_iter().flatten().map(|id| format!("-{}", cell(id)))).collect(),
+                _ => request["lines"].as_array().into_iter().flatten().map(cell).collect(),
+            };
+            let origin = match request["words"].as_str() {
+                Some(words) => format!("\"{words}\""),
+                None => format!("its agent's own: {}", cell(&request["reason"])),
+            };
+            let said = match request["restatement"].as_str() {
+                Some(restatement) => format!("{origin}: {restatement}"),
+                None => origin,
+            };
+            let latest = request["thread"].as_array().and_then(|thread| thread.last()).map(|said| {
+                let answer = said["answer"].as_str().map(|answer| answer.replace('_', " "));
+                match (answer, said["comment"].as_str()) {
+                    (Some(answer), Some(comment)) => format!("{} said {answer}: {comment}", cell(&said["by"])),
+                    (Some(answer), None) => format!("{} said {answer}", cell(&said["by"])),
+                    (None, comment) => format!("{}: {}", cell(&said["by"]), comment.unwrap_or_default()),
+                }
+            });
+            vec![cell(&request["id"]), state, lines.join(", "), said, latest.unwrap_or_default()]
         })
         .collect();
     if !requests.is_empty() {
         text += "\nRequests\n";
-        text += &table(&["Id", "State", "Agreed", "Expectations", "Words and restatement"], &requests);
+        text += &table(&["Id", "State", "Lines", "Words and restatement", "Latest said"], &requests);
     }
-    let expectations: Vec<Vec<String>> = status["expectations"]
+    let line = |expectation: &Value, request: String| {
+        let verdict = match (expectation["verdict"].as_str(), expectation["current"] == true) {
+            (None, _) => "unchecked".to_string(),
+            (Some(verdict), true) => verdict.replace('_', " "),
+            (Some(verdict), false) => format!("{} before a change", verdict.replace('_', " ")),
+        };
+        let notes: Vec<String> = [&expectation["cannot_be_met"], &expectation["note"]].into_iter().filter(|value| value.is_string()).map(cell).collect();
+        vec![cell(&expectation["id"]), cell(&expectation["stage"]), request, verdict, cell(&expectation["found"]), cell(&expectation["text"]), notes.join("; ")]
+    };
+    let expectations: Vec<Vec<String>> = status["expectations"].as_array().into_iter().flatten().map(|expectation| line(expectation, expectation["request"].as_str().map_or_else(|| "yours".to_string(), str::to_string))).collect();
+    if !expectations.is_empty() {
+        text += "\nAgreed\n";
+        text += &table(&["Id", "Stage", "Request", "Verdict", "Found", "Expectation", "Notes"], &expectations);
+    }
+    let drafts: Vec<Vec<String>> = status["requests"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|expectation| {
-            let verdict = match (expectation["verdict"].as_str(), expectation["current"] == true) {
-                (None, _) => "unchecked".to_string(),
-                (Some(verdict), true) => verdict.replace('_', " "),
-                (Some(verdict), false) => format!("{} before a change", verdict.replace('_', " ")),
-            };
-            let notes: Vec<String> = [&expectation["cannot_be_met"], &expectation["question"], &expectation["note"]].into_iter().filter(|value| value.is_string()).map(cell).collect();
-            vec![cell(&expectation["id"]), cell(&expectation["stage"]), cell(&expectation["state"]), verdict, cell(&expectation["found"]), cell(&expectation["text"]), notes.join("; ")]
+        .filter(|request| request["state"] == "waiting")
+        .flat_map(|request| {
+            request["drafts"].as_array().into_iter().flatten().map(move |draft| {
+                let of = match draft["replaces"].as_str() {
+                    Some(out) => format!("{}, replacing {out}", cell(&request["id"])),
+                    None => cell(&request["id"]),
+                };
+                line(draft, of)
+            })
         })
         .collect();
-    if !expectations.is_empty() {
-        text += "\nExpectations\n";
-        text += &table(&["Id", "Stage", "State", "Verdict", "Found", "Expectation", "Notes"], &expectations);
+    if !drafts.is_empty() {
+        text += "\nDrafts\n";
+        text += &table(&["Id", "Stage", "Request", "Verdict", "Found", "Expectation", "Notes"], &drafts);
     }
     text += &format!("\nNext: {}\n", cell(&status["next"]));
     text

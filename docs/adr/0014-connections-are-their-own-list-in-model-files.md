@@ -17,3 +17,7 @@ We changed it while designing how a model is built in the window, on 2026-11-10.
 - Adding, removing or reordering a connection renumbers the exits or entrances of the objects at its ends. `edit_model` and the window do this, so people never number connections themselves, and the file's check refuses gaps and repeats from anyone writing by hand.
 - `query_model` and `export_model` read connections as the file has them, edges with properties, and properties added later, such as a distribution share, have one place to go.
 - The entrance order is stored and edited before anything reads it, labelled as not affecting results until an entrance rule does.
+
+## Amended on 2026-11-28, with format version 3
+
+Version 3 (ADR 0030, amended while building spec issue 172's PR 1) made requests hold their draft lines and the user's answers, and the expectations only what is agreed. Unlike version 1, version 2 is still read, its requests and expectations converted, and saved as version 3 on its next change: its connections are those of version 3, and the files and runs made with it are the owner's trials of agreeing, not demos.

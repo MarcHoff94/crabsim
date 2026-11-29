@@ -25,7 +25,7 @@ fn file(classes: Value, instances: Value) -> String {
             connections.push(json!({ "from": from, "to": to, "exit": place + 1, "entrance": *entrance }));
         }
     }
-    json!({ "format_version": 2, "classes": classes, "instances": instances, "connections": connections }).to_string()
+    json!({ "format_version": 3, "classes": classes, "instances": instances, "connections": connections }).to_string()
 }
 
 fn problems(text: &str) -> Vec<String> {

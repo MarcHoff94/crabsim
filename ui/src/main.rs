@@ -197,6 +197,7 @@ fn main() {
             history: None,
             status: None,
             status_note: None,
+            status_comments: std::collections::HashMap::new(),
             confirm_undo: None,
             select_names: None,
             grouping: false,
@@ -384,6 +385,8 @@ struct Ui {
     status: Option<(Result<Status, String>, Duration)>,
     /// What the last action in the Status tab did, or why it was refused.
     status_note: Option<String>,
+    /// The comment typed under each waiting request in the Status tab, by its id.
+    status_comments: std::collections::HashMap<String, String>,
     /// An undo or redo waiting for the user to confirm it.
     confirm_undo: Option<StepAsk>,
     /// The instances to select once the model an undo or redo just saved is drawn, by name,
@@ -633,8 +636,9 @@ enum Tab {
 
 /// What the Status tab asks for.
 enum StatusAsk {
-    /// Accepts these requests and expectations, by id.
-    Accept(Vec<String>),
+    /// Answers a waiting request: `accept`, `ask_for_changes` or `decline`, with the comment typed
+    /// under it.
+    Answer { request: String, answer: &'static str, comment: Option<String> },
     /// Checks a stage: verification or validation.
     Check(&'static str),
 }
@@ -1548,7 +1552,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                 history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
             }
-            Tab::Status => status_asked = status_tab(panel, ui.workspace.opened().is_some(), ui.status.as_ref().map(|(status, _)| status), ui.status_note.as_deref()),
+            Tab::Status => status_asked = status_tab(panel, ui.workspace.opened().is_some(), ui.status.as_ref().map(|(status, _)| status), ui.status_note.as_deref(), &mut ui.status_comments),
         });
     }).1;
     // Full states are asked for while the statistics window is open, or the Paths tab weighs the
@@ -1578,13 +1582,18 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         None => {}
     }
-    // The user accepts what an agent proposed, or checks a stage.
+    // The user answers a request, or checks a stage.
     if let Some(asked) = status_asked {
         ui.status_note = Some(match asked {
-            StatusAsk::Accept(ids) => match ui.workspace.accept(&ids) {
+            StatusAsk::Answer { request, answer, comment } => match ui.workspace.answer(&request, answer, comment.as_deref()) {
                 Ok(()) => {
                     ui.history = None;
-                    format!("Accepted {}: only you change {} now", ids.join(", "), if ids.len() == 1 { "it" } else { "them" })
+                    ui.status_comments.remove(&request);
+                    match answer {
+                        "accept" => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+                        "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
+                        _ => format!("Declined {request}: it stays, folded away, with your reason"),
+                    }
                 }
                 Err(refusal) => refused_text(&refusal),
             },
@@ -4489,10 +4498,10 @@ fn refused_text(refusal: &Refusal) -> String {
     }
 }
 
-/// The Status tab: where the open model stands, what the user asked for and the expectations
-/// that check it, each with its verdict, Accept for what an agent proposed, and Verify and
-/// Validate.
-fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, String>>, note: Option<&str>) -> Option<StatusAsk> {
+/// The Status tab: where the open model stands, the requests with their drafts and what was
+/// said, the three answers on a request waiting for the user, each agreed expectation with its
+/// verdict, and Verify and Validate.
+fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, String>>, note: Option<&str>, comments: &mut std::collections::HashMap<String, String>) -> Option<StatusAsk> {
     ui.heading("Status");
     let mut asked = None;
     let status = match (opened, status) {
@@ -4515,7 +4524,7 @@ fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, St
     ui.horizontal(|row| {
         row.label("Stage:");
         row.colored_label(stage_colour, egui::RichText::new(&status.stage).strong())
-            .on_hover_text("Draft until a deterministic run meets every verification expectation you accepted; verified then; validated once runs with randomness also meet the validation expectations you accepted. crabsim sets it from its checks.");
+            .on_hover_text("Draft until a deterministic run meets every agreed verification expectation; verified then; validated once runs with randomness also meet the agreed validation expectations. crabsim sets it from its checks.");
     });
     for (name, check) in [("Verification", &status.verification), ("Validation", &status.validation)] {
         ui.label(egui::RichText::new(format!("{name}: {}", check.summary)).small());
@@ -4523,22 +4532,15 @@ fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, St
     ui.horizontal(|row| {
         let verify = row
             .add_enabled(status.has_stage("verification") && status.verification.running.is_empty(), egui::Button::new("Verify"))
-            .on_hover_text("Runs the model without randomness, no failures, and judges the verification expectations. Also done by itself when the model opens and when an agent releases it");
+            .on_hover_text("Runs the model without randomness, no failures, and judges the verification lines, drafts too. Also done by itself when the model opens and when an agent releases it");
         if verify.clicked() {
             asked = Some(StatusAsk::Check("verification"));
         }
         let validate = row
             .add_enabled(status.has_stage("validation") && status.validation.running.is_empty(), egui::Button::new("Validate"))
-            .on_hover_text("Runs an experiment with randomness and judges the validation expectations by their 95% intervals");
+            .on_hover_text("Runs an experiment with randomness and judges the validation lines by their 95% intervals");
         if validate.clicked() {
             asked = Some(StatusAsk::Check("validation"));
-        }
-        let waiting = status.to_accept();
-        if !waiting.is_empty() {
-            let accept = row.button(format!("Accept all ({})", waiting.len())).on_hover_text(format!("Accepts {}: then only you change them", waiting.join(", ")));
-            if accept.clicked() {
-                asked = Some(StatusAsk::Accept(waiting));
-            }
         }
     });
     if let Some(note) = note {
@@ -4546,7 +4548,7 @@ fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, St
     }
     ui.add_space(4.0);
     ui.label(egui::RichText::new(format!("Next: {}", status.next)).italics());
-    let expectation_line = |ui: &mut egui::Ui, expectation: &ExpectationLine, asked: &mut Option<StatusAsk>| {
+    let expectation_line = |ui: &mut egui::Ui, expectation: &ExpectationLine| {
         let colour = match (expectation.verdict.as_deref(), expectation.current) {
             (Some("met"), true) => egui::Color32::from_rgb(80, 200, 120),
             (Some("not_met" | "error"), true) => egui::Color32::from_rgb(230, 90, 80),
@@ -4557,7 +4559,8 @@ fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, St
             row.colored_label(colour, expectation.verdict_text());
             row.label(format!("{}: {}", expectation.id, expectation.text));
         });
-        let mut said = vec![format!("{}, {}", expectation.state, expectation.stage)];
+        let mut said = vec![expectation.stage.clone()];
+        said.extend(expectation.replaces.iter().map(|out| format!("replaces {out}")));
         said.extend(expectation.source.iter().map(|source| format!("from {source}")));
         said.extend(expectation.found.iter().map(|found| format!("found {found}")));
         said.extend(expectation.note.iter().cloned());
@@ -4566,43 +4569,73 @@ fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, St
             ui.colored_label(egui::Color32::from_rgb(230, 90, 80), format!("Can't be met: {}", why.strip_prefix("it can't be met: ").unwrap_or(why)))
                 .on_hover_text("crabsim works this out from the model, without running it");
         }
-        if let Some(question) = &expectation.question {
-            ui.colored_label(egui::Color32::from_rgb(240, 200, 80), format!("Questioned: {question}"));
-        }
-        if expectation.awaits_user() {
-            let label = if expectation.state == "questioned" { "Accept again" } else { "Accept" };
-            if ui.small_button(label).on_hover_text("You agree with it: then only you change it, and an agent may question it").clicked() {
-                *asked = Some(StatusAsk::Accept(vec![expectation.id.clone()]));
-            }
-        }
     };
-    for request in &status.requests {
-        ui.add_space(6.0);
-        ui.separator();
-        let agreed = if request.accepted { "accepted" } else { "not accepted yet" };
-        ui.label(egui::RichText::new(format!("{}: \"{}\"", request.id, request.words)).strong());
-        ui.label(egui::RichText::new(format!("{}, {agreed}", request.state)).small());
+    let request_block = |ui: &mut egui::Ui, request: &crabsim_ui::status::RequestLine, comments: &mut std::collections::HashMap<String, String>, asked: &mut Option<StatusAsk>| {
+        ui.label(egui::RichText::new(format!("{}: {}", request.id, request.origin())).strong());
+        let by = request.agent.as_ref().map(|agent| format!(", by {agent}")).unwrap_or_default();
+        ui.label(egui::RichText::new(format!("{}{by}", request.state_text())).small());
         if let Some(restatement) = &request.restatement {
             ui.label(format!("Restated: {restatement}"));
         }
-        if !request.accepted && ui.button("Accept the request").on_hover_text("Accepts its restatement and every expectation it lists, in one step").clicked() {
-            asked = Some(StatusAsk::Accept(vec![request.id.clone()]));
+        if request.state == "waiting" || request.state == "declined" {
+            for draft in &request.drafts {
+                ui.indent(("draft", &request.id, &draft.id), |ui| expectation_line(ui, draft));
+            }
+            for out in &request.removes {
+                ui.indent(("removes", &request.id, out), |ui| ui.label(format!("Removes {out}")));
+            }
+        } else {
+            for expectation in status.expectations_of(request) {
+                ui.indent(("expectation", &request.id, &expectation.id), |ui| expectation_line(ui, expectation));
+            }
         }
-        for expectation in status.expectations_of(request) {
-            ui.indent(("expectation", &request.id, &expectation.id), |ui| expectation_line(ui, expectation, &mut asked));
+        for said in &request.thread {
+            ui.label(egui::RichText::new(said.text()).small().weak()).on_hover_text(said.at.as_str());
         }
+        if request.awaits_user() {
+            let comment = comments.entry(request.id.clone()).or_default();
+            ui.add(egui::TextEdit::singleline(comment).hint_text("What to change, or why you decline").desired_width(f32::INFINITY));
+            let given = !comment.trim().is_empty();
+            let comment = given.then(|| comment.trim().to_string());
+            ui.horizontal(|row| {
+                if row.button("Accept").on_hover_text("Accepts the whole request: its drafts become agreed expectations, which only you change").clicked() {
+                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "accept", comment: comment.clone() });
+                }
+                if row.add_enabled(given, egui::Button::new("Ask for changes")).on_hover_text("Sends your comment to the agent, which works it into this request; it then waits for you again").on_disabled_hover_text("Type what you want changed first").clicked() {
+                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "ask_for_changes", comment: comment.clone() });
+                }
+                if row.add_enabled(given, egui::Button::new("Decline")).on_hover_text("Declines it with your reason: it stays, folded away, so no agent proposes it again without knowing").on_disabled_hover_text("Type why you decline it first").clicked() {
+                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "decline", comment: comment.clone() });
+                }
+            });
+        }
+    };
+    for request in status.requests.iter().filter(|request| !request.folded()) {
+        ui.add_space(6.0);
+        ui.separator();
+        request_block(ui, request, comments, &mut asked);
     }
     let unrequested = status.unrequested();
     if !unrequested.is_empty() {
         ui.add_space(6.0);
         ui.separator();
-        ui.label(egui::RichText::new(if status.requests.is_empty() { "Expectations" } else { "Other expectations" }).strong());
+        ui.label(egui::RichText::new("Your own expectations").strong());
         for expectation in unrequested {
-            expectation_line(ui, expectation, &mut asked);
+            expectation_line(ui, expectation);
         }
     }
-    if status.expectations.is_empty() {
-        ui.label(egui::RichText::new("No expectations yet: tell an agent what you want from the model, and it proposes expectations crabsim can check for you to accept.").weak());
+    let folded: Vec<&crabsim_ui::status::RequestLine> = status.requests.iter().filter(|request| request.folded()).collect();
+    if !folded.is_empty() {
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(format!("Declined and superseded ({})", folded.len())).default_open(false).show(ui, |ui| {
+            for request in folded {
+                ui.separator();
+                request_block(ui, request, comments, &mut asked);
+            }
+        });
+    }
+    if status.expectations.is_empty() && status.requests.is_empty() {
+        ui.label(egui::RichText::new("No expectations yet: tell an agent what you want from the model, and it proposes a request with lines crabsim can check, for you to accept, ask to change or decline.").weak());
     }
     asked
 }

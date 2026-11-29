@@ -62,25 +62,55 @@ pub(crate) fn write(model: &Model) -> String {
 
 /// An expectation, its stage left out while it is verification, the default.
 fn expectation(expectation: &crate::Expectation) -> Value {
-    let mut fields = Map::new();
-    fields.insert("id".into(), json!(expectation.id));
-    fields.insert("text".into(), json!(expectation.text));
-    if expectation.stage != crate::CheckStage::default() {
-        fields.insert("stage".into(), json!(expectation.stage.name()));
-    }
-    if let Some(assumptions) = &expectation.assumptions {
-        fields.insert("assumptions".into(), json!(assumptions));
-    }
-    if let Some(source) = &expectation.source {
-        fields.insert("source".into(), json!(source));
-    }
-    if expectation.state != crate::Agreement::default() {
-        fields.insert("state".into(), json!(expectation.state.name()));
-    }
-    if let Some(question) = &expectation.question {
-        fields.insert("question".into(), json!(question));
+    let mut fields = line(expectation);
+    if let Some(request) = &expectation.request {
+        fields.insert("request".into(), json!(request));
     }
     run_settings(&expectation.run, &mut fields);
+    Value::Object(fields)
+}
+
+/// What an expectation and a draft line share but their check settings, in that order.
+fn line(line: &crate::Expectation) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("id".into(), json!(line.id));
+    fields.insert("text".into(), json!(line.text));
+    if line.stage != crate::CheckStage::default() {
+        fields.insert("stage".into(), json!(line.stage.name()));
+    }
+    if let Some(assumptions) = &line.assumptions {
+        fields.insert("assumptions".into(), json!(assumptions));
+    }
+    if let Some(source) = &line.source {
+        fields.insert("source".into(), json!(source));
+    }
+    fields
+}
+
+/// A draft line, or a removal, `removes` alone.
+fn draft(draft: &crate::Draft) -> Value {
+    let Some(drafted) = &draft.line else {
+        return json!({ "removes": draft.replaces.clone().unwrap_or_default() });
+    };
+    let mut fields = line(drafted);
+    run_settings(&drafted.run, &mut fields);
+    if let Some(replaces) = &draft.replaces {
+        fields.insert("replaces".into(), json!(replaces));
+    }
+    Value::Object(fields)
+}
+
+/// One entry of a request's thread.
+fn said(said: &crate::Said) -> Value {
+    let mut fields = Map::new();
+    fields.insert("at".into(), json!(said.at));
+    fields.insert("by".into(), json!(said.by));
+    if let Some(answer) = said.answer {
+        fields.insert("answer".into(), json!(answer.name()));
+    }
+    if let Some(comment) = &said.comment {
+        fields.insert("comment".into(), json!(comment));
+    }
     Value::Object(fields)
 }
 
@@ -97,22 +127,23 @@ fn run_settings(run: &crate::RunSettings, fields: &mut Map<String, Value>) {
     }
 }
 
-/// A request, open and not accepted left out as the defaults.
+/// A request, waiting left out as the default.
 fn request(request: &crate::Request) -> Value {
     let mut fields = Map::new();
     fields.insert("id".into(), json!(request.id));
-    fields.insert("words".into(), json!(request.words));
-    if let Some(restatement) = &request.restatement {
-        fields.insert("restatement".into(), json!(restatement));
+    for (key, value) in [("words", &request.words), ("reason", &request.reason), ("agent", &request.agent), ("restatement", &request.restatement)] {
+        if let Some(value) = value {
+            fields.insert(key.into(), json!(value));
+        }
     }
-    if !request.expectations.is_empty() {
-        fields.insert("expectations".into(), json!(request.expectations));
+    if !request.drafts.is_empty() {
+        fields.insert("drafts".into(), Value::Array(request.drafts.iter().map(draft).collect()));
     }
-    if request.accepted {
-        fields.insert("accepted".into(), json!(true));
+    if !request.thread.is_empty() {
+        fields.insert("thread".into(), Value::Array(request.thread.iter().map(said).collect()));
     }
-    if request.built {
-        fields.insert("state".into(), json!("built"));
+    if request.state != crate::RequestState::default() {
+        fields.insert("state".into(), json!(request.state.name()));
     }
     Value::Object(fields)
 }

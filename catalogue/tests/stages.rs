@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// Source every 10 s, Press A 8 s, so it works 80% of the time, then a Drain.
 fn line(expectations: Value) -> String {
     json!({
-        "format_version": 2,
+        "format_version": 3,
         "classes": [{ "name": "Press", "parent": "Station" }],
         "instances": [
             { "name": "In", "class": "Source", "attributes": { "interval": "10" } },
@@ -80,7 +80,7 @@ fn expectation<'s>(status: &'s Value, id: &str) -> &'s Value {
 
 #[test]
 fn a_model_is_verified_and_drops_back_only_once_a_check_finds_a_change_broke_it() {
-    let folder = Folder::new("stages-verify", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%", "state": "accepted" }]));
+    let folder = Folder::new("stages-verify", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));
     assert_eq!(folder.status(&folder.user)["stage"], "draft");
     assert_eq!(folder.status(&folder.user)["verification"]["summary"], "never checked");
     let checked = folder.check("verification");
@@ -120,20 +120,24 @@ fn a_model_is_verified_and_drops_back_only_once_a_check_finds_a_change_broke_it(
 }
 
 #[test]
-fn only_what_the_user_accepted_makes_a_stage_and_validation_comes_after_verification() {
-    let folder = Folder::new(
-        "stages-validate",
-        json!([
+fn only_what_is_agreed_makes_a_stage_and_validation_comes_after_verification() {
+    let folder = Folder::new("stages-validate", json!([]));
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "a busy press", "doing": "agreeing" })).unwrap();
+    agent
+        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep it busy and shipping", "drafts": [
             { "id": "busy", "text": "Press A.working_share since start >= 70%" },
             { "id": "rate", "text": "model.throughput_per_hour since start >= 300/h", "stage": "validation", "observations": 3 }
-        ]),
-    );
+        ] }] }))
+        .unwrap();
     let checked = folder.check("verification");
-    assert_eq!(expectation(&checked["status"], "busy")["verdict"], "met", "a proposed one is judged");
+    let r1 = &checked["status"]["requests"][0];
+    assert_eq!(r1["drafts"][0]["verdict"], "met", "a draft is judged: {checked:#}");
     assert_eq!(checked["status"]["stage"], "draft", "but no stage rests on it");
-    assert!(checked["status"]["next"].as_str().unwrap().starts_with("accept the expectations busy, rate"), "{checked:#}");
-    folder.edit(json!([{ "change": "accept_expectation", "id": "busy" }, { "change": "accept_expectation", "id": "rate" }]));
-    assert_eq!(folder.check("verification")["status"]["stage"], "verified");
+    assert!(checked["status"]["next"].as_str().unwrap().starts_with("answer r1"), "{checked:#}");
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    let status = folder.status(&folder.user);
+    assert_eq!((status["stage"].clone(), status["verification"]["current"].clone()), (json!("verified"), json!(true)), "the check stays current: {status:#}");
     let validated = folder.check("validation");
     assert_eq!(validated["runs"].as_array().unwrap().len(), 1);
     assert_eq!(validated["status"]["stage"], "validated", "{validated:#}");
@@ -150,8 +154,8 @@ fn expectations_checked_otherwise_than_their_stage_get_a_run_of_their_own() {
     let folder = Folder::new(
         "stages-groups",
         json!([
-            { "id": "busy", "text": "Press A.working_share since start >= 70%", "state": "accepted" },
-            { "id": "night", "text": "Out.mus_in since start >= 2000", "state": "accepted", "length": "7d" }
+            { "id": "busy", "text": "Press A.working_share since start >= 70%" },
+            { "id": "night", "text": "Out.mus_in since start >= 2000", "length": "7d" }
         ]),
     );
     let checked = folder.check("verification");
@@ -166,7 +170,7 @@ fn expectations_checked_otherwise_than_their_stage_get_a_run_of_their_own() {
 
 #[test]
 fn an_agent_releasing_its_claim_or_an_experiment_has_the_model_verified_if_it_isnt_as_it_is() {
-    let folder = Folder::new("stages-milestones", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%", "state": "accepted" }]));
+    let folder = Folder::new("stages-milestones", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));
     let agent = folder.agent();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster press", "doing": "tuning" })).unwrap();
     agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "9" }] })).unwrap();
@@ -194,41 +198,46 @@ fn an_agent_releasing_its_claim_or_an_experiment_has_the_model_verified_if_it_is
 }
 
 #[test]
-fn a_request_goes_from_open_to_built_to_met_or_broken_and_the_next_step_follows() {
+fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next_step_follows() {
     let folder = Folder::new("stages-requests", json!([]));
     let agent = folder.agent();
     assert!(folder.status(&agent)["next"].as_str().unwrap().starts_with("agree what the model must achieve"));
     agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [
-        { "change": "add_expectation", "id": "busy", "text": "Press A.working_share since start >= 70%" },
-        { "change": "add_request", "words": "keep the press busy", "restatement": "Press A working at least 70% of the time", "expectations": ["busy"] }
-    ] })).unwrap();
+    agent
+        .call("edit_model", json!({ "path": "line.json", "changes": [
+            { "change": "add_request", "words": "keep the press busy", "restatement": "Press A working at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }
+        ] }))
+        .unwrap();
     let status = folder.status(&agent);
-    assert!(status["next"].as_str().unwrap().starts_with("ask the user to accept the requests r1"), "{status:#}");
-    folder.user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "accept_request", "id": "r1" }] })).unwrap();
+    assert_eq!(status["requests"][0]["state"], "waiting");
+    assert!(status["next"].as_str().unwrap().starts_with("ask the user to answer r1"), "{status:#}");
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     let status = folder.status(&agent);
-    assert_eq!(status["requests"][0]["state"], "open");
-    assert!(status["next"].as_str().unwrap().starts_with("build r1"), "{status:#}");
-    let mark = json!({ "path": "line.json", "changes": [{ "change": "set_request", "id": "r1", "built": true }] });
-    if agent.call("edit_model", mark.clone()).is_err() {
-        // Read again after the user's change, as an agent is told to.
-        agent.call("edit_model", mark).unwrap();
-    }
-    assert_eq!(folder.status(&agent)["requests"][0]["state"], "built", "built, not checked yet");
+    assert_eq!(status["requests"][0]["state"], "not_met_yet", "not checked yet");
+    assert!(status["next"].as_str().unwrap().starts_with("check the verification stage"), "{status:#}");
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     folder.settle(&agent);
     let status = folder.status(&agent);
     assert_eq!(status["requests"][0]["state"], "met", "{status:#}");
     assert!(status["next"].as_str().unwrap().starts_with("verified. Next: add randomness"), "{status:#}");
+    // A change since leaves the latest check's word, until a check finds it broken.
     folder.edit(json!([{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "2" }]));
-    assert_eq!(folder.status(&agent)["requests"][0]["state"], "built", "not checked since the change");
+    let status = folder.status(&agent);
+    assert_eq!((status["requests"][0]["state"].clone(), status["verification"]["current"].clone()), (json!("met"), json!(false)));
     folder.check("verification");
-    assert_eq!(folder.status(&agent)["requests"][0]["state"], "broken");
+    assert_eq!(folder.status(&agent)["requests"][0]["state"], "broken", "met before, not now");
+    // A request whose line was never met isn't broken, only not met yet.
+    folder.edit(json!([{ "change": "add_request", "words": "ship a lot", "drafts": [{ "id": "lots", "text": "Out.mus_in since start >= 10000" }] }]));
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" })).unwrap();
+    folder.check("verification");
+    let status = folder.status(&agent);
+    assert_eq!(status["requests"][1]["state"], "not_met_yet", "{status:#}");
+    assert_eq!(status["expectations"][1]["verdict"], "not_met");
 }
 
 #[test]
 fn a_store_of_the_eighth_version_gains_the_columns_of_stages_checks() {
-    let folder = Folder::new("stages-upgrade", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%", "state": "accepted" }]));
+    let folder = Folder::new("stages-upgrade", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));
     folder.check("verification");
     drop(folder.user);
     {

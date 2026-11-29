@@ -418,7 +418,7 @@ impl Editing {
         }
         Err(OperationError::new(
             ErrorKind::ModelChanged,
-            format!("`{path}` changed since your last change, by the user: read it again with read_model, then make your change from what it is now"),
+            format!("`{path}` changed since your last change or read, by the user: read it again (read_model, or get_status, get_attributes, describe_model or query_model), then make your change from what it is now"),
         ))
     }
 
@@ -544,6 +544,28 @@ pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_has
     Ok(editing)
 }
 
+/// After an agent read the model file at `path` as `text`: if it holds the claim on it, it has
+/// read the file since anyone else changed it, so its next change isn't refused with
+/// model_changed. Nothing for the user, an agent without a claim, or a folder no one has claimed
+/// anything in.
+pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
+    if catalogue.source().is_user() {
+        return;
+    }
+    let Some(me) = catalogue.known_agent_key() else { return };
+    let crabsim_folder = catalogue.folder().crabsim_folder();
+    if !crabsim_folder.join(EDITING_FILE).exists() {
+        return;
+    }
+    let Ok(key) = key(catalogue, path) else { return };
+    let Ok(mut held) = Held::open(&crabsim_folder) else { return };
+    let hash = crate::edit::hash(text);
+    if let Some(claim) = held.state.files.get_mut(&key).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == me && claim.hash.as_deref() != Some(&hash)) {
+        claim.hash = Some(hash);
+        held.changed = true;
+    }
+}
+
 /// Before an operation that changes who owns a file's content but not the content, such as
 /// adopting it: only the editor rules.
 pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<Editing, OperationError> {
@@ -576,6 +598,17 @@ impl Editing {
             claim.hash = Some(hash.clone());
         }
         self.state().records.insert(key, hash);
+    }
+
+    /// After the user's answer to a request, which isn't a change to the model: an agent holding
+    /// the file whose claim saw it as it was before the answer, `before`, sees it as it is after,
+    /// `after`, so its next change isn't refused with model_changed.
+    pub(crate) fn carry_claim(&mut self, before: &str, after: &str) {
+        let key = self.key.clone().expect("a change names its file");
+        let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
+        if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
+            claim.hash = Some(after.to_string());
+        }
     }
 
     /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// Source every 10 s, Press A 8 s, then a Drain: at most 360 MUs an hour.
 fn line(expectations: Value) -> Value {
     json!({
-        "format_version": 2,
+        "format_version": 3,
         "instances": [
             { "name": "In", "class": "Source", "attributes": { "interval": "10" } },
             { "name": "Press A", "class": "Station", "attributes": { "process_time": "8" } },
@@ -43,7 +43,7 @@ fn expectation<'s>(status: &'s Value, id: &str) -> &'s Value {
 }
 
 #[test]
-fn an_agent_learns_before_anything_runs_that_an_expectation_cant_be_met_and_what_to_do() {
+fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do() {
     let (folder, user) = open("bounds-agent", &line(json!([])));
     let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
@@ -51,44 +51,51 @@ fn an_agent_learns_before_anything_runs_that_an_expectation_cant_be_met_and_what
     agent
         .call(
             "edit_model",
-            json!({ "path": "line.json", "changes": [
-                { "change": "add_expectation", "id": "fast", "text": "Out.throughput_per_hour since start >= 400/h" },
-                { "change": "add_expectation", "id": "busy", "text": "Press A.working_share since start >= 70%" }
-            ] }),
+            json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "a faster line", "drafts": [
+                { "id": "fast", "text": "Out.throughput_per_hour since start >= 400/h" },
+                { "id": "busy", "text": "Press A.working_share since start >= 70%" }
+            ] }] }),
         )
         .unwrap();
     let seen = status(&agent);
-    let fast = expectation(&seen, "fast");
-    let why = fast["cannot_be_met"].as_str().expect("a bound");
+    let drafts = &seen["requests"][0]["drafts"];
+    let why = drafts[0]["cannot_be_met"].as_str().expect("a bound");
     assert!(why.contains("In (an MU every 10s)") && why.contains("360/h"), "{why}");
-    assert!(expectation(&seen, "busy").get("cannot_be_met").is_none(), "{seen:#}");
-    assert!(seen["next"].as_str().unwrap().starts_with("crabsim works out that fast can't be met as the model is") && seen["next"].as_str().unwrap().ends_with("change the model or it before asking the user to accept it"), "{seen:#}");
-    // validate_model says so in its warnings, at the line.
+    assert!(drafts[1].get("cannot_be_met").is_none(), "{seen:#}");
+    let next = seen["next"].as_str().unwrap();
+    assert!(next.starts_with("crabsim works out that fast, drafted in r1, can't be met as the model is") && next.ends_with("revise it (set_draft) before the user answers"), "{seen:#}");
+    assert!(status(&user)["next"].as_str().unwrap().ends_with("ask for changes, decline it, or change the model"), "{:#}", status(&user));
+    // validate_model says so in its warnings, at the draft.
     let validated = agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
-    let warning = validated["warnings"].as_array().unwrap().iter().find(|warning| warning["pointer"] == "/expectations/0/text").expect("a warning at the line");
+    let warning = validated["warnings"].as_array().unwrap().iter().find(|warning| warning["pointer"] == "/requests/0/drafts/0/text").expect("a warning at the draft");
     assert_eq!(warning["name"], "fast");
     // Nothing ran to find it.
     let runs = user.call("query_results", json!({ "sql": "SELECT count(*) FROM runs" })).unwrap();
     assert_eq!(runs["rows"][0][0], 0);
 
-    // Accepted anyway, the agent is to question it.
-    user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "accept_expectation", "id": "fast" }, { "change": "accept_expectation", "id": "busy" }] })).unwrap();
-    let next = status(&agent)["next"].as_str().unwrap().to_string();
-    assert!(next.contains("change the model, or question it with edit_model question_expectation"), "{next}");
+    // Accepted anyway, the agent is to propose replacing it.
+    user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    let seen = status(&agent);
+    assert_eq!(expectation(&seen, "fast")["cannot_be_met"].as_str(), Some(why));
+    let next = seen["next"].as_str().unwrap().to_string();
+    assert!(next.contains("change the model, or propose a request whose drafts replace or remove it, giving your reason"), "{next}");
     assert!(status(&user)["next"].as_str().unwrap().ends_with("change the model, or change or remove it"), "{:#}", status(&user));
-    // The user's acceptance is a change, so the agent's next change is refused once.
-    let question = json!({ "path": "line.json", "changes": [{ "change": "question_expectation", "id": "fast", "question": why }] });
-    assert!(format!("{:?}", agent.call("edit_model", question.clone()).unwrap_err()).contains("ModelChanged"));
-    agent.call("edit_model", question).unwrap();
+    // The user's answer isn't a change, so the agent proposes at once.
+    agent
+        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": why, "drafts": [{ "id": "possible", "text": "Out.throughput_per_hour since start >= 350/h", "replaces": "fast" }] }] }))
+        .unwrap();
     let next = status(&agent)["next"].as_str().unwrap().to_string();
-    assert!(next.starts_with("the user answers the question on fast"), "{next}");
+    assert!(next.contains("propose a request whose drafts replace or remove it"), "fast is still agreed until the user answers r2: {next}");
+    user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" })).unwrap();
+    let next = status(&agent)["next"].as_str().unwrap().to_string();
+    assert!(next.starts_with("check the verification stage"), "{next}");
 }
 
 #[test]
 fn a_reference_figure_is_met_once_its_interval_lies_within_its_tolerance() {
     let mut model = line(json!([
-        { "id": "measured", "text": "Out.mus_in since start = 8200 ± 3%", "stage": "validation", "source": "MES, October", "state": "accepted" },
-        { "id": "too-tight", "text": "Out.mus_in since start = 8600 ± 1%", "stage": "validation", "source": "MES, October", "state": "accepted" }
+        { "id": "measured", "text": "Out.mus_in since start = 8200 ± 3%", "stage": "validation", "source": "MES, October" },
+        { "id": "too-tight", "text": "Out.mus_in since start = 8600 ± 1%", "stage": "validation", "source": "MES, October" }
     ]));
     // Press A fails now and then, so the runs differ, and it falls behind the Source: about 8200
     // MUs a day rather than 8640.

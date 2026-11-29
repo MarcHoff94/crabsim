@@ -1,6 +1,6 @@
 # The model file
 
-Agreed with the owner on 2026-11-07 in a design round, as step 2 of the AI-native order of work (issue 28). The code is in `model/` (`crabsim-model`, ADR 0009). It's built in three slices: today's objects with the built-in classes only, then derived classes and inheritance, then the published JSON Schema. All three are built. Format version 2 (spec issue 87, ADR 0014) made connections a list of their own and gave a Source's interval a default of 0.
+Agreed with the owner on 2026-11-07 in a design round, as step 2 of the AI-native order of work (issue 28). The code is in `model/` (`crabsim-model`, ADR 0009). It's built in three slices: today's objects with the built-in classes only, then derived classes and inheritance, then the published JSON Schema. All three are built. Format version 2 (spec issue 87, ADR 0014) made connections a list of their own and gave a Source's interval a default of 0. Format version 3 (spec issue 172, PR 1, ADR 0030) made requests hold their draft lines and the user's answers, and the expectations only what is agreed.
 
 ## What it is
 
@@ -13,7 +13,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 ```json
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 2,
+  "format_version": 3,
   "description": "A line with two branches",
   "classes": [ ... ],
   "instances": [ ... ],
@@ -24,14 +24,14 @@ A file holds the model only: classes, instances, their attributes, names, positi
 ```
 
 - `$schema` is optional: where the JSON Schema is, so an editor checks the file as it's typed. crabsim keeps it when saving and otherwise ignores it.
-- `format_version` is required, and is 2. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
+- `format_version` is required, and is 3. Version 2 is read too, its requests and expectations converted (see "Requests, agreeing and stages"), and saved as version 3 on its next change. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
 - `description` is optional, for the model as a whole.
 - `classes` is optional.
 - `instances` is in Init order: ids follow it.
 - `connections` is optional, and its order means nothing.
 - `hooks` is optional: the model's hooks around crabsim's own Init and Reset, `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": "<module>.<function>", "with": {…}}}` (ADR 0029, see "User code" below).
 - `expectations` is optional: what the model must achieve, checks crabsim judges on its own after a run (ADR 0030, see "Expectations" below).
-- `requests` and `stages` are optional: what the user asked for, with the expectations that check it, and how each stage's checks run (ADR 0030, see "Requests, agreeing and stages" below).
+- `requests` and `stages` are optional: what the user or an agent proposed, with the draft lines and the user's answers, and how each stage's checks run (ADR 0030, see "Requests, agreeing and stages" below).
 
 ## Instances
 
@@ -62,7 +62,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `entrance` is its place among the connections into `to`, from 1. Nothing reads it yet, so it doesn't change results until an entrance rule, such as pull or priorities, does. The inspector will say so on hover once it shows connections, in spec 87 PR 4.
 - Both run 1 to n per object, n being how many connections leave it or lead into it, with no gaps or repeats. Both are written on every connection because no single order of the list could give both orders at once, and so that sorting or editing the list by hand can't change a result.
 - `description` is optional.
-- `from_side` and `to_side` (spec issue 148) name the side of a cross conveyor a connection leaves or comes in by: `"front"`, where its own x axis points, `"back"`, `"left"`, 90° counter-clockwise from the front, or `"right"`. Each is given for an end that is a cross conveyor and only then. A side has one connection, in or out, so it is an entry side or an exit side, never both, and MUs pass at its middle. The format stays version 2.
+- `from_side` and `to_side` (spec issue 148) name the side of a cross conveyor a connection leaves or comes in by: `"front"`, where its own x axis points, `"back"`, `"left"`, 90° counter-clockwise from the front, or `"right"`. Each is given for an end that is a cross conveyor and only then. A side has one connection, in or out, so it is an entry side or an exit side, never both, and MUs pass at its middle. The format stayed version 2.
 - Saving writes the list in one order: by the place of the instance each connection leaves, then by exit, so it reads as each object's exits in turn.
 - `edit_model`'s `connect`, `disconnect` and `set_connection`, and removing or renaming an instance, number the exits and entrances at both ends again, so people never number connections themselves.
 
@@ -215,23 +215,32 @@ What a model must achieve, as checks crabsim judges itself after every run (ADR 
 
 ## Requests, agreeing and stages
 
-What the user agreed with an agent, and how crabsim checks it (ADR 0030, spec issue 162, PR 2):
+What the user agreed with an agent, and how crabsim checks it (ADR 0030, spec issue 162, PR 2, reshaped by spec issue 172, PR 1, in format version 3):
 
 ```json
 "stages": { "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } },
 "requests": [
-  { "id": "r1", "words": "the presses must earn their keep", "restatement": "both Presses working at least 60% of the time", "expectations": ["presses-busy"], "accepted": true, "state": "built" }
+  { "id": "r1", "words": "the presses must earn their keep", "agent": "claude-code", "restatement": "both Presses working at least 60% of the time",
+    "drafts": [{ "id": "presses-busy", "text": "every Press.working_share since start >= 60%" }],
+    "thread": [{ "at": "2026-11-28T10:00:00Z", "by": "user", "answer": "accept" }], "state": "accepted" },
+  { "id": "r2", "reason": "Press B is slower than the Source, so the Buffer fills without end", "agent": "claude-code",
+    "drafts": [{ "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "length": "8:00:00" }, { "removes": "old-limit" }],
+    "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "for an eight-hour shift" }] }
 ],
 "expectations": [
-  { "id": "presses-busy", "text": "every Press.working_share since start >= 60%", "state": "accepted" },
-  { "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "state": "questioned", "question": "Press B is slower than the Source, so the Buffer fills without end", "length": "8:00:00" }
+  { "id": "presses-busy", "text": "every Press.working_share since start >= 60%", "request": "r1" },
+  { "id": "old-limit", "text": "Buffer X.mus always <= 10" }
 ]
 ```
 
-- **An expectation's `state`** is `proposed`, the default and then left out, for one an agent wrote; `accepted`, for one the user accepted or wrote, which only the user changes; or `questioned`, with its `question`, an agent's reason, required then and only then. A questioned expectation is still in force until the user answers it: by accepting it again, changing it, which accepts it, or removing it.
-- **A request** has an `id` (unique, no spaces, `r1`, `r2` and so on from `add_request`), the user's own `words` (required), an agent's `restatement`, the `expectations` that check it by id (each one there, none twice), `accepted` (false by default, left out) and `state`, `open` (the default, left out) or `built`, which whoever builds it sets. Whether it is met is never written here: crabsim works it out from the checks it keeps, `met` when every expectation of it was met in its latest check of the model as it is, `broken` when one wasn't, `built` until then. So a check never changes the model file, its hash, its history or anyone's claim.
-- **`stages`** give `verification` and `validation` each a `length`, `warm_up` and `observations`, every part left out taking its default: a day, no warm-up, one observation for verification, which runs deterministically, and ten for validation, which runs with randomness. An expectation may give its own `length`, `warm_up` and `observations`, which its check runs with instead: a stage is checked with one run for each set of settings its expectations have.
-- **Only the user agrees:** the catalogue refuses an agent anything that accepts an expectation or a request, or changes or removes an accepted one, or changes how an accepted expectation is checked, whichever operation it tries (`edit_model`, `write_model`, `adopt_model`, `delete_model`, `undo_model`, `redo_model`). Renaming what an accepted expectation names keeps it accepted: an instance is the same when it keeps its stream (ADR 0012). An agent may change its own proposals, question an accepted expectation and mark a request built.
+- **The `expectations` are exactly what is agreed:** the user's own, written directly and agreed at once, naming no request, and those of accepted requests, each naming its `request`. Only the user adds, changes or removes one directly (`edit_model`'s `add_expectation`, `set_expectation`, `remove_expectation` refuse an agent).
+- **A request** is the only way an agent proposes lines. It has an `id` (unique, no spaces, `r1`, `r2` and so on from `add_request`); its origin, the user's own `words`, exactly, or for the agent's own suggestion its `reason`, one of them; the `agent` that wrote it, by the name its harness gave, left out for the user's own and for one converted from version 2; an agent's `restatement`; its `drafts`; its `thread`; and its `state`, `waiting` (the default, left out), `accepted` or `declined`. Whether it is met, broken, not met yet or superseded is never written here: crabsim works it out from the checks it keeps and the later requests, so a check never changes the model file, its hash, its history or anyone's claim.
+- **A draft** is a line written as an expectation is (`id`, `text`, `stage`, `assumptions`, `source`, `length`, `warm_up`, `observations`), new or naming the agreed line it `replaces`, or a removal, `{"removes": "<id>"}` alone. A waiting request's drafts are lines crabsim checks against the model, warns of with bounds and judges in checks, but no stage rests on them: their ids are unique among the agreed lines and the other waiting drafts, and what they replace or remove must be agreed, or a warning when another accepted request already took it out, which can't be accepted until revised. An answered request's drafts are its record, kept as written, renames left out.
+- **The thread** holds the user's answers, each `{"at", "by": "user", "answer", "comment"}` with `accept`, `ask_for_changes` (a comment required) or `decline` (a reason required), and notes crabsim writes of what changed in a waiting request: always for the user's changes, so the agent learns of them, and for its agent's once someone has said something, so the user sees what was revised.
+- **Answering** (`answer_request`, the user's alone): accepting makes the drafts agreed lines with the same ids, each naming the request, a replacement in the place of the line it replaces; asking for changes leaves the request waiting for its agent, which alone revises it; declining keeps it, folded away. A request whose lines all went, replaced or removed by later accepted requests, is superseded, naming them.
+- **`stages`** give `verification` and `validation` each a `length`, `warm_up` and `observations`, every part left out taking its default: a day, no warm-up, one observation for verification, which runs deterministically, and ten for validation, which runs with randomness. A line may give its own `length`, `warm_up` and `observations`, which its check runs with instead: a stage is checked with one run for each set of settings its lines have, agreed and drafts alike.
+- **Only the user agrees:** the catalogue refuses an agent anything that adds, changes or removes an agreed expectation, changes how one is checked, answers a request or takes an answer back, changes what the user said, or changes an answered request or another agent's, whichever operation it tries (`edit_model`, `write_model`, `adopt_model`, `delete_model`, `undo_model`, `redo_model`). Renaming what an agreed line names keeps it: an instance is the same when it keeps its stream (ADR 0012). An agent revises its own waiting requests, and withdraws one only before anyone said anything in its thread.
+- **Version 2** files are read and converted, then saved as version 3 on their next change: a proposed expectation (a `state` of `proposed`, or none) moves into the drafts of the first waiting request listing it, or one request of the agent's own collecting those no request lists; an accepted or questioned one is agreed, its question left in the history, naming the first accepted request that listed it, which keeps a copy as its record; a request with `accepted` is accepted, and one without is waiting; `built` and `open` are dropped. A version 2 file wrote no `state` for a proposed line, so version 3 is what tells such a line from an agreed one.
 
 ## Rules
 

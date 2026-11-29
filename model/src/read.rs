@@ -35,8 +35,13 @@ pub(crate) struct Broken {
 }
 
 const TOP_LEVEL: [&str; 10] = ["$schema", "format_version", "description", "classes", "instances", "connections", "hooks", "stages", "requests", "expectations"];
-const EXPECTATION: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "state", "question", "length", "warm_up", "observations"];
-const REQUEST: [&str; 6] = ["id", "words", "restatement", "expectations", "accepted", "state"];
+/// An agreed line's fields, and `state` and `question`, which files written before requests held
+/// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
+const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
+/// A request's fields, and `expectations` and `accepted`, which older files have.
+const REQUEST: [&str; 10] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "expectations", "accepted"];
+const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
+const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
@@ -93,10 +98,84 @@ pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
     (model, reader.problems, reader.broken)
 }
 
+/// An expectation's agreement in a file written before requests held drafts (ADR 0030, amended
+/// on 2026-11-28): `proposed`, or `accepted` or `questioned`, which are agreed now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Older {
+    Proposed,
+    Agreed,
+}
+
+/// What a request held in a file written before requests held drafts.
+#[derive(Debug, Clone, Default)]
+struct OlderRequest {
+    /// The expectations that checked it, by id.
+    expectations: Vec<String>,
+    /// The user accepted it with them.
+    accepted: bool,
+}
+
+/// What an older file's request says, when an agent's proposed expectation listed by no request
+/// becomes a request of its own.
+pub const CONVERTED_REASON: &str = "proposed as expectations on their own, before an agent proposed only through requests";
+
+/// Turns what a file of the older format version holds into requests with drafts, as the file
+/// will be saved on its next change: a proposed line moves into the drafts of the first waiting request listing it, a
+/// proposed line no such request lists into one request of the agent's own, `built` is dropped, a
+/// questioned line is agreed again, its question left in the history, an accepted request is
+/// accepted, with its agreed lines naming it and copied into its drafts as their record, and one
+/// not accepted is waiting. A file of today's version is left as it is.
+fn convert_older(expectations: Vec<(crate::Expectation, Option<Older>)>, requests: Vec<(crate::Request, Option<OlderRequest>)>) -> (Vec<crate::Expectation>, Vec<crate::Request>) {
+    let older = expectations.iter().any(|(_, older)| older.is_some()) || requests.iter().any(|(_, older)| older.is_some());
+    if !older {
+        return (expectations.into_iter().map(|(expectation, _)| expectation).collect(), requests.into_iter().map(|(request, _)| request).collect());
+    }
+    let mut requests: Vec<(crate::Request, OlderRequest)> = requests
+        .into_iter()
+        .map(|(mut request, older)| {
+            let older = older.unwrap_or_default();
+            if older.accepted {
+                request.state = crate::RequestState::Accepted;
+            }
+            (request, older)
+        })
+        .collect();
+    let mut agreed = Vec::new();
+    let mut orphans = Vec::new();
+    for (mut expectation, older) in expectations {
+        let listing = |accepted: bool| requests.iter().position(|(request, older)| (request.state == crate::RequestState::Accepted) == accepted && older.expectations.contains(&expectation.id));
+        match older {
+            Some(Older::Proposed) => match listing(false) {
+                Some(at) => requests[at].0.drafts.push(crate::Draft::new(expectation)),
+                None => orphans.push(expectation),
+            },
+            // An agreed line names the first accepted request listing it, whose record it is.
+            _ => {
+                if expectation.request.is_none()
+                    && let Some(at) = listing(true)
+                {
+                    let request = &mut requests[at].0;
+                    request.drafts.push(crate::Draft::new(expectation.clone()));
+                    expectation.request = Some(request.id.clone());
+                }
+                agreed.push(expectation);
+            }
+        }
+    }
+    let mut requests: Vec<crate::Request> = requests.into_iter().map(|(request, _)| request).collect();
+    if !orphans.is_empty() {
+        let id = (1..).map(|n| format!("r{n}")).find(|id| !requests.iter().any(|request| &request.id == id)).expect("a free id");
+        requests.push(crate::Request { id, reason: Some(CONVERTED_REASON.to_string()), drafts: orphans.into_iter().map(crate::Draft::new).collect(), ..crate::Request::default() });
+    }
+    (agreed, requests)
+}
+
 #[derive(Default)]
 struct Reader {
     problems: Vec<Problem>,
     broken: Broken,
+    /// The file is of the older format version, whose requests and expectations are converted.
+    older: bool,
 }
 
 impl Reader {
@@ -128,6 +207,7 @@ impl Reader {
         match fields.get("format_version") {
             None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {FORMAT_VERSION}")),
             Some(version) if version.as_u64() == Some(FORMAT_VERSION) => {}
+            Some(version) if version.as_u64() == Some(crate::OLDER_VERSION) => self.older = true,
             // Nothing else is read: every instance's successors would be a problem of its own.
             Some(version) if version.as_u64() == Some(1) => {
                 self.problem(
@@ -142,7 +222,7 @@ impl Reader {
             Some(version) => self.problem(
                 "/format_version".into(),
                 None,
-                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}"),
+                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}, and version {}, which it saves as {FORMAT_VERSION}", crate::OLDER_VERSION),
             ),
         }
         let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
@@ -178,7 +258,7 @@ impl Reader {
             None => crate::ModelHooks::default(),
             Some(value) => self.model_hooks(value),
         };
-        let expectations = match fields.get("expectations") {
+        let expectations: Vec<(crate::Expectation, Option<Older>)> = match fields.get("expectations") {
             None => Vec::new(),
             Some(Value::Array(expectations)) => expectations.iter().enumerate().map(|(index, value)| self.expectation(index, value)).collect(),
             Some(_) => {
@@ -186,7 +266,7 @@ impl Reader {
                 Vec::new()
             }
         };
-        let requests = match fields.get("requests") {
+        let requests: Vec<(crate::Request, Option<OlderRequest>)> = match fields.get("requests") {
             None => Vec::new(),
             Some(Value::Array(requests)) => requests.iter().enumerate().map(|(index, value)| self.request(index, value)).collect(),
             Some(_) => {
@@ -194,6 +274,7 @@ impl Reader {
                 Vec::new()
             }
         };
+        let (expectations, requests) = convert_older(expectations, requests);
         let mut stages = crate::Stages::default();
         if let Some(value) = fields.get("stages") {
             if let Some(fields) = self.object(value, "/stages", None, "`stages`", &["verification", "validation"]) {
@@ -225,85 +306,194 @@ impl Reader {
         run
     }
 
-    /// One request (ADR 0030): the user's words, an agent's restatement and its expectations.
-    fn request(&mut self, index: usize, value: &Value) -> crate::Request {
+    /// One request (ADR 0030): its origin, its agent, a restatement, its drafts, its thread and
+    /// its state, and what an older file's request held instead, to convert it.
+    fn request(&mut self, index: usize, value: &Value) -> (crate::Request, Option<OlderRequest>) {
         let pointer = format!("/requests/{index}");
         let mut request = crate::Request::default();
         let Some(fields) = self.object(value, &pointer, None, "a request", &REQUEST) else {
-            return request;
+            return (request, None);
         };
         let id = fields.get("id").and_then(|value| value.as_str()).map(str::to_owned);
         let name = id.as_deref();
         if let Some(value) = fields.get("id") {
             request.id = self.text(value, &format!("{pointer}/id"), name).unwrap_or_default();
         }
-        if let Some(value) = fields.get("words") {
-            request.words = self.text(value, &format!("{pointer}/words"), name).unwrap_or_default();
+        for key in ["words", "reason", "agent", "restatement"] {
+            let text = fields.get(key).and_then(|value| self.text(value, &format!("{pointer}/{key}"), name));
+            match key {
+                "words" => request.words = text,
+                "reason" => request.reason = text,
+                "agent" => request.agent = text,
+                _ => request.restatement = text,
+            }
         }
-        request.restatement = fields.get("restatement").and_then(|value| self.text(value, &format!("{pointer}/restatement"), name));
-        match fields.get("expectations") {
+        match fields.get("drafts") {
             None => {}
-            Some(Value::Array(ids)) => {
-                for (place, value) in ids.iter().enumerate() {
-                    if let Some(id) = self.text(value, &format!("{pointer}/expectations/{place}"), name) {
-                        request.expectations.push(id);
+            Some(Value::Array(drafts)) => {
+                for (place, value) in drafts.iter().enumerate() {
+                    if let Some(draft) = self.draft(&format!("{pointer}/drafts/{place}"), value, name) {
+                        request.drafts.push(draft);
                     }
                 }
             }
-            Some(_) => self.problem(format!("{pointer}/expectations"), name, "`expectations` should be a list of expectations' ids"),
+            Some(_) => self.problem(format!("{pointer}/drafts"), name, "`drafts` should be a list of draft lines"),
         }
-        if let Some(value) = fields.get("accepted") {
-            request.accepted = self.yes_or_no(value, &format!("{pointer}/accepted"), name).unwrap_or(false);
+        match fields.get("thread") {
+            None => {}
+            Some(Value::Array(thread)) => {
+                for (place, value) in thread.iter().enumerate() {
+                    if let Some(said) = self.said(&format!("{pointer}/thread/{place}"), value, name) {
+                        request.thread.push(said);
+                    }
+                }
+            }
+            Some(_) => self.problem(format!("{pointer}/thread"), name, "`thread` should be a list of answers and notes"),
         }
-        match fields.get("state").map(|value| value.as_str()) {
-            None | Some(Some("open")) => {}
-            Some(Some("built")) => request.built = true,
-            Some(_) => self.problem(
-                format!("{pointer}/state"),
-                name,
-                "a request's `state` is `open` or `built`: whether it is met is what crabsim's checks say, not the file",
-            ),
-        }
-        request
-    }
-
-    /// One expectation (ADR 0030). Its line is checked once the whole model is read, since it
-    /// names instances and classes, and kept in its canonical form when it parses.
-    fn expectation(&mut self, index: usize, value: &Value) -> crate::Expectation {
-        let pointer = format!("/expectations/{index}");
-        let mut expectation = crate::Expectation::new(String::new(), String::new());
-        let Some(fields) = self.object(value, &pointer, None, "an expectation", &EXPECTATION) else {
-            return expectation;
-        };
-        let id = fields.get("id").and_then(|value| value.as_str()).map(str::to_owned);
-        // A missing id or text is left empty, which the checks report as they do an empty one.
-        for key in ["id", "text"] {
-            if let Some(value) = fields.get(key) {
-                if let Some(text) = self.text(value, &format!("{pointer}/{key}"), id.as_deref()) {
-                    if key == "id" { expectation.id = text } else { expectation.text = text }
+        // An older file's request listed its expectations, said whether the user accepted it,
+        // and was `open` or `built`.
+        let mut older = self.older.then(OlderRequest::default);
+        if !self.older {
+            for key in ["expectations", "accepted"] {
+                if fields.contains_key(key) {
+                    self.problem(
+                        format!("{pointer}/{key}"),
+                        name,
+                        format!("a request has no `{key}` since format version {FORMAT_VERSION}: it holds its `drafts`, which the user accepts with it, and its `state` says whether the user did"),
+                    );
                 }
             }
         }
-        if let Ok(check) = crate::expect::Check::parse(&expectation.text) {
-            expectation.text = check.text();
+        match fields.get("expectations").filter(|_| self.older) {
+            None => {}
+            Some(Value::Array(ids)) => {
+                let mut listed = Vec::new();
+                for (place, value) in ids.iter().enumerate() {
+                    if let Some(id) = self.text(value, &format!("{pointer}/expectations/{place}"), name) {
+                        listed.push(id);
+                    }
+                }
+                older.get_or_insert_with(OlderRequest::default).expectations = listed;
+            }
+            Some(_) => self.problem(format!("{pointer}/expectations"), name, "`expectations` should be a list of expectations' ids"),
+        }
+        if let Some(value) = fields.get("accepted").filter(|_| self.older) {
+            let accepted = self.yes_or_no(value, &format!("{pointer}/accepted"), name).unwrap_or(false);
+            older.get_or_insert_with(OlderRequest::default).accepted = accepted;
+        }
+        match fields.get("state").map(|value| value.as_str()) {
+            None => {}
+            Some(Some("open" | "built")) if self.older => {}
+            Some(Some(state)) if !self.older && crate::RequestState::named(state).is_some() => request.state = crate::RequestState::named(state).expect("named"),
+            Some(_) => self.problem(
+                format!("{pointer}/state"),
+                name,
+                "a request's `state` is `waiting`, the default, `accepted` or `declined`: whether it is met, broken or superseded is what crabsim's checks and later requests say, not the file",
+            ),
+        }
+        (request, older)
+    }
+
+    /// One draft line of a request: a line written as an expectation is, possibly naming the
+    /// agreed line it `replaces`, or a removal, `removes` alone.
+    fn draft(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Draft> {
+        let fields = self.object(value, pointer, name, "a draft", &DRAFT)?;
+        if let Some(value) = fields.get("removes") {
+            let removes = self.text(value, &format!("{pointer}/removes"), name)?;
+            if fields.len() > 1 {
+                self.problem(pointer.to_owned(), name, "a draft that removes a line has `removes` alone: to change the line, give its new line with `replaces`");
+            }
+            return Some(crate::Draft::removing(removes));
+        }
+        let line = self.line(fields, pointer);
+        let replaces = fields.get("replaces").and_then(|value| self.text(value, &format!("{pointer}/replaces"), name));
+        Some(crate::Draft { line: Some(line), replaces })
+    }
+
+    /// One entry of a request's thread.
+    fn said(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Said> {
+        let fields = self.object(value, pointer, name, "a thread entry", &SAID)?;
+        let mut said = crate::Said { at: String::new(), by: String::new(), answer: None, comment: None };
+        for key in ["at", "by"] {
+            match fields.get(key) {
+                Some(value) => {
+                    let text = self.text(value, &format!("{pointer}/{key}"), name).unwrap_or_default();
+                    if key == "at" { said.at = text } else { said.by = text }
+                }
+                None => self.problem(pointer.to_owned(), name, format!("`{key}` is missing")),
+            }
+        }
+        if let Some(value) = fields.get("answer") {
+            match value.as_str().and_then(crate::Answer::named) {
+                Some(answer) => said.answer = Some(answer),
+                None => self.problem(format!("{pointer}/answer"), name, "`answer` is `accept`, `ask_for_changes` or `decline`"),
+            }
+        }
+        said.comment = fields.get("comment").and_then(|value| self.text(value, &format!("{pointer}/comment"), name));
+        Some(said)
+    }
+
+    /// One agreed expectation (ADR 0030), and its agreement in an older file, which had every
+    /// line here with its `state`.
+    fn expectation(&mut self, index: usize, value: &Value) -> (crate::Expectation, Option<Older>) {
+        let pointer = format!("/expectations/{index}");
+        let Some(fields) = self.object(value, &pointer, None, "an expectation", &EXPECTATION) else {
+            return (crate::Expectation::new(String::new(), String::new()), None);
+        };
+        let mut expectation = self.line(fields, &pointer);
+        let id = Some(expectation.id.clone()).filter(|id| !id.is_empty());
+        expectation.request = fields.get("request").and_then(|value| self.text(value, &format!("{pointer}/request"), id.as_deref()));
+        if !self.older {
+            for key in ["state", "question"] {
+                if fields.contains_key(key) {
+                    self.problem(
+                        format!("{pointer}/{key}"),
+                        id.as_deref(),
+                        format!("an expectation has no `{key}` since format version {FORMAT_VERSION}: the expectations are what's agreed, an agent proposes lines as a request's `drafts`, and proposes a change to an agreed line as a request saying why"),
+                    );
+                }
+            }
+            return (expectation, None);
+        }
+        // An older file's expectation was proposed when its `state` was left out. A question is
+        // dropped as the line is agreed again: the change history keeps it.
+        let older = match fields.get("state").map(|value| value.as_str()) {
+            None | Some(Some("proposed")) => Some(Older::Proposed),
+            Some(Some("accepted" | "questioned")) => Some(Older::Agreed),
+            Some(_) => {
+                self.problem(format!("{pointer}/state"), id.as_deref(), "`state` is `proposed`, `accepted` or `questioned`");
+                Some(Older::Agreed)
+            }
+        };
+        (expectation, older)
+    }
+
+    /// The fields an expectation and a draft line share: its id, text, stage, assumptions,
+    /// source and check settings. A missing id or text is left empty, which the checks report as
+    /// they do an empty one. The text is kept in its canonical form when it parses.
+    fn line(&mut self, fields: &Map<String, Value>, pointer: &str) -> crate::Expectation {
+        let mut line = crate::Expectation::new(String::new(), String::new());
+        let id = fields.get("id").and_then(|value| value.as_str()).map(str::to_owned);
+        for key in ["id", "text"] {
+            if let Some(value) = fields.get(key) {
+                if let Some(text) = self.text(value, &format!("{pointer}/{key}"), id.as_deref()) {
+                    if key == "id" { line.id = text } else { line.text = text }
+                }
+            }
+        }
+        if let Ok(check) = crate::expect::Check::parse(&line.text) {
+            line.text = check.text();
         }
         if let Some(value) = fields.get("stage") {
             match value.as_str().and_then(crate::CheckStage::named) {
-                Some(stage) => expectation.stage = stage,
+                Some(stage) => line.stage = stage,
                 None => self.problem(format!("{pointer}/stage"), id.as_deref(), "`stage` is `verification` or `validation`"),
             }
         }
-        expectation.assumptions = fields.get("assumptions").and_then(|value| self.text(value, &format!("{pointer}/assumptions"), id.as_deref()));
-        expectation.source = fields.get("source").and_then(|value| self.text(value, &format!("{pointer}/source"), id.as_deref()));
-        if let Some(value) = fields.get("state") {
-            match value.as_str().and_then(crate::Agreement::named) {
-                Some(state) => expectation.state = state,
-                None => self.problem(format!("{pointer}/state"), id.as_deref(), "`state` is `proposed`, `accepted` or `questioned`"),
-            }
-        }
-        expectation.question = fields.get("question").and_then(|value| self.text(value, &format!("{pointer}/question"), id.as_deref()));
-        expectation.run = self.run_settings(fields, &pointer, id.as_deref());
-        expectation
+        line.assumptions = fields.get("assumptions").and_then(|value| self.text(value, &format!("{pointer}/assumptions"), id.as_deref()));
+        line.source = fields.get("source").and_then(|value| self.text(value, &format!("{pointer}/source"), id.as_deref()));
+        line.run = self.run_settings(fields, pointer, id.as_deref());
+        line
     }
 
     fn connection(&mut self, index: usize, value: &Value) -> Connection {

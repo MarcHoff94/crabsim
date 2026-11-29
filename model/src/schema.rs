@@ -33,9 +33,10 @@ pub struct ModelFile {
     /// needs the file it names to exist.
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
-    /// The format's version, 2. Version 1, with each instance's `successors` instead of a list of
-    /// connections, isn't read any more.
-    #[schemars(extend("const" = 2))]
+    /// The format's version, 3. Version 2, whose expectations each had a `state` and whose
+    /// requests listed them, is still read and saved as version 3 on its next change. Version 1,
+    /// with each instance's `successors` instead of a list of connections, isn't read any more.
+    #[schemars(extend("enum" = [3, 2]))]
     pub format_version: u64,
     /// What the model is, as a whole.
     pub description: Option<String>,
@@ -52,10 +53,11 @@ pub struct ModelFile {
     /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
     /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
     pub stages: Option<StagesFile>,
-    /// What the user wants from the model, in their own words, each with an agent's restatement
-    /// and the expectations that check it (ADR 0030).
+    /// What the user or an agent wants from the model, each with its draft lines and the user's
+    /// answers (ADR 0030): the only way an agent proposes a line.
     pub requests: Option<Vec<RequestFile>>,
-    /// What the model must achieve: checks crabsim judges on its own after a run (ADR 0030).
+    /// What the model must achieve, as agreed: checks crabsim judges on its own after a run (ADR
+    /// 0030), the user's own and those of accepted requests.
     pub expectations: Option<Vec<ExpectationFile>>,
 }
 
@@ -80,32 +82,114 @@ pub struct RunSettingsFile {
     pub observations: Option<u32>,
 }
 
-/// A request: what the user wants from the model.
+/// A request (ADR 0030): what the user or an agent wants from the model, with the draft lines
+/// that would check it, which become agreed expectations only once the user accepts it.
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequestFile {
     /// Unique among the model's requests, with no spaces, such as `r1`.
     #[schemars(extend("pattern" = r"^\S+$"))]
     pub id: String,
-    /// The user's own words, exactly.
-    pub words: String,
-    /// An agent's restatement in precise terms.
+    /// The user's own words, exactly, when the user asked for it. A request has these or, for an
+    /// agent's own suggestion, its `reason`.
+    pub words: Option<String>,
+    /// Why, when it is an agent's own suggestion rather than the user's words.
+    pub reason: Option<String>,
+    /// The agent that wrote it, by the name its harness gave, such as `claude-code`: only it
+    /// revises the request. Left out for the user's own.
+    pub agent: Option<String>,
+    /// The agent's restatement in precise terms.
     pub restatement: Option<String>,
-    /// The ids of the expectations that check it.
-    pub expectations: Option<Vec<String>>,
-    /// The user accepted its restatement and expectations, which only the user does. False if
-    /// left out.
-    pub accepted: Option<bool>,
-    /// `open`, the default, or `built` once whoever builds it says so. Whether it is met is what
-    /// crabsim's checks say, never written here.
+    /// The lines it proposes: each new, replacing an agreed line it names in `replaces`, or
+    /// removing one, `removes` alone. Accepted, they become agreed expectations with the same ids,
+    /// and stay here as the record.
+    pub drafts: Option<Vec<DraftFile>>,
+    /// The user's answers, and notes of what changed since the conversation began, oldest first.
+    pub thread: Option<Vec<SaidFile>>,
+    /// `waiting`, the default, `accepted` or `declined`, which only the user answers. Whether it
+    /// is met, broken or superseded is what crabsim's checks and later requests say, never
+    /// written here. An older file's `open` and `built` are read as waiting, or accepted with
+    /// `accepted`.
     pub state: Option<RequestStateFile>,
+    /// From an older file: the ids of the expectations that checked it. Read and converted into
+    /// drafts, and not written again.
+    #[schemars(extend("deprecated" = true))]
+    pub expectations: Option<Vec<String>>,
+    /// From an older file: the user accepted it. Read and converted, and not written again.
+    #[schemars(extend("deprecated" = true))]
+    pub accepted: Option<bool>,
 }
 
 #[derive(JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestStateFile {
+    Waiting,
+    Accepted,
+    Declined,
+    /// From an older file.
     Open,
+    /// From an older file.
     Built,
+}
+
+/// A line a request proposes, or a removal of an agreed line.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum DraftFile {
+    Line(DraftLineFile),
+    Removal(RemovalFile),
+}
+
+/// A draft line, written as an expectation is.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftLineFile {
+    /// Its id, which it keeps once agreed: unique among the agreed expectations and the drafts of
+    /// waiting requests.
+    #[schemars(extend("pattern" = r"^\S+$"))]
+    pub id: String,
+    /// The check as one line, as an expectation's `text`.
+    pub text: String,
+    pub stage: Option<StageFile>,
+    pub assumptions: Option<String>,
+    pub source: Option<String>,
+    pub length: Option<Time>,
+    pub warm_up: Option<Time>,
+    #[schemars(range(min = 1, max = 10_000))]
+    pub observations: Option<u32>,
+    /// The agreed expectation it replaces when the request is accepted.
+    pub replaces: Option<String>,
+}
+
+/// A draft that removes an agreed expectation when the request is accepted.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemovalFile {
+    /// The agreed expectation's id.
+    pub removes: String,
+}
+
+/// One entry of a request's thread.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaidFile {
+    /// When, in UTC, such as `2026-11-28T10:00:00Z`.
+    pub at: String,
+    /// `user`, or the agent by its name.
+    pub by: String,
+    /// The user's answer: `accept`, `ask_for_changes` or `decline`. Left out for a note.
+    pub answer: Option<AnswerFile>,
+    /// The user's comment, required to ask for changes, or reason, required to decline; or what a
+    /// note says.
+    pub comment: Option<String>,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerFile {
+    Accept,
+    AskForChanges,
+    Decline,
 }
 
 #[derive(JsonSchema)]
@@ -139,11 +223,14 @@ pub struct ExpectationFile {
     /// Where it comes from: a SysML element, a document or a person; for a reference figure, where
     /// it was measured, such as the line's MES for October.
     pub source: Option<String>,
-    /// `proposed`, the default, by an agent and not accepted yet; `accepted` by the user, or
-    /// written by the user, which only the user changes; or `questioned` by an agent, still in
-    /// force until the user answers.
+    /// The accepted request it came from, or left out for the user's own.
+    pub request: Option<String>,
+    /// From an older file, where every line was here: `proposed`, read into a request's drafts,
+    /// or `accepted` or `questioned`, read as agreed. Not written again.
+    #[schemars(extend("deprecated" = true))]
     pub state: Option<AgreementFile>,
-    /// Why an agent questions it: only while it is questioned.
+    /// From an older file: why an agent questioned it. Dropped as the line is agreed again.
+    #[schemars(extend("deprecated" = true))]
     pub question: Option<String>,
     /// How long its check runs after the warm-up, where it differs from its stage's.
     pub length: Option<Time>,

@@ -93,24 +93,29 @@ enum Command {
         /// stdin. `{}` if left out.
         input: Option<String>,
     },
-    /// Says where a model stands: its stage, its requests, each expectation's verdict, what's
-    /// questioned and what to do next.
+    /// Says where a model stands: its stage, its requests with their drafts and what was said,
+    /// each agreed expectation's verdict and what to do next.
     Status {
         #[arg(long)]
         models: PathBuf,
         /// The model file, such as `line.json`.
         path: String,
     },
-    /// Accepts requests, each with its restatement and expectations, or single expectations, by
-    /// id, as the user: what an agent proposed then holds, and only you change it.
-    Accept {
+    /// Answers a waiting request, as the user: `accept` it whole, its drafts then agreed and
+    /// only yours to change; `ask-for-changes`, saying which in --comment, which its agent works
+    /// into the same request; or `decline` it, saying why in --comment.
+    Answer {
         #[arg(long)]
         models: PathBuf,
         /// The model file, such as `line.json`.
         path: String,
-        /// Requests' or expectations' ids, such as r1 or e3.
-        #[arg(required = true)]
-        ids: Vec<String>,
+        /// The request's id, such as r1.
+        request: String,
+        /// accept, ask-for-changes or decline.
+        answer: AnswerArg,
+        /// What you want changed, or why you decline: needed for both.
+        #[arg(long)]
+        comment: Option<String>,
     },
     /// Checks a model's stage and waits for it: verification, deterministic, or validation, an
     /// experiment with randomness. Then prints where the model stands.
@@ -463,6 +468,26 @@ fn length(typed: &str) -> Result<SimTime, String> {
     parse_time(typed).ok_or_else(|| "not a time: write it as 90, 1:30, 8:00:00 or 30d 12:00:00".to_string())
 }
 
+
+/// The user's answer to a request, as `crabsim answer` takes it.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum AnswerArg {
+    Accept,
+    #[value(alias = "ask_for_changes")]
+    AskForChanges,
+    Decline,
+}
+
+impl AnswerArg {
+    fn name(self) -> &'static str {
+        match self {
+            AnswerArg::Accept => "accept",
+            AnswerArg::AskForChanges => "ask_for_changes",
+            AnswerArg::Decline => "decline",
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let _ = env_logger::try_init();
     let opts = Opts::parse();
@@ -475,19 +500,29 @@ fn main() -> ExitCode {
             print!("{}", tables::status(&status));
             Ok(true)
         }),
-        Some(Command::Accept { models, path, ids }) => catalogue(&models).and_then(|catalogue| {
-            let status = catalogue.call("get_status", json!({ "path": path }))?;
-            let has = |list: &str, id: &str| status[list].as_array().into_iter().flatten().any(|item| item["id"] == id);
-            let changes: Vec<Value> = ids
-                .iter()
-                .map(|id| match (has("requests", id), has("expectations", id)) {
-                    (true, _) => Ok(json!({ "change": "accept_request", "id": id })),
-                    (false, true) => Ok(json!({ "change": "accept_expectation", "id": id })),
-                    (false, false) => Err(OperationError::not_found(format!("`{path}` has no request or expectation `{id}`"))),
-                })
-                .collect::<Result<_, _>>()?;
-            catalogue.call("edit_model", json!({ "path": path, "changes": changes }))?;
-            println!("Accepted {} in {path}", ids.join(", "));
+        Some(Command::Answer { models, path, request, answer, comment }) => catalogue(&models).and_then(|catalogue| {
+            let mut input = json!({ "path": path, "request": request, "answer": answer.name() });
+            if let Some(comment) = comment {
+                input["comment"] = json!(comment);
+            }
+            let answered = catalogue.call("answer_request", input)?;
+            let said = match answer {
+                AnswerArg::Accept => {
+                    let agreed: Vec<&str> = answered["agreed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let taken: Vec<&str> = answered["taken_out"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let mut said = format!("Accepted {request} in {path}");
+                    if !agreed.is_empty() {
+                        said += &format!(": {} agreed", agreed.join(", "));
+                    }
+                    if !taken.is_empty() {
+                        said += &format!(", {} taken out", taken.join(", "));
+                    }
+                    said
+                }
+                AnswerArg::AskForChanges => format!("Asked for changes to {request} in {path}: its agent works them in, and it waits for you again"),
+                AnswerArg::Decline => format!("Declined {request} in {path}"),
+            };
+            println!("{said}");
             Ok(true)
         }),
         Some(Command::Check { models, path, stage }) => catalogue(&models).and_then(|catalogue| {

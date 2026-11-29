@@ -30,11 +30,9 @@ pub struct Expectation {
     pub assumptions: Option<String>,
     /// Where it comes from: a SysML element, a document or a person.
     pub source: Option<String>,
-    /// Where it stands between an agent and the user: proposed, the default, accepted or
-    /// questioned.
-    pub state: crate::Agreement,
-    /// Why an agent questions it, while it is questioned.
-    pub question: Option<String>,
+    /// As an agreed line, the request it came from, or none for the user's own. A draft names
+    /// none: its request holds it.
+    pub request: Option<String>,
     /// How its check runs, where it differs from its stage's settings.
     pub run: crate::RunSettings,
 }
@@ -47,8 +45,7 @@ impl Expectation {
             stage: CheckStage::Verification,
             assumptions: None,
             source: None,
-            state: crate::Agreement::Proposed,
-            question: None,
+            request: None,
             run: crate::RunSettings::default(),
         }
     }
@@ -663,7 +660,8 @@ pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
 /// An expectation bound to a valid model: its line and the instances it is about, by id.
 #[derive(Debug, Clone)]
 pub struct Bound {
-    /// Its place in the model's expectations.
+    /// Its place in the model's lines (`Model::lines`): its agreed expectations, then the drafts
+    /// of its waiting requests.
     pub index: usize,
     pub check: Check,
     /// The instances it reads, in id order: one for an instance, each of a class's, none for the
@@ -684,21 +682,29 @@ impl Model {
             .collect()
     }
 
-    /// The problems in the model's expectations: what can't be read, and names, figures and
-    /// states that don't fit the model.
+    /// The problems in the model's lines, its agreed expectations and the drafts of waiting
+    /// requests: what can't be read, ids used twice, and names, figures and states that don't fit
+    /// the model.
     pub(crate) fn expectation_problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-        for (index, expectation) in self.expectations.iter().enumerate() {
-            let mut problem = |at: &str, message: String| problems.push(Problem { pointer: format!("/expectations/{index}{at}"), name: Some(expectation.id.clone()).filter(|id| !id.is_empty()), message });
+        let mut seen: BTreeMap<&str, crate::LinePlace> = BTreeMap::new();
+        for line in self.lines() {
+            let expectation = line.expectation;
+            let pointer = line.place.pointer();
+            let mut problem = |at: &str, message: String| problems.push(Problem { pointer: format!("{pointer}{at}"), name: Some(expectation.id.clone()).filter(|id| !id.is_empty()), message });
             if expectation.id.trim().is_empty() {
                 problem("/id", "an expectation needs an id, such as `presses-busy`".into());
             } else if expectation.id.trim() != expectation.id || expectation.id.contains(char::is_whitespace) {
                 problem("/id", "an expectation's id has no spaces, such as `presses-busy`".into());
             } else if let Some(first) = seen.get(expectation.id.as_str()) {
-                problem("/id", format!("expectation {first} already has this id"));
+                let message = match (first, line.place) {
+                    (crate::LinePlace::Agreed(first), crate::LinePlace::Agreed(_)) => format!("expectation {first} already has this id"),
+                    (crate::LinePlace::Agreed(_), _) => format!("`{}` is an agreed line's id: a draft has an id of its own, and changes an agreed line by naming it in `replaces`", expectation.id),
+                    (crate::LinePlace::Draft { request, .. }, _) => format!("a draft of the waiting request `{}` already has this id", self.requests[*request].id),
+                };
+                problem("/id", message);
             } else {
-                seen.insert(&expectation.id, index);
+                seen.insert(&expectation.id, line.place);
             }
             if expectation.text.trim().is_empty() {
                 problem("/text", format!("an expectation needs its `text`: {FORM}"));
@@ -788,10 +794,11 @@ impl Model {
         Ok(())
     }
 
-    /// Every expectation bound to the model, which must be valid.
+    /// Every line, agreed and drafts alike (`lines`), bound to the model, which must be valid.
     pub fn bound_expectations(&self) -> Vec<Bound> {
-        self.expectations
-            .iter()
+        self.lines()
+            .into_iter()
+            .map(|line| line.expectation)
             .enumerate()
             .filter_map(|(index, expectation)| {
                 let check = Check::parse(&expectation.text).ok()?;

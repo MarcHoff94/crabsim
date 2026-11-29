@@ -1,14 +1,16 @@
-//! Agreeing (ADR 0030), through `call(name, JSON)`: an agent proposes requests and expectations,
-//! the user accepts them, and the agent may then question an accepted expectation but never
-//! change, remove or accept what the user agreed, whatever operation it tries.
+//! Agreeing (ADR 0030, amended on 2026-11-28 after two agent trials), through `call(name, JSON)`:
+//! an agent proposes only through requests with draft lines, the user answers a whole request,
+//! accepting it, asking for changes or declining it, only the agent that wrote a request revises
+//! it, and no operation lets an agent change what the user agreed or said.
 
 mod common;
 
 use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Settings, Source};
 use serde_json::{json, Value};
 
-const LINE: &str = r#"{"format_version":2,"classes":[{"name":"Press","parent":"Station"}],"instances":[
+/// Source every 10 s, Press A 8 s, so it works 80% of the time, then a Drain.
+const LINE: &str = r#"{"format_version":3,"classes":[{"name":"Press","parent":"Station"}],"instances":[
   {"name":"In","class":"Source","attributes":{"interval":"10"}},
   {"name":"Press A","class":"Press","attributes":{"process_time":"8"}},
   {"name":"Out","class":"Drain"}],"connections":[
@@ -26,125 +28,345 @@ impl Both {
         let folder = TempFolder::new(name);
         let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
-        agent.set_client_name("test-harness");
+        let agent = Both::agent_named(&folder, "test-harness");
         agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();
         Both { folder, user, agent }
     }
 
-    fn edit(catalogue: &Catalogue, changes: Value) -> Result<Value, crabsim_catalogue::OperationError> {
+    fn agent_named(folder: &TempFolder, name: &str) -> Catalogue {
+        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        agent.set_client_name(name);
+        agent
+    }
+
+    fn edit(catalogue: &Catalogue, changes: Value) -> Result<Value, OperationError> {
         catalogue.call("edit_model", json!({ "path": "line.json", "changes": changes }))
     }
 
-    /// The agent's change, which must go through, reading the model again first if the user
-    /// changed it since.
+    /// The agent's change, which must go through, reading the model first if someone changed it.
     fn agent_edits(&self, changes: Value) -> Value {
-        match Both::edit(&self.agent, changes.clone()) {
-            Err(error) if error.kind == crabsim_catalogue::ErrorKind::ModelChanged => Both::edit(&self.agent, changes).unwrap(),
-            other => other.unwrap_or_else(|error| panic!("{error}")),
-        }
+        Both::edit(&self.agent, changes).unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// The agent's change, which must be refused as touching what was agreed.
-    fn agent_refused(&self, operation: &str, input: Value) -> String {
-        let mut outcome = self.agent.call(operation, input.clone());
-        if matches!(&outcome, Err(error) if error.kind == crabsim_catalogue::ErrorKind::ModelChanged) {
-            outcome = self.agent.call(operation, input);
+    /// The user's change, past the agent's claim.
+    fn user_edits(&self, changes: Value) -> Value {
+        self.user.set_take_over(true);
+        let edited = Both::edit(&self.user, changes).unwrap_or_else(|error| panic!("{error}"));
+        self.user.set_take_over(false);
+        edited
+    }
+
+    fn answer(&self, request: &str, answer: &str, comment: Option<&str>) -> Result<Value, OperationError> {
+        let mut input = json!({ "path": "line.json", "request": request, "answer": answer });
+        if let Some(comment) = comment {
+            input["comment"] = json!(comment);
         }
-        let error = outcome.expect_err("refused");
-        assert_eq!(error.kind, crabsim_catalogue::ErrorKind::Agreed, "{error}");
-        error.message
+        let answered = self.user.call("answer_request", input);
+        if let Ok(output) = &answered {
+            common::assert_fits_its_schema(&self.user, "answer_request", output);
+        }
+        answered
+    }
+
+    fn status(&self, catalogue: &Catalogue) -> Value {
+        let status = catalogue.call("get_status", json!({ "path": "line.json" })).unwrap();
+        common::assert_fits_its_schema(catalogue, "get_status", &status);
+        status
     }
 
     fn model(&self) -> crabsim_model::Model {
         crabsim_model::load(&self.folder.read("line.json")).unwrap()
     }
+
+    /// The agent proposes `r1`: the user's words, two drafts.
+    fn propose(&self) {
+        self.agent_edits(json!([{ "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time, and the line ships 300 an hour", "drafts": [
+            { "text": "Press A.working_share since start >= 70%" },
+            { "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }
+        ] }]));
+    }
+}
+
+fn request<'s>(status: &'s Value, id: &str) -> &'s Value {
+    status["requests"].as_array().unwrap().iter().find(|request| request["id"] == id).unwrap_or_else(|| panic!("no {id} in {status:#}"))
 }
 
 #[test]
-fn an_agent_proposes_the_user_accepts_in_one_step_and_the_agent_may_only_question_then() {
-    let both = Both::new("agreeing-flow");
-    both.agent_edits(json!([
-        { "change": "add_expectation", "id": "busy", "text": "Press A.working_share since start >= 70%" },
-        { "change": "add_expectation", "id": "out", "text": "model.throughput_per_hour since start >= 350/h" },
-        { "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time, and the line ships 350 an hour", "expectations": ["busy", "out"] }
-    ]));
+fn an_agent_proposes_only_through_a_request_with_drafts() {
+    let both = Both::new("agreeing-propose");
+    // An agent writes no agreed line itself, and the old ways to agree are gone.
+    for change in [
+        json!({ "change": "add_expectation", "text": "Press A.working_share since start >= 70%" }),
+        json!({ "change": "set_expectation", "id": "e1", "text": "Press A.working_share since start >= 10%" }),
+        json!({ "change": "remove_expectation", "id": "e1" }),
+    ] {
+        let refused = Both::edit(&both.agent, json!([change])).unwrap_err();
+        assert!(refused.message.contains("an agent doesn't") && refused.message.contains("add_request"), "{refused}");
+    }
+    for gone in ["question_expectation", "accept_expectation", "accept_request"] {
+        let refused = Both::edit(&both.agent, json!([{ "change": gone, "id": "e1" }])).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidInput, "{gone}: {refused}");
+    }
+    let refused = Both::edit(&both.agent, json!([{ "change": "add_request", "restatement": "something", "drafts": [] }])).unwrap_err();
+    assert!(refused.message.contains("`words`") && refused.message.contains("`reason`"), "{refused}");
+    both.propose();
     let model = both.model();
-    assert!(model.expectations.iter().all(|expectation| expectation.state == crabsim_model::Agreement::Proposed));
-    assert_eq!((model.requests[0].id.as_str(), model.requests[0].accepted), ("r1", false));
-    // Its own proposals it may change, until accepted.
-    both.agent_edits(json!([{ "change": "set_expectation", "id": "out", "text": "model.throughput_per_hour since start >= 340/h" }]));
-    // Accepting is the user's alone.
-    let refused = Both::edit(&both.agent, json!([{ "change": "accept_request", "id": "r1" }])).unwrap_err();
-    assert!(refused.message.contains("only the user accepts"), "{refused}");
-    // The user accepts without taking the file from the agent, which waits for it.
-    Both::edit(&both.user, json!([{ "change": "accept_request", "id": "r1" }])).unwrap();
-    let model = both.model();
-    assert!(model.requests[0].accepted);
-    assert!(model.expectations.iter().all(|expectation| expectation.state == crabsim_model::Agreement::Accepted));
+    assert!(model.expectations.is_empty(), "nothing is agreed yet");
+    let r1 = &model.requests[0];
+    assert_eq!((r1.id.as_str(), r1.agent.as_deref(), r1.state), ("r1", Some("test-harness"), crabsim_model::RequestState::Waiting));
+    assert_eq!(r1.lines().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["e1", "out"], "a free id for the one without");
+    let status = both.status(&both.agent);
+    let r1 = request(&status, "r1");
+    assert_eq!((r1["state"].clone(), r1["waiting_for"].clone()), (json!("waiting"), json!("user")));
+    assert_eq!(r1["drafts"].as_array().unwrap().len(), 2);
+    assert!(status["next"].as_str().unwrap().starts_with("ask the user to answer r1"), "{status:#}");
+    // The agent's own suggestion has its reason instead of the user's words, and may only
+    // replace or remove what is agreed.
+    let refused = Both::edit(&both.agent, json!([{ "change": "add_request", "reason": "300 leaves room for failures", "drafts": [{ "removes": "out" }] }])).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::InvalidModel);
+    assert!(refused.problems.iter().any(|problem| problem.pointer == "/requests/1/drafts/0/removes" && problem.message.contains("no agreed line `out`: nothing is agreed yet")), "{refused:?}");
+    both.agent_edits(json!([{ "change": "add_request", "reason": "the Source sends 360 an hour", "drafts": [{ "text": "In.mus_out since start >= 8000" }] }]));
+    assert_eq!(both.model().requests[1].reason.as_deref(), Some("the Source sends 360 an hour"));
+}
 
+#[test]
+fn the_user_alone_answers_and_accepting_makes_the_drafts_agreed() {
+    let both = Both::new("agreeing-accept");
+    both.propose();
+    let refused = both.agent.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap_err();
+    assert!(refused.message.contains("only for the user"), "{refused}");
+    assert!(both.answer("r1", "ask_for_changes", None).unwrap_err().message.contains("what you want changed"));
+    assert!(both.answer("r1", "decline", Some(" ")).unwrap_err().message.contains("why you decline"));
+    // The user answers past the agent's claim, which the agent keeps.
+    let accepted = both.answer("r1", "accept", None).unwrap();
+    assert_eq!((accepted["state"].clone(), accepted["agreed"].clone()), (json!("accepted"), json!(["e1", "out"])));
+    let model = both.model();
+    let agreed: Vec<(&str, Option<&str>)> = model.expectations.iter().map(|line| (line.id.as_str(), line.request.as_deref())).collect();
+    assert_eq!(agreed, [("e1", Some("r1")), ("out", Some("r1"))]);
+    assert_eq!(model.requests[0].thread[0].by, "user");
+    assert!(both.answer("r1", "decline", Some("changed my mind")).unwrap_err().message.contains("accepted already"));
+    let history = both.user.call("get_history", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(history["entries"][0]["what"], "accept the request r1", "{history:#}");
     // Now the agent can't move the goalposts, by any operation.
-    let changed = both.agent_refused("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_expectation", "id": "busy", "text": "Press A.working_share since start >= 10%" }] }));
-    assert!(changed.contains("changes the expectation `busy`"), "{changed}");
-    both.agent_refused("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_expectation", "id": "out" }] }));
-    both.agent_refused("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_request", "id": "r1", "words": "anything" }] }));
-    let shorter = both.agent_refused("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_stage_settings", "stage": "verification", "length": "1:00" }] }));
-    assert!(shorter.contains("how `busy` is checked"), "{shorter}");
-    let mut weakened: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
-    weakened["expectations"][0]["text"] = json!("Press A.working_share since start >= 1%");
-    both.agent_refused("write_model", json!({ "path": "line.json", "text": weakened.to_string(), "overwrite": true }));
-    both.agent_refused("delete_model", json!({ "path": "line.json" }));
-    let commands = both.agent.call("run_commands", json!({ "path": "line.json", "commands": "set Press A.process_time 1" }));
-    assert!(commands.is_ok(), "the model itself is the agent's to change: {commands:?}");
-
-    // Renaming what an accepted expectation names keeps it, renamed with it.
+    let changed = both.agent.call("write_model", json!({ "path": "line.json", "text": both.folder.read("line.json").replace(">= 70%", ">= 10%"), "overwrite": true })).unwrap_err();
+    assert_eq!(changed.kind, ErrorKind::Agreed, "{changed}");
+    assert!(changed.message.contains("changes the agreed expectation `e1`"), "{changed}");
+    let settings = Both::edit(&both.agent, json!([{ "change": "set_stage_settings", "stage": "verification", "length": "1:00" }])).unwrap_err();
+    assert!(settings.message.contains("how `e1` is checked"), "{settings}");
+    for (change, says) in [
+        (json!({ "change": "set_request", "id": "r1", "words": "anything" }), "is accepted"),
+        (json!({ "change": "remove_request", "id": "r1" }), "stays as the record"),
+    ] {
+        let refused = Both::edit(&both.agent, json!([change])).unwrap_err();
+        assert!(refused.message.contains(says), "{refused}");
+    }
+    assert!(both.agent.call("delete_model", json!({ "path": "line.json" })).unwrap_err().kind == ErrorKind::Agreed);
+    // Renaming what an agreed line names keeps it, renamed with it.
     both.agent_edits(json!([{ "change": "rename_instance", "name": "Press A", "to": "Press 1" }]));
     assert_eq!(both.model().expectations[0].text, "Press 1.working_share since start >= 70%");
-
-    // It may question one, which stays in force, and mark the request built.
-    both.agent_edits(json!([
-        { "change": "question_expectation", "id": "out", "question": "the Source sends 360 an hour, so 340 leaves almost nothing for a failure" },
-        { "change": "set_request", "id": "r1", "built": true }
-    ]));
-    let model = both.model();
-    assert_eq!(model.expectations[1].state, crabsim_model::Agreement::Questioned);
-    assert!(model.requests[0].built);
-    // Answering it is the user's.
-    let accepting = Both::edit(&both.agent, json!([{ "change": "accept_expectation", "id": "out" }])).unwrap_err();
-    assert!(accepting.message.contains("only the user accepts"), "{accepting}");
-    both.user.set_take_over(true);
-    Both::edit(&both.user, json!([{ "change": "set_expectation", "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }])).unwrap();
-    let answered = &both.model().expectations[1];
-    assert_eq!((answered.state, answered.question.as_deref()), (crabsim_model::Agreement::Accepted, None), "the user's change answers it");
 }
 
 #[test]
-fn an_agent_cant_slip_an_acceptance_in_by_writing_or_adopting_the_file() {
+fn only_its_agent_revises_a_request_the_user_asked_to_change_which_then_waits_again() {
+    let both = Both::new("agreeing-revise");
+    both.propose();
+    let other = Both::agent_named(&both.folder, "another-agent");
+    both.answer("r1", "ask_for_changes", Some("ship 320 an hour")).unwrap();
+    let status = both.status(&both.agent);
+    let r1 = request(&status, "r1");
+    assert_eq!((r1["state"].clone(), r1["waiting_for"].clone()), (json!("waiting"), json!("agent")));
+    assert_eq!((r1["thread"][0]["answer"].clone(), r1["thread"][0]["comment"].clone()), (json!("ask_for_changes"), json!("ship 320 an hour")));
+    assert!(status["next"].as_str().unwrap().starts_with("revise r1 as the user asked: \"ship 320 an hour\""), "{status:#}");
+    // Another agent, holding the file after this one, may not revise it.
+    both.agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    both.agent.wait_for_runs();
+    other.call("claim_model", json!({ "path": "line.json", "goal": "help", "doing": "revising" })).unwrap();
+    let refused = other.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }] })).unwrap_err();
+    assert!(refused.message.contains("test-harness's request: only the agent that wrote it revises it"), "{refused}");
+    let written = other.call("write_model", json!({ "path": "line.json", "text": both.folder.read("line.json").replace("300/h", "320/h"), "overwrite": true })).unwrap_err();
+    assert!(written.message.contains("changes the request `r1` of test-harness"), "{written}");
+    other.call("release_model", json!({ "path": "line.json" })).unwrap();
+    other.wait_for_runs();
+    // Its own agent revises it, which the thread notes, and it waits for the user again.
+    both.agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "revising" })).unwrap();
+    both.agent_edits(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }]));
+    let r1 = both.model().requests[0].clone();
+    let note = r1.thread.last().unwrap();
+    assert_eq!((note.by.as_str(), note.answer), ("test-harness", None));
+    assert_eq!(note.comment.as_deref(), Some("changed `out` from `model.throughput_per_hour since start >= 300/h` to `model.throughput_per_hour since start >= 320/h`"));
+    assert_eq!(r1.waiting_for(), Some(crabsim_model::WaitingFor::User));
+    // Its notes come and go with its own changes, but what the user said stays.
+    both.agent.call("undo_model", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(both.model().requests[0].thread.len(), 1);
+    let mut forged: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
+    forged["requests"][0]["thread"] = json!([]);
+    let refused = both.agent.call("write_model", json!({ "path": "line.json", "text": forged.to_string(), "overwrite": true })).unwrap_err();
+    assert!(refused.message.contains("changes what the user said in the thread of `r1`"), "{refused}");
+}
+
+#[test]
+fn the_user_changes_a_draft_before_answering_and_the_agent_is_told() {
+    let both = Both::new("agreeing-user-draft");
+    both.propose();
+    // Drafting before anyone said anything isn't noted.
+    both.agent_edits(json!([{ "change": "add_draft", "request": "r1", "id": "busy", "text": "Press A.blocked_share since start <= 5%" }]));
+    assert!(both.model().requests[0].thread.is_empty());
+    both.user_edits(json!([
+        { "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 340/h" },
+        { "change": "remove_draft", "request": "r1", "id": "busy" }
+    ]));
+    let note = both.model().requests[0].thread[0].clone();
+    assert_eq!((note.by.as_str(), note.answer), ("user", None));
+    assert_eq!(
+        note.comment.as_deref(),
+        Some("changed `out` from `model.throughput_per_hour since start >= 300/h` to `model.throughput_per_hour since start >= 340/h`; took out `busy`")
+    );
+    let status = both.status(&both.agent);
+    assert_eq!(request(&status, "r1")["thread"][0]["by"], "user", "the agent reads what the user changed");
+    both.answer("r1", "accept", None).unwrap();
+    assert_eq!(both.model().expectations[1].text, "model.throughput_per_hour since start >= 340/h");
+}
+
+#[test]
+fn accepting_replaces_and_removes_agreed_lines_and_supersedes_the_request_they_came_from() {
+    let both = Both::new("agreeing-supersede");
+    both.propose();
+    both.answer("r1", "accept", None).unwrap();
+    both.agent_edits(json!([{ "change": "add_request", "reason": "Press A can't ship more than the Source sends", "drafts": [
+        { "id": "less", "text": "model.throughput_per_hour since start >= 200/h", "replaces": "out" },
+        { "removes": "e1" }
+    ] }]));
+    let status = both.status(&both.agent);
+    let r2 = request(&status, "r2");
+    assert_eq!((r2["drafts"][0]["replaces"].clone(), r2["removes"].clone(), r2["reason"].clone()), (json!("out"), json!(["e1"]), json!("Press A can't ship more than the Source sends")));
+    let accepted = both.answer("r2", "accept", None).unwrap();
+    assert_eq!((accepted["agreed"].clone(), accepted["taken_out"].clone()), (json!(["less"]), json!(["e1", "out"])));
+    assert_eq!(both.model().expectations.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["less"]);
+    let status = both.status(&both.user);
+    let r1 = request(&status, "r1");
+    assert_eq!((r1["state"].clone(), r1["superseded_by"].clone()), (json!("superseded"), json!(["r2"])));
+    assert_eq!(request(&status, "r2")["lines"], json!(["less"]));
+}
+
+#[test]
+fn a_declined_request_stays_with_its_reason_and_only_the_user_removes_it() {
+    let both = Both::new("agreeing-decline");
+    both.propose();
+    let declined = both.answer("r1", "decline", Some("we don't measure that line")).unwrap();
+    assert_eq!(declined["state"], "declined");
+    let status = both.status(&both.agent);
+    let r1 = request(&status, "r1");
+    assert_eq!((r1["state"].clone(), r1["thread"][0]["comment"].clone()), (json!("declined"), json!("we don't measure that line")));
+    assert!(status["next"].as_str().unwrap().starts_with("agree what the model must achieve"), "{status:#}");
+    let refused = Both::edit(&both.agent, json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 1/h" }])).unwrap_err();
+    assert!(refused.message.contains("isn't revised: write a new request"), "{refused}");
+    assert!(Both::edit(&both.agent, json!([{ "change": "remove_request", "id": "r1" }])).is_err());
+    both.user_edits(json!([{ "change": "remove_request", "id": "r1" }]));
+    assert!(both.model().requests.is_empty());
+    // A request no one answered yet its own agent may withdraw, having read the user's change.
+    both.status(&both.agent);
+    both.propose();
+    both.agent_edits(json!([{ "change": "remove_request", "id": "r1" }]));
+}
+
+#[test]
+fn an_answer_neither_refuses_the_agents_next_change_nor_makes_the_check_stale() {
+    let both = Both::new("agreeing-answer-no-change");
+    both.propose();
+    let checked = both.user.call("check_stage", json!({ "path": "line.json", "wait": 60 })).unwrap();
+    assert_eq!(checked["status"]["stage"], "draft", "drafts are judged, but no stage rests on them");
+    let r1 = request(&checked["status"], "r1");
+    assert_eq!(r1["drafts"][0]["verdict"], "met", "{checked:#}");
+    both.answer("r1", "accept", Some("good")).unwrap();
+    let status = both.status(&both.user);
+    assert_eq!((status["stage"].clone(), status["verification"]["current"].clone()), (json!("verified"), json!(true)), "the check of the drafts counts at once: {status:#}");
+    assert_eq!(request(&status, "r1")["state"], "met");
+    assert!(status["expectations"].as_array().unwrap().iter().all(|line| line["current"] == true && line["verdict"] == "met"), "{status:#}");
+    // The agent carries on without reading the model again, and the change since the check is its
+    // own, not the answer.
+    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 9, "y": 0 } }]));
+    let history = both.user.call("get_history", json!({ "path": "line.json" })).unwrap();
+    assert_eq!((history["entries"][0]["what"].clone(), history["entries"][1]["kind"].clone()), (json!("move Out to 9 0"), json!("answer")), "{history:#}");
+    let status = both.status(&both.user);
+    assert_eq!(status["verification"]["not_checked_since"], history["entries"][0]["number"], "{status:#}");
+    assert_eq!(status["verification"]["changes_since"], 1);
+    // Asking for changes and declining don't refuse it either.
+    both.agent_edits(json!([{ "change": "add_request", "words": "and quicker", "drafts": [{ "text": "Out.mean_lead_time_s since start <= 1min" }] }]));
+    both.answer("r2", "ask_for_changes", Some("30 seconds")).unwrap();
+    both.agent_edits(json!([{ "change": "set_draft", "request": "r2", "id": "e2", "text": "Out.mean_lead_time_s since start <= 30s" }]));
+    both.answer("r2", "decline", Some("not needed after all")).unwrap();
+    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 10, "y": 0 } }]));
+}
+
+#[test]
+fn reading_the_model_after_someone_elses_change_lets_the_agent_change_it() {
+    let both = Both::new("agreeing-read-again");
+    both.propose();
+    let change = |x: u32| json!([{ "change": "move_instance", "name": "In", "position": { "x": x, "y": 0 } }]);
+    // Unread, the user's change refuses the agent's next one once.
+    both.user_edits(change(1));
+    assert_eq!(Both::edit(&both.agent, change(2)).unwrap_err().kind, ErrorKind::ModelChanged);
+    both.agent_edits(change(3));
+    for (x, read) in [
+        (4, json!(["read_model", { "path": "line.json" }])),
+        (6, json!(["get_status", { "path": "line.json" }])),
+        (8, json!(["get_attributes", { "path": "line.json", "target": { "instance": "In" } }])),
+        (10, json!(["describe_model", { "path": "line.json" }])),
+        (12, json!(["query_model", { "path": "line.json", "query": { "kind": "neighbours", "name": "In" } }])),
+    ] {
+        both.user_edits(change(x));
+        both.agent.call(read[0].as_str().unwrap(), read[1].clone()).unwrap();
+        let after = Both::edit(&both.agent, change(x + 1));
+        assert!(after.is_ok(), "after {}: {after:?}", read[0]);
+    }
+    // The user reading changes nothing for the agent.
+    both.user_edits(change(20));
+    both.user.call("read_model", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(Both::edit(&both.agent, change(21)).unwrap_err().kind, ErrorKind::ModelChanged);
+}
+
+#[test]
+fn an_agent_cant_slip_an_answer_in_by_writing_or_adopting_the_file() {
     let both = Both::new("agreeing-sideways");
-    let mut agreed: Value = serde_json::from_str(LINE).unwrap();
-    agreed["expectations"] = json!([{ "id": "busy", "text": "Press A.working_share since start >= 1%", "state": "accepted" }]);
-    let written = both.agent_refused("write_model", json!({ "path": "line.json", "text": agreed.to_string(), "overwrite": true }));
-    assert!(written.contains("accepts the expectation `busy`"), "{written}");
+    both.propose();
+    let mut agreed: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
+    agreed["requests"][0]["state"] = json!("accepted");
+    let written = both.agent.call("write_model", json!({ "path": "line.json", "text": agreed.to_string(), "overwrite": true })).unwrap_err();
+    assert!(written.message.contains("accepts the request `r1`"), "{written}");
+    let mut own: Value = serde_json::from_str(LINE).unwrap();
+    own["expectations"] = json!([{ "id": "busy", "text": "Press A.working_share since start >= 1%" }]);
+    let added = both.agent.call("write_model", json!({ "path": "line.json", "text": own.to_string(), "overwrite": true })).unwrap_err();
+    assert!(added.message.contains("adds `busy` to the agreed expectations"), "{added}");
     // Written outside crabsim, it still can't be adopted by the agent, only by the user.
     both.folder.write("line.json", &agreed.to_string());
-    both.agent_refused("adopt_model", json!({ "path": "line.json" }));
+    assert_eq!(both.agent.call("adopt_model", json!({ "path": "line.json" })).unwrap_err().kind, ErrorKind::Agreed);
     both.user.set_take_over(true);
     both.user.call("adopt_model", json!({ "path": "line.json" })).unwrap();
     // The same instance under the same name is the same subject, but another one isn't.
+    both.user_edits(json!([{ "change": "add_expectation", "id": "e1", "text": "Press A.working_share since start >= 70%" }]));
+    both.agent.call("get_status", json!({ "path": "line.json" })).unwrap();
     let mut swapped: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
     swapped["instances"][1]["stream"] = json!(99);
-    both.agent_refused("write_model", json!({ "path": "line.json", "text": swapped.to_string(), "overwrite": true }));
+    let refused = both.agent.call("write_model", json!({ "path": "line.json", "text": swapped.to_string(), "overwrite": true })).unwrap_err();
+    assert!(refused.message.contains("changes the agreed expectation `e1`"), "{refused}");
 }
 
 #[test]
-fn the_user_writes_accepted_expectations_and_an_agent_undoes_only_what_wasnt_agreed() {
-    let both = Both::new("agreeing-undo");
-    both.user.set_take_over(true);
-    Both::edit(&both.user, json!([{ "change": "add_expectation", "text": "Press A.working_share since start >= 70%" }])).unwrap();
-    assert_eq!(both.model().expectations[0].state, crabsim_model::Agreement::Accepted, "the user's own");
-    both.agent_edits(json!([{ "change": "add_expectation", "id": "mine", "text": "Out.mus_in since start >= 1" }]));
-    both.agent.call("undo_model", json!({ "path": "line.json" })).unwrap();
-    assert_eq!(both.model().expectations.len(), 1);
-    let refused = both.agent.call("undo_model", json!({ "path": "line.json" })).unwrap_err();
-    assert_eq!(refused.kind, crabsim_catalogue::ErrorKind::NotYours, "{refused}");
+fn a_file_of_the_older_version_is_answered_as_requests_and_saved_in_the_new_form() {
+    let folder = TempFolder::new("agreeing-older");
+    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let mut older: Value = serde_json::from_str(&LINE.replace("\"format_version\":3", "\"format_version\":2")).unwrap();
+    older["expectations"] = json!([
+        { "id": "busy", "text": "Press A.working_share since start >= 70%" },
+        { "id": "mine", "text": "Out.mus_in since start >= 1", "state": "accepted" }
+    ]);
+    older["requests"] = json!([{ "id": "r1", "words": "keep the press busy", "expectations": ["busy"], "state": "built" }]);
+    user.call("write_model", json!({ "path": "line.json", "text": older.to_string() })).unwrap();
+    let saved = folder.read("line.json");
+    assert!(saved.contains("\"format_version\": 3") && saved.contains("\"drafts\"") && !saved.contains("\"built\""), "{saved}");
+    let status = user.call("get_status", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(request(&status, "r1")["drafts"][0]["id"], "busy", "{status:#}");
+    user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    let model = crabsim_model::load(&folder.read("line.json")).unwrap();
+    assert_eq!(model.expectations.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["mine", "busy"]);
 }

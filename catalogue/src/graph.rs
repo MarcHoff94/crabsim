@@ -65,6 +65,7 @@ pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Optio
     match (path, run) {
         (Some(path), None) => {
             let (_, text) = read_file(catalogue, &path)?;
+            crate::editing::note_read(catalogue, &path, &text);
             Ok((format!("`{path}`"), text))
         }
         (None, Some(run)) => {

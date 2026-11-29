@@ -74,6 +74,9 @@ pub enum Kind {
     Written,
     /// A change made outside crabsim, accepted with adopt_model.
     Adopted,
+    /// The user's answer to a request, through answer_request, which changes the file but not
+    /// the model a check runs, so "not checked since" never names one.
+    Answer,
 }
 
 impl Kind {
@@ -82,6 +85,7 @@ impl Kind {
             Kind::Change => "change",
             Kind::Written => "written",
             Kind::Adopted => "adopted",
+            Kind::Answer => "answer",
         }
     }
 
@@ -89,6 +93,7 @@ impl Kind {
         match name {
             "written" => Kind::Written,
             "adopted" => Kind::Adopted,
+            "answer" => Kind::Answer,
             _ => Kind::Change,
         }
     }
@@ -250,7 +255,7 @@ impl History {
     /// them and how many.
     fn since(&self, path: &str, after: Option<i64>) -> rusqlite::Result<(Option<i64>, u32)> {
         self.connection.query_row(
-            "SELECT MIN(id), COUNT(*) FROM entries WHERE path = ?1 AND undone = 0 AND id > ?2",
+            "SELECT MIN(id), COUNT(*) FROM entries WHERE path = ?1 AND undone = 0 AND id > ?2 AND kind != 'answer'",
             (path, after.unwrap_or(0)),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -444,8 +449,8 @@ pub(crate) fn newest(catalogue: &Catalogue, path: &str) -> Option<i64> {
     catalogue.with_history(|history| history.newest(&key).map_err(failed)).ok().flatten()
 }
 
-/// The changes to the model file at `path` in effect after the one numbered `after`: the oldest
-/// of them and how many.
+/// The changes to the model file at `path` in effect after the one numbered `after`, answers to
+/// requests left out: the oldest of them and how many.
 pub(crate) fn since(catalogue: &Catalogue, path: &str, after: Option<i64>) -> (Option<i64>, u32) {
     let Ok(key) = crate::editing::key_of(catalogue, path) else { return (None, 0) };
     catalogue.with_history(|history| history.since(&key, after).map_err(failed)).unwrap_or((None, 0))
@@ -512,7 +517,7 @@ pub struct GetHistoryOutput {
 
 impl Operation for GetHistory {
     const NAME: &'static str = "get_history";
-    const DESCRIPTION: &'static str = "Gives a model file's change history: every change crabsim made to it, by anyone, newest first, each with its author, its time, what it did in the command language (such as `connect Split > Drill`), its kind (a change, the file written whole, or a change from outside crabsim that was adopted), its group, whether it was undone, and whether you made it. It gives who changed what, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
+    const DESCRIPTION: &'static str = "Gives a model file's change history: every change crabsim made to it, by anyone, newest first, each with its author, its time, what it did in the command language (such as `connect Split > Drill`), its kind (a change, the file written whole, a change from outside crabsim that was adopted, or the user's answer to a request), its group, whether it was undone, and whether you made it. It gives who changed what, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetHistoryInput;
     type Output = GetHistoryOutput;

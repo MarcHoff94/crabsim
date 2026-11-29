@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// `process_time`, and the model's expectations `expectations`.
 fn line(process_time: Value, expectations: Value) -> String {
     json!({
-        "format_version": 2,
+        "format_version": 3,
         "classes": [
             { "name": "Frame", "parent": "MU", "attributes": { "length": 1.2, "work_plan": [{ "at": "Welding" }, { "at": "Shipping" }] } },
             { "name": "Big frame", "parent": "Frame" },

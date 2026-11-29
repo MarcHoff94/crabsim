@@ -192,7 +192,7 @@ fn reached(model: &Model, state: &crabsim::RunState, scope: Scope, from: Option<
         let object = &state.objects[id];
         match from {
             Some(earlier) => figure.value_over(&earlier.objects[id], object),
-            None => figure.value(object, state.time),
+            None => figure.value(object),
         }
     };
     for (id, instance) in model.instances.iter().enumerate() {
@@ -233,7 +233,7 @@ fn reached(model: &Model, state: &crabsim::RunState, scope: Scope, from: Option<
     }
     let model_value = match from {
         Some(earlier) => Figure::ThroughputPerHour.model_value_over(&earlier.objects, &state.objects),
-        None => Figure::ThroughputPerHour.model_value(&state.objects, state.time),
+        None => Figure::ThroughputPerHour.model_value(&state.objects),
     };
     if let Some(value) = model_value {
         texts.push(format!("model.throughput_per_hour {scope_text} >= {}/h", (value * 1e6).floor() / 1e6));
@@ -343,9 +343,12 @@ fn a_reference_figure_has_a_tolerance_and_says_where_it_came_from() {
 }
 
 #[test]
-fn a_throughput_since_start_counts_from_the_drains_first_mu() {
-    // Ten places of an hour each over two hours: the first ten MUs come at 1:00, the next ten at
-    // 2:00, so 19 after the first in the hour since it, 19/h, though the Station does 10/h.
+fn a_throughput_since_start_counts_the_mus_over_the_time_measured() {
+    // Ten places of an hour each over two hours: ten MUs come at 1:00 and ten at 2:00, so 20 in
+    // the two hours measured, 10/h. The bound is the most MUs that can come over the time
+    // measured, as for `last`: a maximum flow of 30, each place finishing at the stretch's start,
+    // after an hour and after two, so 15/h. Until 2026-11-29 the figure counted the 19 after the
+    // first over the hour since it, and the bound allowed it 29/h.
     let file = json!({
         "format_version": 3,
         "instances": [
@@ -358,13 +361,13 @@ fn a_throughput_since_start_counts_from_the_drains_first_mu() {
             { "from": "Oven", "to": "Drain", "exit": 1, "entrance": 1 }
         ],
         "stages": { "verification": { "length": "2:00:00" } },
-        "expectations": lines(&["Drain.throughput_per_hour since start >= 19/h", "Drain.throughput_per_hour since start >= 30/h"])
+        "expectations": lines(&["Drain.throughput_per_hour since start >= 15/h", "Drain.throughput_per_hour since start >= 16/h"])
     });
     let model = load(&file.to_string()).unwrap();
     let mut run = model.to_description().build_deterministic(0);
     run.init().unwrap();
     run.advance_to(SimTime::from_secs(7200)).unwrap();
-    let reached = Figure::ThroughputPerHour.value(&run.state().objects[2], SimTime::from_secs(7200)).unwrap();
-    assert!((reached - 19.0).abs() < 1e-6, "{reached}");
+    let reached = Figure::ThroughputPerHour.value(&run.state().objects[2]).unwrap();
+    assert!((reached - 10.0).abs() < 1e-6, "{reached}");
     assert_eq!(warned(&file), ["e2"], "{:?}", bounds(&file));
 }

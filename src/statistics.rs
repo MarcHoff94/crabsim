@@ -88,14 +88,14 @@ impl ObjectStatistics {
         (self.mus_in > 0).then(|| SimTime::from_millis_f64(drain.lead_time_total.as_millis() as f64 / self.mus_in as f64))
     }
 
-    /// Throughput from this Drain's first exit up to `now`, so the rate falls while no MUs arrive
-    /// and a jammed line can't look healthy. None for anything else, or before two exits.
-    pub fn mus_per_hour(&self, now: SimTime) -> Option<f64> {
-        let first_exit = self.drain?.first_exit?;
-        if self.mus_in < 2 {
-            return None;
-        }
-        ratio((self.mus_in - 1) as f64 * 3_600_000.0, now.saturating_sub(first_exit).as_millis() as f64)
+    /// The MUs into this Drain an hour over the time these numbers cover: since the run began or
+    /// statistics were last cleared, such as after a warm-up, the state in progress included. So
+    /// a line making exactly 60 an hour reads 60 over whole hours, the rate falls while no MUs
+    /// arrive and a jammed line can't look healthy, and it is what `last` reads over a stretch.
+    /// None for anything else, or before any time is measured.
+    pub fn mus_per_hour(&self) -> Option<f64> {
+        self.drain?;
+        ratio(self.mus_in as f64 * 3_600_000.0, self.measured_time().as_millis() as f64)
     }
 }
 
@@ -881,20 +881,20 @@ mod tests {
         for at in [70, 130, 190] {
             keeper.count_exit(SimTime::from_secs(at), SimTime::from_secs(60));
         }
-        let at = |secs| keeper.read(SimTime::from_secs(secs)).mus_per_hour(SimTime::from_secs(secs)).unwrap().round();
-        assert_eq!(at(190), 60.0);
-        assert_eq!(at(200), 55.0);
-        assert_eq!(at(250), 40.0);
-        assert_eq!(at(3_600), 2.0);
+        let at = |secs| keeper.read(SimTime::from_secs(secs)).mus_per_hour().unwrap().round();
+        assert_eq!(at(190), 57.0);
+        assert_eq!(at(200), 54.0);
+        assert_eq!(at(250), 43.0);
+        assert_eq!(at(3_600), 3.0);
     }
 
     #[test]
-    fn there_is_no_rate_before_two_exits() {
+    fn the_rate_is_none_before_any_time_and_zero_before_any_exit() {
         let mut keeper = StatisticsKeeper::for_drain();
-        let now = SimTime::from_secs(100);
-        assert_eq!(keeper.read(now).mus_per_hour(now), None);
+        assert_eq!(keeper.read(SimTime::ZERO).mus_per_hour(), None);
+        assert_eq!(keeper.read(SimTime::from_secs(100)).mus_per_hour(), Some(0.0), "a jammed line reads 0");
         keeper.count_exit(SimTime::from_secs(70), SimTime::from_secs(60));
-        assert_eq!(keeper.read(now).mus_per_hour(now), None);
+        assert_eq!(keeper.read(SimTime::from_secs(100)).mus_per_hour(), Some(36.0));
     }
 
     #[test]

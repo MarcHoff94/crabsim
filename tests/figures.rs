@@ -33,7 +33,7 @@ fn a_stretch_from_the_start_reads_the_same_as_since_start() {
         let end = run_to(&model, 3, false, SimTime::from_secs(8 * 3600));
         for (earlier, later) in start.objects.iter().zip(&end.objects) {
             for figure in Figure::ALL.into_iter().filter(|figure| figure.has_scope(ScopeKind::Last) && figure.applies_to(later.kind)) {
-                let since = figure.value(later, end.time);
+                let since = figure.value(later);
                 let over = figure.value_over(earlier, later);
                 match (figure, since, over) {
                     // Since start, throughput counts from the first MU's exit, a stretch over its whole length.

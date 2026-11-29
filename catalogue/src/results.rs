@@ -64,8 +64,8 @@ const BLOCKED_FLOOR: f64 = 0.01;
 /// An object's figures at the end of an observation, by their names in the store: the figures of
 /// the vocabulary (`crabsim::figures`) the store keeps, as `crabsim::figures::Figure::stored` says. A figure that
 /// doesn't exist, such as a share before any time was measured, is left out.
-pub(crate) fn figures(object: &ObjectState, now: SimTime) -> Vec<(&'static str, f64)> {
-    crabsim::figures::Figure::ALL.into_iter().filter_map(|figure| figure.stored(object, now).map(|value| (figure.name(), value))).collect()
+pub(crate) fn figures(object: &ObjectState) -> Vec<(&'static str, f64)> {
+    crabsim::figures::Figure::ALL.into_iter().filter_map(|figure| figure.stored(object).map(|value| (figure.name(), value))).collect()
 }
 
 pub(crate) use crabsim::statistics::t_quantile;

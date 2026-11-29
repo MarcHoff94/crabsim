@@ -1049,7 +1049,7 @@ fn report(model: &ModelDescription, state: &RunState) -> String {
     }
     text += "\n";
     for object in state.objects.iter().filter(|object| object.statistics.drain.is_some()) {
-        text += &drain_line(model.name(object.id).unwrap_or("Drain"), &object.statistics, state.time);
+        text += &drain_line(model.name(object.id).unwrap_or("Drain"), &object.statistics);
     }
     for object in state.objects.iter().filter(|object| object.belt.is_some() && object.cross.is_none()) {
         text += &conveyor_line(model.name(object.id).unwrap_or("Conveyor"), object);
@@ -1099,8 +1099,8 @@ fn conveyor_line(name: &str, object: &crabsim::ObjectState) -> String {
     )
 }
 
-fn drain_line(name: &str, statistics: &ObjectStatistics, now: SimTime) -> String {
-    let per_hour = statistics.mus_per_hour(now).map_or("-".to_string(), |rate| format!("{rate:.1}"));
+fn drain_line(name: &str, statistics: &ObjectStatistics) -> String {
+    let per_hour = statistics.mus_per_hour().map_or("-".to_string(), |rate| format!("{rate:.1}"));
     let lead_time = statistics.lead_time_mean().map_or("-".to_string(), format_time_exact);
     format!("{name}: {} MUs, {per_hour} an hour, mean lead time {lead_time}\n", statistics.mus_in)
 }

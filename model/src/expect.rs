@@ -947,19 +947,19 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
             let read = |id: u32| -> Option<f64> {
                 let object = &end.objects[id as usize];
                 match check.scope {
-                    Scope::SinceStart => check.figure.value(object, end.time),
+                    Scope::SinceStart => check.figure.value(object),
                     Scope::Last(_) => check.figure.value_over(&start?.objects[id as usize], object),
                     Scope::Always => check.figure.extreme(object, check.comparison.upper()),
                     Scope::Now => match &check.target {
                         Target::State(state) => Some(if state_name(object) == state.name() { 1.0 } else { 0.0 }),
-                        Target::Number { .. } | Target::Names(_) => check.figure.value(object, end.time),
+                        Target::Number { .. } | Target::Names(_) => check.figure.value(object),
                     },
                 }
             };
             let values = match (&check.subject, check.aggregate) {
                 (CheckSubject::Model, _) => {
                     let value = match check.scope {
-                        Scope::SinceStart => check.figure.model_value(&end.objects, end.time),
+                        Scope::SinceStart => check.figure.model_value(&end.objects),
                         Scope::Last(_) => start.and_then(|start| check.figure.model_value_over(&start.objects, &end.objects)),
                         Scope::Always => check.figure.model_extreme(&end.objects, check.comparison.upper()),
                         Scope::Now => None,

@@ -403,7 +403,7 @@ The time between two consecutive MUs entering the same Drain.
 _Avoid_: Takt (a target, not a measurement)
 
 **Throughput**:
-How many MUs per hour a Drain takes, measured from its first exit up to now, so it falls while no MUs arrive.
+How many MUs per hour a Drain takes over the time measured, from the start or the last time statistics were cleared, such as after a warm-up, up to now: so a line making exactly 60 an hour reads 60, and the figure falls while no MUs arrive.
 
 **Warm-up**:
 The start of a simulation run, left out of the statistics by clearing them when it ends. Clearing statistics changes nothing else in the run.

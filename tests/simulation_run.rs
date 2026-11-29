@@ -1799,7 +1799,7 @@ fn a_line_without_failures_gives_the_expected_numbers() {
     assert_eq!((drain.first_exit, drain.last_exit), (Some(secs(70)), Some(secs(190))));
     assert_eq!(drain.exit_interval_min, Some(secs(60)));
     assert_eq!(drain.exit_interval_max, Some(secs(60)));
-    assert_eq!(s.mus_per_hour(secs(190)), Some(60.0));
+    assert_eq!(s.mus_per_hour(), Some(54.0), "3 MUs in the 200 s measured");
 }
 
 #[test]
@@ -1807,7 +1807,7 @@ fn only_a_drain_has_drain_statistics() {
     let (run, st, dr) = line(0.0);
     assert!(statistics_of(&run, dr).drain.is_some());
     assert!(statistics_of(&run, st).drain.is_none());
-    assert_eq!(statistics_of(&run, st).mus_per_hour(secs(100)), None);
+    assert_eq!(statistics_of(&run, st).mus_per_hour(), None);
     assert_eq!(statistics_of(&run, st).lead_time_mean(), None);
 }
 
@@ -1939,11 +1939,11 @@ fn a_jam_shows_in_the_rate_and_the_longest_exit_interval() {
     run.init().unwrap();
     run.advance_to(secs(190)).unwrap();
     assert_eq!(statistics_of(&run, dr).drain.unwrap().exit_interval_max, Some(secs(60)));
-    assert_eq!(statistics_of(&run, dr).mus_per_hour(secs(190)), Some(60.0));
+    let before = statistics_of(&run, dr).mus_per_hour().unwrap();
     run.advance_to(secs(249)).unwrap();
     let s = statistics_of(&run, dr);
     assert_eq!(s.drain.unwrap().exit_interval_max, Some(secs(60)));
-    assert!(s.mus_per_hour(secs(249)).unwrap() < 60.0);
+    assert!(s.mus_per_hour().unwrap() < before, "no MU since 190 s");
 }
 
 #[test]
@@ -2032,7 +2032,7 @@ fn statistics_agree_with_littles_law() {
     let (run, stations, dr) = long_line(0.9);
     let contents: f64 = stations.iter().map(|&id| statistics_of(&run, id).average_contents().unwrap()).sum();
     let s = statistics_of(&run, dr);
-    let per_second = s.mus_per_hour(run.time()).unwrap() / 3_600.0;
+    let per_second = s.mus_per_hour().unwrap() / 3_600.0;
     let expected = per_second * s.lead_time_mean().unwrap().as_secs_f64();
     assert!((contents - expected).abs() / expected < 0.01, "contents {contents}, throughput x lead time {expected}");
 }
@@ -2097,6 +2097,24 @@ fn an_mu_already_inside_when_cleared_counts_out_and_for_lead_time_but_not_in() {
 }
 
 #[test]
+fn a_line_making_exactly_sixty_an_hour_reads_sixty_after_a_warm_up() {
+    // One MU a minute into the Drain, measured for a whole day after a warm-up that ends between
+    // two MUs, as a check's warm-up does: the owner's trial on 2026-11-29 read 59.96.
+    let mut model = ModelDescription::new();
+    let src = source(&mut model, 60);
+    let dr = drain(&mut model);
+    model.connect(src, dr);
+    let mut run = recorded(model.build(0));
+    run.init().unwrap();
+    run.advance_to(secs(2 * 3600 + 30)).unwrap();
+    run.clear_statistics();
+    run.advance_to(secs(26 * 3600 + 30)).unwrap();
+    let s = statistics_of(&run, dr);
+    assert_eq!(s.mus_in, 1440);
+    assert_eq!(s.mus_per_hour(), Some(60.0), "MUs over the time measured since the warm-up");
+}
+
+#[test]
 fn no_exit_interval_or_rate_spans_a_clear() {
     let (mut run, _, dr) = line(0.0);
     run.init().unwrap();
@@ -2107,9 +2125,9 @@ fn no_exit_interval_or_rate_spans_a_clear() {
     let drain = s.drain.unwrap();
     assert_eq!(drain.first_exit, Some(secs(130)));
     assert_eq!(drain.exit_interval_min, None);
-    assert_eq!(s.mus_per_hour(secs(130)), None, "one exit since the clear");
+    assert_eq!(s.mus_per_hour(), Some(120.0), "one MU in the 30 s since the clear");
     run.advance_to(secs(190)).unwrap();
-    assert_eq!(statistics_of(&run, dr).mus_per_hour(secs(190)), Some(60.0));
+    assert_eq!(statistics_of(&run, dr).mus_per_hour(), Some(80.0), "two in the 90 s since it");
 }
 
 #[test]

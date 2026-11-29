@@ -127,7 +127,6 @@ impl<'h, 'r> Host<'h, 'r> {
 
     /// A figure of its statistics (`statistic`), NaN if it has none.
     pub fn statistic(&mut self, object: u32, which: i32) -> f64 {
-        let now = self.run.time();
         let Some(state) = self.state(object) else {
             return f64::NAN;
         };
@@ -145,7 +144,7 @@ impl<'h, 'r> Host<'h, 'r> {
             statistic::MUS_IN => figures.mus_in as f64,
             statistic::MUS_OUT => figures.mus_out as f64,
             statistic::MEAN_CONTENTS => figures.average_contents().unwrap_or(f64::NAN),
-            statistic::MUS_PER_HOUR => figures.mus_per_hour(now).unwrap_or(f64::NAN),
+            statistic::MUS_PER_HOUR => figures.mus_per_hour().unwrap_or(f64::NAN),
             _ => f64::NAN,
         }
     }

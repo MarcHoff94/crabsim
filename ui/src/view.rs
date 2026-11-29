@@ -635,7 +635,7 @@ impl Inspection {
                 rows
             }
             ObjectKind::Drain => {
-                let throughput = statistics.mus_per_hour(details.as_of).map_or_else(|| "–".to_string(), |per_hour| format!("{per_hour:.1} an hour"));
+                let throughput = statistics.mus_per_hour().map_or_else(|| "–".to_string(), |per_hour| format!("{per_hour:.1} an hour"));
                 let mut rows: Vec<_> = [("MUs in", statistics.mus_in.to_string()), ("Throughput", throughput)].into_iter().chain(lead_time).collect();
                 rows.extend(receiving);
                 rows.extend(unless_never(interruption_rows));
@@ -2082,7 +2082,7 @@ impl ViewState {
                     id: object.id,
                     name: view.name.clone(),
                     mus_in: statistics.mus_in,
-                    throughput_per_hour: statistics.mus_per_hour(state.time),
+                    throughput_per_hour: statistics.mus_per_hour(),
                     mean_lead_time: statistics.lead_time_mean(),
                     throughput_interval: figures(object.id).and_then(|figures| Interval::of(figures.mus_in_per_hour)),
                 }),

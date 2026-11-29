@@ -274,7 +274,7 @@ impl Figure {
             WorkingPartlyBlockedShare => "share of the time it was busy while a finished MU couldn't leave; for a Conveyor, while the MU at its end waited",
             Failures => "failures that began, of every failure profile together, a stop by hand counting as one",
             Availability => "up time over up and failed time, from 0 to 1",
-            ThroughputPerHour => "MUs an hour into this Drain, since start from its first MU; for the model, of every Drain together",
+            ThroughputPerHour => "MUs an hour into this Drain over the time measured: since start, from the start or the last time statistics were cleared, such as after a warm-up; for the model, of every Drain together",
             MeanLeadTime => "mean time from an MU leaving its Source to entering this Drain; for the model, over every Drain",
             MeanMus => "MUs it held on average, weighted by time",
             MinMus => "the fewest MUs it held for any time",
@@ -370,9 +370,9 @@ impl Figure {
     }
 
     /// Its value for `object` since statistics began, or for a figure read now, at the state's
-    /// time `now`. `None` where it doesn't apply or can't be worked out yet, such as a mean lead
-    /// time before the first MU, or a full share for a Buffer without a limit.
-    pub fn value(self, object: &ObjectState, now: SimTime) -> Option<f64> {
+    /// time. `None` where it doesn't apply or can't be worked out yet, such as a mean lead time
+    /// before the first MU, or a full share for a Buffer without a limit.
+    pub fn value(self, object: &ObjectState) -> Option<f64> {
         if !self.applies_to(object.kind) {
             return None;
         }
@@ -393,7 +393,7 @@ impl Figure {
             WorkingPartlyBlockedShare => share(statistics.time_busy_partly_blocked),
             Failures => Some(statistics.failures as f64),
             Availability => statistics.achieved_availability(),
-            ThroughputPerHour => statistics.mus_per_hour(now),
+            ThroughputPerHour => statistics.mus_per_hour(),
             MeanLeadTime => statistics.lead_time_mean().map(SimTime::as_secs_f64),
             MeanMus => object.fill.as_ref().and(statistics.average_contents()),
             MinMus => object.fill.as_ref().map(|fill| fill.lowest as f64),
@@ -419,7 +419,7 @@ impl Figure {
     /// would only repeat it, a Station that worked on no MU going somewhere no plan counts, and a
     /// cross conveyor no count for a side no MU left by, so a model using none of them stores no
     /// more.
-    pub fn stored(self, object: &ObjectState, now: SimTime) -> Option<f64> {
+    pub fn stored(self, object: &ObjectState) -> Option<f64> {
         let kept = match self {
             WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare => {
                 (object.kind == ObjectKind::Station && object.capacity.limit() > 1) || object.kind == ObjectKind::Conveyor
@@ -429,7 +429,7 @@ impl Figure {
             Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step => false,
             _ => true,
         };
-        if kept { self.value(object, now) } else { None }
+        if kept { self.value(object) } else { None }
     }
 
     /// Its value over the stretch from `earlier` to `later`, two states of the same object, such
@@ -518,11 +518,11 @@ impl Figure {
     }
 
     /// Its value for the model as a whole, from every object's state: its Drains' together.
-    pub fn model_value(self, objects: &[ObjectState], now: SimTime) -> Option<f64> {
+    pub fn model_value(self, objects: &[ObjectState]) -> Option<f64> {
         let drains = || objects.iter().filter(|object| object.kind == ObjectKind::Drain);
         match self {
             ThroughputPerHour => {
-                let rates: Vec<f64> = drains().filter_map(|drain| drain.statistics.mus_per_hour(now)).collect();
+                let rates: Vec<f64> = drains().filter_map(|drain| drain.statistics.mus_per_hour()).collect();
                 (!rates.is_empty()).then(|| rates.iter().sum())
             }
             MeanLeadTime => {

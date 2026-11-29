@@ -93,13 +93,14 @@ Each Drain always keeps min, mean and max, stored as total, min and max, with th
 
 A Drain keeps its first and last exit time, and shortest and longest exit interval.
 
-**MUs/h = (exits − 1) / (now − first exit) × 3600s**
+**MUs/h = MUs in / time measured × 3600s**, the time measured being since the run began or statistics were last cleared, such as after a warm-up.
 
 - It runs up to the current time, so the rate falls while no MUs arrive and a jammed line can't look healthy.
-- Exits at 70, 130 and 190 give 60 MUs/h at t=190, 55 at t=200, 40 at t=250 and about 2 at t=3,600.
-- The rate dips between exits and recovers at each one. The effect shrinks as exits accumulate.
-- Start-up before the first exit is left out.
-- There's no value before two exits.
+- A line making exactly 60 an hour reads 60 over whole hours, and it is what `last <time>` reads over a stretch.
+- Exits at 70, 130 and 190 give 57 MUs/h at t=190, 54 at t=200, 43 at t=250 and 3 at t=3,600.
+- Start-up before the first exit counts, as part of the time measured: a warm-up leaves it out.
+- It is 0 before the first exit, and has no value before any time is measured.
+- **Changed on 2026-11-29, by the owner:** it was (exits − 1) / (now − first exit), which left start-up out without a warm-up, but counted the gaps between exits, so 1,440 MUs in 24 hours read 1,439 / 24 = 59.96 an hour for a line making exactly 60, which an expectation of 60 could never meet, and since start and `last` disagreed. It reads no state on the per-event path, so it costs nothing in a run. Results stored before it keep the old figure.
 - The longest interval includes the one still in progress when read, so a jam shows there too. The shortest doesn't, because an unfinished interval could still grow.
 
 ### Achieved availability
@@ -123,7 +124,7 @@ There's no warm-up setting inside the engine. The caller does `advance_to(warm_u
 - It can become a live session command, and a headless entry point can accept a `warm_up` value that does these same steps.
 - MUs already inside when statistics are cleared count towards MUs out and lead time when they leave, but not towards MUs in. So MUs in minus MUs out no longer equals contents after a warm-up.
 - An MU's lead time is counted in full if it exits after the warm-up, even if it entered before.
-- Clearing forgets the first and last exit, so no exit interval spans the warm-up and MUs/h runs from the first exit after it.
+- Clearing forgets the first and last exit, so no exit interval spans the warm-up, and MUs/h counts from the clear.
 
 ## Measuring periods
 

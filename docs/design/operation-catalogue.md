@@ -211,7 +211,7 @@ One SQLite database, `<models folder>/.crabsim/results.sqlite`, created on first
   | `working_share`, `blocked_share`, `idle_share`, `failed_share`, `paused_share` | Each 0 to 1 of the time measured after the warm-up |
   | `failures` | How many failures began |
   | `availability` | Up time over up time plus failed time, 0 to 1 |
-  | `throughput_per_hour` | Drains only: MUs an hour from the first exit to the end |
+  | `throughput_per_hour` | Drains only: MUs an hour over the time measured, since the start or the warm-up |
   | `mean_lead_time_s` | Drains only: mean lead time of the MUs that left, in seconds |
 
   A figure that doesn't exist for an observation, such as a Drain's throughput before two MUs, has no row.

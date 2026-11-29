@@ -477,7 +477,7 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
                     profile.availability()
                 ])?;
             }
-            for (statistic, value) in figures(object, outcome.state.time) {
+            for (statistic, value) in figures(object) {
                 insert.execute(params![plan.id, k, info.name, info.class, info.built_in, statistic, value])?;
             }
             if let Some(fill) = &object.fill {

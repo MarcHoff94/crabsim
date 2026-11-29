@@ -185,7 +185,7 @@ impl Setup {
 
 /// An object's figures as an independent headless run gives them, for the statistics a test
 /// compares.
-pub fn headless_figures(statistics: &crabsim::ObjectStatistics, now: crabsim::SimTime) -> std::collections::BTreeMap<String, f64> {
+pub fn headless_figures(statistics: &crabsim::ObjectStatistics) -> std::collections::BTreeMap<String, f64> {
     let mut figures = std::collections::BTreeMap::new();
     figures.insert("mus_in".to_string(), statistics.mus_in as f64);
     figures.insert("mus_out".to_string(), statistics.mus_out as f64);
@@ -194,7 +194,7 @@ pub fn headless_figures(statistics: &crabsim::ObjectStatistics, now: crabsim::Si
     figures.insert("working_share".to_string(), statistics.time_busy.as_millis() as f64 / measured);
     figures.insert("blocked_share".to_string(), statistics.time_blocked.as_millis() as f64 / measured);
     figures.insert("failed_share".to_string(), statistics.time_failed.as_millis() as f64 / measured);
-    if let Some(rate) = statistics.mus_per_hour(now) {
+    if let Some(rate) = statistics.mus_per_hour() {
         figures.insert("throughput_per_hour".to_string(), rate);
     }
     if let Some(lead) = statistics.lead_time_mean() {

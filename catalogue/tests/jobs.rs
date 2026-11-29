@@ -23,7 +23,7 @@ fn headless(model_text: &str, seed: u64, length: &str, warm_up: Option<&str>) ->
     }
     run.advance_to(warm_up + parse_time(length).unwrap()).unwrap();
     let state = run.state();
-    model.instances.iter().zip(&state.objects).map(|(instance, object)| (instance.name.clone(), headless_figures(&object.statistics, state.time))).collect()
+    model.instances.iter().zip(&state.objects).map(|(instance, object)| (instance.name.clone(), headless_figures(&object.statistics))).collect()
 }
 
 /// Asserts the store holds the same figures as `expected`, for every statistic `expected` has.

@@ -3,9 +3,7 @@
 //! are warnings, found only when asked for, as `validate_model`'s other warnings are, and never
 //! stop a check: the check's verdict is what counts.
 //!
-//! A bound follows from what the model says and nothing else, so it is certain, with one
-//! exception: a since-start throughput counts from the Drain's first MU, and is bounded as if
-//! that came as early as it can.
+//! A bound follows from what the model says and nothing else, so it is certain.
 //! - **What a figure can be:** a share from 0% to 100%, a count from 0.
 //! - **What an object holds:** never more than its capacity.
 //! - **What never happens in a check:** a failure at the verification stage, which runs without
@@ -398,17 +396,6 @@ impl<'a> Analysis<'a> {
         reach
     }
 
-    /// The earliest an MU can reach any of `drains` after the stretch begins, in seconds: its
-    /// least lead time when the stretch begins at Init, and at once after a warm-up, when MUs may
-    /// be on their way.
-    fn earliest(&self, drains: &[usize], stretch: Stretch) -> f64 {
-        if stretch.start > SimTime::ZERO {
-            return 0.0;
-        }
-        let lead = self.least_lead_times();
-        drains.iter().map(|&drain| lead[drain]).fold(f64::INFINITY, f64::min)
-    }
-
     /// Names a few instances, such as "Station 1 (1 MU at a time, 1:00 each) and Station 2".
     fn naming(&self, objects: &[usize]) -> String {
         let named: Vec<String> = objects
@@ -526,10 +513,8 @@ impl<'a> Analysis<'a> {
             }
             Figure::ThroughputPerHour if it.built_in == "Drain" => {
                 let flow = self.flow(Sink::Into(object), stretch);
-                let first = self.earliest(&[object], stretch);
-                if flow.most != NO_LIMIT
-                    && let Some(rate) = throughput(flow.most, scope, stretch, first)
-                {
+                if flow.most != NO_LIMIT {
+                    let rate = throughput(flow.most, stretch);
                     high(rate, format!("at most {} MUs can enter {name} in {measured}, {}, {}", flow.most, crate::expect::written(Unit::PerHour, rate), self.limited(&flow)));
                 }
             }
@@ -570,10 +555,8 @@ impl<'a> Analysis<'a> {
         match figure {
             Figure::ThroughputPerHour => {
                 let flow = self.flow(Sink::Drains, stretch);
-                let first = self.earliest(&drains, stretch);
-                if flow.most != NO_LIMIT
-                    && let Some(rate) = throughput(flow.most, scope, stretch, first)
-                {
+                if flow.most != NO_LIMIT {
+                    let rate = throughput(flow.most, stretch);
                     range.high = Some(Side { value: rate, why: format!("at most {} MUs can reach the Drains in {}, {}", flow.most, if matches!(scope, Scope::Last(_)) { format!("the last {}", short(stretch.length)) } else { format!("the {} measured", short(stretch.length)) }, self.limited(&flow)) });
                 }
             }
@@ -848,20 +831,10 @@ fn short(time: SimTime) -> String {
     format_time_exact(time)
 }
 
-/// A count over a stretch as a throughput. Over the last stretch, the MUs in it an hour. Since
-/// start, the figure counts the MUs after the Drain's first, over the time from it, `first` at
-/// the earliest after the stretch begins: bounded as if it came then, which is the one bound that
-/// rests on how a run goes, since MUs coming together just before the end could make the figure
-/// anything. `None` if no MU can come before the end.
-fn throughput(most: u64, scope: Scope, stretch: Stretch, first: f64) -> Option<f64> {
-    let hours = stretch.length.as_secs_f64() / 3600.0;
-    match scope {
-        Scope::Last(_) => Some(most as f64 / hours),
-        _ => {
-            let after_first = hours - first / 3600.0;
-            (after_first > 0.0).then(|| most.saturating_sub(1) as f64 / after_first)
-        }
-    }
+/// A count over a stretch as a throughput: the MUs in it an hour, since start as over the last
+/// stretch, since both count the MUs over the time measured.
+fn throughput(most: u64, stretch: Stretch) -> f64 {
+    most as f64 / (stretch.length.as_secs_f64() / 3600.0)
 }
 
 /// The least space along a conveyor between two MUs' booking points, without the gap: the part

@@ -677,3 +677,11 @@ fn removing_an_mu_class_a_source_makes_is_refused_unless_asked_and_then_it_makes
     assert_eq!(model.instances[0].attributes.mu_class, None, "it makes the MUs it inherits");
     assert_eq!(output["also_removed"]["mu_classes_from"], json!(["In"]));
 }
+
+#[test]
+fn a_change_is_worded_in_the_command_language_for_front_ends() {
+    use crabsim_catalogue::word_change;
+    assert_eq!(word_change(&json!({ "change": "connect", "from": "Split", "to": "Mill 2" })).unwrap(), "connect Split > Mill 2");
+    assert_eq!(word_change(&json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": "0:45" })).unwrap(), "set Mill.process_time 0:45");
+    assert!(word_change(&json!({ "change": "paint", "name": "Mill" })).is_err(), "not a change");
+}

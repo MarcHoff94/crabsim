@@ -16,3 +16,8 @@ serde_json = "1"
 clap = { version = "4.5", features = ["derive"] }
 # Where the models folder goes when none is given: the user's Documents, as the OS has it.
 dirs = "6"
+# The chat docked beside the tabs (ADR 0031, spec issue 174): the ACP client and a conversation's
+# state, and markdown for the agent's messages, at the version for bevy_egui's egui 0.36, without
+# loading images.
+crabsim-chat = { path = "../chat" }
+egui_commonmark = { version = "=0.25.0", default-features = false, features = ["pulldown_cmark"] }

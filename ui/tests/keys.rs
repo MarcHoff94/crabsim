@@ -65,6 +65,8 @@ fn two_key_sequences_wait_for_their_second_key() {
     assert_eq!(typed(&mut keys, "gt"), vec![Command::GoTo]);
     assert_eq!(typed(&mut keys, "zz"), vec![Command::Centre]);
     assert_eq!(typed(&mut keys, "t3"), vec![Command::Tab(3)], "a digit alone would begin a count");
+    assert_eq!(typed(&mut keys, "t6"), vec![Command::Tab(6)], "the chat");
+    assert_eq!(typed(&mut keys, "C"), vec![Command::ToggleChat], "one key shows or hides the chat");
     assert_eq!(typed(&mut keys, "gl"), vec![Command::Move(Direction::Right, 1)], "not a sequence: the second key counts alone");
 }
 

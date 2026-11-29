@@ -1,0 +1,22 @@
+# Steering and stopping with Claude's adapter, which takes a message sent during a turn into it:
+# the user steers, both prompts end with the turn, then a second turn is stopped while a permission
+# waits, which is answered as cancelled, and a message sent after Stop waits for the turn to end.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-2","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan Mode"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Add a buffer before the Press"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Adding a Buffer"}}}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"Make it hold 5"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" that holds 5."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"Now run it for a year"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_20","title":"mcp__crabsim__start_run","kind":"other","status":"pending","rawInput":{"model":"line.json","length":"365d"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__start_run"}}}}}
+<- {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"sess-2","toolCall":{"toolCallId":"toolu_20"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"sess-2"}}
+-> {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"cancelled"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_20","status":"failed"}}}
+<- {"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled"}}
+-> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"Run it for a month instead"}]}}
+<- {"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}

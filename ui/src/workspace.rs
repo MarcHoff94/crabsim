@@ -16,6 +16,7 @@ use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
 use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -251,6 +252,30 @@ pub struct Workspace {
     seed: u64,
     /// How long the measuring periods of runs are, a setting of runs rather than of the model.
     measuring_period: SimTime,
+    /// The chat's conversation with the agent (ADR 0031), started when the chat is first opened.
+    chat: Option<Chat>,
+    /// How the agent starts.
+    agent: Agent,
+}
+
+/// Starts a chat on a conversation's setup, waking the window with the waker given: the agent's
+/// command by default, a fake agent in tests.
+pub type Starter = Box<dyn Fn(Setup, Waker) -> Chat + Send + Sync>;
+
+/// How the chat's agent starts.
+struct Agent {
+    starter: Starter,
+    /// What it runs, for showing.
+    line: String,
+    /// The `crabsim-mcp` the agent starts.
+    mcp: PathBuf,
+}
+
+impl Agent {
+    fn command(command: AgentCommand, log: Option<PathBuf>) -> Agent {
+        let line = command.line();
+        Agent { starter: Box::new(move |setup, waker| Chat::start(&command, setup, waker, log.as_deref())), line, mcp: crabsim_chat::find_mcp() }
+    }
 }
 
 impl Workspace {
@@ -269,6 +294,8 @@ impl Workspace {
             problems: None,
             seed: 0,
             measuring_period: DEFAULT_MEASURING_PERIOD,
+            chat: None,
+            agent: Agent::command(AgentCommand::claude(), None),
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
             Ok(catalogue) => {
@@ -1408,4 +1435,64 @@ fn columns(model: &ModelDescription) -> Vec<usize> {
     }
     let beyond = distance.iter().flatten().max().map_or(0, |&furthest| furthest + 1);
     distance.into_iter().map(|d| d.unwrap_or(beyond)).collect()
+}
+
+/// The chat (ADR 0031, spec issue 174): the agent starts when the chat is first opened, works in
+/// the models folder with `crabsim-mcp` on it under its own identity, and ends with the window, so
+/// a window without a chat runs nothing more.
+impl Workspace {
+    /// The agent the chat starts: its command, and a file the session is recorded to if given.
+    pub fn set_agent(&mut self, command: AgentCommand, log: Option<PathBuf>) {
+        let mcp = self.agent.mcp.clone();
+        self.agent = Agent::command(command, log);
+        self.agent.mcp = mcp;
+    }
+
+    /// The chat starts with `starter` instead of a command, such as a fake agent in tests.
+    pub fn set_agent_starter(&mut self, line: &str, starter: Starter) {
+        self.agent.starter = starter;
+        self.agent.line = line.to_string();
+    }
+
+    /// The `crabsim-mcp` the agent starts, when not the one beside crabsim.
+    pub fn set_mcp(&mut self, mcp: PathBuf) {
+        self.agent.mcp = mcp;
+    }
+
+    /// What the chat's agent runs, for showing.
+    pub fn agent_line(&self) -> &str {
+        &self.agent.line
+    }
+
+    /// Opens the chat: the first time, the agent starts. Whether it started now. With no models
+    /// folder, nothing starts.
+    pub fn open_chat(&mut self, waker: Waker) -> bool {
+        if self.chat.is_some() {
+            return false;
+        }
+        let Some(catalogue) = self.catalogue.as_ref() else { return false };
+        let models = crabsim_chat::link::plain(catalogue.folder().root());
+        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim() };
+        self.chat = Some((self.agent.starter)(setup, waker));
+        true
+    }
+
+    /// Ends the agent and starts it again, on a new conversation.
+    pub fn restart_chat(&mut self, waker: Waker) -> bool {
+        self.chat = None;
+        self.open_chat(waker)
+    }
+
+    pub fn chat(&self) -> Option<&Chat> {
+        self.chat.as_ref()
+    }
+
+    pub fn chat_mut(&mut self) -> Option<&mut Chat> {
+        self.chat.as_mut()
+    }
+
+    /// Takes in what came from the agent. Whether anything changed, so the window draws again.
+    pub fn poll_chat(&mut self) -> bool {
+        self.chat.as_mut().is_some_and(Chat::poll)
+    }
 }

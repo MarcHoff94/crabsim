@@ -6648,8 +6648,20 @@ fn chat_side_panel(root: &mut egui::Ui, workspace: &Workspace, state: &mut ChatP
         .resizable(true)
         .default_size(CHAT_WIDTH)
         .size_range(CHAT_NARROWEST..=widest)
-        .show(root, |panel| chat_panel(panel, workspace, state, markdown))
+        .show(root, |panel| within_width(panel, |inside| chat_panel(inside, workspace, state, markdown)))
         .inner
+}
+
+/// Draws `add` in a child exactly `panel`'s width, which `panel` reports whatever `add` draws:
+/// egui keeps an overflowing right panel's right edge and moves its left edge, so a panel beside
+/// it would be placed over what overflows, as the tabs were over the chat's left side. What
+/// overflows is clipped at the panel's edge instead.
+fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = panel.max_rect();
+    let mut inside = panel.new_child(egui::UiBuilder::new().id_salt("within width").max_rect(rect).layout(*panel.layout()));
+    let added = add(&mut inside);
+    panel.expand_to_include_rect(rect);
+    added
 }
 
 /// The chat: its header with the agent's mode, settings and context, the conversation, and the
@@ -6687,6 +6699,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
     panel.horizontal_wrapped(|row| {
         if !header.modes.is_empty() {
             let current = header.modes.iter().find(|mode| Some(&mode.value) == header.mode.as_ref()).map_or_else(|| header.mode.clone().unwrap_or_default(), |mode| mode.name.clone());
+            new_row_unless_fits(row, &current);
             egui::ComboBox::from_id_salt("chat mode").selected_text(current).show_ui(row, |menu| {
                 for mode in &header.modes {
                     if menu.selectable_label(Some(&mode.value) == header.mode.as_ref(), &mode.name).on_hover_text(&mode.description).clicked() {
@@ -6697,8 +6710,11 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
             .response
             .on_hover_text("The agent's mode, its own: how much it asks before acting");
         }
-        for setting in &header.settings {
+        // Claude Code's adapter offers its permission mode twice, as its modes and as a setting
+        // of category mode: one menu is enough.
+        for setting in header.settings.iter().filter(|setting| header.modes.is_empty() || setting.category != "mode") {
             let current = setting.items.iter().find(|item| item.value == setting.current).map_or_else(|| setting.current.clone(), |item| item.name.clone());
+            new_row_unless_fits(row, &current);
             egui::ComboBox::from_id_salt(("chat setting", &setting.id)).selected_text(current).show_ui(row, |menu| {
                 for item in &setting.items {
                     if menu.selectable_label(item.value == setting.current, &item.name).on_hover_text(&item.description).clicked() {
@@ -6783,6 +6799,114 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
     asked
 }
 
+/// Starts a new row of a wrapping `row` unless a combo box showing `text` fits on this one. egui
+/// wraps only widgets whose size it knows before placing them, which a combo box isn't, so a row
+/// of the agent's menus would otherwise run past the chat's edge. Its width as egui works it out:
+/// the text, the icon and the button's padding, at least the standard combo width.
+fn new_row_unless_fits(row: &mut egui::Ui, text: &str) {
+    let spacing = row.spacing().clone();
+    let text = egui::WidgetText::from(text).into_galley(row, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+    let width = (text + spacing.icon_spacing + spacing.icon_width).max(spacing.combo_width - 2.0 * spacing.button_padding.x) + 2.0 * spacing.button_padding.x;
+    // What is left of this row: in a wrapping layout `available_width` is a whole row's.
+    let left = row.available_size_before_wrap().x;
+    let on_the_row = left < row.max_rect().width() - 0.5;
+    if on_the_row && left < width {
+        row.end_row();
+    }
+}
+
+/// The agent's Markdown: its tables drawn by the chat, with cells that wrap, and the rest by
+/// `egui_commonmark` (`crabsim_ui::markdown`).
+fn agent_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, text: &str) {
+    for block in crabsim_ui::markdown::blocks(text) {
+        match block {
+            crabsim_ui::markdown::Block::Text(text) => {
+                egui_commonmark::CommonMarkViewer::new().show(list, markdown, &text);
+            }
+            crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, &header, &rows),
+        }
+    }
+}
+
+/// A cell's text, bold and code kept, for a wrapping label.
+fn cell_text(ui: &egui::Ui, cell: &str, header: bool) -> egui::text::LayoutJob {
+    let style = ui.style();
+    let mut job = egui::text::LayoutJob::default();
+    for span in crabsim_ui::markdown::spans(cell) {
+        let strong = header || span.bold;
+        let format = egui::TextFormat {
+            font_id: if span.code { egui::TextStyle::Monospace.resolve(style) } else { egui::TextStyle::Body.resolve(style) },
+            color: if strong { ui.visuals().strong_text_color() } else { ui.visuals().text_color() },
+            background: if span.code { ui.visuals().code_bg_color } else { egui::Color32::TRANSPARENT },
+            ..Default::default()
+        };
+        job.append(&span.text, 0.0, format);
+    }
+    job
+}
+
+/// A table in the chat, its columns sharing the width there is, each as wide as its widest
+/// cell while they all fit, and its cells wrapping. Laid out in one pass, so nothing depends on
+/// an earlier frame's widths.
+fn chat_table(list: &mut egui::Ui, header: &[String], rows: &[Vec<String>]) {
+    const GAP: f32 = 12.0;
+    const NARROWEST: f32 = 48.0;
+    let columns = header.len();
+    if columns == 0 {
+        return;
+    }
+    let natural = |ui: &egui::Ui, cell: &str, bold: bool| {
+        egui::WidgetText::from(cell_text(ui, cell, bold)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+    };
+    let mut wants: Vec<f32> = header.iter().map(|cell| natural(list, cell, true)).collect();
+    for row in rows {
+        for (want, cell) in wants.iter_mut().zip(row) {
+            *want = want.max(natural(list, cell, false));
+        }
+    }
+    let room = (list.available_width() - GAP * (columns - 1) as f32).max(NARROWEST * columns as f32);
+    let widths = column_widths(&wants, room, NARROWEST);
+    list.add_space(4.0);
+    let draw_row = |list: &mut egui::Ui, cells: &[String], bold: bool| {
+        list.horizontal_top(|row| {
+            row.spacing_mut().item_spacing.x = GAP;
+            for (cell, &width) in cells.iter().zip(&widths) {
+                row.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |cell_ui| {
+                    cell_ui.set_width(width);
+                    let job = cell_text(cell_ui, cell, bold);
+                    cell_ui.add(egui::Label::new(job).wrap());
+                });
+            }
+        });
+    };
+    draw_row(list, header, true);
+    list.separator();
+    for row in rows {
+        draw_row(list, row, false);
+    }
+    list.add_space(4.0);
+}
+
+/// The columns' widths in `room`: each what it `wants` when all fit, otherwise each at most an
+/// equal share, the share narrower columns leave given to the wider ones in proportion to what
+/// they want beyond it, none narrower than `narrowest`.
+fn column_widths(wants: &[f32], room: f32, narrowest: f32) -> Vec<f32> {
+    if wants.iter().sum::<f32>() <= room {
+        return wants.iter().map(|want| want.max(narrowest)).collect();
+    }
+    let share = room / wants.len() as f32;
+    let mut widths: Vec<f32> = wants.iter().map(|want| want.min(share).max(narrowest)).collect();
+    let left = room - widths.iter().sum::<f32>();
+    let beyond: Vec<f32> = wants.iter().zip(&widths).map(|(want, width)| (want - width).max(0.0)).collect();
+    let total: f32 = beyond.iter().sum();
+    if left > 0.0 && total > 0.0 {
+        for (width, more) in widths.iter_mut().zip(&beyond) {
+            *width += left * more / total;
+        }
+    }
+    widths
+}
+
 /// Takes an Enter pressed with no modifier out of the frame's input, saying whether there was one.
 fn plain_enter(input: &mut egui::InputState) -> bool {
     let before = input.events.len();
@@ -6809,9 +6933,7 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
             });
             list.add_space(4.0);
         }
-        ChatEntry::Agent { text, .. } => {
-            egui_commonmark::CommonMarkViewer::new().show(list, markdown, text);
-        }
+        ChatEntry::Agent { text, .. } => agent_markdown(list, markdown, text),
         ChatEntry::Thought { text, .. } => {
             egui::CollapsingHeader::new(egui::RichText::new("Thinking").weak().italics()).id_salt(("chat thought", at)).default_open(false).show(list, |inside| {
                 inside.weak(text);
@@ -7066,6 +7188,133 @@ mod tests {
         // With room, the chat keeps the width it starts at, whatever its lines.
         let widths = widths_beside_the_chat(1300.0);
         assert!(widths.iter().all(|&(chat, _)| chat == CHAT_WIDTH), "(chat, canvas) were {widths:?}");
+    }
+
+    /// Claude Code's adapter as it answered on the owner's PC on 2026-11-29, written by hand with
+    /// nothing of that session: its modes, its four settings (one of them the mode again), how much
+    /// context is used, and a reply with a Markdown table and a long path, as its answers had.
+    const CLAUDE_LIKE: &str = r#"
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"currentModeId":"auto","availableModes":[{"id":"default","name":"Manual","description":"Always ask before making changes"},{"id":"acceptEdits","name":"Accept edits","description":"Automatically accept all file edits"},{"id":"plan","name":"Plan","description":"Create a plan before making changes"},{"id":"auto","name":"Auto","description":"Claude handles permission decisions"},{"id":"bypassPermissions","name":"Bypass permissions","description":"Accepts all permissions"}]},"configOptions":[{"id":"model","name":"Model","description":"AI model to use","category":"model","type":"select","currentValue":"default","options":[{"value":"default","name":"Default (recommended)","description":"Opus"},{"value":"sonnet","name":"Sonnet","description":"Most efficient for simpler tasks"}]},{"id":"effort","name":"Effort","description":"Available effort levels for this model","category":"thought_level","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"medium","name":"Medium"}]},{"id":"fast","name":"Fast mode","description":"Faster responses on supported models","category":"speed","type":"select","currentValue":"off","options":[{"value":"off","name":"Off"},{"value":"on","name":"On"}]},{"id":"mode","name":"Mode","description":"Session permission mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default","name":"Manual"},{"value":"auto","name":"Auto"}]}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":172000,"size":1000000}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Before I change the layout, I need a few figures.\n\n| What I need | What I'd assume |\n|---|---|\n| Stator or carrier size | 0.6 m × 0.4 m, crabsim's default MU size |\n| Conveyor speed | 0.5 m/s |\n| Cross conveyor size, and the time before it can take the next MU | 0.6 m × 0.6 m, 2 s to switch, 0 s to release |\n\nThe cleanup is `C:/Users/someone/projects/crabsim-chat-trial/models/demo-buffers.json`, which you'll need to delete yourself because crabsim won't let me."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+"#;
+
+    /// Every row of text the chat drew left of its own edge, under the tabs, or cut off at its
+    /// clip, or overlapping another text's row, in one frame's output: what the owner couldn't
+    /// read on 2026-11-29. The chat's text is what is clipped somewhere right of the tabs. A row
+    /// is where its letters are, so text continuing after another on the same row doesn't count.
+    fn unreadable_in_the_chat(output: &egui::FullOutput, chat_left: f32) -> Vec<String> {
+        let mut rows: Vec<(usize, egui::Rect, egui::Rect, String)> = Vec::new();
+        for (at, clipped) in output.shapes.iter().enumerate().filter(|(_, clipped)| clipped.clip_rect.right() > chat_left + 1.0) {
+            let egui::epaint::Shape::Text(shape) = &clipped.shape else { continue };
+            for placed in &shape.galley.rows {
+                let (Some(first), Some(last)) = (placed.row.glyphs.first(), placed.row.glyphs.last()) else { continue };
+                let text: String = placed.row.glyphs.iter().map(|glyph| glyph.chr).collect();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let left = shape.pos.x + placed.pos.x + first.pos.x;
+                let top = shape.pos.y + placed.pos.y;
+                let rect = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(shape.pos.x + placed.pos.x + last.max_x(), top + placed.row.size.y));
+                rows.push((at, rect, clipped.clip_rect, text));
+            }
+        }
+        let mut problems = Vec::new();
+        for (_, rect, clip, text) in &rows {
+            if rect.left() < chat_left - 1.0 {
+                problems.push(format!("under the tabs: {text:?} begins at {:.0}, left of the chat's edge at {chat_left:.0}", rect.left()));
+            } else if rect.left() < clip.left() - 1.0 || rect.right() > clip.right() + 1.0 {
+                problems.push(format!("cut off: {text:?} spans {:.0} to {:.0}, beyond {:.0} to {:.0}", rect.left(), rect.right(), clip.left(), clip.right()));
+            }
+        }
+        for (index, (shape_a, a, _, text_a)) in rows.iter().enumerate() {
+            for (shape_b, b, _, text_b) in &rows[index + 1..] {
+                let overlap = a.intersect(*b);
+                if shape_a != shape_b && overlap.width() > 2.0 && overlap.height() > 2.0 {
+                    problems.push(format!("overlapping: {text_a:?} and {text_b:?}"));
+                }
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn a_right_panel_holding_a_row_too_wide_still_takes_only_its_own_width() {
+        let ctx = egui::Context::default();
+        let mut edges = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |root| {
+                egui::Panel::right("chat").resizable(true).default_size(CHAT_WIDTH).size_range(CHAT_NARROWEST..=CHAT_WIDEST).show(root, |panel| {
+                    // A row egui can't wrap, such as buttons, far wider than the panel.
+                    within_width(panel, |inside| inside.horizontal(|row| row.label("x".repeat(200))));
+                });
+                edges.push(root.available_rect_before_wrap().right());
+            });
+        }
+        assert!(edges.iter().all(|&edge| edge == 1300.0 - CHAT_WIDTH), "the panel's left edge was at {edges:?}");
+    }
+
+    #[test]
+    fn everything_in_the_chat_can_be_read_after_a_turn_and_after_hiding_it() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+            Box::new(|setup, waker| {
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::parse(CLAUDE_LIKE).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut problems = Vec::new();
+        // The window on the owner's screen: 1,300 points wide.
+        let mut frame = |workspace: &Workspace, shown: bool, label: &str, problems: &mut Vec<String>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+            let mut chat_left = f32::INFINITY;
+            let output = ctx.run_ui(input, |root| {
+                if shown {
+                    chat_side_panel(root, workspace, &mut panel, &mut markdown);
+                    chat_left = root.available_rect_before_wrap().right();
+                }
+                inspector_panel(root, |panel| panel.label("Status"));
+                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+            });
+            if shown {
+                problems.extend(unreadable_in_the_chat(&output, chat_left).into_iter().map(|problem| format!("{label}: {problem}")));
+                let modes = output.shapes.iter().filter(|clipped| matches!(&clipped.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == "Auto")).count();
+                if modes != 1 {
+                    problems.push(format!("{label}: the mode shows {modes} times, as its modes and as a setting"));
+                }
+            }
+        };
+        poll_until(&mut workspace, |phase| *phase == Phase::Ready);
+        for _ in 0..3 {
+            frame(&workspace, true, "after opening", &mut problems);
+        }
+        workspace.chat_mut().unwrap().send("Use conveyors");
+        poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
+        for _ in 0..3 {
+            frame(&workspace, true, "after the reply", &mut problems);
+        }
+        // C, then t6.
+        frame(&workspace, false, "hidden", &mut problems);
+        for _ in 0..3 {
+            frame(&workspace, true, "after reopening", &mut problems);
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

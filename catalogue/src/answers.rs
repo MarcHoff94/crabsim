@@ -7,7 +7,7 @@
 //! their agent.
 
 use crate::editing::ClaimRenewal;
-use crate::error::OperationError;
+use crate::error::{ErrorKind, OperationError};
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Answer, Model, RequestState, Said, WaitingFor};
@@ -170,6 +170,13 @@ impl Operation for WaitForAnswer {
     type Output = WaitForAnswerOutput;
 
     fn run(catalogue: &Catalogue, input: WaitForAnswerInput) -> Result<WaitForAnswerOutput, OperationError> {
+        Self::run_cancellable(catalogue, input, &|| false)
+    }
+
+    /// Ends at once when its caller gives up, before it takes anything as given: the harness
+    /// would never pass on what it took, such as an answer the user gave after the agent's user
+    /// pressed Esc.
+    fn run_cancellable(catalogue: &Catalogue, input: WaitForAnswerInput, cancelled: &dyn Fn() -> bool) -> Result<WaitForAnswerOutput, OperationError> {
         if catalogue.source().is_user() {
             return Err(OperationError::invalid_input(format!("`{}` is for an agent waiting for the user's answer to its requests: you answer them, with answer_request", Self::NAME)));
         }
@@ -190,6 +197,12 @@ impl Operation for WaitForAnswer {
         let mut renewed = started;
         let mut looked: Option<(Option<(u64, Option<std::time::SystemTime>)>, Instant)> = None;
         let (answers, waiting) = loop {
+            if cancelled() {
+                return Err(OperationError::new(
+                    ErrorKind::Cancelled,
+                    "the wait was cancelled before the user answered, so it gave nothing: anything the user says comes with your next wait_for_answer or get_status",
+                ));
+            }
             let now = Instant::now();
             let stamp = stamp(catalogue, &path);
             let read_again = looked.as_ref().is_none_or(|(seen, at)| *seen != stamp || now.duration_since(*at) >= READ_EVERY);

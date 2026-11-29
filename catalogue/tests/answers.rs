@@ -6,8 +6,9 @@
 mod common;
 
 use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Source every 10 s, Press A 8 s, then a Drain.
@@ -174,6 +175,34 @@ fn get_status_lists_unseen_answers_and_the_users_draft_changes_to_their_agent_al
     let output = both.wait(&both.agent, 30.0);
     assert_eq!(answers(&output), [("r1".to_string(), "decline".to_string(), "not now".to_string())]);
     assert!(output["next"].as_str().unwrap().contains("r1 is declined"), "{output:#}");
+}
+
+#[test]
+fn a_cancelled_wait_ends_giving_nothing_so_the_answer_comes_with_the_next_call() {
+    let both = Both::new("answers-cancelled");
+    let cancelled = AtomicBool::new(false);
+    let started = Instant::now();
+    let (output, waited) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let output = both.agent.call_cancellable("wait_for_answer", json!({ "path": "line.json", "wait_s": 20 }), &|| cancelled.load(Ordering::Relaxed));
+            (output, started.elapsed())
+        });
+        // The agent's harness gives up on the call, such as when its user presses Esc, and the
+        // user answers a moment later.
+        std::thread::sleep(Duration::from_millis(300));
+        cancelled.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(700));
+        both.answer("r1", "accept", Some("good"));
+        // Long enough for a wait still running to take the answer.
+        std::thread::sleep(Duration::from_millis(700));
+        waiting.join().unwrap()
+    });
+    let refused = output.expect_err("a cancelled wait gives nothing");
+    assert_eq!(refused.kind, ErrorKind::Cancelled, "{refused}");
+    assert!(waited < Duration::from_secs(10), "it ended on being cancelled, not after its time: {waited:?}");
+    // The answer the agent never received comes with its next call.
+    let status = both.status(&both.agent);
+    assert_eq!(status["unseen_answers"][0]["answer"], json!("accept"), "{status:#}");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 
 pub mod attributes;
 pub mod camera;
+pub mod chat;
 pub mod editing;
 pub mod help;
 pub mod history;

@@ -1,0 +1,16 @@
+[package]
+name = "crabsim-chat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The chat inside crabsim's window: an ACP client hosting an existing agent, a conversation's state and crabsim's permission rules (ADR 0031)"
+
+# Replays a recorded ACP session over stdio, as a fake agent, for tests: no Node, login or tokens.
+[[bin]]
+name = "crabsim-fake-agent"
+path = "src/bin/crabsim-fake-agent.rs"
+
+[dependencies]
+# Which of crabsim's operations only read, and an edit_model change in crabsim's words.
+crabsim-catalogue = { path = "../catalogue" }
+serde_json = "1"

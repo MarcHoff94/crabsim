@@ -1,0 +1,390 @@
+//! The line to the agent: its process, started from a command with the models folder as its
+//! working directory, newline-delimited JSON-RPC over its stdin and stdout, read on threads of
+//! their own, and `Chat`, a conversation with its link. Nothing runs until a chat is started, and
+//! dropping it ends the agent.
+
+use crate::conversation::{Conversation, Sent, Setup};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// Called from the link's threads whenever something comes in, such as to wake an idle window.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// What comes in from the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incoming {
+    Line(String),
+    Stderr(String),
+    /// Its stdout closed: it ended.
+    Closed,
+}
+
+/// The agent's command: a program and its arguments, as given to the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Claude Code through its ACP adapter, pinned at the version the prototype tried, through npm,
+/// which needs Node.js. Installing agents from the ACP registry is spec issue 174's PR 3.
+pub const CLAUDE_ADAPTER: &str = "@agentclientprotocol/claude-agent-acp@0.113.0";
+
+impl AgentCommand {
+    /// Reads a command line: words split at spaces, with double quotes around a word holding any.
+    pub fn parse(line: &str) -> Result<AgentCommand, String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let mut quoted = false;
+        let mut started = false;
+        for c in line.chars() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    started = true;
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if started {
+                        words.push(std::mem::take(&mut word));
+                        started = false;
+                    }
+                }
+                c => {
+                    word.push(c);
+                    started = true;
+                }
+            }
+        }
+        if quoted {
+            return Err("a quote isn't closed".to_string());
+        }
+        if started {
+            words.push(word);
+        }
+        let mut words = words.into_iter();
+        let program = words.next().ok_or("the command is empty")?;
+        Ok(AgentCommand { program, args: words.collect() })
+    }
+
+    /// Claude Code through npm's `npx`, which Windows names `npx.cmd`.
+    pub fn claude() -> AgentCommand {
+        let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
+        AgentCommand { program: npx.to_string(), args: vec!["-y".to_string(), CLAUDE_ADAPTER.to_string()] }
+    }
+
+    /// As one line, for showing.
+    pub fn line(&self) -> String {
+        std::iter::once(&self.program).chain(&self.args).map(|word| if word.contains(' ') { format!("\"{word}\"") } else { word.clone() }).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Where the `crabsim-mcp` the agent starts is: beside the running program, or in the release
+/// build beside its own profile's folder (`target/release` beside `target/ui`), else on the PATH.
+pub fn find_mcp() -> PathBuf {
+    let name = format!("crabsim-mcp{}", std::env::consts::EXE_SUFFIX);
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        for candidate in [dir.join(&name), dir.join("..").join("release").join(&name)] {
+            if candidate.is_file() {
+                return candidate.canonicalize().map(|path| plain(&path)).unwrap_or(candidate);
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+
+/// A path without Windows' `\\?\` prefix, which other programs misread.
+pub fn plain(path: &Path) -> PathBuf {
+    let text = path.display().to_string();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+/// The line to an agent: what to write to it, what came from it, and its process if it has one.
+/// It is `Sync`, so a window can keep it in a resource of its own.
+pub struct Link {
+    writer: Box<dyn Write + Send + Sync>,
+    incoming: Mutex<Receiver<Incoming>>,
+    child: Option<Child>,
+}
+
+impl Link {
+    /// A link over a writer and the incoming lines, such as a fake agent on a thread of its own.
+    pub fn new(writer: Box<dyn Write + Send + Sync>, incoming: Receiver<Incoming>) -> Link {
+        Link { writer, incoming: Mutex::new(incoming), child: None }
+    }
+
+    /// Starts the agent's command in `cwd`, reading its stdout and stderr on threads of their own,
+    /// which call `waker` after each line.
+    pub fn spawn(command: &AgentCommand, cwd: &Path, waker: Waker) -> std::io::Result<Link> {
+        let mut process = Command::new(&command.program);
+        process.args(&command.args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window of its own.
+            process.creation_flags(0x0800_0000);
+        }
+        let mut child = process.spawn()?;
+        let stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (sender, incoming) = channel();
+        pump(stdout, sender.clone(), waker.clone(), Incoming::Line, true);
+        pump(stderr, sender, waker, Incoming::Stderr, false);
+        Ok(Link { writer: Box::new(stdin), incoming: Mutex::new(incoming), child: Some(child) })
+    }
+
+    /// Writes one message, a line.
+    pub fn write(&mut self, line: &str) -> std::io::Result<()> {
+        writeln!(self.writer, "{line}")?;
+        self.writer.flush()
+    }
+
+    /// What came in since last asked, without waiting.
+    pub fn read(&mut self) -> Vec<Incoming> {
+        let mut read = Vec::new();
+        let incoming = self.incoming.get_mut().expect("never poisoned");
+        loop {
+            match incoming.try_recv() {
+                Ok(incoming) => read.push(incoming),
+                Err(TryRecvError::Empty) => return read,
+                Err(TryRecvError::Disconnected) => {
+                    if read.last() != Some(&Incoming::Closed) {
+                        read.push(Incoming::Closed);
+                    }
+                    return read;
+                }
+            }
+        }
+    }
+
+    /// Waits up to `timeout` for something to come in, for tests.
+    pub fn wait(&mut self, timeout: Duration) -> Option<Incoming> {
+        self.incoming.get_mut().expect("never poisoned").recv_timeout(timeout).ok()
+    }
+
+    /// How the process ended, once it has, in crabsim's words.
+    pub fn exit_status(&mut self) -> Option<String> {
+        let child = self.child.as_mut()?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(worded(status)),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// How a process ended, worded the same on every platform, such as "exit code 1": the standard
+/// library says "exit status: 1" on Unix and "exit code: 1" on Windows. A Windows crash's code is
+/// given in hex, as Windows writes it, such as "exit code 0xc0000005", and a Unix signal as the
+/// standard library words it.
+fn worded(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("exit code {:#x}", code as u32),
+        Some(code) => format!("exit code {code}"),
+        None => status.to_string(),
+    }
+}
+
+impl Drop for Link {
+    /// Ends the agent: its stdin closes, which an ACP agent ends on, and it is killed if it is
+    /// still there a moment later.
+    fn drop(&mut self) {
+        self.writer = Box::new(std::io::sink());
+        if let Some(child) = self.child.as_mut() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, waker: Waker, wrap: fn(String) -> Incoming, closes: bool) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(from).lines() {
+            let Ok(line) = line else { break };
+            if sender.send(wrap(line)).is_err() {
+                return;
+            }
+            waker();
+        }
+        if closes {
+            let _ = sender.send(Incoming::Closed);
+            waker();
+        }
+    });
+}
+
+/// The last lines of the agent's stderr kept, to say why it ended.
+const STDERR_KEPT: usize = 12;
+
+/// A conversation with the agent on its link, and the session's log if one is kept.
+pub struct Chat {
+    conversation: Conversation,
+    link: Option<Link>,
+    log: Option<std::fs::File>,
+    stderr: Vec<String>,
+    command: Option<String>,
+}
+
+impl Chat {
+    /// Starts the agent's command with the models folder as its working directory, and the
+    /// conversation with it, keeping every line both ways in `log` if given (`record_to`). One
+    /// that can't start is a conversation that ended, saying why.
+    pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
+        let link = Link::spawn(command, &setup.models, waker);
+        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stderr: Vec::new(), command: Some(command.line()) };
+        if let Some(log) = log {
+            if let Err(error) = chat.record_to(log) {
+                chat.conversation.ended(format!("The chat's log {} can't be written: {error}", log.display()));
+                return chat;
+            }
+        }
+        match link {
+            Ok(link) => chat.link = Some(link),
+            Err(error) => chat.conversation.ended(format!("The agent couldn't start: {} ({error})", command.line())),
+        }
+        chat.flush();
+        chat
+    }
+
+    /// The conversation on a link given, such as a fake agent's.
+    pub fn on(link: Link, setup: Setup) -> Chat {
+        let mut chat = Chat { conversation: Conversation::new(setup), link: Some(link), log: None, stderr: Vec::new(), command: None };
+        chat.flush();
+        chat
+    }
+
+    /// Keeps every line from now on, both ways, in `file`, as `-> ` for crabsim's and `<- ` for the agent's,
+    /// the agent's stderr as `stderr: `: a recording a fake agent replays.
+    pub fn record_to(&mut self, file: &Path) -> std::io::Result<()> {
+        self.log = Some(std::fs::OpenOptions::new().create(true).append(true).open(file)?);
+        Ok(())
+    }
+
+    /// The command the agent was started with.
+    pub fn command(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+
+    pub fn conversation(&self) -> &Conversation {
+        &self.conversation
+    }
+
+    fn log(&mut self, line: String) {
+        if let Some(log) = self.log.as_mut() {
+            let _ = writeln!(log, "{line}");
+        }
+    }
+
+    /// Takes in what came from the agent and sends what the conversation has for it. Whether
+    /// anything changed, so the window draws again.
+    pub fn poll(&mut self) -> bool {
+        let read = self.link.as_mut().map(Link::read).unwrap_or_default();
+        let changed = !read.is_empty();
+        for incoming in read {
+            match incoming {
+                Incoming::Line(line) => {
+                    self.log(format!("<- {line}"));
+                    self.conversation.receive(&line);
+                }
+                Incoming::Stderr(line) => {
+                    self.log(format!("stderr: {line}"));
+                    self.stderr.push(line);
+                    if self.stderr.len() > STDERR_KEPT {
+                        self.stderr.remove(0);
+                    }
+                }
+                Incoming::Closed => {
+                    let status = self.link.as_mut().and_then(Link::exit_status);
+                    let mut why = match status {
+                        Some(status) => format!("The agent ended ({status})"),
+                        None => "The agent ended".to_string(),
+                    };
+                    if !self.stderr.is_empty() {
+                        why += &format!(". It said:\n{}", self.stderr.join("\n"));
+                    }
+                    self.conversation.ended(why);
+                    self.link = None;
+                }
+            }
+        }
+        self.flush();
+        changed
+    }
+
+    fn flush(&mut self) {
+        for message in self.conversation.outgoing() {
+            let line = message.to_string();
+            self.log(format!("-> {line}"));
+            if let Some(link) = self.link.as_mut() {
+                if link.write(&line).is_err() {
+                    // Its end comes in as Closed.
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Sends the user's message (`Conversation::send`).
+    pub fn send(&mut self, text: &str) -> Sent {
+        let sent = self.conversation.send(text);
+        self.flush();
+        sent
+    }
+
+    /// Stops the agent's turn, giving back the messages kept for its end (`Conversation::cancel`).
+    pub fn cancel(&mut self) -> String {
+        let back = self.conversation.cancel();
+        self.flush();
+        back
+    }
+
+    /// Answers a permission card (`Conversation::answer`).
+    pub fn answer(&mut self, at: usize, choice: usize) -> Result<(), String> {
+        let answered = self.conversation.answer(at, choice);
+        self.flush();
+        answered
+    }
+
+    pub fn set_mode(&mut self, mode: &str) {
+        self.conversation.set_mode(mode);
+        self.flush();
+    }
+
+    pub fn set_setting(&mut self, id: &str, value: &str) {
+        self.conversation.set_setting(id, value);
+        self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A window keeps its chat in a resource, which must be `Send` and `Sync`.
+    #[test]
+    fn a_chat_can_be_kept_in_a_windows_resource() {
+        fn shared<T: Send + Sync>() {}
+        shared::<super::Chat>();
+    }
+
+    /// A crash on Windows, such as an access violation, keeps the hex code Windows writes.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_crash_is_worded_in_hex() {
+        use std::os::windows::process::ExitStatusExt;
+        assert_eq!(super::worded(std::process::ExitStatus::from_raw(0xc000_0005)), "exit code 0xc0000005");
+        assert_eq!(super::worded(std::process::ExitStatus::from_raw(1)), "exit code 1");
+    }
+}

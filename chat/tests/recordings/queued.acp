@@ -1,0 +1,22 @@
+# An agent that doesn't take messages into a running turn: one sent while it works waits, two are
+# sent as one turn once it ends. Its mode and settings are switched from the header, the model
+# the older way, with `models` and session/set_model, one refused. Stop gives back what waits.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"other-agent","version":"2.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s9","modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"code","name":"Code"}]},"models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]},"configOptions":[{"id":"reasoning","name":"Reasoning","category":"thought_level","type":"select","currentValue":"off","options":[{"group":"basic","name":"Basic","options":[{"value":"off","name":"Off"},{"value":"on","name":"On"}]}]}]}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"s9","modeId":"code"}}
+<- {"jsonrpc":"2.0","id":3,"result":{}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"s9","configId":"reasoning","value":"on"}}
+<- {"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"reasoning","name":"Reasoning","category":"thought_level","type":"select","currentValue":"on","options":[{"value":"off","name":"Off"},{"value":"on","name":"On"}]}]}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/set_model","params":{"sessionId":"s9","modelId":"large"}}
+<- {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"large isn't available on your plan"}}
+-> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s9","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Describe line.json"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s9","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It has three stations."}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s9","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}
+<- {"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s9","prompt":[{"type":"text","text":"And the Drain?\n\nAnd the Source?"}]}}
+<- {"jsonrpc":"2.0","id":7,"result":{"stopReason":"max_tokens"}}
+-> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s9","prompt":[{"type":"text","text":"Run it"}]}}
+-> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s9"}}
+<- {"jsonrpc":"2.0","id":8,"result":{"stopReason":"cancelled"}}

@@ -18,13 +18,15 @@ name = "reference"
 harness = false
 
 # The engine is the root package, with member crates for model files (`model/`), the operation
-# catalogue (`catalogue/`), the headless CLI (`cli/`), the MCP server (`mcp/`) and the UI (`ui/`). The
-# UI and the MCP server aren't default members, so `cargo test` and `cargo bench` here never build
-# Bevy or tokio. The engine depends on none of them (ADR 0009).
+# catalogue (`catalogue/`), the headless CLI (`cli/`), the MCP server (`mcp/`), the UI (`ui/`) and
+# the chat (`chat/`). The UI and the MCP server aren't default members, so `cargo test` and
+# `cargo bench` here never build Bevy or tokio. The chat speaks ACP with plain threads, so it is
+# one, and its replayed sessions are tested on every build (ADR 0031). The engine depends on none
+# of them (ADR 0009).
 [workspace]
 exclude = ["code-examples", "code-host/tests/modules"]
-members = ["model", "catalogue", "cli", "mcp", "ui", "code-host", "guest"]
-default-members = [".", "model", "catalogue", "cli", "code-host", "guest"]
+members = ["model", "catalogue", "cli", "mcp", "ui", "code-host", "guest", "chat"]
+default-members = [".", "model", "catalogue", "cli", "code-host", "guest", "chat"]
 
 # Measured with the reference benchmark: about 11% less time than the default on the demo model
 # and 7% on the large one. Fat LTO measured the same as thin and takes longer to build.

@@ -329,6 +329,13 @@ pub(crate) fn worded(changes: &[Change]) -> String {
     shortened(&changes.iter().map(Change::wording).collect::<Vec<_>>().join("; "), changes.len())
 }
 
+/// One change of an `edit_model` batch, given as JSON, in the command language as the change
+/// history words it, such as `connect Split > Drill`, for front-ends showing what an agent asks to
+/// change, such as the chat's permission cards (ADR 0031). A change that isn't one gives why.
+pub fn word_change(change: &Value) -> Result<String, String> {
+    serde_json::from_value::<Change>(change.clone()).map(|change| change.wording()).map_err(|error| error.to_string())
+}
+
 /// `wording`, cut short past the length the history keeps, saying how many changes it was.
 pub(crate) fn shortened(wording: &str, changes: usize) -> String {
     if wording.chars().count() <= WORDING_LENGTH {

@@ -1,0 +1,12 @@
+# Recorded ACP sessions
+
+Each file is a session between crabsim and an agent, as `Chat::record_to` writes it and the
+fake agent replays it (`crabsim_chat::replay`): `-> ` for a message crabsim sent, `<- ` for one the
+agent sent, in the order crabsim saw them, `stderr: ` for the agent's stderr, `#` for comments.
+A message crabsim sent is a pattern: a string `"*"` matches anything, and `cwd`, `mcpServers` and
+`clientInfo` are never compared.
+
+These first ones were written by hand for spec issue 174's PR 1, following ACP version 1's schema
+(agentclientprotocol.com) and what the prototype on `prototype/acp-chat` parsed from
+`@agentclientprotocol/claude-agent-acp` 0.113.0. Sessions recorded with Claude Code in the window
+(`crabsim-ui --chat-log <file>`) should replace or join them.

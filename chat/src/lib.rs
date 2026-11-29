@@ -1,0 +1,21 @@
+//! The chat inside crabsim's window (ADR 0031, spec issue 174): crabsim hosts an existing agent,
+//! Claude Code first, over the Agent Client Protocol, rather than being one. This crate is the ACP
+//! client, a conversation's state and crabsim's permission rules, as plain Rust without egui, like
+//! the window's view state; the window draws it. The engine gains nothing (ADR 0009).
+//!
+//! - `conversation`: one conversation as state with no I/O, messages in and out.
+//! - `permissions`: whose a tool is, and what crabsim answers or asks for it.
+//! - `words`: crabsim's operations in crabsim's words.
+//! - `link`: the agent's process, and `Chat`, a conversation on its link.
+//! - `replay`: recorded sessions and the fake agent replaying them, for tests.
+
+pub mod conversation;
+pub mod link;
+pub mod permissions;
+pub mod replay;
+pub mod words;
+
+pub use conversation::{Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, ToolCall, ToolStatus};
+pub use link::{AgentCommand, CLAUDE_ADAPTER, Chat, Incoming, Link, Waker, find_mcp};
+pub use permissions::{Choice, Operations, Whose};
+pub use replay::{FakeAgent, Recording, Replay};

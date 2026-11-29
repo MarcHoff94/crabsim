@@ -1,0 +1,8 @@
+# The agent refuses a session until the user logs in, and asks for a file, which crabsim doesn't
+# offer, so the conversation ends saying how to go on.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"claude-login","name":"Log in with Claude"}],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":7,"method":"fs/read_text_file","params":{"sessionId":"none","path":"/etc/passwd"}}
+-> {"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"*"}}
+<- {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}

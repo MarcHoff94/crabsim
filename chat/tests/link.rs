@@ -1,0 +1,116 @@
+//! The chat on a real link: the agent given as a command, its process started in the models
+//! folder and ended with the chat, the session recorded as the fake agent replays it, and the fake
+//! agent's own checks.
+
+use crabsim_chat::{AgentCommand, Chat, FakeAgent, Operations, Phase, Recording, Sent, Setup};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+fn recording(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings").join(name)
+}
+
+fn setup(models: &Path) -> Setup {
+    Setup { models: models.to_path_buf(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim() }
+}
+
+/// Polls until `done` holds, or fails after a few seconds.
+fn until(chat: &mut Chat, done: impl Fn(&Chat) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(chat) {
+        assert!(Instant::now() < deadline, "timed out: {:#?}", chat.conversation().entries());
+        chat.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn folder(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("crabsim-chat-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_command_line_is_read_as_people_write_it() {
+    let command = AgentCommand::parse(r#"npx -y "@scope/my agent" --flag"#).unwrap();
+    assert_eq!(command.program, "npx");
+    assert_eq!(command.args, ["-y", "@scope/my agent", "--flag"]);
+    assert_eq!(command.line(), r#"npx -y "@scope/my agent" --flag"#);
+    assert!(AgentCommand::parse("  ").is_err());
+    assert!(AgentCommand::parse(r#"npx "open"#).is_err());
+    assert_eq!(AgentCommand::claude().args, ["-y", "@agentclientprotocol/claude-agent-acp@0.113.0"]);
+}
+
+#[test]
+fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_recorded() {
+    let models = folder("process");
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counted = woken.clone();
+    let log = models.join("session.acp");
+    let mut chat = Chat::start(
+        &command,
+        setup(&models),
+        Arc::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }),
+        Some(&log),
+    );
+    until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
+    assert_eq!(chat.send("Which station is the bottleneck in line.json?"), Sent::Prompted);
+    // The fake agent ends once its recording has, having checked every message crabsim sent.
+    until(&mut chat, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    let Phase::Ended(why) = chat.conversation().phase() else { unreachable!() };
+    assert!(why.starts_with("The agent ended (exit code 0)"), "{why}");
+    assert!(chat.conversation().tool("toolu_02").is_some());
+    assert!(woken.load(Ordering::Relaxed) > 0, "the link woke the window");
+    // What was recorded replays.
+    let recorded = Recording::read(&log).unwrap();
+    assert!(recorded.steps.len() > 10, "{recorded:?}");
+    let (fake, link) = FakeAgent::start(recorded, Arc::new(|| {}));
+    let mut again = Chat::on(link, setup(&models));
+    until(&mut again, |chat| *chat.conversation().phase() == Phase::Ready);
+    again.send("Which station is the bottleneck in line.json?");
+    until(&mut again, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    fake.finished(Duration::from_secs(5)).unwrap();
+    let _ = std::fs::remove_dir_all(&models);
+}
+
+#[test]
+fn an_agent_whose_recording_crabsim_breaks_says_why() {
+    let models = folder("mismatch");
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let mut chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
+    until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
+    chat.send("Something else");
+    until(&mut chat, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    let Phase::Ended(why) = chat.conversation().phase() else { unreachable!() };
+    assert!(why.contains("(exit code 1)") && why.contains("Something else"), "{why}");
+    let _ = std::fs::remove_dir_all(&models);
+}
+
+#[test]
+fn an_agent_that_cant_start_ends_the_conversation_saying_so() {
+    let models = folder("missing");
+    let command = AgentCommand::parse("crabsim-no-such-agent --acp").unwrap();
+    let chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
+    let Phase::Ended(why) = chat.conversation().phase() else { panic!("{:?}", chat.conversation().phase()) };
+    assert!(why.contains("couldn't start: crabsim-no-such-agent --acp"), "{why}");
+    let _ = std::fs::remove_dir_all(&models);
+}
+
+#[test]
+fn dropping_the_chat_ends_the_agent() {
+    let models = folder("drop");
+    // The fake agent waits for crabsim's prompt for good, as an agent waits for the user.
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let mut chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
+    until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
+    let started = Instant::now();
+    drop(chat);
+    assert!(started.elapsed() < Duration::from_secs(2), "it ended on its stdin closing, not by being killed");
+    let _ = std::fs::remove_dir_all(&models);
+}

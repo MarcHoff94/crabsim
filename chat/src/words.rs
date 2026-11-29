@@ -1,0 +1,136 @@
+//! crabsim's operations in crabsim's words, for the chat's tool call lines and permission cards,
+//! such as "Changed line.json: connect Split > Mill 2" (ADR 0031). An `edit_model` batch is worded
+//! in the command language, as the change history words it.
+
+use serde_json::Value;
+
+/// The longest a line shows of what a call does, all of it shown when the line is expanded.
+const LINE_LENGTH: usize = 160;
+
+fn text<'a>(input: &'a Value, key: &str) -> &'a str {
+    input[key].as_str().unwrap_or("?")
+}
+
+/// What an operation does to its input, as an order and as done, such as ("Read where line.json
+/// stands", "Read where line.json stands") or ("Change line.json", "Changed line.json").
+fn phrases(operation: &str, input: &Value) -> (String, String) {
+    let path = text(input, "path");
+    let run = text(input, "run");
+    let same = |phrase: String| (phrase.clone(), phrase);
+    match operation {
+        "edit_model" | "run_commands" => (format!("Change {path}"), format!("Changed {path}")),
+        "write_model" => (format!("Write {path}"), format!("Wrote {path}")),
+        "copy_model" => (format!("Copy {} to {}", text(input, "from"), text(input, "to")), format!("Copied {} to {}", text(input, "from"), text(input, "to"))),
+        "delete_model" => (format!("Delete {path}"), format!("Deleted {path}")),
+        "adopt_model" => (format!("Adopt {path} as it is"), format!("Adopted {path} as it is")),
+        "claim_model" => (format!("Claim {path}: {}", text(input, "goal")), format!("Claimed {path}: {}", text(input, "goal"))),
+        "release_model" => (format!("Release {path}"), format!("Released {path}")),
+        "undo_model" => (format!("Undo the latest change to {path}"), format!("Undid the latest change to {path}")),
+        "redo_model" => (format!("Redo a change to {path}"), format!("Redid a change to {path}")),
+        "start_run" => (format!("Start a run of {}", text(input, "model")), format!("Started a run of {}", text(input, "model"))),
+        "check_stage" => {
+            let stage = input["stage"].as_str().unwrap_or("verification");
+            (format!("Check {path}'s {stage}"), format!("Checked {path}'s {stage}"))
+        }
+        "cancel_run" => (format!("Cancel {run}"), format!("Cancelled {run}")),
+        "label_run" => (format!("Label {run}"), format!("Labelled {run}")),
+        "forget_run" => (format!("Forget {run}"), format!("Forgot {run}")),
+        "export_model" => (format!("Export {path}"), format!("Exported {path}")),
+        "save_macro" => (format!("Save the macro {}", text(input, "name")), format!("Saved the macro {}", text(input, "name"))),
+        "remove_macro" => (format!("Remove the macro {}", text(input, "name")), format!("Removed the macro {}", text(input, "name"))),
+        // Only reads, but it can take minutes, so the line says while it runs that it waits.
+        "wait_for_answer" => (format!("Wait for your answer to the requests in {path}"), format!("Waited for your answer to the requests in {path}")),
+        "get_status" => same(format!("Read where {path} stands")),
+        "read_model" => same(format!("Read {path}")),
+        "describe_model" => same(format!("Summed up {path}")),
+        "query_model" => same(format!("Asked about {path}'s structure")),
+        "get_attributes" => {
+            let target = input["target"].as_object().and_then(|target| target.values().next()).and_then(Value::as_str).unwrap_or("?");
+            same(format!("Read {target}'s values in {path}"))
+        }
+        "validate_model" => same(format!("Validated {}", input["path"].as_str().unwrap_or("a model"))),
+        "list_models" => same("Listed the models".to_string()),
+        "model_file_format" => same("Read the model file format".to_string()),
+        "list_figures" => same("Read the figures crabsim measures".to_string()),
+        "get_editors" => same("Read who holds the models".to_string()),
+        "get_history" => same(format!("Read {path}'s change history")),
+        "run_status" => same(format!("Read how {run} stands")),
+        "run_results" => same(format!("Read {run}'s results")),
+        "find_bottleneck" => same(format!("Found {run}'s bottleneck")),
+        "compare_runs" => same(format!("Compared {} with {}", text(input, "a"), text(input, "b"))),
+        "query_results" => same("Queried the results store".to_string()),
+        "list_macros" => same("Read the macros".to_string()),
+        other => same(format!("crabsim: {}", other.replace('_', " "))),
+    }
+}
+
+/// An `edit_model` batch's changes, one line each, in the command language.
+pub fn changes(input: &Value) -> Vec<String> {
+    input["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|change| crabsim_catalogue::word_change(change).unwrap_or_else(|_| format!("{} (not a change crabsim knows)", change["change"].as_str().unwrap_or("?"))))
+        .collect()
+}
+
+/// What a change operation does, after its phrase: an `edit_model` batch's changes and
+/// `run_commands`' line.
+fn what(operation: &str, input: &Value) -> Option<String> {
+    match operation {
+        "edit_model" => Some(changes(input).join("; ")).filter(|changes| !changes.is_empty()),
+        "run_commands" => input["commands"].as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+fn short(text: String) -> String {
+    if text.chars().count() <= LINE_LENGTH { text } else { format!("{}…", text.chars().take(LINE_LENGTH).collect::<String>()) }
+}
+
+/// A tool call's line for one of crabsim's operations: as an order while it waits or runs, as
+/// done once it has, and saying it didn't when it failed.
+pub fn line(operation: &str, input: &Value, done: Option<bool>) -> String {
+    let (order, past) = phrases(operation, input);
+    let phrase = match done {
+        Some(true) => past,
+        Some(false) => format!("Didn't: {}", lower_first(&order)),
+        None => order,
+    };
+    short(match what(operation, input) {
+        Some(what) => format!("{phrase}: {what}"),
+        None => phrase,
+    })
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A permission card's title for one of crabsim's changing operations, such as "Change line.json?".
+pub fn asking(operation: &str, input: &Value) -> String {
+    format!("{}?", phrases(operation, input).0)
+}
+
+/// What a permission card lists under its title: an `edit_model` batch's changes one a line,
+/// `run_commands`' line, or the other operations' input, a field a line.
+pub fn details(operation: &str, input: &Value) -> Vec<String> {
+    match operation {
+        "edit_model" => changes(input),
+        "run_commands" => input["commands"].as_str().map(|line| vec![line.to_string()]).unwrap_or_default(),
+        _ => fields(input),
+    }
+}
+
+/// An input's fields, one a line, such as "goal: a faster line".
+pub fn fields(input: &Value) -> Vec<String> {
+    match input.as_object() {
+        Some(fields) => fields.iter().map(|(key, value)| short(format!("{key}: {}", value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect(),
+        None if input.is_null() => Vec::new(),
+        None => vec![short(input.to_string())],
+    }
+}

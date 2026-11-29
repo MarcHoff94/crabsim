@@ -39,6 +39,7 @@ mod results;
 mod stages;
 mod store;
 
+pub use crate::edit::word_change;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, ModelProblem, OperationError};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};

@@ -118,8 +118,10 @@ pub enum Command {
     Labels,
     /// Into the Go to field.
     GoTo,
+    /// `C`: shows or hides the chat, its conversation going on.
+    ToggleChat,
     /// To the tab at this place, from 1: Inspector, the statistics window (which was the Results
-    /// tab), Paths, Agents.
+    /// tab), Paths, Agents, Status, and 6 the chat, with the cursor in it.
     Tab(usize),
     /// Into the selected object's first field.
     Edit,
@@ -239,7 +241,7 @@ impl Keys {
                 ('g', Key::Char('W')) => vec![Command::CloseAllWindows],
                 ('z', Key::Char('z')) => vec![Command::Centre],
                 // A digit alone begins a count, so a tab is `t` and its place.
-                ('t', Key::Char(tab @ '1'..='5')) => vec![Command::Tab(tab.to_digit(10).expect("a digit") as usize)],
+                ('t', Key::Char(tab @ '1'..='6')) => vec![Command::Tab(tab.to_digit(10).expect("a digit") as usize)],
                 ('@', Key::Char(name)) if name.is_alphanumeric() => vec![Command::RunMacro(name.to_string(), count.unwrap_or(1).max(1))],
                 ('q', Key::Char(name)) if name.is_alphanumeric() => {
                     self.recording = true;
@@ -277,6 +279,7 @@ impl Keys {
             Key::Char('G') => vec![Command::Last],
             Key::Char('w') => vec![Command::OpenWindow],
             Key::Char('W') => vec![Command::CloseWindow],
+            Key::Char('C') => vec![Command::ToggleChat],
             // q stops a recording at once.
             Key::Char('q') if self.recording => {
                 self.recording = false;

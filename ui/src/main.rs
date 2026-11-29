@@ -38,6 +38,8 @@ use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
 use crabsim_ui::history::{Entry, History, Jump};
 use crabsim_ui::status::{ExpectationLine, Status};
+use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
+use crabsim_ui::chat::{ChatPanel, Escape};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -56,6 +58,19 @@ struct Opts {
     /// demo model in it the first time.
     #[arg(long)]
     models: Option<PathBuf>,
+    /// The agent the chat hosts over the Agent Client Protocol, as a command started in the models
+    /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, the default, which
+    /// needs Node.js and the agent's own login. Nothing starts until the chat is opened (t6).
+    #[arg(long)]
+    agent: Option<String>,
+    /// The `crabsim-mcp` the chat's agent starts on the models folder, when not the one built
+    /// beside the window (`cargo build --release -p crabsim-mcp`).
+    #[arg(long)]
+    mcp: Option<PathBuf>,
+    /// Records the chat's session, every line both ways, to this file, which crabsim-chat's fake
+    /// agent replays in tests.
+    #[arg(long)]
+    chat_log: Option<PathBuf>,
 }
 
 /// The models folder used when none is given.
@@ -85,7 +100,15 @@ const SHADES: [Shade; 9] =
 
 fn main() {
     let opts = Opts::parse();
-    let workspace = match opts.models {
+    let agent = match opts.agent.as_deref().map(AgentCommand::parse) {
+        Some(Ok(command)) => command,
+        Some(Err(why)) => {
+            eprintln!("The agent's command can't be read: {why}");
+            std::process::exit(2);
+        }
+        None => AgentCommand::claude(),
+    };
+    let mut workspace = match opts.models {
         Some(models) => Workspace::open(&models),
         None => match dirs::document_dir() {
             Some(documents) => Workspace::open_or_create(&documents.join(DEFAULT_MODELS_FOLDER)),
@@ -95,6 +118,10 @@ fn main() {
             }
         },
     };
+    workspace.set_agent(agent, opts.chat_log);
+    if let Some(mcp) = opts.mcp {
+        workspace.set_mcp(mcp);
+    }
     let mut view = ViewState::new(workspace.description());
     view.set_shapes(workspace.shapes());
     view.set_exit_lists(workspace.exit_lists());
@@ -201,6 +228,9 @@ fn main() {
             confirm_undo: None,
             select_names: None,
             grouping: false,
+            chat: ChatPanel::default(),
+            markdown: egui_commonmark::CommonMarkCache::default(),
+            waker: None,
         })
         .insert_resource(Session(Mutex::new(session)))
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
@@ -394,6 +424,13 @@ struct Ui {
     select_names: Option<Vec<String>>,
     /// The lines of a macro going one a frame are one step of undo, until the last has gone.
     grouping: bool,
+    /// The chat panel (ADR 0031): shown or hidden, and what is typed. Its conversation is the
+    /// workspace's.
+    chat: ChatPanel,
+    /// What the agent's markdown needs between frames.
+    markdown: egui_commonmark::CommonMarkCache,
+    /// Wakes an idle window when the agent sends something, set on the first frame.
+    waker: Option<Waker>,
 }
 
 /// An undo or redo the user is asked about first.
@@ -1309,8 +1346,18 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     }
 }
 
-fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, time: Res<Time<Real>>) -> Result {
+fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, time: Res<Time<Real>>, proxy: Res<EventLoopProxyWrapper>) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
+    if ui.waker.is_none() {
+        let proxy = (**proxy).clone();
+        ui.waker = Some(Arc::new(move || {
+            let _ = proxy.send_event(WinitUserEvent::WakeUp);
+        }));
+    }
+    // What the chat's agent sent since the last frame.
+    if ui.workspace.poll_chat() {
+        ctx.request_repaint();
+    }
     let mut root = egui::Ui::new(
         ctx.clone(),
         "root".into(),
@@ -1334,6 +1381,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Esc in a field only gives the keyboard back to the canvas: egui has already taken it from
     // the field, so the canvas mustn't read that Esc as unselecting too.
     let left_a_field = ui.field_had_keyboard && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    // Esc in the chat stops the agent while it works, the cursor staying in the chat, and
+    // otherwise gives the keys back to the canvas, as in any field.
+    if ui.chat.had_keyboard && !dialog_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        let working = ui.workspace.chat().is_some_and(|chat| chat.conversation().working());
+        if ChatPanel::escape(working) == Escape::Stop {
+            stop_the_agent(ui);
+            want_focus(&ctx, "chat");
+        }
+    }
     let keyboard_free = !dialog_open && !left_a_field && ctx.memory(|memory| memory.focused().is_none());
     let key_request = if keyboard_free {
         let typed = read_keys(&ctx);
@@ -1414,10 +1470,19 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     }
     let mut request = None;
+    let mut chat_toggled = false;
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, .. } = &mut *ui;
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open)
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, chat, .. } = &mut *ui;
+        let mut chat_shown = chat.shown();
+        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, &mut chat_shown);
+        if chat_shown != chat.shown() {
+            chat_toggled = true;
+        }
     });
+    if chat_toggled && ui.chat.toggle() {
+        open_the_chat(ui);
+        want_focus(&ctx, "chat");
+    }
     let mut bottom_of_bars = top.response.rect.bottom();
     // An agent's claim on the open model, whichever tab is open.
     let marker = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.marker(path));
@@ -1506,6 +1571,23 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if selected.is_some() {
         ui.class_selected = None;
+    }
+    // The chat, docked at the window's right edge beside the tabs.
+    if ui.chat.shown() {
+        let asked = egui::Panel::right("chat")
+            .resizable(true)
+            .default_size(CHAT_WIDTH)
+            .size_range(CHAT_NARROWEST..=CHAT_WIDEST)
+            .show(&mut root, |panel| {
+                let Ui { workspace, chat, markdown, .. } = &mut *ui;
+                chat_panel(panel, workspace, chat, markdown)
+            })
+            .inner;
+        if let Some(asked) = asked {
+            chat_asked(&ctx, ui, asked);
+        }
+    } else {
+        ui.chat.had_keyboard = false;
     }
     let inspector_left = inspector_panel(&mut root, |panel| {
         panel.horizontal(|row| {
@@ -3018,6 +3100,7 @@ fn top_bar(
     end_text: &mut String,
     keep_changes: &mut bool,
     statistics_open: &mut bool,
+    chat_shown: &mut bool,
 ) -> Option<Request> {
     let mut request = None;
     // Two rows, each narrower than the window's minimum width, so neither wraps or loses a
@@ -3160,6 +3243,10 @@ fn top_bar(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let hint = "The run so far in a window of its own: each Drain's throughput, every Station's shares of time, the Buffers and the likely bottleneck (t2)";
+            let chat = "Talk to an agent, such as Claude Code, beside the model: it changes models through crabsim's operations, and every call it makes shows (t6 opens it, C shows or hides it)";
+            if ui.selectable_label(*chat_shown, "Chat").on_hover_text(chat).clicked() {
+                *chat_shown = !*chat_shown;
+            }
             if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
                 *statistics_open = !*statistics_open;
             }
@@ -5629,9 +5716,15 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::CloseAllWindows => ui.windows.close_all(),
+        Command::ToggleChat => {
+            if ui.chat.toggle() {
+                open_the_chat(ui);
+                want_focus(ctx, "chat");
+            }
+        }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 5) {
+            match place.clamp(1, 6) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -5639,6 +5732,11 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
+                6 => {
+                    ui.chat.open();
+                    open_the_chat(ui);
+                    want_focus(ctx, "chat");
+                }
                 _ => {
                     ui.tab = Tab::Status;
                     ui.status = None;
@@ -6065,7 +6163,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4 t5", "the Inspector, Paths, Agents and Status tabs"), ("t2", "the statistics window"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4 t5", "the Inspector, Paths, Agents and Status tabs"), ("t2", "the statistics window"), ("t6", "the chat, with the cursor in it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -6482,6 +6580,306 @@ fn pace_frames(ui: Res<Ui>, time: Res<Time<Real>>, mut winit: ResMut<WinitSettin
     }
 }
 
+/// The chat panel's width to start with, and the narrowest and widest it may be dragged to.
+const CHAT_WIDTH: f32 = 380.0;
+const CHAT_NARROWEST: f32 = 280.0;
+const CHAT_WIDEST: f32 = 760.0;
+
+/// What the chat panel asks for.
+enum ChatAsk {
+    Send(String),
+    Stop,
+    Answer(usize, usize),
+    Mode(String),
+    Setting(String, String),
+    Hide,
+    Restart,
+}
+
+/// Opens the chat: the first time, its agent starts (ADR 0031).
+fn open_the_chat(ui: &mut Ui) {
+    if let Some(waker) = ui.waker.clone() {
+        ui.workspace.open_chat(waker);
+    }
+}
+
+/// Stops the agent's turn, the messages that waited for it going back into the chat's field.
+fn stop_the_agent(ui: &mut Ui) {
+    if let Some(chat) = ui.workspace.chat_mut() {
+        let back = chat.cancel();
+        ui.chat.give_back(back);
+    }
+}
+
+fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
+    match asked {
+        ChatAsk::Stop => stop_the_agent(ui),
+        ChatAsk::Hide => {
+            ui.chat.toggle();
+        }
+        ChatAsk::Restart => {
+            if let Some(waker) = ui.waker.clone() {
+                ui.workspace.restart_chat(waker);
+            }
+            want_focus(ctx, "chat");
+        }
+        asked => {
+            let Some(chat) = ui.workspace.chat_mut() else { return };
+            match asked {
+                ChatAsk::Send(text) => {
+                    chat.send(&text);
+                }
+                ChatAsk::Answer(at, choice) => {
+                    let _ = chat.answer(at, choice);
+                }
+                ChatAsk::Mode(mode) => chat.set_mode(&mode),
+                ChatAsk::Setting(id, value) => chat.set_setting(&id, &value),
+                _ => {}
+            }
+        }
+    }
+    ctx.request_repaint();
+}
+
+/// The chat: its header with the agent's mode, settings and context, the conversation, and the
+/// field to write in, at the foot.
+fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+    let mut asked = None;
+    let Some(chat) = workspace.chat() else {
+        state.had_keyboard = false;
+        panel.horizontal(|row| {
+            row.strong("Chat");
+            if row.button("Hide").on_hover_text("Hides the chat (C)").clicked() {
+                asked = Some(ChatAsk::Hide);
+            }
+        });
+        panel.label("The chat needs a models folder for its agent to work in.");
+        return asked;
+    };
+    let conversation = chat.conversation();
+    let header = conversation.header();
+    let working = conversation.working();
+    let ended = matches!(conversation.phase(), Phase::Ended(_));
+    panel.add_space(4.0);
+    panel.horizontal(|row| {
+        let name = header.agent.clone().unwrap_or_else(|| "Starting the agent".to_string());
+        row.strong(name).on_hover_text(format!("Started with: {}", workspace.agent_line()));
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            if row.button("Hide").on_hover_text("Hides the chat, the conversation going on (C)").clicked() {
+                asked = Some(ChatAsk::Hide);
+            }
+        });
+    });
+    if let Some(title) = &header.title {
+        panel.weak(title);
+    }
+    panel.horizontal_wrapped(|row| {
+        if !header.modes.is_empty() {
+            let current = header.modes.iter().find(|mode| Some(&mode.value) == header.mode.as_ref()).map_or_else(|| header.mode.clone().unwrap_or_default(), |mode| mode.name.clone());
+            egui::ComboBox::from_id_salt("chat mode").selected_text(current).show_ui(row, |menu| {
+                for mode in &header.modes {
+                    if menu.selectable_label(Some(&mode.value) == header.mode.as_ref(), &mode.name).on_hover_text(&mode.description).clicked() {
+                        asked = Some(ChatAsk::Mode(mode.value.clone()));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The agent's mode, its own: how much it asks before acting");
+        }
+        for setting in &header.settings {
+            let current = setting.items.iter().find(|item| item.value == setting.current).map_or_else(|| setting.current.clone(), |item| item.name.clone());
+            egui::ComboBox::from_id_salt(("chat setting", &setting.id)).selected_text(current).show_ui(row, |menu| {
+                for item in &setting.items {
+                    if menu.selectable_label(item.value == setting.current, &item.name).on_hover_text(&item.description).clicked() {
+                        asked = Some(ChatAsk::Setting(setting.id.clone(), item.value.clone()));
+                    }
+                }
+            })
+            .response
+            .on_hover_text(format!("The agent's {}", setting.name.to_lowercase()));
+        }
+        if let Some(context) = &header.context {
+            let hint = match &context.cost {
+                Some(cost) => format!("How much of the agent's context this conversation takes, crabsim's tool list included. The agent's estimate of the cost so far: {cost}"),
+                None => "How much of the agent's context this conversation takes, crabsim's tool list included".to_string(),
+            };
+            row.label(context.text()).on_hover_text(hint);
+        }
+    });
+    panel.separator();
+    egui::Panel::bottom("chat field").show(panel, |foot| {
+        foot.add_space(4.0);
+        for waiting in conversation.queued() {
+            foot.weak(format!("Waits for the agent's turn to end: {waiting}"));
+        }
+        // Enter sends, taken before the field would read it; Shift+Enter starts a new line, so
+        // only an Enter with no modifier is taken (`consume_key` would take Shift+Enter too).
+        if state.had_keyboard && !ended && foot.input_mut(plain_enter) {
+            asked = state.take_draft().map(ChatAsk::Send).or(asked.take());
+        }
+        let hint = if working && header.steers {
+            "Write to steer the agent's turn"
+        } else if working {
+            "Write: it goes once the agent's turn ends"
+        } else {
+            "Write to the agent. Enter sends, Shift+Enter starts a new line"
+        };
+        let field = egui::TextEdit::multiline(&mut state.draft)
+            .hint_text(hint)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter));
+        let response = foot.add_enabled(!ended, field);
+        focus_if_wanted(foot, &response, "chat");
+        state.had_keyboard = response.has_focus();
+        foot.horizontal(|row| {
+            if working {
+                row.spinner();
+                let label = if conversation.cancelling() { "Stopping" } else { "Stop" };
+                if row.add_enabled(!conversation.cancelling(), egui::Button::new(label)).on_hover_text("Stops the agent's turn (Esc in the chat)").clicked() {
+                    asked = Some(ChatAsk::Stop);
+                }
+            }
+            if ended {
+                if row.button("Start the agent again").on_hover_text("A new conversation with a new agent").clicked() {
+                    asked = Some(ChatAsk::Restart);
+                }
+            } else if row.button("Send").on_hover_text("Sends what you wrote (Enter)").clicked() {
+                if let Some(text) = state.take_draft() {
+                    asked = Some(ChatAsk::Send(text));
+                }
+            }
+        });
+        foot.add_space(4.0);
+    });
+    egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(panel, |list| {
+        for (at, entry) in conversation.entries().iter().enumerate() {
+            chat_entry(list, at, entry, markdown, &mut asked);
+        }
+        if *conversation.phase() == Phase::Starting {
+            list.horizontal(|row| {
+                row.spinner();
+                row.weak(format!("Starting {}", workspace.agent_line()));
+            });
+        }
+    });
+    asked
+}
+
+/// Takes an Enter pressed with no modifier out of the frame's input, saying whether there was one.
+fn plain_enter(input: &mut egui::InputState) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| !matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.matches_exact(egui::Modifiers::NONE)));
+    input.events.len() != before
+}
+
+/// One entry of the conversation.
+fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
+    match entry {
+        ChatEntry::Note(text) => {
+            egui::CollapsingHeader::new(egui::RichText::new("What crabsim told the agent").weak()).id_salt(("chat note", at)).default_open(false).show(list, |inside| {
+                inside.label(text);
+            });
+        }
+        ChatEntry::User { text, steered } => {
+            list.add_space(6.0);
+            egui::Frame::new().fill(egui::Color32::from_rgb(40, 52, 72)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
+                inside.set_width(inside.available_width());
+                inside.label(text);
+                if *steered {
+                    inside.weak("into the agent's running turn");
+                }
+            });
+            list.add_space(4.0);
+        }
+        ChatEntry::Agent { text, .. } => {
+            egui_commonmark::CommonMarkViewer::new().show(list, markdown, text);
+        }
+        ChatEntry::Thought { text, .. } => {
+            egui::CollapsingHeader::new(egui::RichText::new("Thinking").weak().italics()).id_salt(("chat thought", at)).default_open(false).show(list, |inside| {
+                inside.weak(text);
+            });
+        }
+        ChatEntry::Tool(call) if call.hidden => {}
+        ChatEntry::Tool(call) => {
+            let (mark, colour) = match call.status {
+                crabsim_chat::ToolStatus::Pending => ("waits", egui::Color32::GRAY),
+                crabsim_chat::ToolStatus::InProgress => ("runs", egui::Color32::from_rgb(220, 180, 80)),
+                crabsim_chat::ToolStatus::Completed => ("done", egui::Color32::from_rgb(110, 190, 110)),
+                crabsim_chat::ToolStatus::Failed => ("failed", egui::Color32::from_rgb(220, 90, 90)),
+            };
+            let line = egui::RichText::new(format!("{}  ({mark})", call.line())).color(colour);
+            let shown = egui::CollapsingHeader::new(line).id_salt(("chat tool", &call.id)).default_open(false).show(list, |inside| {
+                if let crabsim_chat::Whose::Crabsim { operation, .. } = &call.whose {
+                    inside.weak(format!("crabsim's {operation}"));
+                } else if !call.kind.is_empty() {
+                    inside.weak(format!("The agent's own tool ({})", call.kind));
+                }
+                for place in &call.locations {
+                    inside.monospace(place);
+                }
+                for item in &call.content {
+                    inside.monospace(item);
+                }
+                if !call.input.is_null() {
+                    inside.weak("Input");
+                    inside.monospace(serde_json::to_string_pretty(&call.input).unwrap_or_default());
+                }
+                if !call.output.is_null() {
+                    inside.weak("Output");
+                    inside.monospace(serde_json::to_string_pretty(&call.output).unwrap_or_default());
+                }
+            });
+            if let Some(note) = &call.note {
+                shown.header_response.on_hover_text(note);
+            }
+        }
+        ChatEntry::Plan(steps) => {
+            list.add_space(4.0);
+            list.strong("Plan");
+            for step in steps {
+                let mut done = step.done();
+                let text = if step.status == "in_progress" { egui::RichText::new(&step.content).strong() } else { egui::RichText::new(&step.content) };
+                list.add_enabled(false, egui::Checkbox::new(&mut done, text));
+            }
+            list.add_space(4.0);
+        }
+        ChatEntry::Permission(permission) => {
+            list.add_space(4.0);
+            egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(list, |card| {
+                card.set_width(card.available_width());
+                let whose = match &permission.whose {
+                    crabsim_chat::Whose::Crabsim { .. } => "crabsim asks for the agent",
+                    crabsim_chat::Whose::Agent => "The agent asks",
+                };
+                card.weak(whose);
+                card.strong(&permission.title);
+                for line in &permission.details {
+                    card.monospace(line);
+                }
+                match &permission.answer {
+                    Some(answer) => {
+                        card.weak(format!("You chose: {answer}"));
+                    }
+                    None => {
+                        card.horizontal_wrapped(|row| {
+                            for (index, choice) in permission.choices.iter().enumerate() {
+                                if row.button(&choice.label).on_hover_text(&choice.hint).clicked() {
+                                    *asked = Some(ChatAsk::Answer(at, index));
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+            list.add_space(4.0);
+        }
+        ChatEntry::Info(text) => {
+            list.weak(egui::RichText::new(text).italics());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6508,6 +6906,59 @@ mod tests {
             });
         }
         edges
+    }
+
+    /// A workspace on a new folder whose chat's agent is a fake one replaying the first turn,
+    /// waiting for its session.
+    fn chatting(folder: &std::path::Path) -> Workspace {
+        let _ = std::fs::remove_dir_all(folder);
+        std::fs::create_dir_all(folder).unwrap();
+        let mut workspace = Workspace::open(folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/first-turn.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while *workspace.chat().unwrap().conversation().phase() != Phase::Ready {
+            assert!(std::time::Instant::now() < deadline);
+            workspace.poll_chat();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        workspace
+    }
+
+    #[test]
+    fn enter_in_the_chat_sends_and_shift_enter_starts_a_new_line() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-keys-{}", std::process::id()));
+        let workspace = chatting(&folder);
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = ctx.run_ui(input, |root| {
+                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, panel, &mut markdown)).inner;
+            });
+            asked
+        };
+        want_focus(&ctx, "chat");
+        frame(Vec::new(), &mut panel);
+        frame(Vec::new(), &mut panel);
+        assert!(panel.had_keyboard, "t6 puts the cursor in the chat");
+        let typed = vec![egui::Event::Text("Add a Buffer".into()), key(egui::Key::Enter, egui::Modifiers::SHIFT), egui::Event::Text("before the Press".into())];
+        assert!(frame(typed, &mut panel).is_none(), "Shift+Enter doesn't send");
+        assert_eq!(panel.draft, "Add a Buffer\nbefore the Press");
+        let asked = frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut panel);
+        assert!(matches!(asked, Some(ChatAsk::Send(text)) if text == "Add a Buffer\nbefore the Press"));
+        assert_eq!(panel.draft, "", "and Enter didn't add a line either");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

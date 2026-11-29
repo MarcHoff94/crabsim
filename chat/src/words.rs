@@ -38,6 +38,8 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "export_model" => (format!("Export {path}"), format!("Exported {path}")),
         "save_macro" => (format!("Save the macro {}", text(input, "name")), format!("Saved the macro {}", text(input, "name"))),
         "remove_macro" => (format!("Remove the macro {}", text(input, "name")), format!("Removed the macro {}", text(input, "name"))),
+        // Only reads, but it can take minutes, so the line says while it runs that it waits.
+        "wait_for_answer" => (format!("Wait for your answer to the requests in {path}"), format!("Waited for your answer to the requests in {path}")),
         "get_status" => same(format!("Read where {path} stands")),
         "read_model" => same(format!("Read {path}")),
         "describe_model" => same(format!("Summed up {path}")),

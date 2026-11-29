@@ -64,7 +64,7 @@ fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_rec
     // The fake agent ends once its recording has, having checked every message crabsim sent.
     until(&mut chat, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
     let Phase::Ended(why) = chat.conversation().phase() else { unreachable!() };
-    assert!(why.starts_with("The agent ended (exit status: 0)"), "{why}");
+    assert!(why.starts_with("The agent ended (exit code 0)"), "{why}");
     assert!(chat.conversation().tool("toolu_02").is_some());
     assert!(woken.load(Ordering::Relaxed) > 0, "the link woke the window");
     // What was recorded replays.
@@ -88,7 +88,7 @@ fn an_agent_whose_recording_crabsim_breaks_says_why() {
     chat.send("Something else");
     until(&mut chat, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
     let Phase::Ended(why) = chat.conversation().phase() else { unreachable!() };
-    assert!(why.contains("exit status: 1") && why.contains("Something else"), "{why}");
+    assert!(why.contains("(exit code 1)") && why.contains("Something else"), "{why}");
     let _ = std::fs::remove_dir_all(&models);
 }
 

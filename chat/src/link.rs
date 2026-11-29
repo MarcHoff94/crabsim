@@ -166,17 +166,29 @@ impl Link {
         self.incoming.get_mut().expect("never poisoned").recv_timeout(timeout).ok()
     }
 
-    /// How the process ended, once it has.
+    /// How the process ended, once it has, in crabsim's words.
     pub fn exit_status(&mut self) -> Option<String> {
         let child = self.child.as_mut()?;
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Some(status.to_string()),
+                Ok(Some(status)) => return Some(worded(status)),
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 _ => return None,
             }
         }
+    }
+}
+
+/// How a process ended, worded the same on every platform, such as "exit code 1": the standard
+/// library says "exit status: 1" on Unix and "exit code: 1" on Windows. A Windows crash's code is
+/// given in hex, as Windows writes it, such as "exit code 0xc0000005", and a Unix signal as the
+/// standard library words it.
+fn worded(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("exit code {:#x}", code as u32),
+        Some(code) => format!("exit code {code}"),
+        None => status.to_string(),
     }
 }
 
@@ -365,5 +377,14 @@ mod tests {
     fn a_chat_can_be_kept_in_a_windows_resource() {
         fn shared<T: Send + Sync>() {}
         shared::<super::Chat>();
+    }
+
+    /// A crash on Windows, such as an access violation, keeps the hex code Windows writes.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_crash_is_worded_in_hex() {
+        use std::os::windows::process::ExitStatusExt;
+        assert_eq!(super::worded(std::process::ExitStatus::from_raw(0xc000_0005)), "exit code 0xc0000005");
+        assert_eq!(super::worded(std::process::ExitStatus::from_raw(1)), "exit code 1");
     }
 }

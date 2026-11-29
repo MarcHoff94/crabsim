@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 2,
+  "format_version": 3,
   "description": "A line with Buffers and a Station with capacity: a Saw, a Store of 10 places, a Mill, an Oven baking up to 6 at once for 25 s each, a Cooling section where every MU stays a minute and the newest that may leave goes first, and packing. The Mill fails most, so the Store fills while it is down.",
   "instances": [
     {

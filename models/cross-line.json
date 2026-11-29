@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 2,
+  "format_version": 3,
   "description": "Housings and Covers through cross conveyors (spec issue 148): both are sawn, then the Fork turns Housings left to the Mill, lying crosswise on the spur, while Covers go straight on to Paint. After the Mill, Housings turn right at the Corner and left again into the Join, which Covers pass straight through to the Drain.",
   "classes": [
     {

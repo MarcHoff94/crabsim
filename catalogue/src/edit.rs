@@ -63,6 +63,35 @@ pub enum Target {
     Class(String),
 }
 
+/// A draft line of a request (ADR 0030): a line written as an expectation is, new or replacing
+/// an agreed line it names in `replaces`, or a removal of an agreed line, `removes` alone.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftInput {
+    /// Left out for the first free of `e1`, `e2` and so on: its id once agreed, unique among
+    /// the agreed lines and the drafts of waiting requests.
+    pub id: Option<String>,
+    /// The line, such as `every Press.working_share since start >= 60%`. list_figures gives the
+    /// figures with their units and scopes.
+    pub text: Option<String>,
+    /// `verification`, the default, or `validation`.
+    pub stage: Option<String>,
+    /// What it takes for granted, such as "two shifts a day".
+    pub assumptions: Option<String>,
+    /// Where it comes from: a SysML element, a document or a person.
+    pub source: Option<String>,
+    /// How long its check runs after the warm-up, such as "8:00:00".
+    pub length: Option<String>,
+    /// Its check's warm-up, such as "1d".
+    pub warm_up: Option<String>,
+    /// Its check's observations, from 1 to 10,000.
+    pub observations: Option<u32>,
+    /// The agreed line it replaces once accepted, by id.
+    pub replaces: Option<String>,
+    /// The agreed line it removes once accepted, by id: given alone.
+    pub removes: Option<String>,
+}
+
 /// One change to a model. Names are instance or class names, and attribute values are written
 /// exactly as in a model file, such as `"0:45"` for a time.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -153,12 +182,13 @@ pub enum Change {
     /// For the user only: gives an instance another stream, which ends pairing with every earlier
     /// run of it. Not advised: crabsim gives each instance its stream when it's placed.
     SetStream { name: String, stream: u64 },
-    /// Adds an expectation (ADR 0030) after the others: one line crabsim judges on its own after
-    /// every run, such as `every Press.working_share since start >= 60%` or `Buffer.mus always <=
-    /// 20`. list_figures gives the figures with their units and scopes. `id` is left out for the
-    /// first free of `e1`, `e2` and so on. `stage` is `verification`, the default, or `validation`.
-    /// An agent's is proposed until the user accepts it; the user's is accepted at once. `length`,
-    /// `warm_up` and `observations` are for a check that must run otherwise than its stage's.
+    /// For the user only: adds an expectation (ADR 0030) after the others, agreed at once: one
+    /// line crabsim judges on its own after every run, such as `every Press.working_share since
+    /// start >= 60%` or `Buffer.mus always <= 20`. list_figures gives the figures with their units
+    /// and scopes. `id` is left out for the first free of `e1`, `e2` and so on. `stage` is
+    /// `verification`, the default, or `validation`. `length`, `warm_up` and `observations` are for
+    /// a check that must run otherwise than its stage's. An agent proposes lines as a request's
+    /// drafts instead.
     AddExpectation {
         id: Option<String>,
         text: String,
@@ -174,9 +204,9 @@ pub enum Change {
         /// Its check's observations, from 1 to 10,000.
         observations: Option<u32>,
     },
-    /// Changes what is given of an expectation: its text, stage, assumptions, source or check
-    /// settings, `""` removing any but the text. An agent may change only proposed ones: question
-    /// an accepted one instead. The user's change accepts it, answering a question.
+    /// For the user only: changes what is given of an agreed expectation: its text, stage,
+    /// assumptions, source or check settings, `""` removing any but the text. An agent proposes
+    /// a change as a request whose draft `replaces` it.
     SetExpectation {
         id: String,
         text: Option<String>,
@@ -188,28 +218,66 @@ pub enum Change {
         /// `0` removes it.
         observations: Option<u32>,
     },
-    /// Removes an expectation, and its id from the requests listing it. An agent may remove only
-    /// proposed ones.
+    /// For the user only: removes an agreed expectation. An agent proposes it as a request with a
+    /// draft that `removes` it.
     RemoveExpectation { id: String },
-    /// For the user only: accepts an expectation, also one an agent questioned.
-    AcceptExpectation { id: String },
-    /// Questions an accepted expectation, saying why, such as a throughput above what a Station
-    /// can do. It stays in force until the user accepts it again, changes it or removes it.
-    QuestionExpectation { id: String, question: String },
-    /// Adds a request (ADR 0030): what the user wants, in `words`, exactly as the user said them,
-    /// with your precise `restatement` and the `expectations` that check it, by id. `id` is left
-    /// out for the first free of `r1`, `r2` and so on. It is open and not accepted: the user
-    /// accepts it with its expectations in one step.
-    AddRequest { id: Option<String>, words: String, restatement: Option<String>, expectations: Option<Vec<String>> },
-    /// Changes what is given of a request: `built` true once you have built it, so crabsim says
-    /// whether it is met, or false to open it again. An agent may change the words, restatement
-    /// and expectations of a request only before the user accepts it.
-    SetRequest { id: String, words: Option<String>, restatement: Option<String>, expectations: Option<Vec<String>>, built: Option<bool> },
-    /// Removes a request, not its expectations. An agent may remove only one not accepted yet.
+    /// Adds a request (ADR 0030), the only way an agent proposes lines: what the user wants, in
+    /// `words`, exactly as the user said them, or for your own suggestion its `reason` instead;
+    /// your precise `restatement`; and its `drafts`, each a line written as an expectation is,
+    /// new, replacing an agreed line it names in `replaces`, or removing one, `removes` alone. `id`
+    /// is left out for the first free of `r1`, `r2` and so on. It waits for the user, who accepts
+    /// it whole, asks for changes or declines it; accepted, its drafts become agreed expectations
+    /// with the same ids. crabsim judges drafts in checks, but no stage rests on them until then.
+    AddRequest {
+        id: Option<String>,
+        words: Option<String>,
+        reason: Option<String>,
+        restatement: Option<String>,
+        drafts: Option<Vec<DraftInput>>,
+    },
+    /// Changes a waiting request's `words`, `reason` or `restatement`, `""` removing the
+    /// restatement; giving `words` drops a `reason` and the other way round. Only the agent that
+    /// wrote it, or the user, changes it, and only while it waits.
+    SetRequest { id: String, words: Option<String>, reason: Option<String>, restatement: Option<String> },
+    /// Removes a request. An agent removes only a waiting request of its own the user hasn't
+    /// answered yet: an answered one stays as the record. The agreed lines naming it become the
+    /// user's own.
     RemoveRequest { id: String },
-    /// For the user only: accepts a request's restatement and every expectation it lists, in one
-    /// step.
-    AcceptRequest { id: String },
+    /// Adds a draft line to the waiting request `request`, as add_request's `drafts` take it.
+    AddDraft {
+        request: String,
+        id: Option<String>,
+        text: Option<String>,
+        stage: Option<String>,
+        assumptions: Option<String>,
+        source: Option<String>,
+        length: Option<String>,
+        warm_up: Option<String>,
+        observations: Option<u32>,
+        replaces: Option<String>,
+        removes: Option<String>,
+    },
+    /// Changes what is given of a draft of the waiting request `request`, known by its `id`, or
+    /// for a removal by the line it removes: its text, stage, assumptions, source, check settings
+    /// or the agreed line it `replaces`, `""` removing any but the text. Only the agent that wrote
+    /// the request, or the user, changes it. The user's change is noted in the request's thread,
+    /// so the agent learns of it.
+    SetDraft {
+        request: String,
+        id: String,
+        text: Option<String>,
+        stage: Option<String>,
+        assumptions: Option<String>,
+        source: Option<String>,
+        length: Option<String>,
+        warm_up: Option<String>,
+        /// `0` removes it.
+        observations: Option<u32>,
+        replaces: Option<String>,
+    },
+    /// Removes a draft of the waiting request `request`, known by its `id`, or for a removal by
+    /// the line it removes.
+    RemoveDraft { request: String, id: String },
     /// Sets how a stage's checks run: `stage` is `verification` or `validation`, and each of
     /// `length`, `warm_up` and `observations` given replaces the stage's, `""` or `0` going back
     /// to the default (a day, no warm-up, 1 observation for verification and 10 for validation).
@@ -241,12 +309,12 @@ impl Change {
             Change::AddExpectation { .. } => "add_expectation",
             Change::SetExpectation { .. } => "set_expectation",
             Change::RemoveExpectation { .. } => "remove_expectation",
-            Change::AcceptExpectation { .. } => "accept_expectation",
-            Change::QuestionExpectation { .. } => "question_expectation",
             Change::AddRequest { .. } => "add_request",
             Change::SetRequest { .. } => "set_request",
             Change::RemoveRequest { .. } => "remove_request",
-            Change::AcceptRequest { .. } => "accept_request",
+            Change::AddDraft { .. } => "add_draft",
+            Change::SetDraft { .. } => "set_draft",
+            Change::RemoveDraft { .. } => "remove_draft",
             Change::SetStageSettings { .. } => "set_stage_settings",
         }
     }
@@ -315,14 +383,23 @@ impl Change {
             Change::SetExpectation { id, text: Some(text), .. } => format!("set the expectation {id}: {text}"),
             Change::SetExpectation { id, .. } => format!("set the expectation {id}"),
             Change::RemoveExpectation { id } => format!("remove the expectation {id}"),
-            Change::AcceptExpectation { id } => format!("accept the expectation {id}"),
-            Change::QuestionExpectation { id, question } => format!("question the expectation {id}: {question}"),
-            Change::AddRequest { id: Some(id), words, .. } => format!("request {id}: {words}"),
-            Change::AddRequest { id: None, words, .. } => format!("request {words}"),
-            Change::SetRequest { id, built: Some(true), .. } => format!("mark the request {id} built"),
+            Change::AddRequest { id, words, reason, .. } => {
+                let said = words.as_deref().or(reason.as_deref()).unwrap_or_default();
+                match id {
+                    Some(id) => format!("request {id}: {said}"),
+                    None => format!("request {said}"),
+                }
+            }
             Change::SetRequest { id, .. } => format!("set the request {id}"),
             Change::RemoveRequest { id } => format!("remove the request {id}"),
-            Change::AcceptRequest { id } => format!("accept the request {id}"),
+            Change::AddDraft { request, id, text, removes, .. } => match (id, text, removes) {
+                (_, _, Some(removes)) => format!("draft in {request}: remove {removes}"),
+                (Some(id), Some(text), _) => format!("draft in {request} {id}: {text}"),
+                (_, text, _) => format!("draft in {request}: {}", text.as_deref().unwrap_or_default()),
+            },
+            Change::SetDraft { request, id, text: Some(text), .. } => format!("set the draft {id} of {request}: {text}"),
+            Change::SetDraft { request, id, .. } => format!("set the draft {id} of {request}"),
+            Change::RemoveDraft { request, id } => format!("remove the draft {id} of {request}"),
             Change::SetStageSettings { stage, .. } => format!("set the {stage} settings"),
         }
     }
@@ -353,8 +430,11 @@ pub struct AlsoRemoved {
 struct Draft {
     model: Value,
     also: AlsoRemoved,
-    /// The changes come from the user, who alone may set a stream.
+    /// The changes come from the user, who alone may set a stream and change what is agreed.
     user: bool,
+    /// The agent making the changes, by the name its harness gave, which a request it adds
+    /// names: none for the user.
+    agent: Option<String>,
 }
 
 type Refusal = String;
@@ -420,21 +500,111 @@ impl Draft {
         })
     }
 
-    /// Accepts the expectation at `index`, answering any question.
-    fn accept_expectation_at(&mut self, index: usize) {
-        let fields = self.expectations()[index].as_object_mut().expect("an expectation is an object");
-        fields.insert("state".into(), json!("accepted"));
-        fields.remove("question");
+    /// Refused for an agent: the agreed lines are the user's to change.
+    fn agreed_by_user(&self, what: &str) -> Result<(), Refusal> {
+        if self.user {
+            return Ok(());
+        }
+        Err(format!(
+            "an agent doesn't {what} an agreed expectation: propose it as a request (add_request) with your reason, whose drafts add a line, replace one by naming it in `replaces`, or remove one with `removes`, and ask the user to answer it"
+        ))
     }
 
-    /// Renames an instance, or with `class` a class, in the expectations naming it, as their
-    /// subject or among the classes or steps they list, so a rename never breaks one. A line that
-    /// doesn't read is left for the model's own check.
+    /// The waiting request `id`, by its place in the list, which the caller may revise: the
+    /// user any, an agent only its own.
+    fn revisable(&mut self, id: &str) -> Result<usize, Refusal> {
+        let index = self.request(id)?;
+        let request = &self.requests()[index];
+        let state = request["state"].as_str().unwrap_or("waiting").to_string();
+        let author = request["agent"].as_str().map(str::to_owned);
+        match state.as_str() {
+            "accepted" => return Err(format!("`{id}` is accepted, and stays as the record of its lines: propose a change as a new request")),
+            "declined" => return Err(format!("the user declined `{id}`, which isn't revised: write a new request if you have a new proposal, saying what changed")),
+            _ => {}
+        }
+        if let (Some(me), Some(author)) = (&self.agent, &author)
+            && me != author
+        {
+            return Err(format!("`{id}` is {author}'s request: only the agent that wrote it revises it, so propose yours as a request of your own"));
+        }
+        Ok(index)
+    }
+
+    /// Every id a line has or had: the agreed lines' and every request's drafts', for a new id.
+    fn line_ids(&mut self) -> Vec<String> {
+        let mut ids: Vec<String> = self.expectations().iter().filter_map(|expectation| expectation["id"].as_str().map(str::to_owned)).collect();
+        for request in self.requests().iter() {
+            ids.extend(request["drafts"].as_array().into_iter().flatten().filter_map(|draft| draft["id"].as_str().map(str::to_owned)));
+        }
+        ids
+    }
+
+    /// A draft as the file writes it, given a free id if it has none.
+    fn draft_json(&mut self, input: DraftInput) -> Result<Value, Refusal> {
+        if let Some(removes) = input.removes {
+            if input.id.is_some() || input.text.is_some() || input.replaces.is_some() || input.stage.is_some() || input.assumptions.is_some() || input.source.is_some() || input.length.is_some() || input.warm_up.is_some() || input.observations.is_some() {
+                return Err("a draft that removes a line gives `removes` alone: to change the line instead, give its new `text` with `replaces`".to_string());
+            }
+            return Ok(json!({ "removes": removes }));
+        }
+        let Some(text) = input.text else {
+            return Err("a draft gives its line's `text`, or `removes` alone to remove an agreed line".to_string());
+        };
+        let id = match input.id {
+            Some(id) => id,
+            None => {
+                let ids = self.line_ids();
+                (1..).map(|n| format!("e{n}")).find(|id| !ids.contains(id)).expect("a free id")
+            }
+        };
+        let mut draft = json!({ "id": id, "text": text });
+        for (key, value) in [("stage", input.stage), ("assumptions", input.assumptions), ("source", input.source), ("length", input.length), ("warm_up", input.warm_up), ("replaces", input.replaces)] {
+            if let Some(value) = value {
+                draft[key] = json!(value);
+            }
+        }
+        if let Some(observations) = input.observations {
+            draft["observations"] = json!(observations);
+        }
+        Ok(draft)
+    }
+
+    /// The drafts of the request at `index`, made if it has none.
+    fn drafts(&mut self, index: usize) -> &mut Vec<Value> {
+        let fields = self.requests()[index].as_object_mut().expect("a request is an object");
+        fields.entry("drafts").or_insert_with(|| json!([])).as_array_mut().expect("drafts are a list")
+    }
+
+    /// The draft `id` of the request at `index`, known by its line's id or the line it removes.
+    fn draft_at(&mut self, index: usize, id: &str) -> Result<usize, Refusal> {
+        let request = self.requests()[index]["id"].as_str().unwrap_or_default().to_string();
+        let drafts = self.drafts(index);
+        drafts
+            .iter()
+            .position(|draft| draft["id"] == id || (draft.get("id").is_none() && draft["removes"] == id))
+            .ok_or_else(|| {
+                let known: Vec<String> = drafts.iter().filter_map(|draft| draft["id"].as_str().or(draft["removes"].as_str()).map(str::to_owned)).collect();
+                if known.is_empty() { format!("`{request}` has no drafts") } else { format!("`{request}` has no draft `{id}`: there are {}", known.join(", ")) }
+            })
+    }
+
+    /// Renames an instance, or with `class` a class, in the lines naming it, agreed and drafts
+    /// of waiting requests alike, as their subject or among the classes or steps they list, so a
+    /// rename never breaks one. An answered request's drafts are its record, kept as they were. A
+    /// line that doesn't read is left for the model's own check.
     fn rename_in_expectations(&mut self, name: &str, to: &str, class: bool) {
-        for expectation in self.expectations().iter_mut() {
-            let Some(check) = expectation["text"].as_str().and_then(|text| crabsim_model::expect::Check::parse(text).ok()) else { continue };
+        let rename = |line: &mut Value| {
+            let Some(check) = line["text"].as_str().and_then(|text| crabsim_model::expect::Check::parse(text).ok()) else { return };
             if let Some(renamed) = check.renamed(name, to, class) {
-                expectation["text"] = json!(renamed.text());
+                line["text"] = json!(renamed.text());
+            }
+        };
+        self.expectations().iter_mut().for_each(rename);
+        for request in self.requests().iter_mut().filter(|request| request.get("state").is_none()) {
+            for draft in request.get_mut("drafts").and_then(Value::as_array_mut).into_iter().flatten() {
+                if draft.get("text").is_some() {
+                    rename(draft);
+                }
             }
         }
     }
@@ -930,6 +1100,8 @@ impl Draft {
                 };
             }
             Change::AddExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
+                self.agreed_by_user("add")?;
+                let ids = self.line_ids();
                 let id = match id {
                     Some(id) => {
                         if self.expectation(&id).is_ok() {
@@ -937,7 +1109,7 @@ impl Draft {
                         }
                         id
                     }
-                    None => (1..).map(|n| format!("e{n}")).find(|id| self.expectation(id).is_err()).expect("a free id"),
+                    None => (1..).map(|n| format!("e{n}")).find(|id| !ids.contains(id)).expect("a free id"),
                 };
                 let mut expectation = json!({ "id": id, "text": text });
                 for (key, value) in [("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
@@ -948,68 +1120,20 @@ impl Draft {
                 if let Some(observations) = observations {
                     expectation["observations"] = json!(observations);
                 }
-                // The user agrees with what the user writes.
-                if self.user {
-                    expectation["state"] = json!("accepted");
-                }
                 self.expectations().push(expectation);
             }
             Change::SetExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
+                self.agreed_by_user("change")?;
                 let index = self.expectation(&id)?;
                 let fields = self.expectations()[index].as_object_mut().expect("an expectation is an object");
-                for (key, value) in [("text", text), ("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
-                    match value {
-                        Some(value) if value.is_empty() && key != "text" => {
-                            fields.remove(key);
-                        }
-                        Some(value) => {
-                            fields.insert(key.into(), json!(value));
-                        }
-                        None => {}
-                    }
-                }
-                match observations {
-                    Some(0) => {
-                        fields.remove("observations");
-                    }
-                    Some(observations) => {
-                        fields.insert("observations".into(), json!(observations));
-                    }
-                    None => {}
-                }
-                if self.user {
-                    self.accept_expectation_at(index);
-                }
+                set_line_fields(fields, text, stage, assumptions, source, length, warm_up, observations);
             }
             Change::RemoveExpectation { id } => {
+                self.agreed_by_user("remove")?;
                 let index = self.expectation(&id)?;
                 self.expectations().remove(index);
-                for request in self.requests().iter_mut() {
-                    if let Some(listed) = request.get_mut("expectations").and_then(Value::as_array_mut) {
-                        listed.retain(|listed| listed != &json!(id));
-                    }
-                }
             }
-            Change::AcceptExpectation { id } => {
-                if !self.user {
-                    return Err(format!("only the user accepts an expectation: ask the user to accept `{id}`, in the window or with `crabsim accept`"));
-                }
-                let index = self.expectation(&id)?;
-                self.accept_expectation_at(index);
-            }
-            Change::QuestionExpectation { id, question } => {
-                let index = self.expectation(&id)?;
-                if question.trim().is_empty() {
-                    return Err("say why you question it in `question`, such as a throughput above what a Station can do".to_string());
-                }
-                let fields = self.expectations()[index].as_object_mut().expect("an expectation is an object");
-                if fields.get("state").and_then(Value::as_str).is_none_or(|state| state == "proposed") {
-                    return Err(format!("`{id}` is only proposed, not accepted: change it with set_expectation instead"));
-                }
-                fields.insert("state".into(), json!("questioned"));
-                fields.insert("question".into(), json!(question.trim()));
-            }
-            Change::AddRequest { id, words, restatement, expectations } => {
+            Change::AddRequest { id, words, reason, restatement, drafts } => {
                 let id = match id {
                     Some(id) => {
                         if self.request(&id).is_ok() {
@@ -1019,20 +1143,36 @@ impl Draft {
                     }
                     None => (1..).map(|n| format!("r{n}")).find(|id| self.request(id).is_err()).expect("a free id"),
                 };
-                let mut request = json!({ "id": id, "words": words });
+                let mut request = json!({ "id": id });
+                match (words, reason) {
+                    (Some(words), None) => request["words"] = json!(words),
+                    (None, Some(reason)) => request["reason"] = json!(reason),
+                    _ => return Err("give the user's own `words`, exactly as they said them, or for your own suggestion its `reason`: one of them".to_string()),
+                }
+                if let Some(agent) = &self.agent {
+                    request["agent"] = json!(agent);
+                }
                 if let Some(restatement) = restatement {
                     request["restatement"] = json!(restatement);
                 }
-                if let Some(expectations) = expectations {
-                    request["expectations"] = json!(expectations);
-                }
                 self.requests().push(request);
+                let index = self.requests().len() - 1;
+                for draft in drafts.unwrap_or_default() {
+                    let draft = self.draft_json(draft)?;
+                    self.drafts(index).push(draft);
+                }
             }
-            Change::SetRequest { id, words, restatement, expectations, built } => {
-                let index = self.request(&id)?;
+            Change::SetRequest { id, words, reason, restatement } => {
+                let index = self.revisable(&id)?;
                 let fields = self.requests()[index].as_object_mut().expect("a request is an object");
-                if let Some(words) = words {
-                    fields.insert("words".into(), json!(words));
+                if words.is_some() && reason.is_some() {
+                    return Err("give the user's own `words` or your own suggestion's `reason`, not both".to_string());
+                }
+                for (key, other, value) in [("words", "reason", words), ("reason", "words", reason)] {
+                    if let Some(value) = value {
+                        fields.insert(key.into(), json!(value));
+                        fields.remove(other);
+                    }
                 }
                 match restatement {
                     Some(restatement) if restatement.is_empty() => {
@@ -1043,34 +1183,52 @@ impl Draft {
                     }
                     None => {}
                 }
-                if let Some(expectations) = expectations {
-                    fields.insert("expectations".into(), json!(expectations));
-                }
-                match built {
-                    Some(true) => {
-                        fields.insert("state".into(), json!("built"));
+            }
+            Change::RemoveRequest { id } => {
+                let index = self.request(&id)?;
+                if !self.user {
+                    self.revisable(&id)?;
+                    if self.requests()[index]["thread"].as_array().is_some_and(|thread| !thread.is_empty()) {
+                        return Err(format!("the user has answered `{id}`, so it stays as the record of what was said: revise it, or write a new request"));
                     }
-                    Some(false) => {
-                        fields.remove("state");
+                }
+                self.requests().remove(index);
+                // The lines it brought in are the user's own from now on.
+                for expectation in self.expectations().iter_mut() {
+                    if expectation["request"] == id.as_str()
+                        && let Some(fields) = expectation.as_object_mut()
+                    {
+                        fields.remove("request");
+                    }
+                }
+            }
+            Change::AddDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces, removes } => {
+                let index = self.revisable(&request)?;
+                let draft = self.draft_json(DraftInput { id, text, stage, assumptions, source, length, warm_up, observations, replaces, removes })?;
+                self.drafts(index).push(draft);
+            }
+            Change::SetDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces } => {
+                let index = self.revisable(&request)?;
+                let at = self.draft_at(index, &id)?;
+                let draft = self.drafts(index)[at].as_object_mut().expect("a draft is an object");
+                if draft.contains_key("removes") {
+                    return Err(format!("the draft removing `{id}` has nothing more to change: remove it with remove_draft and add another"));
+                }
+                set_line_fields(draft, text, stage, assumptions, source, length, warm_up, observations);
+                match replaces {
+                    Some(replaces) if replaces.is_empty() => {
+                        draft.remove("replaces");
+                    }
+                    Some(replaces) => {
+                        draft.insert("replaces".into(), json!(replaces));
                     }
                     None => {}
                 }
             }
-            Change::RemoveRequest { id } => {
-                let index = self.request(&id)?;
-                self.requests().remove(index);
-            }
-            Change::AcceptRequest { id } => {
-                if !self.user {
-                    return Err(format!("only the user accepts a request: ask the user to accept `{id}`, in the window or with `crabsim accept`"));
-                }
-                let index = self.request(&id)?;
-                let listed: Vec<String> = self.requests()[index]["expectations"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
-                self.requests()[index]["accepted"] = json!(true);
-                for expectation in listed {
-                    let at = self.expectation(&expectation).map_err(|why| format!("request `{id}` lists `{expectation}`, but {why}"))?;
-                    self.accept_expectation_at(at);
-                }
+            Change::RemoveDraft { request, id } => {
+                let index = self.revisable(&request)?;
+                let at = self.draft_at(index, &id)?;
+                self.drafts(index).remove(at);
             }
             Change::SetStageSettings { stage, length, warm_up, observations } => {
                 if crabsim_model::CheckStage::named(&stage).is_none() {
@@ -1111,6 +1269,32 @@ impl Draft {
     }
 }
 
+/// Sets what is given of an expectation's or a draft's line, `""` removing any but the text,
+/// and `0` the observations.
+#[allow(clippy::too_many_arguments)]
+fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage: Option<String>, assumptions: Option<String>, source: Option<String>, length: Option<String>, warm_up: Option<String>, observations: Option<u32>) {
+    for (key, value) in [("text", text), ("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
+        match value {
+            Some(value) if value.is_empty() && key != "text" => {
+                fields.remove(key);
+            }
+            Some(value) => {
+                fields.insert(key.into(), json!(value));
+            }
+            None => {}
+        }
+    }
+    match observations {
+        Some(0) => {
+            fields.remove("observations");
+        }
+        Some(observations) => {
+            fields.insert("observations".into(), json!(observations));
+        }
+        None => {}
+    }
+}
+
 // --- edit_model ---
 
 pub struct EditModel;
@@ -1145,7 +1329,7 @@ pub struct EditModelOutput {
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder with a batch of changes, applied in order, all or nothing, then saves it in canonical form. Each change is an object naming its kind in `change`: add_instance, remove_instance, rename_instance, move_instance, set_class, duplicate_instance, connect, disconnect, set_connection, add_class, remove_class, rename_class, set_parent, duplicate_class, set_attribute, restore_inheritance, set_model_description, add_expectation, set_expectation, remove_expectation, question_expectation, add_request, set_request, remove_request, set_stage_settings, and for the user set_stream, accept_expectation and accept_request. An expectation is one line crabsim judges after every run, such as `every Press.working_share since start >= 60%`, with the figures list_figures gives: renaming an instance or class renames it in the expectations too. A request holds the user's own words, your restatement and the expectations that check it. What you add is proposed, and the user accepts a request with its expectations in one step; you may then neither change nor remove what the user accepted, nor how it is checked, and are refused with agreed: question an expectation with its reason instead, and mark a request built once you have built it. Expectations and requests the user adds or changes are accepted at once. Values are written as in a model file, such as \"0:45\" for a time (model_file_format gives the format). Only the result is checked, so a batch may pass through invalid states, such as adding a Source and then setting its interval. A change that can't apply, such as one naming an unknown instance, refuses the batch with invalid_input naming its place, such as changes/2, along with every other that can't and the problems of the model the rest would make, so one round fixes them all. A result with problems refuses it with invalid_model and every problem, each pointing into the file the batch would have produced. Either way the file is unchanged. Connections have an exit, their place in the order their object offers MUs on, and an entrance, their place among those into the object they lead to: connect, disconnect, set_connection and removing an instance number them again at both ends, so give a place only to choose one. Give `expected_hash`, the file_hash read_model or get_attributes gave, to have the batch refused as a conflict if the file changed since you read it. An agent needs its claim on the file first (claim_model), and no file changed outside crabsim is changed until adopt_model. On success it gives the file's new file_hash, and what else was removed, such as the connections of a removed instance. Every instance keeps its stream, which gives its random numbers, whatever else changes, so runs of the model before and after an edit stay paired for every instance they share. New and duplicated instances get a stream of their own and go at the end.";
+    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder with a batch of changes, applied in order, all or nothing, then saves it in canonical form. Each change is an object naming its kind in `change`: add_instance, remove_instance, rename_instance, move_instance, set_class, duplicate_instance, connect, disconnect, set_connection, add_class, remove_class, rename_class, set_parent, duplicate_class, set_attribute, restore_inheritance, set_model_description, add_request, set_request, remove_request, add_draft, set_draft, remove_draft, set_stage_settings, and for the user set_stream, add_expectation, set_expectation and remove_expectation. An expectation is one line crabsim judges after every run, such as `every Press.working_share since start >= 60%`, with the figures list_figures gives: renaming an instance or class renames it in the expectations and waiting drafts too. The expectations are what the user agreed, and you propose lines only through a request (add_request): the user's own words, or your own suggestion with its reason, your restatement, and drafts, each new, replacing an agreed line (`replaces`) or removing one (`removes`). The user answers it (answer_request, the user's alone): accepting makes its drafts agreed expectations, asking for changes leaves a comment in its thread for you to work into the same request, which you alone revise while it waits, and declining keeps it with the reason. You may neither change nor remove what was agreed, nor how it is checked, nor change an answered request or another agent's, and are refused with agreed: propose a request with your reason instead. Values are written as in a model file, such as \"0:45\" for a time (model_file_format gives the format). Only the result is checked, so a batch may pass through invalid states, such as adding a Source and then setting its interval. A change that can't apply, such as one naming an unknown instance, refuses the batch with invalid_input naming its place, such as changes/2, along with every other that can't and the problems of the model the rest would make, so one round fixes them all. A result with problems refuses it with invalid_model and every problem, each pointing into the file the batch would have produced. Either way the file is unchanged. Connections have an exit, their place in the order their object offers MUs on, and an entrance, their place among those into the object they lead to: connect, disconnect, set_connection and removing an instance number them again at both ends, so give a place only to choose one. Give `expected_hash`, the file_hash read_model or get_attributes gave, to have the batch refused as a conflict if the file changed since you read it. An agent needs its claim on the file first (claim_model), and no file changed outside crabsim is changed until adopt_model. On success it gives the file's new file_hash, and what else was removed, such as the connections of a removed instance. Every instance keeps its stream, which gives its random numbers, whatever else changes, so runs of the model before and after an edit stay paired for every instance they share. New and duplicated instances get a stream of their own and go at the end.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = EditModelInput;
@@ -1160,9 +1344,7 @@ impl Operation for EditModel {
 /// it came from, or else its changes in the command language.
 pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
     let wording = wording.unwrap_or_else(|| worded(&input.changes));
-    // The user accepting what an agent proposed needn't take the file from it first.
-    let accepting = !input.changes.is_empty() && input.changes.iter().all(|change| matches!(change, Change::AcceptExpectation { .. } | Change::AcceptRequest { .. }));
-    let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), accepting)?;
+    let mut editing = crate::editing::before_change(catalogue, &input.path, input.expected_hash.as_deref())?;
     let (file, text) = read_file(catalogue, &input.path)?;
     let model = crabsim_model::load(&text).map_err(|problems| {
         let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
@@ -1173,6 +1355,7 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
         model: serde_json::from_str(&model.save()).expect("a saved model is JSON"),
         also: AlsoRemoved::default(),
         user: catalogue.source().is_user(),
+        agent: (!catalogue.source().is_user()).then(|| catalogue.client_name()),
     };
     let count = input.changes.len();
     // Every change that can't apply, after which the rest still apply, so the result's own
@@ -1192,9 +1375,10 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
         }
         return Err(error);
     }
-    let edited = crabsim_model::load(&draft.model.to_string())
-        .map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?
-        .save();
+    let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
+    let by = draft.agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
+    crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
+    let edited = edited.save();
     crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited))?;
     std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
     editing.record(&edited);
@@ -1383,6 +1567,7 @@ impl Operation for GetAttributes {
 
     fn run(catalogue: &Catalogue, input: GetAttributesInput) -> Result<GetAttributesOutput, OperationError> {
         let (_, text) = read_file(catalogue, &input.path)?;
+        crate::editing::note_read(catalogue, &input.path, &text);
         let model = crabsim_model::load(&text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
         let (resolved, class, instance) = match &input.target {
             Target::Instance(name) => {

@@ -150,8 +150,9 @@ pub struct ExpectationResults {
     /// The line, as the model the run used holds it.
     pub text: String,
     pub stage: CheckStage,
-    /// proposed by an agent, accepted by the user, or questioned, as the run's model held it.
-    pub state: crabsim_model::Agreement,
+    /// The waiting request it was a draft of in the run's model, or left out for an agreed line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_of: Option<String>,
     /// Its subject: an instance's or class's name, or `model`.
     pub subject: String,
     pub aggregate: Aggregate,
@@ -203,7 +204,7 @@ pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, det
     let Ok(model) = crabsim_model::load(model_text) else {
         return Ok(Vec::new());
     };
-    if model.expectations.is_empty() {
+    if model.lines().is_empty() {
         return Ok(Vec::new());
     }
     // A stage's check judges only the expectations of its settings.
@@ -218,7 +219,7 @@ pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, det
     let mut violations = connection.prepare("SELECT observation, time_s, object, mu, value, class, step FROM violations WHERE run = ?1 AND expectation = ?2")?;
     let mut results = Vec::new();
     for bound in model.bound_expectations() {
-        let expectation = &model.expectations[bound.index];
+        let expectation = model.line(bound.index);
         if judged.as_ref().is_some_and(|judged| !judged.contains(&expectation.id)) {
             continue;
         }
@@ -245,7 +246,7 @@ pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, det
 /// An expectation's judgement as results give it, values in the line's own unit and subjects by
 /// name.
 pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &expect::Judgement) -> ExpectationResults {
-    let expectation = &model.expectations[bound.index];
+    let expectation = model.line(bound.index);
     let check = &bound.check;
     let unit = check.figure.unit();
     let show = |value: f64| match unit {
@@ -268,7 +269,7 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
         id: expectation.id.clone(),
         text: expectation.text.clone(),
         stage: expectation.stage,
-        state: expectation.state,
+        draft_of: model.draft_of(bound.index).map(|request| request.id.clone()),
         subject: match &check.subject {
             CheckSubject::Named(name) => name.clone(),
             CheckSubject::Model => "model".into(),

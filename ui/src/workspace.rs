@@ -408,18 +408,18 @@ impl Workspace {
         Ok(checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
     }
 
-    /// Accepts requests, with their expectations, and expectations, by id, in one change: what
-    /// an agent proposed then holds. It goes through an agent's claim, which the agent keeps.
-    pub fn accept(&mut self, ids: &[String]) -> Result<(), Refusal> {
-        let status = self.status().map_err(Refusal::Invalid)?;
-        let changes = ids
-            .iter()
-            .map(|id| match status.requests.iter().any(|request| &request.id == id) {
-                true => json!({ "change": "accept_request", "id": id }),
-                false => json!({ "change": "accept_expectation", "id": id }),
-            })
-            .collect();
-        self.edit(changes, None, false)
+    /// Answers the waiting request `request` of the open model: `accept` it, its drafts then
+    /// agreed; `ask_for_changes`, saying which in `comment`; or `decline` it, saying why. It goes
+    /// through an agent's claim, which the agent keeps, and isn't a change to the model, so the
+    /// agent isn't refused for it and a check of the model stays current.
+    pub fn answer(&mut self, request: &str, answer: &str, comment: Option<&str>) -> Result<(), Refusal> {
+        let path = self.opened.clone().ok_or(Refusal::NoModel)?;
+        let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
+        let mut input = json!({ "path": path, "request": request, "answer": answer });
+        if let Some(comment) = comment.map(str::trim).filter(|comment| !comment.is_empty()) {
+            input["comment"] = json!(comment);
+        }
+        catalogue.call("answer_request", input).map(|_| ()).map_err(|error| Refusal::Invalid(error.message))
     }
 
     /// Waits for the checks and runs this window started, for tests.
@@ -1292,7 +1292,7 @@ impl Workspace {
 }
 
 /// A new model file: the model's own Station with what a Station starts with, and nothing else.
-const NEW_MODEL: &str = r#"{"format_version": 2, "classes": [{"name": "Station", "attributes": {"process_time": "00:00:10"}}], "instances": []}"#;
+const NEW_MODEL: &str = r#"{"format_version": 3, "classes": [{"name": "Station", "attributes": {"process_time": "00:00:10"}}], "instances": []}"#;
 
 /// The values building on a built-in class starts with: a Station works 10 s on each MU, where
 /// the built-in Station's default is 0. The catalogue holds the rule, so commands and agents

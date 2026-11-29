@@ -170,6 +170,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("list_figures", json!({})),
         ("check_stage", json!({ "path": "line.json" })),
         ("get_status", json!({ "path": "line.json" })),
+        ("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })),
+        ("wait_for_answer", json!({ "path": "line.json" })),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);

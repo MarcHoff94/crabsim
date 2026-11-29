@@ -143,11 +143,11 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 35, "{listed}");
-    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro"] {
+    assert_eq!(tools.len(), 36, "{listed}");
+    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
-    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures"] {
+    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "wait_for_answer"] {
         assert_eq!(tool(read_only)["annotations"]["readOnlyHint"], true, "{read_only}");
     }
     for destructive in ["write_model", "edit_model", "delete_model", "export_model", "forget_run"] {
@@ -221,6 +221,29 @@ fn a_client_that_names_itself_in_each_request_is_shown_by_that_name() {
     let mut server = Server::start_without_initialize(&models, "claude-code");
     let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "claude-code", "{claimed}");
+}
+
+#[test]
+fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
+    let models = Models::new("cancel");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", json!({ "path": "line.json", "text": SMALL.replace(r#""format_version":2"#, r#""format_version":3"#) })).unwrap();
+    let mut server = Server::start(&models);
+    server.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line does", "doing": "proposing" }));
+    let proposed = server.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep it busy", "drafts": [{ "id": "busy", "text": "Work.working_share since start >= 70%" }] }] }));
+    assert!(proposed.get("isError").is_none_or(|error| error == &json!(false)), "{proposed}");
+    // The wait, which the client gives up on, as Claude Code does when its user presses Esc.
+    let id = server.next_id;
+    server.next_id += 1;
+    server.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "wait_for_answer", "arguments": { "path": "line.json", "wait_s": 30 } } }));
+    std::thread::sleep(Duration::from_millis(500));
+    server.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "the user pressed Esc" } }));
+    std::thread::sleep(Duration::from_millis(700));
+    user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    // Long enough for a wait still running to take the answer the client never receives.
+    std::thread::sleep(Duration::from_millis(1000));
+    let status = server.call("get_status", json!({ "path": "line.json" }));
+    assert_eq!(status["structuredContent"]["unseen_answers"][0]["answer"], "accept", "{status}");
 }
 
 #[test]

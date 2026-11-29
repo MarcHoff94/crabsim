@@ -19,7 +19,7 @@ fn cross_example() -> String {
 /// "Ahead" at its front and "Spur" at its left, which lists the Spur, plus whatever `change` does.
 fn fork(change: impl FnOnce(&mut Value)) -> String {
     let mut file = json!({
-        "format_version": 2,
+        "format_version": 3,
         "classes": [{ "name": "Part", "parent": "MU", "attributes": { "work_plan": [{ "at": "Spur" }] } }],
         "instances": [
             { "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Part" } },

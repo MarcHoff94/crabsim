@@ -80,6 +80,12 @@ struct State {
     /// hash differs, or that has none here, was changed outside crabsim.
     #[serde(default)]
     records: BTreeMap<String, String>,
+    /// What each agent was given of the user's answers and changes in its requests' threads
+    /// (spec issue 172, PR 2): by model file, then by the agent's name as its requests name it,
+    /// then by request, each thing said by its fingerprint. Kept by name, as requests are, so an
+    /// agent's next session isn't given again what its last one was.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    seen: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -418,7 +424,7 @@ impl Editing {
         }
         Err(OperationError::new(
             ErrorKind::ModelChanged,
-            format!("`{path}` changed since your last change, by the user: read it again with read_model, then make your change from what it is now"),
+            format!("`{path}` changed since your last change or read, by the user: read it again (read_model, or get_status, get_attributes, describe_model or query_model), then make your change from what it is now"),
         ))
     }
 
@@ -451,6 +457,18 @@ impl Editing {
         };
         Some(FileView { path: path.to_string(), editor, user_since: file.user.as_ref().map(|hold| iso(hold.since)), claim })
     }
+}
+
+/// What became of an agent's claim on a file while it waited for the user's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimRenewal {
+    /// Renewed, so it lasts while the agent waits.
+    Renewed,
+    /// Paused, while the user holds the file: it comes back when the user releases it.
+    Paused,
+    /// The agent holds no claim on the file.
+    NotHeld,
 }
 
 /// Who is asking, as a macro records it.
@@ -544,6 +562,28 @@ pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_has
     Ok(editing)
 }
 
+/// After an agent read the model file at `path` as `text`: if it holds the claim on it, it has
+/// read the file since anyone else changed it, so its next change isn't refused with
+/// model_changed. Nothing for the user, an agent without a claim, or a folder no one has claimed
+/// anything in.
+pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
+    if catalogue.source().is_user() {
+        return;
+    }
+    let Some(me) = catalogue.known_agent_key() else { return };
+    let crabsim_folder = catalogue.folder().crabsim_folder();
+    if !crabsim_folder.join(EDITING_FILE).exists() {
+        return;
+    }
+    let Ok(key) = key(catalogue, path) else { return };
+    let Ok(mut held) = Held::open(&crabsim_folder) else { return };
+    let hash = crate::edit::hash(text);
+    if let Some(claim) = held.state.files.get_mut(&key).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == me && claim.hash.as_deref() != Some(&hash)) {
+        claim.hash = Some(hash);
+        held.changed = true;
+    }
+}
+
 /// Before an operation that changes who owns a file's content but not the content, such as
 /// adopting it: only the editor rules.
 pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<Editing, OperationError> {
@@ -576,6 +616,57 @@ impl Editing {
             claim.hash = Some(hash.clone());
         }
         self.state().records.insert(key, hash);
+    }
+
+    /// After the user's answer to a request, which isn't a change to the model: an agent holding
+    /// the file whose claim saw it as it was before the answer, `before`, sees it as it is after,
+    /// `after`, so its next change isn't refused with model_changed.
+    pub(crate) fn carry_claim(&mut self, before: &str, after: &str) {
+        let key = self.key.clone().expect("a change names its file");
+        let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
+        if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
+            claim.hash = Some(after.to_string());
+        }
+    }
+
+    /// The asker's claim on `key` renewed, as a change renews it, for an agent waiting for the
+    /// user's answer: whether it holds one, paused or not.
+    pub(crate) fn renew_claim(&mut self, key: &str) -> ClaimRenewal {
+        let Asker::Agent(me) = self.asker.clone() else { return ClaimRenewal::NotHeld };
+        let file = self.held.state.files.get(key);
+        match file.and_then(|file| file.claim.as_ref().filter(|claim| claim.process == me).map(|_| file.user.is_some())) {
+            None => ClaimRenewal::NotHeld,
+            Some(true) => ClaimRenewal::Paused,
+            Some(false) => {
+                let now = self.now;
+                if let Some(claim) = self.state().files.get_mut(key).and_then(|file| file.claim.as_mut()) {
+                    claim.last_active = now;
+                }
+                ClaimRenewal::Renewed
+            }
+        }
+    }
+
+    /// What the agent called `agent` was given of the threads of its requests in `key`, by request.
+    pub(crate) fn seen(&self, key: &str, agent: &str) -> BTreeMap<String, Vec<String>> {
+        self.held.state.seen.get(key).and_then(|agents| agents.get(agent)).cloned().unwrap_or_default()
+    }
+
+    /// Keeps what `agent` has been given in `key` as `seen`, by request, for the requests still
+    /// in the file.
+    pub(crate) fn set_seen(&mut self, key: &str, agent: &str, seen: BTreeMap<String, Vec<String>>) {
+        if self.seen(key, agent) == seen {
+            return;
+        }
+        let agents = self.state().seen.entry(key.to_string()).or_default();
+        if seen.is_empty() {
+            agents.remove(agent);
+        } else {
+            agents.insert(agent.to_string(), seen);
+        }
+        if agents.is_empty() {
+            self.state().seen.remove(key);
+        }
     }
 
     /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.

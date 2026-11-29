@@ -22,6 +22,7 @@ pub mod bottleneck;
 pub mod commands;
 pub mod macros;
 mod agreeing;
+mod answers;
 mod compare;
 mod edit;
 mod editing;
@@ -81,6 +82,13 @@ pub trait Operation {
     type Output: Serialize + JsonSchema;
 
     fn run(catalogue: &Catalogue, input: Self::Input) -> Result<Self::Output, OperationError>;
+
+    /// `run`, for a caller that may give up on it, `cancelled` saying whether it has
+    /// (`Catalogue::call_cancellable`). Only an operation that waits looks.
+    fn run_cancellable(catalogue: &Catalogue, input: Self::Input, cancelled: &dyn Fn() -> bool) -> Result<Self::Output, OperationError> {
+        let _ = cancelled;
+        Self::run(catalogue, input)
+    }
 }
 
 /// What an operation does to what's already there.
@@ -109,7 +117,7 @@ pub struct OperationInfo {
     pub output_schema: Value,
 }
 
-type Handler = fn(&Catalogue, Value) -> Result<Value, OperationError>;
+type Handler = fn(&Catalogue, Value, &dyn Fn() -> bool) -> Result<Value, OperationError>;
 
 struct Entry {
     info: OperationInfo,
@@ -128,10 +136,10 @@ fn entry<O: Operation>() -> Entry {
             output_schema: schema_for::<O::Output>(Nulls::Allow),
         },
         changes_models: O::CHANGES_MODELS,
-        handler: |catalogue, input| {
+        handler: |catalogue, input, cancelled| {
             let input: O::Input = serde_json::from_value(input)
                 .map_err(|error| OperationError::invalid_input(format!("the input to `{}` doesn't fit: {error}", O::NAME)))?;
-            let output = O::run(catalogue, input)?;
+            let output = O::run_cancellable(catalogue, input, cancelled)?;
             Ok(serde_json::to_value(output).expect("an operation's output always serialises"))
         },
     }
@@ -328,6 +336,14 @@ impl Catalogue {
 
     /// Runs the operation called `name` on `input`, a JSON object, giving its output as JSON.
     pub fn call(&self, name: &str, input: Value) -> Result<Value, OperationError> {
+        self.call_cancellable(name, input, &|| false)
+    }
+
+    /// `call`, for a caller that may give up on it before it ends, such as an MCP client
+    /// cancelling a tool call: `cancelled` says whether it has. An operation that waits
+    /// (`wait_for_answer`) then ends at once, giving nothing, refused as `cancelled`, so what it
+    /// would have given comes with the next call; the others run to their end.
+    pub fn call_cancellable(&self, name: &str, input: Value, cancelled: &dyn Fn() -> bool) -> Result<Value, OperationError> {
         let entry = self.entries.iter().find(|entry| entry.info.name == name).ok_or_else(|| {
             let names: Vec<_> = self.operations().map(|operation| operation.name).collect();
             OperationError::invalid_input(format!("no operation is called `{name}`. There are: {}", names.join(", ")))
@@ -341,7 +357,7 @@ impl Catalogue {
                 format!("a crabsim window has this models folder open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
             ));
         }
-        (entry.handler)(self, input)
+        (entry.handler)(self, input, cancelled)
     }
 
     /// The name an agent's harness gave when it connected, such as `claude-code`, which the edit
@@ -378,6 +394,16 @@ impl Catalogue {
             (Source::Mcp, _) => Some(self.process_lock()?.to_string()),
             _ => None,
         })
+    }
+
+    /// Who this catalogue is as an agent, as `agent_key` says, without taking a process lock: an
+    /// agent over MCP that hasn't taken one has claimed nothing in this process.
+    pub(crate) fn known_agent_key(&self) -> Option<String> {
+        match (self.source, &self.agent_name) {
+            (Source::CliAgent, Some(name)) => Some(format!("{CLI_AGENT_PREFIX}{name}")),
+            (Source::Mcp, _) => self.process.get().map(|lock| lock.id().to_string()),
+            _ => None,
+        }
     }
 
     /// This process's lock id, taking the lock on first use.

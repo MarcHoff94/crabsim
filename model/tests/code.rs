@@ -73,7 +73,7 @@ fn a_hooks_shape_is_checked_without_its_code() {
 #[test]
 fn a_cross_conveyors_distribution_moment_cant_move() {
     let file = json!({
-        "format_version": 2,
+        "format_version": 3,
         "instances": [
             { "name": "Cross", "class": "CrossConveyor", "attributes": { "distribution": { "code": { "function": "routing.shortest_queue" }, "asked_on_entry": "front" } } }
         ]

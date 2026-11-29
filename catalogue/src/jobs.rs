@@ -664,7 +664,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     let (stage, check_number, change, judged) = match &launch.check {
         None => (None, None, None, None),
         Some(check) => {
-            let ids: Vec<&str> = check.judged.iter().map(|&index| model.expectations[index].id.as_str()).collect();
+            let ids: Vec<&str> = check.judged.iter().map(|&index| model.line(index).id.as_str()).collect();
             (Some(check.stage.name()), check.number, check.change, Some(serde_json::to_string(&ids).expect("ids serialise")))
         }
     };
@@ -714,7 +714,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         deterministic: launch.deterministic,
         watches: model.entry_watches(&expectations),
         expectations,
-        expectation_ids: model.expectations.iter().map(|expectation| expectation.id.clone()).collect(),
+        expectation_ids: model.lines().iter().map(|line| line.expectation.id.clone()).collect(),
     };
     catalogue.jobs().submit(plan);
     Ok(id)

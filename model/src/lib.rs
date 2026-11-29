@@ -15,12 +15,13 @@ mod check;
 mod code;
 pub use code::CODE_FOLDER;
 pub mod agree;
-pub use agree::{Agreement, Request, RequestState, RunSettings, Settings, Stages};
+pub use agree::{Answer, Draft, Line, LinePlace, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
 pub mod path;
 mod read;
+pub use read::CONVERTED_REASON;
 pub mod rules;
 pub mod schema;
 mod suggest;
@@ -34,9 +35,15 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt;
 
-/// The only format version this crabsim reads and writes. Version 2 made connections a list of
-/// their own (ADR 0014), and version 1 isn't read any more.
-pub const FORMAT_VERSION: u64 = 2;
+/// The format version this crabsim writes. Version 2 made connections a list of their own (ADR
+/// 0014), and version 1 isn't read any more. Version 3 made requests hold their draft lines and
+/// the user's answers, the expectations only what is agreed (ADR 0030, amended on 2026-11-28):
+/// version 2 is still read, its requests and expectations converted (`OLDER_VERSION`).
+pub const FORMAT_VERSION: u64 = 3;
+
+/// The older format version this crabsim reads and converts: its expectations each had a
+/// `state`, `proposed` when left out, and its requests listed them.
+pub const OLDER_VERSION: u64 = 2;
 
 /// An exit strategy's name in a file.
 pub fn exit_strategy_name(strategy: ExitStrategy) -> &'static str {
@@ -103,10 +110,11 @@ pub struct Model {
     /// The model's hooks around Init and Reset (ADR 0029). None by default.
     pub hooks: ModelHooks,
     /// What the model must achieve, each a check crabsim judges on its own (ADR 0030), in the
-    /// order the file lists them.
+    /// order the file lists them: exactly what is agreed, the user's own and those of accepted
+    /// requests.
     pub expectations: Vec<Expectation>,
-    /// What the user wants from the model, in their own words, each with the expectations that
-    /// check it (ADR 0030).
+    /// What the user or an agent wants from the model, each with the draft lines that would
+    /// check it and the user's answers (ADR 0030).
     pub requests: Vec<Request>,
     /// How each stage's checks run, where it differs from the defaults.
     pub stages: Stages,

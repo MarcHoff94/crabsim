@@ -9,11 +9,14 @@
       "type": "string"
     },
     "format_version": {
-      "description": "The format's version, 2. Version 1, with each instance's `successors` instead of a list of connections, isn't read any more.",
+      "description": "The format's version, 3. Version 2, whose expectations each had a `state` and whose requests listed them, is still read and saved as version 3 on its next change. Version 1, with each instance's `successors` instead of a list of connections, isn't read any more.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0,
-      "const": 2
+      "enum": [
+        3,
+        2
+      ]
     },
     "description": {
       "description": "What the model is, as a whole.",
@@ -49,14 +52,14 @@
       "$ref": "#/$defs/StagesFile"
     },
     "requests": {
-      "description": "What the user wants from the model, in their own words, each with an agent's restatement and the expectations that check it (ADR 0030).",
+      "description": "What the user or an agent wants from the model, each with its draft lines and the user's answers (ADR 0030): the only way an agent proposes a line.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/RequestFile"
       }
     },
     "expectations": {
-      "description": "What the model must achieve: checks crabsim judges on its own after a run (ADR 0030).",
+      "description": "What the model must achieve, as agreed: checks crabsim judges on its own after a run (ADR 0030), the user's own and those of accepted requests.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ExpectationFile"
@@ -1324,7 +1327,7 @@
       "additionalProperties": false
     },
     "RequestFile": {
-      "description": "A request: what the user wants from the model.",
+      "description": "A request (ADR 0030): what the user or an agent wants from the model, with the draft lines that would check it, which become agreed expectations only once the user accepts it.",
       "type": "object",
       "properties": {
         "id": {
@@ -1333,40 +1336,190 @@
           "pattern": "^\\S+$"
         },
         "words": {
-          "description": "The user's own words, exactly.",
+          "description": "The user's own words, exactly, when the user asked for it. A request has these or, for an agent's own suggestion, its `reason`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, when it is an agent's own suggestion rather than the user's words.",
+          "type": "string"
+        },
+        "agent": {
+          "description": "The agent that wrote it, by the name its harness gave, such as `claude-code`: only it revises the request. Left out for the user's own.",
           "type": "string"
         },
         "restatement": {
-          "description": "An agent's restatement in precise terms.",
+          "description": "The agent's restatement in precise terms.",
           "type": "string"
         },
+        "drafts": {
+          "description": "The lines it proposes: each new, replacing an agreed line it names in `replaces`, or removing one, `removes` alone. Accepted, they become agreed expectations with the same ids, and stay here as the record.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DraftFile"
+          }
+        },
+        "thread": {
+          "description": "The user's answers, and notes of what changed since the conversation began, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SaidFile"
+          }
+        },
+        "state": {
+          "description": "`waiting`, the default, `accepted` or `declined`, which only the user answers. Whether it is met, broken or superseded is what crabsim's checks and later requests say, never written here. An older file's `open` and `built` are read as waiting, or accepted with `accepted`.",
+          "$ref": "#/$defs/RequestStateFile"
+        },
         "expectations": {
-          "description": "The ids of the expectations that check it.",
+          "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "deprecated": true
         },
         "accepted": {
-          "description": "The user accepted its restatement and expectations, which only the user does. False if left out.",
-          "type": "boolean"
+          "description": "From an older file: the user accepted it. Read and converted, and not written again.",
+          "type": "boolean",
+          "deprecated": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
+    "DraftFile": {
+      "description": "A line a request proposes, or a removal of an agreed line.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DraftLineFile"
         },
-        "state": {
-          "description": "`open`, the default, or `built` once whoever builds it says so. Whether it is met is what crabsim's checks say, never written here.",
-          "$ref": "#/$defs/RequestStateFile"
+        {
+          "$ref": "#/$defs/RemovalFile"
+        }
+      ]
+    },
+    "DraftLineFile": {
+      "description": "A draft line, written as an expectation is.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its id, which it keeps once agreed: unique among the agreed expectations and the drafts of waiting requests.",
+          "type": "string",
+          "pattern": "^\\S+$"
+        },
+        "text": {
+          "description": "The check as one line, as an expectation's `text`.",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/StageFile"
+        },
+        "assumptions": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "length": {
+          "$ref": "#/$defs/Time"
+        },
+        "warm_up": {
+          "$ref": "#/$defs/Time"
+        },
+        "observations": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "replaces": {
+          "description": "The agreed expectation it replaces when the request is accepted.",
+          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "id",
-        "words"
+        "text"
+      ]
+    },
+    "StageFile": {
+      "type": "string",
+      "enum": [
+        "verification",
+        "validation"
+      ]
+    },
+    "RemovalFile": {
+      "description": "A draft that removes an agreed expectation when the request is accepted.",
+      "type": "object",
+      "properties": {
+        "removes": {
+          "description": "The agreed expectation's id.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "removes"
+      ]
+    },
+    "SaidFile": {
+      "description": "One entry of a request's thread.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When, in UTC, such as `2026-11-28T10:00:00Z`.",
+          "type": "string"
+        },
+        "by": {
+          "description": "`user`, or the agent by its name.",
+          "type": "string"
+        },
+        "answer": {
+          "description": "The user's answer: `accept`, `ask_for_changes` or `decline`. Left out for a note.",
+          "$ref": "#/$defs/AnswerFile"
+        },
+        "comment": {
+          "description": "The user's comment, required to ask for changes, or reason, required to decline; or what a note says.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "by"
+      ]
+    },
+    "AnswerFile": {
+      "type": "string",
+      "enum": [
+        "accept",
+        "ask_for_changes",
+        "decline"
       ]
     },
     "RequestStateFile": {
-      "type": "string",
-      "enum": [
-        "open",
-        "built"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "accepted",
+            "declined"
+          ]
+        },
+        {
+          "description": "From an older file.",
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "description": "From an older file.",
+          "type": "string",
+          "const": "built"
+        }
       ]
     },
     "ExpectationFile": {
@@ -1394,13 +1547,19 @@
           "description": "Where it comes from: a SysML element, a document or a person; for a reference figure, where it was measured, such as the line's MES for October.",
           "type": "string"
         },
+        "request": {
+          "description": "The accepted request it came from, or left out for the user's own.",
+          "type": "string"
+        },
         "state": {
-          "description": "`proposed`, the default, by an agent and not accepted yet; `accepted` by the user, or written by the user, which only the user changes; or `questioned` by an agent, still in force until the user answers.",
+          "description": "From an older file, where every line was here: `proposed`, read into a request's drafts, or `accepted` or `questioned`, read as agreed. Not written again.",
+          "deprecated": true,
           "$ref": "#/$defs/AgreementFile"
         },
         "question": {
-          "description": "Why an agent questions it: only while it is questioned.",
-          "type": "string"
+          "description": "From an older file: why an agent questioned it. Dropped as the line is agreed again.",
+          "type": "string",
+          "deprecated": true
         },
         "length": {
           "description": "How long its check runs after the warm-up, where it differs from its stage's.",
@@ -1422,13 +1581,6 @@
       "required": [
         "id",
         "text"
-      ]
-    },
-    "StageFile": {
-      "type": "string",
-      "enum": [
-        "verification",
-        "validation"
       ]
     },
     "AgreementFile": {

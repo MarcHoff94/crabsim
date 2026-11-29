@@ -1,11 +1,16 @@
 //! Stages (ADR 0030): how far a model is checked, draft, verified or validated, which crabsim
 //! works out from the checks it keeps in the results store, never from the model file, so a check
-//! never changes the model. A check of a stage is one run for each set of settings its
-//! expectations are checked with: deterministic for verification, with randomness for validation.
-//! Verification runs on request, when an agent releases its claim on a model, when the window
-//! opens one and before an experiment, each time only if the model wasn't checked as it is now.
-//! Validation runs on request. `get_status` gives an agent or the user everything in one place:
-//! the stage, the requests, each expectation's verdict, what's questioned and the next step.
+//! never changes the model. A check of a stage is one run for each set of settings its lines are
+//! checked with, agreed expectations and the drafts of waiting requests alike: deterministic for
+//! verification, with randomness for validation. Only agreed lines count for a stage.
+//!
+//! A check is current while the model and its lines' text and settings are as it checked them,
+//! whoever agreed what since (ADR 0030, amended on 2026-11-28): the user's answer to a request
+//! never makes it stale. Verification runs on request, when an agent releases its claim on a
+//! model, when the window opens one and before an experiment, each time only if the model wasn't
+//! checked as it is now. Validation runs on request. `get_status` gives an agent or the user
+//! everything in one place: the stage, the requests with their drafts and thread, each agreed
+//! line's verdict and the next step.
 
 use crate::error::OperationError;
 use crate::expectations::ExpectationResults;
@@ -13,8 +18,8 @@ use crate::jobs::{launch_run, prepare, CheckPart, Launch, Prepared};
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::SimTime;
-use crabsim_model::{Agreement, CheckStage, Model, RequestState, Settings};
 use crabsim_model::expect::Verdict;
+use crabsim_model::{Answer, CheckStage, Expectation, Model, RequestState, Settings, Standing, WaitingFor};
 use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 
 /// How agents and the user work towards a model that does what was asked, as the MCP server's
 /// instructions and the CLI's help describe it.
-pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: turn what the user asks for into a request with the user's own words, your restatement in precise terms and expectations crabsim can judge (edit_model add_request and add_expectation, list_figures for the figures), and ask the user to accept them, which only the user does; skip this when the model already has accepted expectations for the work. get_status's `cannot_be_met` says which crabsim works out can't be met, without running anything: change those before the user accepts them. 2. Build the model without randomness first, no failures, and mark the request built (set_request built). 3. Verify: check_stage verification runs it deterministically and judges the verification expectations; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation expectations with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user accepted: question an expectation with its reason when the model or the data says it can't be met, and tell your user.";
+pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (list_figures gives the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in the window's Status tab or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
 
 /// How far a model is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -43,19 +48,27 @@ pub enum Stage {
 /// A stage's latest finished check, from the store.
 struct Finished {
     runs: Vec<String>,
-    model_hash: String,
     /// The model the check ran, as the store keeps it.
     model: Option<Model>,
     change: Option<i64>,
-    /// Each expectation's verdict, by id.
+    /// Each line's verdict, by id.
     verdicts: HashMap<String, ExpectationResults>,
 }
 
-/// A stage's checks of a model file: the latest finished one, and the runs still going.
+/// A run of an earlier finished check: its id, the model it ran, whether deterministic, and its
+/// length.
+type EarlierRun = (String, String, bool, f64);
+
+/// A stage's checks of a model file: the latest finished one, the earlier finished ones newest
+/// first, and the runs still going.
 struct Checks {
     finished: Option<Finished>,
+    earlier: Vec<Vec<EarlierRun>>,
     running: Vec<String>,
 }
+
+/// How many earlier checks a request's line is looked for in, to say whether it was met before.
+const EARLIER_CHECKS: usize = 20;
 
 /// The checks of `stage` of the model file whose key is `key`.
 fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks, OperationError> {
@@ -68,7 +81,7 @@ fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks,
     let rows: Vec<Row> = statement
         .query_map(params![key, stage.name()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)))?
         .collect::<Result<_, _>>()?;
-    let mut running = Vec::new();
+    let mut checks = Checks { finished: None, earlier: Vec::new(), running: Vec::new() };
     let mut at = 0;
     while at < rows.len() {
         let number = rows[at].1;
@@ -76,11 +89,19 @@ fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks,
         at += check.len();
         let states: Vec<&str> = check.iter().map(|row| row.2.as_str()).collect();
         if states.iter().any(|state| matches!(*state, "queued" | "running")) {
-            running.extend(check.iter().map(|row| row.0.clone()));
+            if checks.finished.is_none() {
+                checks.running.extend(check.iter().map(|row| row.0.clone()));
+            }
             continue;
         }
         // Cancelled or interrupted, it checked nothing.
         if states.iter().any(|state| !matches!(*state, "done" | "failed")) {
+            continue;
+        }
+        if checks.finished.is_some() {
+            if checks.earlier.len() < EARLIER_CHECKS {
+                checks.earlier.push(check.iter().map(|row| (row.0.clone(), row.3.clone(), row.5, row.6)).collect());
+            }
             continue;
         }
         let mut verdicts = HashMap::new();
@@ -88,28 +109,64 @@ fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks,
             for result in crate::expectations::verdicts(connection, &row.0, &row.3, row.5, SimTime::from_secs_f64(row.6))? {
                 verdicts.insert(result.id.clone(), result);
             }
-            // A run that failed judged nothing, which is an error for each of its expectations.
+            // A run that failed judged nothing, which is an error for each of its lines.
         }
         let first = check[0];
-        let finished = Finished {
-            runs: check.iter().map(|row| row.0.clone()).collect(),
-            model_hash: first.4.clone(),
-            model: crabsim_model::load(&first.3).ok(),
-            change: first.7,
-            verdicts,
-        };
-        return Ok(Checks { finished: Some(finished), running });
+        checks.finished = Some(Finished { runs: check.iter().map(|row| row.0.clone()).collect(), model: crabsim_model::load(&first.3).ok(), change: first.7, verdicts });
     }
-    Ok(Checks { finished: None, running })
+    Ok(checks)
+}
+
+impl Checks {
+    /// Whether an earlier finished check met the line `id` as `text` reads it.
+    fn met_earlier(&self, catalogue: &Catalogue, id: &str, text: &str) -> bool {
+        let Ok(store) = catalogue.swept_store() else { return false };
+        self.earlier.iter().flatten().any(|(run, model_text, deterministic, length)| {
+            crate::expectations::verdicts(store.connection(), run, model_text, *deterministic, SimTime::from_secs_f64(*length))
+                .is_ok_and(|verdicts| verdicts.iter().any(|result| result.id == id && result.text == text && result.verdict == Verdict::Met))
+        })
+    }
+}
+
+/// What a check's being current rests on, beyond its lines: the model but for its requests,
+/// expectations and stage settings, as a hash.
+fn model_part(model: &Model) -> String {
+    let mut part = model.clone();
+    part.requests.clear();
+    part.expectations.clear();
+    part.stages = Default::default();
+    crate::edit::hash(&part.save())
+}
+
+/// The lines of `stage` in `model`, agreed and drafts alike, each by id with its text and settings.
+fn stage_lines(model: &Model, stage: CheckStage) -> HashMap<String, (String, Settings)> {
+    model
+        .lines()
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.expectation.stage == stage)
+        .map(|(index, line)| (line.expectation.id.clone(), (line.expectation.text.clone(), model.settings_of(index))))
+        .collect()
 }
 
 impl Finished {
-    /// Whether every expectation of `stage` the user agreed to in the model it checked is met,
-    /// and there is one at least.
-    fn passed(&self, stage: CheckStage) -> bool {
-        let Some(model) = &self.model else { return false };
-        let agreed: Vec<&str> = model.expectations.iter().filter(|expectation| expectation.stage == stage && expectation.state.in_force()).map(|expectation| expectation.id.as_str()).collect();
-        !agreed.is_empty() && agreed.iter().all(|id| self.verdicts.get(*id).is_some_and(|result| result.verdict == Verdict::Met))
+    /// Whether the check is of `now` at `stage`: the same model, `part` being its hash, and every
+    /// line of the stage it has now checked with the same text and settings. Who agreed what
+    /// doesn't matter, nor a line taken out since, whose verdict just isn't needed.
+    fn current_for(&self, now: &Model, part: &str, stage: CheckStage) -> bool {
+        let Some(checked) = &self.model else { return false };
+        if model_part(checked) != part {
+            return false;
+        }
+        let then = stage_lines(checked, stage);
+        stage_lines(now, stage).iter().all(|(id, line)| then.get(id) == Some(line))
+    }
+
+    /// Whether every line of `stage` agreed in `now` that this check judged is met, and there is
+    /// one at least. Drafts count for no stage.
+    fn passed(&self, now: &Model, stage: CheckStage) -> bool {
+        let judged: Vec<&ExpectationResults> = now.expectations.iter().filter(|expectation| expectation.stage == stage).filter_map(|expectation| self.verdicts.get(&expectation.id)).collect();
+        !judged.is_empty() && judged.iter().all(|result| result.verdict == Verdict::Met)
     }
 }
 
@@ -120,7 +177,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
     let groups = prepared.model.checks_of(stage);
     if groups.is_empty() {
         return Err(OperationError::invalid_input(format!(
-            "`{path}` has no {} expectations to check: add them with edit_model add_expectation{}",
+            "`{path}` has no {} expectations to check, agreed or drafts of a waiting request: propose them in a request (edit_model add_request){}",
             stage.name(),
             if stage == CheckStage::Validation { ", with `stage` validation" } else { "" }
         )));
@@ -153,7 +210,8 @@ pub(crate) fn verify_if_unchecked(catalogue: &Catalogue, path: &str, prepared: &
     }
     let key = crate::editing::key_of(catalogue, path)?;
     let checks = checks(catalogue, &key, CheckStage::Verification)?;
-    if !checks.running.is_empty() || checks.finished.as_ref().is_some_and(|finished| finished.model_hash == prepared.hash) {
+    let part = model_part(&prepared.model);
+    if !checks.running.is_empty() || checks.finished.as_ref().is_some_and(|finished| finished.current_for(&prepared.model, &part, CheckStage::Verification)) {
         return Ok(Vec::new());
     }
     start_check(catalogue, path, prepared, CheckStage::Verification)
@@ -175,14 +233,15 @@ pub(crate) fn verify_at_milestone(catalogue: &Catalogue, path: &str) -> Vec<Stri
 /// A stage's check as the status gives it.
 #[derive(Serialize, JsonSchema)]
 pub struct StageCheck {
-    /// Its latest check met every expectation of the stage the user accepted.
+    /// Its latest check met every line of the stage agreed now that it judged.
     pub passed: bool,
     /// The runs of its latest finished check, one for each of its settings.
     pub runs: Vec<String>,
     /// The runs of a check still going.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<String>,
-    /// The latest check was of the model file as it is now.
+    /// The latest check was of the model as it is now, with its lines' text and settings, whoever
+    /// agreed what since.
     pub current: bool,
     /// The number of the change in the file's history the latest check saw, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,23 +251,18 @@ pub struct StageCheck {
     pub not_checked_since: Option<i64>,
     /// How many changes were made since the latest check.
     pub changes_since: u32,
-    /// How the stage's checks run, where its expectations don't say otherwise.
+    /// How the stage's checks run, where its lines don't say otherwise.
     pub settings: Settings,
     /// In a few words, such as "met by run-4, not checked since change 12".
     pub summary: String,
 }
 
-/// An expectation as the status gives it.
+/// A line as the status gives it: an agreed expectation, or a draft of a request.
 #[derive(Serialize, JsonSchema)]
 pub struct ExpectationStatus {
     pub id: String,
     pub text: String,
     pub stage: CheckStage,
-    /// proposed by an agent, accepted by the user, or questioned by an agent, still in force.
-    pub state: Agreement,
-    /// Why an agent questions it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
     /// Its verdict in its stage's latest check, if that judged it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
@@ -228,25 +282,65 @@ pub struct ExpectationStatus {
     /// Where it comes from; for a reference figure, where it was measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// The requests it checks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requests: Vec<String>,
+    /// An agreed line's request, the one it came from: none for the user's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// A draft's agreed line it replaces once accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+/// An answer or a note in a request's thread.
+#[derive(Serialize, JsonSchema)]
+pub struct SaidStatus {
+    /// When, UTC.
+    pub at: String,
+    /// `user`, or the agent by its name.
+    pub by: String,
+    /// The user's answer: accept, ask_for_changes or decline. Left out for a note of what changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+    /// The user's comment or reason, or what a note says changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// A request as the status gives it.
 #[derive(Serialize, JsonSchema)]
 pub struct RequestStatus {
     pub id: String,
-    /// The user's own words.
-    pub words: String,
+    /// The user's own words, when the user asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// Why, when it is an agent's own suggestion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The agent that wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restatement: Option<String>,
-    pub expectations: Vec<String>,
-    /// The user accepted it, with its expectations.
-    pub accepted: bool,
-    /// open until built; once built, met when every expectation of it is met in its check of the
-    /// model as it is now, broken when one isn't, built until then.
-    pub state: RequestState,
+    /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
+    /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
+    /// not_met_yet otherwise.
+    pub state: Standing,
+    /// Whom a waiting request waits for: the user's answer, or its agent to revise it as asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<WaitingFor>,
+    /// Its draft lines: judged while it waits, its record once answered.
+    pub drafts: Vec<ExpectationStatus>,
+    /// The agreed lines its drafts remove, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removes: Vec<String>,
+    /// Once accepted, the agreed lines that came from it, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// Once superseded, the requests that replaced or removed its lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded_by: Vec<String>,
+    /// The user's answers and the notes of what changed since, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread: Vec<SaidStatus>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -262,7 +356,12 @@ pub struct GetStatusOutput {
     pub verification: StageCheck,
     pub validation: StageCheck,
     pub requests: Vec<RequestStatus>,
+    /// The agreed expectations, the only ones a stage rests on.
     pub expectations: Vec<ExpectationStatus>,
+    /// For an agent: what the user said in its requests that it hadn't been given, oldest first,
+    /// each answer and each change the user made to its drafts. Each is given once, here or by
+    /// wait_for_answer. Always empty for the user.
+    pub unseen_answers: Vec<crate::answers::NewAnswer>,
     /// What to do next, in a sentence.
     pub next: String,
 }
@@ -270,19 +369,24 @@ pub struct GetStatusOutput {
 /// The status of the model file at `path`.
 pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutput, OperationError> {
     let (_, text) = read_file(catalogue, path)?;
+    crate::editing::note_read(catalogue, path, &text);
     let key = crate::editing::key_of(catalogue, path)?;
     let (model, problems) = crabsim_model::load_what_can_be_read(&text);
     let hash = crate::edit::model_hash(&text);
+    let part = problems.is_empty().then(|| model_part(&model));
     let mut stages = Vec::new();
     for stage in [CheckStage::Verification, CheckStage::Validation] {
         let checks = checks(catalogue, &key, stage)?;
-        let current = checks.finished.as_ref().is_some_and(|finished| Some(&finished.model_hash) == hash.as_ref());
+        let current = match (&checks.finished, &part) {
+            (Some(finished), Some(part)) => finished.current_for(&model, part, stage),
+            _ => false,
+        };
         let checked_change = checks.finished.as_ref().and_then(|finished| finished.change);
         let (not_checked_since, changes_since) = match &checks.finished {
             Some(_) if !current => crate::history::since(catalogue, &key, checked_change),
             _ => (None, 0),
         };
-        let passed = checks.finished.as_ref().is_some_and(|finished| finished.passed(stage));
+        let passed = checks.finished.as_ref().is_some_and(|finished| finished.passed(&model, stage));
         let summary = match &checks.finished {
             None if checks.running.is_empty() => "never checked".to_string(),
             None => format!("being checked by {}", checks.running.join(", ")),
@@ -311,7 +415,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutpu
             settings: model.stages.settings(stage),
             summary,
         };
-        stages.push((check, checks.finished));
+        stages.push((check, checks));
     }
     let (validation, validated) = stages.pop().expect("two stages");
     let (verification, verified) = stages.pop().expect("two stages");
@@ -325,50 +429,61 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutpu
         Some(hash) if problems.is_empty() => bounds_of(hash, &model),
         _ => HashMap::new(),
     };
-    let finished_of = |stage: CheckStage| if stage == CheckStage::Verification { (verified.as_ref(), verification.current) } else { (validated.as_ref(), validation.current) };
-    let expectations: Vec<ExpectationStatus> = model
-        .expectations
-        .iter()
-        .map(|expectation| {
-            let (finished, check_current) = finished_of(expectation.stage);
-            let result = finished.and_then(|finished| finished.verdicts.get(&expectation.id));
-            let same_line = result.is_some_and(|result| result.text == expectation.text);
-            ExpectationStatus {
-                id: expectation.id.clone(),
-                text: expectation.text.clone(),
-                stage: expectation.stage,
-                state: expectation.state,
-                question: expectation.question.clone(),
-                verdict: result.map(|result| result.verdict),
-                current: check_current && same_line,
-                found: result.and_then(|result| result.extreme.clone().or_else(|| result.mean.clone()).or_else(|| result.met.as_ref().map(|met| format!("{met} met")))),
-                note: result.and_then(|result| result.why.clone().or_else(|| result.advice.clone())),
-                cannot_be_met: bounds.get(&expectation.id).cloned(),
-                source: expectation.source.clone(),
-                requests: model.requests.iter().filter(|request| request.expectations.contains(&expectation.id)).map(|request| request.id.clone()).collect(),
-            }
-        })
-        .collect();
-    let current_verdict = |id: &str| expectations.iter().find(|expectation| expectation.id == id && expectation.current).and_then(|expectation| expectation.verdict);
+    let checks_of = |stage: CheckStage| if stage == CheckStage::Verification { (&verified, verification.current) } else { (&validated, validation.current) };
+    // A line's verdict in its stage's latest check, if that judged it as it reads now.
+    let result_of = |line: &Expectation| -> Option<&ExpectationResults> {
+        let (checks, _) = checks_of(line.stage);
+        checks.finished.as_ref().and_then(|finished| finished.verdicts.get(&line.id)).filter(|result| result.text == line.text)
+    };
+    let line_status = |line: &Expectation, judged: bool, replaces: Option<String>| {
+        let (checks, check_current) = checks_of(line.stage);
+        let result = if judged { checks.finished.as_ref().and_then(|finished| finished.verdicts.get(&line.id)) } else { None };
+        let same_line = result.is_some_and(|result| result.text == line.text);
+        ExpectationStatus {
+            id: line.id.clone(),
+            text: line.text.clone(),
+            stage: line.stage,
+            verdict: result.map(|result| result.verdict),
+            current: check_current && same_line,
+            found: result.and_then(|result| result.extreme.clone().or_else(|| result.mean.clone()).or_else(|| result.met.as_ref().map(|met| format!("{met} met")))),
+            note: result.and_then(|result| result.why.clone().or_else(|| result.advice.clone())),
+            cannot_be_met: if judged { bounds.get(&line.id).cloned() } else { None },
+            source: line.source.clone(),
+            request: line.request.clone(),
+            replaces,
+        }
+    };
+    let expectations: Vec<ExpectationStatus> = model.expectations.iter().map(|expectation| line_status(expectation, true, None)).collect();
     let requests: Vec<RequestStatus> = model
         .requests
         .iter()
-        .map(|request| RequestStatus {
-            id: request.id.clone(),
-            words: request.words.clone(),
-            restatement: request.restatement.clone(),
-            expectations: request.expectations.clone(),
-            accepted: request.accepted,
-            state: request.state(current_verdict),
+        .map(|request| {
+            let waiting = request.state == RequestState::Waiting;
+            let state = model.standing(&request.id, |line| result_of(line).map(|result| result.verdict), |line| checks_of(line.stage).0.met_earlier(catalogue, &line.id, &line.text));
+            RequestStatus {
+                id: request.id.clone(),
+                words: request.words.clone(),
+                reason: request.reason.clone(),
+                agent: request.agent.clone(),
+                restatement: request.restatement.clone(),
+                state,
+                waiting_for: request.waiting_for(),
+                drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),
+                removes: request.drafts.iter().filter(|draft| draft.line.is_none()).filter_map(|draft| draft.replaces.clone()).collect(),
+                lines: if request.state == RequestState::Accepted { model.lines_of(&request.id).iter().map(|line| line.id.clone()).collect() } else { Vec::new() },
+                superseded_by: if state == Standing::Superseded { model.superseded_by(&request.id) } else { Vec::new() },
+                thread: request.thread.iter().map(|said| SaidStatus { at: said.at.clone(), by: said.by.clone(), answer: said.answer, comment: said.comment.clone() }).collect(),
+            }
         })
         .collect();
     let next = next_step(catalogue, path, &model, problems.len(), &verification, &validation, &requests, &expectations);
-    Ok(GetStatusOutput { path: path.to_string(), stage, valid: problems.is_empty(), problems: problems.len(), verification, validation, requests, expectations, next })
+    let unseen_answers = if catalogue.source().is_user() { Vec::new() } else { crate::answers::take_unseen(catalogue, path, &model, &catalogue.client_name())? };
+    Ok(GetStatusOutput { path: path.to_string(), stage, valid: problems.is_empty(), problems: problems.len(), verification, validation, requests, expectations, unseen_answers, next })
 }
 
-/// Each expectation's bound by id, as `Model::expectation_bounds` warns of it, kept for the last
-/// few models by their hash: the window reads the status every few seconds, and a bound changes
-/// only with the model, while working it out on a large one takes a good part of a second.
+/// Each line's bound by id, as `Model::expectation_bounds` warns of it, kept for the last few
+/// models by their hash: the window reads the status every few seconds, and a bound changes only
+/// with the model, while working it out on a large one takes a good part of a second.
 fn bounds_of(hash: &str, model: &Model) -> HashMap<String, String> {
     const KEPT: usize = 8;
     static KNOWN: std::sync::Mutex<Vec<(String, HashMap<String, String>)>> = std::sync::Mutex::new(Vec::new());
@@ -402,62 +517,66 @@ fn next_step(
     expectations: &[ExpectationStatus],
 ) -> String {
     let agent = !catalogue.source().is_user();
-    let ids = |found: Vec<&str>| found.join(", ");
+    let me = catalogue.client_name();
+    let ids = |found: &[&str]| found.join(", ");
+    let them = |found: &[&str]| if found.len() == 1 { "it" } else { "them" };
     if problems > 0 {
         return format!("fix the model's {problems} problem{}: validate_model lists them", if problems == 1 { "" } else { "s" });
     }
-    if expectations.is_empty() {
-        return "agree what the model must achieve: a request with the user's own words, a restatement and expectations crabsim can judge (edit_model add_request, add_expectation; list_figures gives the figures)".to_string();
-    }
-    // What can't be met is better changed before anyone accepts it, and questioned once accepted.
-    let cannot = |proposed: bool| -> Vec<&str> {
-        expectations
-            .iter()
-            .filter(|expectation| expectation.cannot_be_met.is_some() && (expectation.state == Agreement::Proposed) == proposed && expectation.state != Agreement::Questioned)
-            .map(|expectation| expectation.id.as_str())
-            .collect()
-    };
-    let (proposed_cannot, accepted_cannot) = (cannot(true), cannot(false));
-    let them = |found: &[&str]| if found.len() == 1 { "it" } else { "them" };
-    if !proposed_cannot.is_empty() {
-        let (these, it) = (ids(proposed_cannot.clone()), them(&proposed_cannot));
+    let waiting: Vec<&RequestStatus> = requests.iter().filter(|request| request.state == Standing::Waiting).collect();
+    if expectations.is_empty() && waiting.is_empty() {
         return if agent {
-            format!("crabsim works out that {these} can't be met as the model is, as `cannot_be_met` says: change the model or {it} before asking the user to accept {it}")
+            "agree what the model must achieve: propose a request (edit_model add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (list_figures gives the figures), and ask the user to answer it".to_string()
         } else {
-            format!("crabsim works out that {these}, which an agent proposed, can't be met as the model is, as `cannot_be_met` says: change the model, or change or remove {it}")
+            "agree what the model must achieve: write expectations (edit_model add_expectation), or tell an agent what you want, and answer the request it proposes".to_string()
         };
     }
-    if !accepted_cannot.is_empty() {
-        let (these, it) = (ids(accepted_cannot.clone()), them(&accepted_cannot));
+    // What can't be met is better revised before the user answers, and replaced once agreed.
+    let drafts_cannot: Vec<(&str, &str)> = waiting.iter().flat_map(|request| request.drafts.iter().filter(|draft| draft.cannot_be_met.is_some()).map(|draft| (draft.id.as_str(), request.id.as_str()))).collect();
+    if !drafts_cannot.is_empty() {
+        let lines: Vec<&str> = drafts_cannot.iter().map(|(line, _)| *line).collect();
+        let mut of: Vec<&str> = drafts_cannot.iter().map(|(_, request)| *request).collect();
+        of.dedup();
+        let (these, it) = (ids(&lines), them(&lines));
         return if agent {
-            format!("crabsim works out that {these} can't be met as the model is, as `cannot_be_met` says: change the model, or question {it} with edit_model question_expectation, giving why, and tell your user")
+            format!("crabsim works out that {these}, drafted in {}, can't be met as the model is, as `cannot_be_met` says: change the model or revise {it} (set_draft) before the user answers", ids(&of))
+        } else {
+            format!("crabsim works out that {these}, which {} proposes, can't be met as the model is, as `cannot_be_met` says: ask for changes, decline it, or change the model", ids(&of))
+        };
+    }
+    let agreed_cannot: Vec<&str> = expectations.iter().filter(|expectation| expectation.cannot_be_met.is_some()).map(|expectation| expectation.id.as_str()).collect();
+    if !agreed_cannot.is_empty() {
+        let (these, it) = (ids(&agreed_cannot), them(&agreed_cannot));
+        return if agent {
+            format!("crabsim works out that {these} can't be met as the model is, as `cannot_be_met` says: change the model, or propose a request whose drafts replace or remove {it}, giving your reason, and tell your user")
         } else {
             format!("crabsim works out that {these} can't be met as the model is, as `cannot_be_met` says: change the model, or change or remove {it}")
         };
     }
-    let unaccepted_requests: Vec<&str> = requests.iter().filter(|request| !request.accepted).map(|request| request.id.as_str()).collect();
-    let proposed: Vec<&str> = expectations.iter().filter(|expectation| expectation.state == Agreement::Proposed).map(|expectation| expectation.id.as_str()).collect();
-    if !unaccepted_requests.is_empty() || !proposed.is_empty() {
-        let what = if unaccepted_requests.is_empty() { format!("the expectations {}", ids(proposed)) } else { format!("the requests {}", ids(unaccepted_requests)) };
-        return if agent {
-            format!("ask the user to accept {what}: only the user accepts, in the window's Status tab or with `crabsim accept`. Building may go on meanwhile")
-        } else {
-            format!("accept {what} if they say what you want, or change them")
-        };
+    let for_agent: Vec<&RequestStatus> = waiting.iter().copied().filter(|request| request.waiting_for == Some(WaitingFor::Agent)).collect();
+    if agent && let Some(request) = for_agent.iter().find(|request| request.agent.as_deref().is_none_or(|author| author == me)) {
+        let asked = model.request(&request.id).and_then(|request| request.changes_asked()).unwrap_or_default();
+        return format!("revise {} as the user asked: \"{asked}\" (edit_model set_request, add_draft, set_draft, remove_draft); then it waits for the user's answer again", request.id);
     }
-    let questioned: Vec<&str> = expectations.iter().filter(|expectation| expectation.state == Agreement::Questioned).map(|expectation| expectation.id.as_str()).collect();
-    if !questioned.is_empty() {
+    let for_user: Vec<&str> = waiting.iter().filter(|request| request.waiting_for == Some(WaitingFor::User)).map(|request| request.id.as_str()).collect();
+    if !for_user.is_empty() {
+        let these = ids(&for_user);
         return if agent {
-            format!("the user answers the question on {}: tell your user why you question it", ids(questioned))
+            format!("ask the user to answer {these}: accept, ask for changes or decline, in the window's Status tab or with `crabsim answer`, then call wait_for_answer, which returns as soon as the user answers. Building may go on meanwhile")
         } else {
-            format!("answer the question on {}: accept it again, change it or remove it", ids(questioned))
+            format!("answer {these}: accept if it says what you want, ask for changes, or decline it, saying why")
         };
-    }
-    let open: Vec<&str> = requests.iter().filter(|request| request.state == RequestState::Open).map(|request| request.id.as_str()).collect();
-    if !open.is_empty() && agent {
-        return format!("build {}, without randomness first, then mark it built (edit_model set_request with built true)", ids(open));
     }
     let has = |stage: CheckStage| model.expectations.iter().any(|expectation| expectation.stage == stage);
+    if !has(CheckStage::Verification) && !has(CheckStage::Validation) {
+        let these: Vec<&str> = for_agent.iter().map(|request| request.id.as_str()).collect();
+        let waits = if these.len() == 1 { "waits" } else { "wait" };
+        return if agent {
+            format!("{} {waits} for the agent that wrote it to revise it, and nothing is agreed yet: propose what you want as a request of your own", ids(&these))
+        } else {
+            format!("{} {waits} for the agent that wrote it to work in the changes you asked for", ids(&these))
+        };
+    }
     let check = |stage: CheckStage, check: &StageCheck| -> Option<String> {
         if !check.running.is_empty() {
             return Some(format!("wait for the {} runs {} to end (run_status), then read get_status again", stage.name(), check.running.join(", ")));
@@ -466,19 +585,22 @@ fn next_step(
             return Some(format!("check the {} stage: check_stage with `stage` {}", stage.name(), stage.name()));
         }
         if !check.passed {
-            let failing: Vec<&str> = expectations
-                .iter()
-                .filter(|expectation| expectation.stage == stage && expectation.state.in_force() && expectation.verdict != Some(Verdict::Met))
-                .map(|expectation| expectation.id.as_str())
-                .collect();
+            let failing: Vec<&str> = expectations.iter().filter(|expectation| expectation.stage == stage && expectation.verdict != Some(Verdict::Met)).map(|expectation| expectation.id.as_str()).collect();
             if expectations.iter().any(|expectation| expectation.stage == stage && expectation.verdict == Some(Verdict::Undecided)) {
-                return Some(format!("{} is undecided: run more observations, with set_stage_settings or the expectation's own `observations`", ids(failing)));
+                return Some(format!("{} is undecided: run more observations, with set_stage_settings or the expectation's own `observations`", ids(&failing)));
             }
-            return Some(format!("change the model until {} {} met, or question {} if it can't be", ids(failing.clone()), if failing.len() == 1 { "is" } else { "are" }, if failing.len() == 1 { "it" } else { "them" }));
+            let (is, it) = if failing.len() == 1 { ("is", "it") } else { ("are", "them") };
+            return Some(if agent {
+                format!("change the model until {} {is} met, or if it can't be, propose a request replacing {it}, saying why", ids(&failing))
+            } else {
+                format!("change the model until {} {is} met, or change {it} if it can't be", ids(&failing))
+            });
         }
         None
     };
-    if let Some(next) = check(CheckStage::Verification, verification) {
+    if has(CheckStage::Verification)
+        && let Some(next) = check(CheckStage::Verification, verification)
+    {
         return next;
     }
     if !has(CheckStage::Validation) {
@@ -487,7 +609,7 @@ fn next_step(
     if let Some(next) = check(CheckStage::Validation, validation) {
         return next;
     }
-    "validated: every expectation the user accepted is met".to_string()
+    "validated: every agreed expectation is met".to_string()
 }
 
 // --- check_stage ---
@@ -520,7 +642,7 @@ pub struct CheckStageOutput {
 
 impl Operation for CheckStageOperation {
     const NAME: &'static str = "check_stage";
-    const DESCRIPTION: &'static str = "Checks a model file's stage (ADR 0030): `verification`, the default, runs it deterministically, without failures, and judges its verification expectations; `validation` runs an experiment with randomness and judges its validation expectations by their 95% intervals. Each check is one run for each of the stage's settings (set_stage_settings, or an expectation's own length, warm-up and observations), recorded in the results store, so get_status works out the stage from it: verified when every accepted verification expectation is met, validated when every accepted validation expectation is met too. A check of the model as it is now that is already done or going is given rather than started again. crabsim also verifies by itself when an agent releases its claim on the file and before an experiment. Give `wait`, up to 60 seconds, to have the check's end waited for.";
+    const DESCRIPTION: &'static str = "Checks a model file's stage (ADR 0030): `verification`, the default, runs it deterministically, without failures, and judges its verification lines; `validation` runs an experiment with randomness and judges its validation lines by their 95% intervals. Agreed expectations and the drafts of waiting requests are judged alike, but only agreed ones count for the stage. Each check is one run for each of the stage's settings (set_stage_settings, or a line's own length, warm-up and observations), recorded in the results store, so get_status works out the stage from it: verified when every agreed verification expectation is met, validated when every agreed validation expectation is met too. A check of the model as it is now, its lines' text and settings unchanged, whoever agreed what since, that is already done or going is given rather than started again. crabsim also verifies by itself when an agent releases its claim on the file and before an experiment. Give `wait`, up to 60 seconds, to have the check's end waited for.";
     const EFFECT: Effect = Effect::Additive;
     type Input = CheckStageInput;
     type Output = CheckStageOutput;
@@ -534,9 +656,10 @@ impl Operation for CheckStageOperation {
         let prepared = prepare(catalogue, &input.path, &text)?;
         let key = crate::editing::key_of(catalogue, &input.path)?;
         let checks = checks(catalogue, &key, stage)?;
+        let part = model_part(&prepared.model);
         let (runs, started) = if !checks.running.is_empty() {
             (checks.running, false)
-        } else if let Some(finished) = checks.finished.filter(|finished| finished.model_hash == prepared.hash) {
+        } else if let Some(finished) = checks.finished.filter(|finished| finished.current_for(&prepared.model, &part, stage)) {
             (finished.runs, false)
         } else {
             (start_check(catalogue, &input.path, &prepared, stage)?, true)
@@ -566,7 +689,7 @@ pub struct GetStatusInput {
 
 impl Operation for GetStatus {
     const NAME: &'static str = "get_status";
-    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: its stage (draft, verified or validated), each stage's latest check with whether it was of the model as it is now or `not_checked_since` which change, every request with the user's words, whether the user accepted it and its state (open, built, met or broken), every expectation with its state (proposed, accepted or questioned with its question), its verdict and, where crabsim works out without running it that it can't be met or contradicts another, `cannot_be_met` with why, and `next`, what to do next. Stages and verdicts come from the checks crabsim keeps, never from the model file, which a check never changes.";
+    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: its stage (draft, verified or validated), each stage's latest check with whether it was of the model as it is now or `not_checked_since` which change, every request with the user's words or the agent's reason, its agent, its state (waiting, for the user or for its agent to revise it; declined; superseded; or once accepted met, broken or not_met_yet), its drafts with their verdicts and its thread of the user's answers, every agreed expectation with its verdict and, for agreed lines and drafts alike, where crabsim works out without running it that one can't be met or contradicts another, `cannot_be_met` with why, and `next`, what to do next. Stages and verdicts come from the checks crabsim keeps, never from the model file, which a check never changes; only agreed expectations count for a stage. Reading the status counts as reading the model again after someone else changed it.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetStatusInput;
     type Output = GetStatusOutput;

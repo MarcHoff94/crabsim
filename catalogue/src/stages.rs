@@ -31,7 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 
 /// How agents and the user work towards a model that does what was asked, as the MCP server's
 /// instructions and the CLI's help describe it.
-pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (list_figures gives the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in the window's Status tab or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
+pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (list_figures gives the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in the window's Status tab or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
 
 /// How far a model is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -358,6 +358,10 @@ pub struct GetStatusOutput {
     pub requests: Vec<RequestStatus>,
     /// The agreed expectations, the only ones a stage rests on.
     pub expectations: Vec<ExpectationStatus>,
+    /// For an agent: what the user said in its requests that it hadn't been given, oldest first,
+    /// each answer and each change the user made to its drafts. Each is given once, here or by
+    /// wait_for_answer. Always empty for the user.
+    pub unseen_answers: Vec<crate::answers::NewAnswer>,
     /// What to do next, in a sentence.
     pub next: String,
 }
@@ -473,7 +477,8 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutpu
         })
         .collect();
     let next = next_step(catalogue, path, &model, problems.len(), &verification, &validation, &requests, &expectations);
-    Ok(GetStatusOutput { path: path.to_string(), stage, valid: problems.is_empty(), problems: problems.len(), verification, validation, requests, expectations, next })
+    let unseen_answers = if catalogue.source().is_user() { Vec::new() } else { crate::answers::take_unseen(catalogue, path, &model, &catalogue.client_name())? };
+    Ok(GetStatusOutput { path: path.to_string(), stage, valid: problems.is_empty(), problems: problems.len(), verification, validation, requests, expectations, unseen_answers, next })
 }
 
 /// Each line's bound by id, as `Model::expectation_bounds` warns of it, kept for the last few
@@ -557,7 +562,7 @@ fn next_step(
     if !for_user.is_empty() {
         let these = ids(&for_user);
         return if agent {
-            format!("ask the user to answer {these}: accept, ask for changes or decline, in the window's Status tab or with `crabsim answer`. Building may go on meanwhile")
+            format!("ask the user to answer {these}: accept, ask for changes or decline, in the window's Status tab or with `crabsim answer`, then call wait_for_answer, which returns as soon as the user answers. Building may go on meanwhile")
         } else {
             format!("answer {these}: accept if it says what you want, ask for changes, or decline it, saying why")
         };

@@ -80,6 +80,12 @@ struct State {
     /// hash differs, or that has none here, was changed outside crabsim.
     #[serde(default)]
     records: BTreeMap<String, String>,
+    /// What each agent was given of the user's answers and changes in its requests' threads
+    /// (spec issue 172, PR 2): by model file, then by the agent's name as its requests name it,
+    /// then by request, each thing said by its fingerprint. Kept by name, as requests are, so an
+    /// agent's next session isn't given again what its last one was.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    seen: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -453,6 +459,18 @@ impl Editing {
     }
 }
 
+/// What became of an agent's claim on a file while it waited for the user's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimRenewal {
+    /// Renewed, so it lasts while the agent waits.
+    Renewed,
+    /// Paused, while the user holds the file: it comes back when the user releases it.
+    Paused,
+    /// The agent holds no claim on the file.
+    NotHeld,
+}
+
 /// Who is asking, as a macro records it.
 pub(crate) enum AskerView {
     User,
@@ -608,6 +626,46 @@ impl Editing {
         let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
         if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
             claim.hash = Some(after.to_string());
+        }
+    }
+
+    /// The asker's claim on `key` renewed, as a change renews it, for an agent waiting for the
+    /// user's answer: whether it holds one, paused or not.
+    pub(crate) fn renew_claim(&mut self, key: &str) -> ClaimRenewal {
+        let Asker::Agent(me) = self.asker.clone() else { return ClaimRenewal::NotHeld };
+        let file = self.held.state.files.get(key);
+        match file.and_then(|file| file.claim.as_ref().filter(|claim| claim.process == me).map(|_| file.user.is_some())) {
+            None => ClaimRenewal::NotHeld,
+            Some(true) => ClaimRenewal::Paused,
+            Some(false) => {
+                let now = self.now;
+                if let Some(claim) = self.state().files.get_mut(key).and_then(|file| file.claim.as_mut()) {
+                    claim.last_active = now;
+                }
+                ClaimRenewal::Renewed
+            }
+        }
+    }
+
+    /// What the agent called `agent` was given of the threads of its requests in `key`, by request.
+    pub(crate) fn seen(&self, key: &str, agent: &str) -> BTreeMap<String, Vec<String>> {
+        self.held.state.seen.get(key).and_then(|agents| agents.get(agent)).cloned().unwrap_or_default()
+    }
+
+    /// Keeps what `agent` has been given in `key` as `seen`, by request, for the requests still
+    /// in the file.
+    pub(crate) fn set_seen(&mut self, key: &str, agent: &str, seen: BTreeMap<String, Vec<String>>) {
+        if self.seen(key, agent) == seen {
+            return;
+        }
+        let agents = self.state().seen.entry(key.to_string()).or_default();
+        if seen.is_empty() {
+            agents.remove(agent);
+        } else {
+            agents.insert(agent.to_string(), seen);
+        }
+        if agents.is_empty() {
+            self.state().seen.remove(key);
         }
     }
 

@@ -121,7 +121,9 @@ impl ServerHandler for Server {
     }
 
     /// Runs the operation on a thread where blocking is fine. A failed operation is a tool
-    /// result marked as an error, holding the error as JSON, so the agent reads it.
+    /// result marked as an error, holding the error as JSON, so the agent reads it. The client
+    /// cancelling the call is passed on: rmcp only tells the handler, which would otherwise run a
+    /// wait to its end and take as given what the client never receives.
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         // The harness's name, from this request's `_meta` where a client sends it there and never
         // sends `initialize` (MCP 2026-07-28, as Claude Code does), or else from `initialize`.
@@ -131,7 +133,8 @@ impl ServerHandler for Server {
         let catalogue = Arc::clone(&self.catalogue);
         let name = request.name.to_string();
         let input = Value::Object(request.arguments.unwrap_or_default());
-        let outcome = tokio::task::spawn_blocking(move || catalogue.call(&name, input))
+        let cancelled = context.ct.clone();
+        let outcome = tokio::task::spawn_blocking(move || catalogue.call_cancellable(&name, input, &|| cancelled.is_cancelled()))
             .await
             .map_err(|error| ErrorData::internal_error(format!("the operation stopped: {error}"), None))?;
         Ok(match outcome {

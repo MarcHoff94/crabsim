@@ -46,6 +46,9 @@ pub enum ErrorKind {
     /// The change would accept something, or change or remove what the user accepted: only the
     /// user does that. An agent may question an accepted expectation instead (ADR 0030).
     Agreed,
+    /// Whoever called gave up on the call before it ended, such as a harness cancelling a tool
+    /// call, so it gave nothing: what it would have given comes with the next call.
+    Cancelled,
 }
 
 /// One thing wrong with a model, as `crabsim-model` reports it.

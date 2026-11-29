@@ -1574,15 +1574,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // The chat, docked at the window's right edge beside the tabs.
     if ui.chat.shown() {
-        let asked = egui::Panel::right("chat")
-            .resizable(true)
-            .default_size(CHAT_WIDTH)
-            .size_range(CHAT_NARROWEST..=CHAT_WIDEST)
-            .show(&mut root, |panel| {
-                let Ui { workspace, chat, markdown, .. } = &mut *ui;
-                chat_panel(panel, workspace, chat, markdown)
-            })
-            .inner;
+        let asked = {
+            let Ui { workspace, chat, markdown, .. } = &mut *ui;
+            chat_side_panel(&mut root, workspace, chat, markdown)
+        };
         if let Some(asked) = asked {
             chat_asked(&ctx, ui, asked);
         }
@@ -6585,6 +6580,9 @@ const CHAT_WIDTH: f32 = 380.0;
 const CHAT_NARROWEST: f32 = 280.0;
 const CHAT_WIDEST: f32 = 760.0;
 
+/// The least the canvas keeps beside the chat, the tabs and the models list.
+const CANVAS_LEAST: f32 = 200.0;
+
 /// What the chat panel asks for.
 enum ChatAsk {
     Send(String),
@@ -6639,6 +6637,19 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         }
     }
     ctx.request_repaint();
+}
+
+/// The chat docked at the window's right edge, resizable, added before the tabs and the models
+/// list. It never takes the canvas's last `CANVAS_LEAST`: egui grows a panel to fit what it holds,
+/// up to its widest, and keeps that width.
+fn chat_side_panel(root: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+    let widest = (root.available_width() - INSPECTOR_WIDTH - MODELS_WIDTH - CANVAS_LEAST).clamp(CHAT_NARROWEST, CHAT_WIDEST);
+    egui::Panel::right("chat")
+        .resizable(true)
+        .default_size(CHAT_WIDTH)
+        .size_range(CHAT_NARROWEST..=widest)
+        .show(root, |panel| chat_panel(panel, workspace, state, markdown))
+        .inner
 }
 
 /// The chat: its header with the agent's mode, settings and context, the conversation, and the
@@ -6714,10 +6725,13 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
         }
         // Enter sends, taken before the field would read it; Shift+Enter starts a new line, so
         // only an Enter with no modifier is taken (`consume_key` would take Shift+Enter too).
-        if state.had_keyboard && !ended && foot.input_mut(plain_enter) {
+        // Once the agent has ended, Enter sends nothing and what was written stays.
+        if state.had_keyboard && foot.input_mut(plain_enter) && !ended {
             asked = state.take_draft().map(ChatAsk::Send).or(asked.take());
         }
-        let hint = if working && header.steers {
+        let hint = if ended {
+            "The agent ended: what you write waits until you start it again"
+        } else if working && header.steers {
             "Write to steer the agent's turn"
         } else if working {
             "Write: it goes once the agent's turn ends"
@@ -6729,7 +6743,9 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
             .desired_rows(3)
             .desired_width(f32::INFINITY)
             .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter));
-        let response = foot.add_enabled(!ended, field);
+        // Usable after the agent ended too: a field that can't hold the keyboard would let what is
+        // typed into the chat run as the canvas's commands.
+        let response = foot.add(field);
         focus_if_wanted(foot, &response, "chat");
         state.had_keyboard = response.has_focus();
         foot.horizontal(|row| {
@@ -6757,9 +6773,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
             chat_entry(list, at, entry, markdown, &mut asked);
         }
         if *conversation.phase() == Phase::Starting {
+            // Wrapped: the agent's command line, with its paths, is often wider than the chat.
             list.horizontal(|row| {
                 row.spinner();
-                row.weak(format!("Starting {}", workspace.agent_line()));
+                row.add(egui::Label::new(egui::RichText::new(format!("Starting {}", workspace.agent_line())).weak()).wrap());
             });
         }
     });
@@ -6809,7 +6826,18 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 crabsim_chat::ToolStatus::Failed => ("failed", egui::Color32::from_rgb(220, 90, 90)),
             };
             let line = egui::RichText::new(format!("{}  ({mark})", call.line())).color(colour);
-            let shown = egui::CollapsingHeader::new(line).id_salt(("chat tool", &call.id)).default_open(false).show(list, |inside| {
+            // Not a `CollapsingHeader`, whose title never wraps or shortens and so would widen the
+            // chat: the line is cut short to the chat's width, all of it shown on hover.
+            let id = list.make_persistent_id(("chat tool", &call.id));
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(list.ctx(), id, false);
+            let header = list.horizontal(|row| {
+                state.show_toggle_button(row, egui::collapsing_header::paint_default_icon);
+                row.add(egui::Label::new(line).truncate().sense(egui::Sense::click()))
+            });
+            if header.inner.clicked() {
+                state.toggle(list);
+            }
+            state.show_body_indented(&header.response, list, |inside| {
                 if let crabsim_chat::Whose::Crabsim { operation, .. } = &call.whose {
                     inside.weak(format!("crabsim's {operation}"));
                 } else if !call.kind.is_empty() {
@@ -6831,7 +6859,7 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 }
             });
             if let Some(note) = &call.note {
-                shown.header_response.on_hover_text(note);
+                header.inner.on_hover_text(note);
             }
         }
         ChatEntry::Plan(steps) => {
@@ -6958,6 +6986,115 @@ mod tests {
         let asked = frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut panel);
         assert!(matches!(asked, Some(ChatAsk::Send(text)) if text == "Add a Buffer\nbefore the Press"));
         assert_eq!(panel.draft, "", "and Enter didn't add a line either");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An agent whose one turn runs a tool with a line far wider than the chat, then ends.
+    const LONG_TOOL_LINE: &str = r#"
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"fake-agent","title":"A fake agent","version":"1"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"`find C:/Users/someone/projects/crabsim-models -name '*.json' -newer C:/Users/someone/projects/crabsim-models/line.json -exec grep -l throughput {} +`","kind":"execute","status":"completed","rawInput":{"command":"find"}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+"#;
+
+    /// Polls `workspace`'s chat until `done` holds, or fails after a few seconds.
+    fn poll_until(workspace: &mut Workspace, done: impl Fn(&Phase) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done(workspace.chat().unwrap().conversation().phase()) {
+            assert!(std::time::Instant::now() < deadline, "{:?}", workspace.chat().unwrap().conversation().phase());
+            workspace.poll_chat();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The chat's and the canvas's widths, each frame, in a window `width` wide laid out as the
+    /// window is (the chat, the tabs, then the models list): while its agent, started with a
+    /// command line as long as a real one, is starting, once it answers, and after a turn that
+    /// ran a tool with a long line.
+    fn widths_beside_the_chat(width: f32) -> Vec<(f32, f32)> {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-width-{width}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        let line = r"C:\Users\someone\projects\crabsim\target\ui\crabsim-fake-agent.exe C:\Users\someone\AppData\Local\Temp\recordings\changes-any.acp";
+        workspace.set_agent_starter(
+            line,
+            Box::new(|setup, waker| {
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::parse(LONG_TOOL_LINE).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut widths = Vec::new();
+        for frame in 0..6 {
+            // The agent answers after the second frame, and its turn ends after the fourth.
+            if frame == 2 {
+                poll_until(&mut workspace, |phase| *phase == Phase::Ready);
+            }
+            if frame == 4 {
+                workspace.chat_mut().unwrap().send("Which models mention throughput?");
+                poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
+            }
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |root| {
+                let before = root.available_rect_before_wrap().width();
+                chat_side_panel(root, &workspace, &mut panel, &mut markdown);
+                let chat = before - root.available_rect_before_wrap().width();
+                inspector_panel(root, |panel| panel.label("Status"));
+                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("line.json"));
+                widths.push((chat, root.available_rect_before_wrap().width()));
+            });
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        widths
+    }
+
+    #[test]
+    fn the_chat_keeps_its_width_and_leaves_the_canvas_room() {
+        // As wide as the window that opened on the owner's screen, 1,300 points, and the narrowest
+        // the window may be.
+        for width in [1300.0, 1000.0] {
+            let widths = widths_beside_the_chat(width);
+            assert!(widths.iter().all(|&(_, canvas)| canvas >= CANVAS_LEAST), "in a window {width} wide, (chat, canvas) were {widths:?}");
+        }
+        // With room, the chat keeps the width it starts at, whatever its lines.
+        let widths = widths_beside_the_chat(1300.0);
+        assert!(widths.iter().all(|&(chat, _)| chat == CHAT_WIDTH), "(chat, canvas) were {widths:?}");
+    }
+
+    #[test]
+    fn once_the_agent_has_ended_the_chat_keeps_the_keyboard_and_what_is_typed() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-ended-{}", std::process::id()));
+        let mut workspace = chatting(&folder);
+        workspace.chat_mut().unwrap().send("Which station is the bottleneck in line.json?");
+        poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = ctx.run_ui(input, |root| asked = chat_side_panel(root, &workspace, panel, &mut markdown));
+            asked
+        };
+        // t6
+        want_focus(&ctx, "chat");
+        frame(Vec::new(), &mut panel);
+        frame(Vec::new(), &mut panel);
+        assert!(panel.had_keyboard, "t6 puts the cursor in the chat after its agent ended too");
+        assert!(ctx.memory(|memory| memory.focused().is_some()), "so the canvas, which takes keys while nothing has the keyboard, doesn't");
+        assert!(frame(vec![egui::Event::Text("Try again".into())], &mut panel).is_none());
+        assert_eq!(panel.draft, "Try again");
+        assert!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut panel).is_none(), "nothing to send to");
+        assert_eq!(panel.draft, "Try again", "what was written waits for the agent to start again");
+        assert!(panel.had_keyboard, "and the cursor stays");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

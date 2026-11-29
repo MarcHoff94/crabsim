@@ -1115,6 +1115,104 @@ fn a_retry_only_offers_the_successor_that_sent_it() {
     assert!(moves_from(&occurrences, has_both).is_empty());
 }
 
+/// How many MUs moved from `from` to `to`.
+fn moves_between(occurrences: &[Occurrence], from: u32, to: u32) -> usize {
+    occurrences.iter().filter(|o| matches!(o.kind, OccurrenceKind::MuMoved { from: f, to: t, .. } if f == from && t == to)).count()
+}
+
+/// The trial's merge of 2026-11-29: Source A (an MU every 5 s) -> conveyor A, Source B (the same)
+/// -> conveyor B, both straight into conveyor M -> a Station of 60 s -> Drain, every conveyor
+/// 2 m at 0.5 m/s with no gap. With `cross`, Source A's MUs cross a cross conveyor first, as in
+/// the trial. Both feeders always have an MU waiting, so M is blocked nearly all the time. Gives
+/// how many MUs went into M from A and from B in a deterministic day.
+fn merge_of_two_conveyors(cross: bool) -> (usize, usize) {
+    let mut model = ModelDescription::new();
+    let source_a = source(&mut model, 5);
+    let crossing = cross.then(|| model.add_cross_conveyor(0.6, 0.6, 0.5));
+    let a = model.add_conveyor(2.0, 0.6, 0.5);
+    let source_b = source(&mut model, 5);
+    let b = model.add_conveyor(2.0, 0.6, 0.5);
+    let m = model.add_conveyor(2.0, 0.6, 0.5);
+    let slow = station(&mut model, 60);
+    let out = drain(&mut model);
+    match crossing {
+        Some(crossing) => {
+            model.connect_at(source_a, None, crossing, Some(crabsim::Side::Front));
+            model.connect_at(crossing, Some(crabsim::Side::Back), a, None);
+        }
+        None => model.connect(source_a, a),
+    }
+    model.connect(a, m);
+    model.connect(source_b, b);
+    model.connect(b, m);
+    model.connect(m, slow);
+    model.connect(slow, out);
+    let mut run = recorded(model.build_deterministic(0));
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(86_400)).unwrap());
+    (moves_between(&occurrences, a, m), moves_between(&occurrences, b, m))
+}
+
+#[test]
+fn two_conveyors_leading_into_one_take_turns_for_its_places() {
+    // ADR 0018: predecessors waiting for an object take turns, longest-waiting first. The MU
+    // behind the one that just went in reaches the end of its conveyor at the very instant room
+    // comes, and must not take it from the other feeder, which has waited longer.
+    for cross in [false, true] {
+        let (from_a, from_b) = merge_of_two_conveyors(cross);
+        assert!(from_a.abs_diff(from_b) <= 1, "with a cross conveyor {cross}: {from_a} MUs from A and {from_b} from B");
+        assert!(from_a + from_b >= 1_425, "with a cross conveyor {cross}: {from_a} MUs from A and {from_b} from B");
+    }
+}
+
+#[test]
+fn a_feeder_needing_less_room_on_a_conveyor_does_not_get_ahead_of_one_waiting_longer() {
+    // A conveyor's MU goes onto the next with its front first, needing only the gap free behind
+    // the last MU there, and a Source's with its booking point at the start, needing more. The
+    // conveyor's MUs, one close behind another, would find room each time before the Source did.
+    let mut model = ModelDescription::new();
+    let feeding = source(&mut model, 5);
+    let belt = model.add_conveyor(2.0, 0.6, 0.5);
+    let direct = source(&mut model, 5);
+    let m = model.add_conveyor(2.0, 0.6, 0.5);
+    let slow = station(&mut model, 60);
+    let out = drain(&mut model);
+    model.connect(feeding, belt);
+    model.connect(belt, m);
+    model.connect(direct, m);
+    model.connect(m, slow);
+    model.connect(slow, out);
+    let mut run = recorded(model.build_deterministic(0));
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(86_400)).unwrap());
+
+    let (from_belt, from_source) = (moves_between(&occurrences, belt, m), moves_between(&occurrences, direct, m));
+    assert!(from_belt.abs_diff(from_source) <= 1, "{from_belt} MUs from the conveyor and {from_source} from the Source");
+}
+
+#[test]
+fn a_predecessor_whose_mu_never_fits_a_conveyor_holds_up_no_other() {
+    // The first in the conveyor's line offers an MU too wide for it, for ever. The other feeder
+    // still gets every place, by its retries.
+    let mut model = ModelDescription::new();
+    let too_wide = source(&mut model, 1);
+    let wide = model.add_mu_kind(MuKind { length: 0.6, width: 0.8, booking_point: 0.5 });
+    model.set_mu_kind(too_wide, wide);
+    let fitting = source(&mut model, 5);
+    let m = model.add_conveyor(2.0, 0.6, 0.5);
+    let out = drain(&mut model);
+    model.connect(too_wide, m);
+    model.connect(fitting, m);
+    model.connect(m, out);
+    let mut run = recorded(model.build_deterministic(0));
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(3_600)).unwrap());
+
+    assert_eq!(moves_between(&occurrences, too_wide, m), 0);
+    assert_eq!(moves_between(&occurrences, fitting, m), 720);
+    assert_eq!(object(&run.state(), m).blocked_predecessors, vec![too_wide]);
+}
+
 #[test]
 fn a_seed_gives_identical_results_every_time() {
     let week = || {

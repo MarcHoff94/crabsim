@@ -25,3 +25,13 @@ We decided it on 2026-11-13 and 2026-11-15 in the design round for build step 7 
 - A model without Buffers gives exactly the results it gave before: every occurrence of the demo and of two other models, over 20 simulated days on three seeds, hashed the same as on `master`.
 - Whether a stopped predecessor should keep its place, instead of rejoining at the back after its repair, is decided with stops in the second round of build step 7.
 - Pull, where the successor chooses the MU, would replace this line with the successor's own rule.
+
+## Amended on 2026-11-29: a conveyor takes MUs only by retry while any wait
+
+The owner's chat trial that day found a merge in which one feeder almost never got a place: two conveyors leading straight into one conveyor in front of a slow Station, both always waiting. In a deterministic day `C in-A` fed about 1,440 MUs into it and `C in-B` about 4. "Retries still come first" didn't hold for a conveyor, since nothing happens at the instant its room comes: its MUs move, and its own `Room` event sends the retries. The MU close behind the one that just went in reaches the end of its own conveyor at that very instant, and its offer, an event queued before the `Room` event, found the room there and took it ahead of the feeder waiting in line, every time.
+
+- **While predecessors wait in a conveyor's line, it takes an MU only from one answering its retry** (`flows::waiting_ahead_of`, in `Conveyor::accepts`, cross conveyors too). Anyone else offering is refused and joins the line, so the room goes to those waiting, longest ready first, as for every other object. A predecessor that is itself listed and offers again unasked keeps its place, and goes in at once when no one waits ahead of it.
+- **A predecessor whose MU can never fit holds no one up:** a retry answered is accepted whoever waits, and the conveyor's `Room` event is for the first waiting predecessor that fits.
+- **This changes results on purpose,** only where a conveyor has more than one predecessor waiting for it: a conveyor fed by one predecessor gives exactly the results it gave before. A feeder whose MU needs less room, a conveyor's entering front first beside an object without geometry's entering by its booking point, no longer gets in ahead of one waiting longer either.
+- **Considered and dropped:** running a conveyor's `Room` event among the retries, ahead of everything else at its instant, which fixes the tie at the instant but costs a comparison in the event queue on every event of every model, and leaves the feeder needing less room getting ahead.
+- **Decided by** Claude while fixing it, as what this ADR already said.

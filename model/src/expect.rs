@@ -232,10 +232,16 @@ impl fmt::Display for LineError {
     }
 }
 
-const FORM: &str = "write it as `[every|mean] <instance, class or model>.<figure> <now|since start|last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, with `=` and a tolerance, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, or which MUs an object takes, such as `Mill.step always in Welding, Deburr`";
+const FORM: &str = "write it as `[every|mean] <instance, class or model>.<figure> <now|since start|last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, with `=` and a tolerance, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, or about each MU entering an object, such as `Weld 1.entering_mu.class = Frame`";
 
-/// How a limit on which MUs an object takes is written.
-const NAMES_FORM: &str = "a limit on which MUs an object takes is `<instance or class>.class always in <MU classes>` or `.step always in <classes or instances>`, or `not in`, such as `Mill.step always in Welding, Deburr`";
+/// How a line about each MU entering an object is written (spec issue 172's PR 3).
+const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`";
+
+/// What names a line about each MU entering an object, after its subject.
+const ENTERING: &str = ".entering_mu";
+
+/// The figures read of each MU as it enters an object.
+const ENTERING_FIGURES: [Figure; 3] = [Figure::MuClass, Figure::Step, Figure::LeadTime];
 
 /// How a tolerance may be typed after an `=` line's value; the first is how it is written.
 const PLUS_MINUS: [&str; 3] = ["±", "+/-", "+-"];
@@ -256,6 +262,9 @@ impl Check {
         };
         if aggregate != Aggregate::One {
             at = skip_spaces(&chars, word_end(at));
+        }
+        if let Some(dot) = entering_at(&chars, at) {
+            return parse_entering(&chars, at, aggregate, dot);
         }
         // The address runs to the first space after the last `.` that a figure's name follows.
         let mut found = None;
@@ -281,7 +290,7 @@ impl Check {
             return error(dot + 1, format!("`{}` is an MU's figure, for rules and code: an expectation names an object, a class or the model", figure.name()));
         }
         if figure.of_entering() && subject == CheckSubject::Model {
-            return error(0, format!("the model has no `{}`: {NAMES_FORM}", figure.name()));
+            return error(0, format!("the model has no `{}`: {ENTERING_FORM}", figure.name()));
         }
         match (&subject, aggregate) {
             (CheckSubject::Model, Aggregate::Every | Aggregate::Mean) => return error(0, "`every` and `mean` take a class, not the model".into()),
@@ -325,8 +334,8 @@ impl Check {
             }
             other => return error(at, format!("a time scope comes after the figure: `now`, `since start`, `last <time>` or `always`, not `{other}`")),
         };
-        if figure.of_entering() && scope != Scope::Always {
-            return error(scope_at, format!("an expectation reads an MU's `{}` as each MU enters, with `always`: {NAMES_FORM}", figure.name()));
+        if (figure.of_entering() || figure == Figure::LeadTime) && scope != Scope::Always {
+            return error(scope_at, format!("an expectation reads `{}` of each MU as it enters: {ENTERING_FORM}", figure.name()));
         }
         if !figure.has_scope(scope.kind()) {
             let scopes: Vec<&str> = figure.scopes().iter().map(|scope| scope.written()).collect();
@@ -340,7 +349,7 @@ impl Check {
         let names = [Comparison::NotIn, Comparison::In].into_iter().find(|comparison| rest.strip_prefix(comparison.written()).is_some_and(|after| after.starts_with(char::is_whitespace)));
         if figure.of_entering() || names.is_some() {
             let Some(comparison) = names.filter(|_| figure.of_entering()) else {
-                let message = if figure.of_entering() { format!("`{}` is compared with `in` or `not in` and a list: {NAMES_FORM}", figure.name()) } else { format!("`in` and `not in` are for which MUs an object takes: {NAMES_FORM}") };
+                let message = if figure.of_entering() { format!("each entering MU's `{}` is compared with `=` or `!=` for one name, `in` or `not in` for several: {ENTERING_FORM}", figure.name()) } else { format!("`in` and `not in` are for which MUs an object takes: {ENTERING_FORM}") };
                 return error(at, message);
             };
             let value_at = skip_spaces(&chars, at + comparison.written().chars().count());
@@ -412,6 +421,15 @@ impl Check {
             CheckSubject::Named(name) => name.as_str(),
             CheckSubject::Model => "model",
         };
+        if self.about_entering() {
+            // One name with `=` or `!=`, several with `in` or `not in`.
+            let comparison = match (&self.target, self.comparison) {
+                (Target::Names(names), Comparison::In) if names.len() == 1 => "=",
+                (Target::Names(names), Comparison::NotIn) if names.len() == 1 => "!=",
+                (_, comparison) => comparison.written(),
+            };
+            return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.figure.name(), self.value_text());
+        }
         let tolerance = self.tolerance.as_ref().map_or_else(String::new, |tolerance| format!(" {} {}", PLUS_MINUS[0], tolerance.written));
         format!("{aggregate}{subject}.{} {} {} {}{tolerance}", self.figure.name(), self.scope_text(), self.comparison.written(), self.value_text())
     }
@@ -478,6 +496,12 @@ impl Check {
         }
     }
 
+    /// A line about each MU entering an object, written `<subject>.entering_mu.<figure>`: a limit
+    /// on which MUs it takes, or on each MU's lead time as it enters a Drain.
+    pub fn about_entering(&self) -> bool {
+        self.figure.of_entering() || (self.figure == Figure::LeadTime && self.scope == Scope::Always)
+    }
+
     /// A limit on which MUs an object takes, checked as each enters, which the run counts
     /// itself (`Model::entry_watches`) rather than a replay finding where it was broken.
     pub fn on_entry(&self) -> bool {
@@ -531,6 +555,107 @@ impl Check {
 
 fn skip_spaces(chars: &[char], from: usize) -> usize {
     (from..chars.len()).find(|&i| !chars[i].is_whitespace()).unwrap_or(chars.len())
+}
+
+/// Where a line about each entering MU has `.entering_mu` after its subject, starting at `from`.
+fn entering_at(chars: &[char], from: usize) -> Option<usize> {
+    let marker: Vec<char> = ENTERING.chars().collect();
+    (from..chars.len()).find(|&i| chars[i..].starts_with(&marker) && chars.get(i + marker.len()).is_none_or(|&c| c == '.' || c.is_whitespace()))
+}
+
+/// Reads a line about each MU entering an object, whose subject runs from `at` to the `.entering_mu`
+/// at `dot`: `[every] <subject>.entering_mu.<class, step or lead_time_s> <comparison> <value>`,
+/// with no scope word, meaning what `class` and `step` with `always` and `in` or `not in`, and
+/// `lead_time_s always`, meant before.
+fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> Result<Check, LineError> {
+    let error = |at: usize, message: String| Err(LineError { at: at + 1, message });
+    let word_end = |from: usize| (from..chars.len()).find(|&i| chars[i].is_whitespace()).unwrap_or(chars.len());
+    let name: String = chars[at..dot].iter().collect();
+    if name.trim().is_empty() {
+        return error(at, format!("the line names no instance, class or model before `{ENTERING}`: {ENTERING_FORM}"));
+    }
+    if name.trim() != name {
+        return error(at, "a name can't start or end with spaces".into());
+    }
+    let subject = if name == "model" { CheckSubject::Model } else { CheckSubject::Named(name) };
+    let after = dot + ENTERING.chars().count();
+    if chars.get(after) != Some(&'.') {
+        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step or lead_time_s: {ENTERING_FORM}"));
+    }
+    let figure_at = after + 1;
+    let typed: String = chars[figure_at..word_end(figure_at)].iter().collect();
+    let Some(figure) = ENTERING_FIGURES.into_iter().find(|figure| figure.name() == typed) else {
+        let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
+        return error(figure_at, format!("each entering MU is read by its class, step or lead_time_s, not {typed}: {ENTERING_FORM}"));
+    };
+    if aggregate == Aggregate::Mean {
+        return error(0, "a line about each entering MU holds for each instance: write `every`, not `mean`".into());
+    }
+    if subject == CheckSubject::Model {
+        if figure != Figure::LeadTime {
+            return error(0, format!("the model has no `{}`: of the model, a line reads each MU entering any of its Drains, `model.entering_mu.lead_time_s`", figure.name()));
+        }
+        if aggregate == Aggregate::Every {
+            return error(0, "`every` and `mean` take a class, not the model".into());
+        }
+    }
+    let at = skip_spaces(chars, word_end(figure_at));
+    if at == chars.len() {
+        return error(at, format!("the line ends before its comparison: {ENTERING_FORM}"));
+    }
+    let word: String = chars[at..word_end(at)].iter().collect();
+    if ["now", "always", "since", "last"].contains(&word.as_str()) {
+        return error(at, format!("a line about each entering MU has no scope word: it reads every MU as it enters, such as `Weld 1.entering_mu.{} …`", figure.name()));
+    }
+    let rest: String = chars[at..].iter().collect();
+    let starts_word = |written: &str| rest.strip_prefix(written).is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace));
+    if figure.unit() == Unit::Name {
+        // `=` and `!=` for one name, `in` and `not in` for several.
+        let (comparison, written, one) = if starts_word("not in") {
+            (Comparison::NotIn, "not in", false)
+        } else if starts_word("in") {
+            (Comparison::In, "in", false)
+        } else if rest.starts_with("!=") {
+            (Comparison::NotIn, "!=", true)
+        } else if rest.starts_with('=') {
+            (Comparison::In, "=", true)
+        } else {
+            return error(at, format!("each entering MU's `{}` is compared with `=` or `!=` for one name, `in` or `not in` for several, such as `Press.entering_mu.class in Frame, Door`", figure.name()));
+        };
+        let value_at = skip_spaces(chars, at + written.chars().count());
+        let typed: String = chars[value_at..].iter().collect();
+        if typed.trim().is_empty() {
+            let names = if figure == Figure::MuClass { "MU classes" } else { "classes or instances" };
+            return error(value_at, format!("the line ends before its value: the {names} each MU's `{}` is compared with", figure.name()));
+        }
+        let listed: Vec<String> = typed.split(',').map(|name| name.trim().to_string()).collect();
+        if listed.iter().any(String::is_empty) {
+            return error(value_at, format!("`{written}` lists names separated by commas, such as `Frame, Door`"));
+        }
+        if one && listed.len() > 1 {
+            let several = if comparison == Comparison::In { "in" } else { "not in" };
+            return error(value_at, format!("`{written}` takes one name: for several, write `{several}`, such as `Press.entering_mu.{} {several} {}`", figure.name(), listed.join(", ")));
+        }
+        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(listed), tolerance: None });
+    }
+    // Each MU's lead time as it enters a Drain, a limit either way.
+    let comparison = Comparison::ALL.into_iter().find(|comparison| rest.starts_with(comparison.written()));
+    let Some(comparison) = comparison.filter(|comparison| matches!(comparison, Comparison::AtMost | Comparison::Below | Comparison::AtLeast | Comparison::Above)) else {
+        return error(at, "each entering MU's `lead_time_s` is compared with <=, <, >= or >, such as `Shipping.entering_mu.lead_time_s <= 1h`".into());
+    };
+    let value_at = skip_spaces(chars, at + comparison.written().len());
+    let typed: String = chars[value_at..].iter().collect();
+    if let Some(byte) = PLUS_MINUS.iter().filter_map(|mark| typed.find(mark)).min() {
+        return error(value_at + typed[..byte].chars().count(), "a line about each entering MU takes no tolerance: it says on which side each MU's value must lie".into());
+    }
+    let value = typed.trim_end();
+    if value.is_empty() {
+        return error(value_at, "the line ends before its value, a time with its unit, such as `1h`".into());
+    }
+    match target(figure.unit(), value) {
+        Ok(target) => Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target, tolerance: None }),
+        Err(message) => error(value_at, message),
+    }
 }
 
 /// A number as a line writes it: plain digits with an optional point, so `1.5`, never `1,5`.
@@ -1248,7 +1373,7 @@ mod tests {
             ("Buffer X.mus always <= 20", "Buffer X.mus always <= 20"),
             ("Line 1.2 Mill.idle_share last 1h < 12.50%", "Line 1.2 Mill.idle_share last 1h < 12.5%"),
             ("model.mean_lead_time_s since start <= 1:30:00", "model.mean_lead_time_s since start <= 01:30:00"),
-            ("Drain.lead_time_s always <= 90s", "Drain.lead_time_s always <= 90s"),
+            ("Drain.lead_time_s always <= 90s", "Drain.entering_mu.lead_time_s <= 90s"),
             ("Mill.state now != failed", "Mill.state now != failed"),
         ] {
             let check = Check::parse(typed).unwrap_or_else(|error| panic!("{typed}: {error}"));

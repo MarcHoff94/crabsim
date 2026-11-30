@@ -197,6 +197,19 @@ pub fn figures(figures: &Value) -> String {
     table(&["Figure", "Unit", "Of", "Scopes", "Meaning"], &rows)
 }
 
+/// The form of a kind of line or value, its examples with their meanings, and its rules.
+pub fn syntax(syntax: &Value) -> String {
+    let mut text = format!("{}\n\n{}\n\nExamples\n", cell(&syntax["what"]), cell(&syntax["form"]));
+    for example in syntax["examples"].as_array().into_iter().flatten() {
+        text += &format!("  {}\n      {}\n", cell(&example["text"]), cell(&example["means"]));
+    }
+    text += "\nRules\n";
+    for note in syntax["notes"].as_array().into_iter().flatten() {
+        text += &format!("- {}\n", cell(note));
+    }
+    text
+}
+
 /// What `edit_model` did.
 pub fn edited(edited: &Value) -> String {
     let count = edited["changes"].as_u64().unwrap_or_default();

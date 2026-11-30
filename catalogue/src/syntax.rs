@@ -1,0 +1,280 @@
+//! The form of each kind of line or value crabsim reads, with examples (spec issue 172's PR 3,
+//! ADR 0030): what an agent needs to write one, short, rather than the whole model file format.
+//! Every example is one crabsim's own readers accept as written (`catalogue/tests/syntax.rs`).
+
+use crate::error::OperationError;
+use crate::{entry, Catalogue, Effect, Entry, Operation};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub(crate) fn entries() -> Vec<Entry> {
+    vec![entry::<Syntax>()]
+}
+
+/// A kind of line or value crabsim reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyntaxKind {
+    /// An expectation: one line crabsim judges after every run, such as `every Press.working_share
+    /// since start >= 60%`.
+    Expectation,
+    /// A limit on each MU entering an object, such as `Weld 1.entering_mu.class = Frame`.
+    EnteringMu,
+    /// An object's distribution as when/then rules.
+    DistributionRules,
+    /// A Station's process time by MU, as when/then lines.
+    ProcessTimeRules,
+    /// An object's failure profiles.
+    Failures,
+    /// An MU class's work plan.
+    WorkPlan,
+    /// A length of time, in a model file's values and in lines.
+    Time,
+}
+
+impl SyntaxKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            SyntaxKind::Expectation => "expectation",
+            SyntaxKind::EnteringMu => "entering_mu",
+            SyntaxKind::DistributionRules => "distribution_rules",
+            SyntaxKind::ProcessTimeRules => "process_time_rules",
+            SyntaxKind::Failures => "failures",
+            SyntaxKind::WorkPlan => "work_plan",
+            SyntaxKind::Time => "time",
+        }
+    }
+
+    /// The kind whose form the value at `pointer` in a model file is written in, if any: what a
+    /// refusal names, so an agent asks for that form.
+    pub(crate) fn at(pointer: &str) -> Option<SyntaxKind> {
+        let line = pointer.ends_with("/text") && (pointer.starts_with("/expectations/") || pointer.contains("/drafts/"));
+        let settings = pointer.starts_with("/stages/") || pointer.starts_with("/expectations/") || pointer.contains("/drafts/");
+        Some(if line {
+            SyntaxKind::Expectation
+        } else if pointer.contains("/distribution/rules") {
+            SyntaxKind::DistributionRules
+        } else if pointer.contains("/process_time/rules") {
+            SyntaxKind::ProcessTimeRules
+        } else if pointer.contains("/failures") {
+            SyntaxKind::Failures
+        } else if pointer.contains("/work_plan") {
+            SyntaxKind::WorkPlan
+        } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end))
+            || (settings && ["/length", "/warm_up"].iter().any(|end| pointer.ends_with(end)))
+        {
+            SyntaxKind::Time
+        } else {
+            return None;
+        })
+    }
+}
+
+/// What a refusal of a model with these problems adds, naming the kinds the operation `syntax`
+/// gives the form of: empty if none of them is about a line or value it covers.
+pub(crate) fn hint(pointers: &[&str]) -> String {
+    let mut kinds: Vec<SyntaxKind> = Vec::new();
+    for kind in pointers.iter().filter_map(|pointer| SyntaxKind::at(pointer)) {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    if kinds.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = kinds.iter().map(|kind| format!("`{}`", kind.name())).collect();
+    format!("; the operation syntax gives the form with examples, with `kind` {}", named.join(" or "))
+}
+
+pub struct Syntax;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxInput {
+    /// The kind of line or value: `expectation`, `entering_mu` (a limit on each MU entering an
+    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan` or `time`.
+    pub kind: SyntaxKind,
+}
+
+/// A line or value as it is written, and what it means.
+#[derive(Serialize, JsonSchema)]
+pub struct Example {
+    /// Exactly as written: a line as its `text`, or a value as JSON.
+    pub text: String,
+    pub means: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SyntaxOutput {
+    pub kind: SyntaxKind,
+    /// What it is and where it is written.
+    pub what: String,
+    /// Its form, `<…>` for what is filled in and `[…]` for what may be left out.
+    pub form: String,
+    pub examples: Vec<Example>,
+    /// The rules of the form, a sentence each.
+    pub notes: Vec<String>,
+}
+
+fn example(text: &str, means: &str) -> Example {
+    Example { text: text.to_string(), means: means.to_string() }
+}
+
+fn notes(notes: &[&str]) -> Vec<String> {
+    notes.iter().map(|note| note.to_string()).collect()
+}
+
+/// The form of `kind`, with its examples.
+pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
+    let (what, form, examples, notes) = match kind {
+        SyntaxKind::Expectation => (
+            "An expectation: one line crabsim judges after every run, the `text` of a model file's `expectations` or of a request's `drafts` (edit_model add_request), with its `id`, `stage` (verification, run without randomness, or validation), `assumptions` and `source`.",
+            "[every|mean] <instance, class or model>.<figure> <scope> <comparison> <value> [± <tolerance>]",
+            vec![
+                example("every Press.working_share since start >= 60%", "each instance of the class Press is busy at least 60% of the time since statistics began, after the warm-up"),
+                example("mean Press.working_share last 8h >= 75%", "the Presses' mean busy share over the run's last 8 hours is at least 75%"),
+                example("model.throughput_per_hour since start >= 400/h", "every Drain together takes in at least 400 MUs an hour"),
+                example("Buffer X.mus always <= 20", "the instance Buffer X never holds more than 20 MUs"),
+                example("Press B.state now = busy", "Press B is busy at the run's end"),
+                example("model.mean_lead_time_s last 8h <= 2h", "MUs reaching a Drain in the last 8 hours took 2 hours on average at most"),
+                example("Drain.throughput_per_hour since start = 4100/d ± 3%", "a reference figure from the real line: met once the 95% interval lies within 3% of 4100 a day"),
+            ],
+            notes(&[
+                "The subject is an instance by its name, a class with `every` (each of its instances meets it) or `mean` (their mean), or `model`, its Drains together, which has throughput_per_hour, mean_lead_time_s and lead_time_s. A name may hold spaces and dots.",
+                "The figure is one list_figures gives, one the subject's built-in class has: a Drain has no working_full_share.",
+                "The scope is `since start` (since statistics began, after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, an upper limit at every moment, `<=` or `<`, as on `mus`; `mean` takes no `always`.",
+                "The comparison is >=, <=, >, <, = or !=; a state takes only = or !=.",
+                "The value has its unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time (`90s`, `30min`, `2h`, `1:30`), MUs and counts plainly (`20`), a state by its name (busy, holding, blocked, idle, receiving, failed, stopped or paused). A bare number for a share or a time is refused.",
+                "A tolerance follows an `=` value after `±` (or `+-`, `+/-`), for a reference figure measured on the real line, with its `source`: in the figure's unit, or a percentage of the value for a figure not in shares.",
+                "A line about each MU entering an object, its class, step or lead time, has a form of its own: kind `entering_mu`.",
+                "A line that doesn't read is refused saying at which character, and saved in its canonical form once it reads.",
+            ]),
+        ),
+        SyntaxKind::EnteringMu => (
+            "A limit on each MU entering an object: which MU classes or steps it takes, or each MU's lead time into a Drain. An expectation written in a form of its own, in a model file's `expectations` or a request's `drafts`.",
+            "[every] <instance or class>.entering_mu.<class|step|lead_time_s> <comparison> <value>, with no scope word",
+            vec![
+                example("Weld 1.entering_mu.class = Frame", "every MU entering Weld 1 is a Frame, or of an MU class derived from Frame"),
+                example("Mill.entering_mu.class != Frame", "no MU entering Mill is a Frame"),
+                example("Press.entering_mu.class in Frame, Door", "every MU entering Press is a Frame or a Door"),
+                example("every Welding.entering_mu.class not in Tote, Crate", "no MU entering any instance of Welding is a Tote or a Crate"),
+                example("Weld 1.entering_mu.step = Welding", "every MU entering Weld 1 is on a step naming Welding: its detour while it has one, otherwise its work plan's current step"),
+                example("Shipping.entering_mu.lead_time_s <= 1h", "every MU reaches the Drain Shipping within an hour of leaving its Source"),
+                example("model.entering_mu.lead_time_s < 2h", "every MU reaches whichever Drain it goes to in under 2 hours"),
+            ],
+            notes(&[
+                "`=` and `!=` take one name, `in` and `not in` several, separated by commas.",
+                "`class` lists MU classes, each standing for those derived from it. `step` lists classes of objects or instances: a class stands for itself, the classes derived from it and their instances, an instance for itself alone. An MU without a step, with no plan or past its last step, breaks a `step` line, `in` or `not in`.",
+                "`lead_time_s` is a Drain's, or the model's for every Drain: each MU's time from leaving its Source, compared with <=, <, >= or >, a time with its unit.",
+                "It is a check, never a constraint: routing decides where MUs go. Its value is the number of MUs that broke it, not met when any did, and the first is named with its time, MU, class and step.",
+                "`every` takes a class, each of its instances meeting it; `mean`, a scope word and a tolerance aren't taken. A Source takes no MU, so it is no subject.",
+                "The older forms `Mill.class always in Frame`, `Mill.step always not in Deburr` and `Drain.lead_time_s always <= 1h` are still read, and saved in this form.",
+            ]),
+        ),
+        SyntaxKind::DistributionRules => (
+            "An object's distribution as when/then rules: which successor gets the MU it passes on. The `distribution` attribute of a Source, Station, Buffer, Conveyor or cross conveyor, inherited as a whole.",
+            "{\"rules\": [\"when <conditions> then <action>\", …, \"otherwise <action>\"], \"default\": <round_robin, weighted or by_destination>}",
+            vec![
+                example("when class = Frame then to Weld 1", "a Frame waits for Weld 1 alone"),
+                example("when class = Frame, Door then smallest working_share last 30min of Line A, Line B among those free", "a Frame or a Door goes to whichever of Line A and Line B was busy least over the last half hour and can take it now"),
+                example("when Buffer.mus now >= 10 and step = Welding then round robin among Weld 1, Weld 2", "while Buffer holds 10 MUs or more, an MU on its welding step goes to Weld 1 and Weld 2 in turn"),
+                example("when time of day >= 22:00 or time of day < 06:00 then to Night shift", "at night, every MU goes to Night shift"),
+                example("when Mill.state now = failed then to Rework", "while Mill is failed, every MU goes to Rework"),
+                example("when destination = Shipping then smallest mus now and wait", "an MU going to Shipping waits for the successor holding fewest MUs"),
+                example("otherwise default", "every other MU goes by the `default` strategy"),
+            ],
+            notes(&[
+                "The lines are read in order as the object passes an MU on, and the first that holds decides; `otherwise` always holds. When none holds, `default` decides.",
+                "Conditions join with `and`, which binds first, and `or`: `class = <MU classes>` or `!=`; `destination = <instance or class>` or `!=`, the MU's next one; `step = <classes or instances>` or `!=`, its current step; `time of day <comparison> <hh:mm>`; `<instance>.state now = <state>` or `!=`; and `<instance>.<figure> <now|since start|last <time>> <comparison> <value or another instance's figure>`, a figure the statistics keep as the run goes. A list means any of them.",
+                "Actions: `to <successor>`, waited for alone; `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, the best free one, or only the best, waited for; `round robin [among <successors>]`; `weighted among <successors>`, by the object's own ranking, so `default` must be weighted; and `default`.",
+                "`default` is `round_robin` when left out, `{\"weighted\": {…}}` or `{\"by_destination\": {…}}`, never code or rules.",
+                "A rule never names the object deciding, and `always` is for expectations: a rule reads a figure now, since start or over the last stretch.",
+                "Problems point at the line, `/attributes/distribution/rules/<n>`; renaming an instance or class renames it in the lines.",
+            ]),
+        ),
+        SyntaxKind::ProcessTimeRules => (
+            "A Station's process time by MU: its `process_time` as when/then lines, each giving a time, inherited as a whole.",
+            "{\"rules\": [\"when <conditions> then <time or default>\", …, \"otherwise <time or default>\"], \"default\": \"<the Station's own time>\"}",
+            vec![
+                example("when class = Frame then 30s", "a Frame is worked on for 30 seconds"),
+                example("when step = Deburr, Grind then 2min", "an MU on a step naming Deburr or Grind, for 2 minutes"),
+                example("when class = Door and time of day >= 22:00 then 45s", "a Door at night, for 45 seconds"),
+                example("when Oven.state now = failed then 90s", "every MU while Oven is failed, for 90 seconds"),
+                example("otherwise default", "every other MU, for the Station's own time"),
+            ],
+            notes(&[
+                "The lines are read in order as an MU enters the Station; the first that holds gives its time, with its unit (`30s`, `2min`, `1:30`), or `default`. A bare number is refused.",
+                "`default` is required: the Station's own time, written as a model file writes a time (`\"20\"`, `\"1:30\"`). It is what an intervention changes and what applies when no line holds.",
+                "Conditions are a distribution rule's (kind `distribution_rules`) but for `destination`: `class`, `step`, `time of day`, another object's `state now` and figures, read as the MU is handed over.",
+                "A work plan step's own time wins for an MU on plan at the Station; the lines decide for MUs off plan, without a plan, or on a step without a time. Starting MUs take the Station's own time.",
+                "Problems point at the line, `/attributes/process_time/rules/<n>`.",
+            ]),
+        ),
+        SyntaxKind::Failures => (
+            "An object's failures: its `failures` attribute, a list of named failure profiles, independent of each other, each failing and being repaired on its own. Any object can have them.",
+            "[{\"name\": \"<unique in the object>\", \"availability\": <between 0 and 1>, \"repair_time\": <distribution>, [\"time_basis\": \"simulation|working|processing\"], [\"stream\": <n>]}, …]",
+            vec![
+                example(r#"[{ "name": "Tool wear", "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } }]"#, "up 90% of the time, each repair an Erlang time with a mean of a minute"),
+                example(r#"[{ "name": "Jam", "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }]"#, "fails only by the time it is busy, up 98% of that, each repair 20 seconds"),
+                example(r#"[{ "name": "Power", "availability": 0.995, "repair_time": { "uniform": { "min": "5:00", "max": "20:00" } } }, { "name": "Tooling", "stream": 1, "availability": 0.97, "repair_time": { "normal": { "mean": "2:00", "std": "0:30" } } }]"#, "two profiles, overlapping failures making one"),
+                example("[]", "never fails, though its class does"),
+            ],
+            notes(&[
+                "Availability is strictly between 0 and 1: up time over up and failed time. The time between failures is worked out from it and the mean repair time.",
+                "`repair_time` is `{\"constant\": t}`, `{\"uniform\": {\"min\": t, \"max\": t}}`, `{\"normal\": {\"mean\": t, \"std\": t}}` or `{\"erlang\": {\"mean\": t, \"k\": n}}`, each time written as a model file writes one (kind `time`), its mean above 0.",
+                "`time_basis` is what counts down to the next failure: `simulation`, all time, the default; `working`, all but paused time; or `processing`, only time busy, which only a Station or Source has.",
+                "`stream`, unique in the object, gives the profile its own random numbers, so adding or removing another changes nothing for it; without one, its place in the list.",
+                "The list is inherited as a whole, and at most 255 profiles. A verification run has no randomness, so no failures.",
+                "Set it with edit_model set_attribute, `attribute` failures and the list as its `value`.",
+            ]),
+        ),
+        SyntaxKind::WorkPlan => (
+            "The steps an MU class's MUs follow: its `work_plan` attribute, or in a Source's `mu_values` for its MUs alone, inherited as a whole.",
+            "[{\"at\": \"<instance or class>\", [\"process_time\": \"<time>\"]}, …]",
+            vec![
+                example(r#"[{ "at": "Saw", "process_time": "0:40" }, { "at": "Mill", "process_time": "1:30" }, { "at": "Shipping" }]"#, "to Saw for 40 seconds, to Mill for 90 seconds, then to Shipping"),
+                example(r#"[{ "at": "Welding" }, { "at": "Inspection", "process_time": "20" }, { "at": "Drain" }]"#, "to any instance of the class Welding for its own time, to Inspection for 20 seconds, then to any Drain"),
+            ],
+            notes(&[
+                "Each `at` is a destination: an instance's name, or a class's, standing for every instance of it or of a class derived from it, a built-in class such as `Station` or `Drain` included, never an MU class.",
+                "`process_time` is the step's own time, a time as a model file writes one (kind `time`), only on a step that can be a Station; without it, the Station's own time.",
+                "An MU's next destination is its detour if it has one, otherwise its plan's current step. Reaching it moves the MU on to its next step; at a Station its step doesn't name, it is worked on for the Station's own time, keeps its step and counts as off plan.",
+                "Plans route nothing by themselves: an object routing `by_destination`, a cross conveyor's exits or rules send MUs where their steps go.",
+                "Starting MUs have no plan. Renaming an instance or class renames it in every plan.",
+            ]),
+        ),
+        SyntaxKind::Time => (
+            "A length of time, in two forms by where it is written: a model file's values and run settings (`interval`, `process_time`, `dwelling_time`, repair times, plan steps, `length` and `warm_up`), as the window and the CLI write time; and a line (an expectation, a rule or a process-time line), with its unit.",
+            "in a model file: [<days>d ][[<hours>:]<minutes>:]<seconds>[.<fraction>], a bare number being seconds; in a line: <n>s, <n>min, <n>h, or the model file's form with days or a colon",
+            vec![
+                example("10", "ten seconds, in a model file"),
+                example("0:00:12.5", "twelve and a half seconds, in either"),
+                example("1:30", "a minute and a half, in either"),
+                example("8:00:00", "eight hours, in either"),
+                example("2d 06:00:00", "two days and six hours, in either"),
+                example("1d", "a day, in either"),
+                example("90s", "ninety seconds, in a line"),
+                example("30min", "half an hour, in a line"),
+                example("12h", "twelve hours, in a line"),
+            ],
+            notes(&[
+                "A model file's times, the stage settings and an expectation's own `length` and `warm_up`, the CLI's `--length` and the window read only the first form, so `2h`, `30min` and `90s` are refused there: write `2:00:00`, `30:00` and `90`.",
+                "A line refuses a bare number, so its unit is never in doubt: write `90s`.",
+                "Times are exact to the millisecond. Minutes and seconds after the first field are below 60.",
+            ]),
+        ),
+    };
+    SyntaxOutput { kind, what: what.to_string(), form: form.to_string(), examples, notes }
+}
+
+impl Operation for Syntax {
+    const NAME: &'static str = "syntax";
+    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan` or a `time`. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
+    const EFFECT: Effect = Effect::ReadOnly;
+    type Input = SyntaxInput;
+    type Output = SyntaxOutput;
+
+    fn run(_: &Catalogue, input: SyntaxInput) -> Result<SyntaxOutput, OperationError> {
+        Ok(syntax_of(input.kind))
+    }
+}

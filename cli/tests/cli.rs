@@ -725,6 +725,18 @@ fn run_takes_a_deterministic_experiment_and_figures_lists_the_vocabulary() {
     assert!(!figures.contains("switching_share"), "only a Drain's: {figures}");
 }
 
+#[test]
+fn syntax_prints_the_form_of_a_kind_of_line_with_examples() {
+    let models = Models::new("syntax");
+    let output = crabsim(&["syntax", "--models", models.arg(), "entering_mu"]);
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains("<instance or class>.entering_mu.<class|step|lead_time_s>"), "{printed}");
+    assert!(printed.lines().any(|line| line.trim_start().starts_with("Weld 1.entering_mu.class = Frame")), "{printed}");
+    let refused = crabsim(&["syntax", "--models", models.arg(), "colour"]);
+    assert!(!refused.status.success(), "{refused:?}");
+}
+
 fn json_out(output: &Output) -> serde_json::Value {
     serde_json::from_str(&stdout(output)).unwrap_or_else(|error| panic!("not JSON ({error}): {output:?}"))
 }

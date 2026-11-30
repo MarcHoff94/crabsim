@@ -99,7 +99,12 @@ impl OperationError {
     pub fn invalid_model(what: &str, problems: &[crabsim_model::Problem]) -> OperationError {
         OperationError {
             kind: ErrorKind::InvalidModel,
-            message: format!("{what} has {} problem{}", problems.len(), if problems.len() == 1 { "" } else { "s" }),
+            message: format!(
+                "{what} has {} problem{}{}",
+                problems.len(),
+                if problems.len() == 1 { "" } else { "s" },
+                crate::syntax::hint(&problems.iter().map(|problem| problem.pointer.as_str()).collect::<Vec<_>>())
+            ),
             problems: problems.iter().map(ModelProblem::from).collect(),
         }
     }

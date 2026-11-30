@@ -31,7 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 
 /// How agents and the user work towards a model that does what was asked, as the MCP server's
 /// instructions and the CLI's help describe it.
-pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (list_figures gives the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in the window's Status tab or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
+pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (syntax gives the form of a line with examples, list_figures the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in the window's Status tab or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
 
 /// How far a model is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -521,12 +521,12 @@ fn next_step(
     let ids = |found: &[&str]| found.join(", ");
     let them = |found: &[&str]| if found.len() == 1 { "it" } else { "them" };
     if problems > 0 {
-        return format!("fix the model's {problems} problem{}: validate_model lists them", if problems == 1 { "" } else { "s" });
+        return format!("fix the model's {problems} problem{}: validate_model lists them, and syntax gives the form of each kind of line or value", if problems == 1 { "" } else { "s" });
     }
     let waiting: Vec<&RequestStatus> = requests.iter().filter(|request| request.state == Standing::Waiting).collect();
     if expectations.is_empty() && waiting.is_empty() {
         return if agent {
-            "agree what the model must achieve: propose a request (edit_model add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (list_figures gives the figures), and ask the user to answer it".to_string()
+            "agree what the model must achieve: propose a request (edit_model add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (syntax gives the form of a line, with `kind` expectation or entering_mu, and list_figures the figures), and ask the user to answer it".to_string()
         } else {
             "agree what the model must achieve: write expectations (edit_model add_expectation), or tell an agent what you want, and answer the request it proposes".to_string()
         };
@@ -539,7 +539,7 @@ fn next_step(
         of.dedup();
         let (these, it) = (ids(&lines), them(&lines));
         return if agent {
-            format!("crabsim works out that {these}, drafted in {}, can't be met as the model is, as `cannot_be_met` says: change the model or revise {it} (set_draft) before the user answers", ids(&of))
+            format!("crabsim works out that {these}, drafted in {}, can't be met as the model is, as `cannot_be_met` says: change the model or revise {it} (set_draft; syntax gives the form of a line) before the user answers", ids(&of))
         } else {
             format!("crabsim works out that {these}, which {} proposes, can't be met as the model is, as `cannot_be_met` says: ask for changes, decline it, or change the model", ids(&of))
         };
@@ -556,7 +556,7 @@ fn next_step(
     let for_agent: Vec<&RequestStatus> = waiting.iter().copied().filter(|request| request.waiting_for == Some(WaitingFor::Agent)).collect();
     if agent && let Some(request) = for_agent.iter().find(|request| request.agent.as_deref().is_none_or(|author| author == me)) {
         let asked = model.request(&request.id).and_then(|request| request.changes_asked()).unwrap_or_default();
-        return format!("revise {} as the user asked: \"{asked}\" (edit_model set_request, add_draft, set_draft, remove_draft); then it waits for the user's answer again", request.id);
+        return format!("revise {} as the user asked: \"{asked}\" (edit_model set_request, add_draft, set_draft, remove_draft; syntax gives the form of a line); then it waits for the user's answer again", request.id);
     }
     let for_user: Vec<&str> = waiting.iter().filter(|request| request.waiting_for == Some(WaitingFor::User)).map(|request| request.id.as_str()).collect();
     if !for_user.is_empty() {

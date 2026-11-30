@@ -88,7 +88,11 @@ fn valid_files() -> Vec<Value> {
     ]);
     everything["expectations"] = json!([
         { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },
-        { "id": "out", "text": "Out.throughput_per_hour since start = 100/h ± 3%", "stage": "validation", "source": "MES" }
+        { "id": "out", "text": "Out.throughput_per_hour since start = 100/h ± 3%", "stage": "validation", "source": "MES" },
+        { "id": "pallets-only", "text": "S.entering_mu.class in Pallet, MU" },
+        { "id": "no-mu", "text": "Belt.entering_mu.class != MU" },
+        { "id": "quick", "text": "Out.entering_mu.lead_time_s <= 1h" },
+        { "id": "older", "text": "every Mill.class always in Pallet" }
     ]);
     // A file of the older version, whose lines each had a state and whose requests listed them.
     let older = json!({

@@ -109,6 +109,21 @@ fn window_commands_stand_alone() {
     assert_eq!(window("open line.json"), WindowCommand::Open("line.json".into()));
     assert_eq!(window("validate"), WindowCommand::Validate);
     assert!(parse("goto soon", &model(), &Context::default()).is_err());
+    // A time in any form, as everywhere one is entered.
+    for typed in ["goto 300s", "goto 5min", "goto 0:05:00", "goto 300"] {
+        assert_eq!(window(typed), WindowCommand::GoTo(crabsim::SimTime::from_secs(300)), "{typed}");
+    }
+}
+
+#[test]
+fn a_time_in_any_form_is_saved_as_a_model_file_writes_one() {
+    let setup = setup("times-any-form");
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Mill 1.process_time 300s; set In.interval 1.5min; add failure Jam to Mill 2 availability 90% repair 120s" }));
+    let model: Value = serde_json::from_str(&setup.folder.read("line.json")).unwrap();
+    let attributes = |name: &str| model["instances"].as_array().unwrap().iter().find(|instance| instance["name"] == name).unwrap()["attributes"].clone();
+    assert_eq!(attributes("Mill 1")["process_time"], "00:05:00");
+    assert_eq!(attributes("In")["interval"], "00:01:30");
+    assert_eq!(attributes("Mill 2")["failures"][0]["repair_time"]["constant"], "00:02:00");
 }
 
 #[test]

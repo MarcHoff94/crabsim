@@ -172,7 +172,7 @@ The owner's concern: an agent working through crabsim must never be able to chan
 ## Runs as jobs
 
 - `start_run` reads and checks the model, refusing an invalid one with every problem, keeps its canonical text, and builds every observation from that, so later changes to the file don't reach the run. It returns the run's id at once: `run-<n>`, numbered by the results store, so ids are unique across restarts and a forgotten run's number isn't used again.
-- Lengths and warm-ups are written as the UI shows time, such as `8:00:00` or `30d`.
+- Lengths and warm-ups are times in any form, as everywhere one is entered, such as `8h`, `28800s`, `8:00:00` or `30d`.
 - **Seeds:** observation *k*, counting from 1, gets `splitmix64(seed + k)`, with the sum wrapping at 2^64:
 
   ```text

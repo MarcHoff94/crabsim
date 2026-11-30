@@ -101,11 +101,39 @@ pub fn format_time(time: SimTime) -> String {
     }
 }
 
-/// Simulation time typed as `format_time` writes it: seconds, minutes and seconds, or hours,
-/// minutes and seconds, with days in front as `2d`, and a fraction of a second at the end.
-/// Minutes and seconds after the first field are below 60. `None` if it isn't a time.
+/// The units a time can be typed with: seconds, minutes, hours and days, each as milliseconds.
+/// None is the end of another, so the order they are tried in doesn't matter.
+pub const TIME_UNITS: [(&str, u64); 4] = [("s", 1_000), ("min", 60_000), ("h", 3_600_000), ("d", 86_400_000)];
+
+/// A time typed as a number with its unit, such as `300s`, `5min`, `1.5h` or `2d`, a space between
+/// them allowed: the number and the unit. `None` for anything else, a bare number included.
+pub fn split_unit(typed: &str) -> Option<(f64, &'static str)> {
+    let typed = typed.trim();
+    TIME_UNITS.iter().find_map(|&(unit, _)| {
+        let amount = typed.strip_suffix(unit)?.trim_end();
+        decimal(amount).map(|amount| (amount, unit))
+    })
+}
+
+/// Digits with at most one point, such as `5`, `1.5` or `.5`: never a sign, an exponent or `inf`.
+fn decimal(typed: &str) -> Option<f64> {
+    let digits = !typed.is_empty() && typed.chars().all(|c| c.is_ascii_digit() || c == '.') && typed.chars().any(|c| c.is_ascii_digit());
+    digits.then(|| typed.parse::<f64>().ok()).flatten()
+}
+
+/// Simulation time as people type it, the same wherever a time is entered: a number with its unit
+/// (`300s`, `5min`, `1.5h`, `2d`), a bare number of seconds (`300`), or as `format_time` writes it:
+/// minutes and seconds or hours, minutes and seconds, with days in front as `2d`, and a fraction of
+/// a second at the end (`5:00`, `8:00:00`, `2d 06:00:00`, `0:00:12.5`). Minutes and seconds after
+/// the first field are below 60. Exact to the millisecond, rounded to the nearest. `None` if it
+/// isn't a time.
 pub fn parse_time(typed: &str) -> Option<SimTime> {
     let typed = typed.trim();
+    if let Some((amount, unit)) = split_unit(typed) {
+        let (_, millis) = TIME_UNITS.iter().find(|(name, _)| *name == unit).expect("a unit split_unit gives");
+        let millis = amount * *millis as f64;
+        return (millis < u64::MAX as f64).then(|| SimTime::from_millis_f64(millis));
+    }
     let (days, clock) = match typed.split_once('d') {
         Some((days, rest)) => (days.trim().parse::<u64>().ok()?, rest.trim()),
         None => (0, typed),
@@ -192,5 +220,32 @@ mod tests {
         assert_eq!(parse_time("1:2:3:4"), None);
         assert_eq!(parse_time("-5"), None);
         assert_eq!(parse_time(""), None);
+    }
+
+    #[test]
+    fn times_are_typed_with_their_unit_too() {
+        let secs = |s: u64| Some(SimTime::from_secs(s));
+        assert_eq!(parse_time("300s"), secs(300));
+        assert_eq!(parse_time("5min"), secs(300));
+        assert_eq!(parse_time("2h"), secs(7_200));
+        assert_eq!(parse_time("1.5h"), secs(5_400));
+        assert_eq!(parse_time("1d"), secs(86_400));
+        assert_eq!(parse_time("1.5d"), secs(129_600));
+        assert_eq!(parse_time(" 300 s "), secs(300), "a space between the number and its unit");
+        assert_eq!(parse_time("0.5s"), Some(SimTime::from_millis(500)));
+        assert_eq!(parse_time(".25s"), Some(SimTime::from_millis(250)));
+        assert_eq!(parse_time("90000s"), parse_time("1d 01:00:00"), "seconds past a minute, an hour and a day");
+        for refused in ["5m", "s", "min", "-5s", "1e3s", "1:30s", "2d 3h", "5 mins", "2.5.1h", "infs"] {
+            assert_eq!(parse_time(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_time_with_its_unit_splits_into_the_number_and_the_unit() {
+        assert_eq!(split_unit("300s"), Some((300.0, "s")));
+        assert_eq!(split_unit("1.5 h"), Some((1.5, "h")));
+        assert_eq!(split_unit("5min"), Some((5.0, "min")));
+        assert_eq!(split_unit("300"), None, "a bare number has no unit");
+        assert_eq!(split_unit("1:30"), None);
     }
 }

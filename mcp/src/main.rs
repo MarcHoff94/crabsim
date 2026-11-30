@@ -27,7 +27,7 @@ struct Opts {
     #[arg(long)]
     models: PathBuf,
     /// How long an agent's right to change a model file, or its place waiting for one, lasts
-    /// unused, written as the UI shows time, such as `10:00` for 10 minutes.
+    /// unused, such as `10min`, `600s` or `10:00`.
     #[arg(long, default_value = "10:00", value_parser = timeout)]
     edit_timeout: std::time::Duration,
 }
@@ -35,7 +35,7 @@ struct Opts {
 fn timeout(typed: &str) -> Result<std::time::Duration, String> {
     crabsim::time::parse_time(typed)
         .map(|time| std::time::Duration::from_millis(time.as_millis()))
-        .ok_or_else(|| "not a time: write it as 90, 1:30 or 10:00".to_string())
+        .ok_or_else(|| "not a time: write it as 600s, 10min, 10:00 or 600 for seconds".to_string())
 }
 
 /// What a harness shows its agent about the server as a whole.

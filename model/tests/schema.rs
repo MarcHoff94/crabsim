@@ -245,13 +245,13 @@ fn times_the_reader_takes_match_the_schemas_pattern() {
         .into_iter()
         .map(|millis| format_time_exact(SimTime::from_millis(millis)))
         .collect();
-    let typed = ["90", "1:30", "01:02:03", "3d", "2d 06:00:00", "2d0:00:01", "0:00:12.5", " 1:30 "];
+    let typed = ["90", "1:30", "01:02:03", "3d", "2d 06:00:00", "2d0:00:01", "0:00:12.5", " 1:30 ", "300s", "5min", "1.5h", "1.5d", "300 s", ".5s", "90000s"];
     for time in saved.iter().map(String::as_str).chain(typed) {
         let file = with_interval(time);
         assert!(load(&file.to_string()).is_ok(), "the reader takes {time:?}");
         assert!(passes_schema(&file), "the schema takes {time:?}");
     }
-    for not_a_time in ["soon", "1:2:3:4", "-5", "", "d", "1.5d"] {
+    for not_a_time in ["soon", "1:2:3:4", "-5", "", "d", "s", "5m", "-5s", "1e3s", "1:30s", "2d 3h", "1h 30min"] {
         let file = with_interval(not_a_time);
         assert!(load(&file.to_string()).is_err(), "the reader refuses {not_a_time:?}");
         assert!(!passes_schema(&file), "the schema refuses {not_a_time:?}");

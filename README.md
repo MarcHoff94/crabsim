@@ -51,7 +51,7 @@ Run the demo model headless for a simulated day, then print each object's statis
 cargo run --release --bin crabsim -- --model models/demo.json
 ```
 
-The same with a seed and a simulated length, written as the window shows time, such as `1:30`, `8:00:00` or `30d 12:00:00`:
+The same with a seed and a simulated length, written as any time in crabsim, such as `300s`, `8h`, `30d`, `1:30`, `8:00:00` or `30d 12:00:00`:
 
 ```powershell
 cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 365d

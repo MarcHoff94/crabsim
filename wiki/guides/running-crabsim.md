@@ -22,7 +22,7 @@ cargo run --release --bin crabsim -- --model models/demo.json --length 30d
 
 An invalid model file prints every problem in it, one per line with where it is, and runs nothing. `models/demo.json` is the demo model as a file, and `docs/design/model-file.md` describes the format.
 
-`--length` is written as the UI shows time: `90`, `1:30`, `8:00:00` or `30d 12:00:00`. The same seed always gives the same statistics. A run error still prints the statistics up to it, then exits with failure. Build in release for long lengths: a debug build is about ten times slower.
+`--length` is a time in any form crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` for seconds, `1:30`, `8:00:00` or `30d 12:00:00`. The same seed always gives the same statistics. A run error still prints the statistics up to it, then exits with failure. Build in release for long lengths: a debug build is about ten times slower.
 
 ## Experiments on a models folder
 

@@ -69,6 +69,12 @@ fn a_process_time_by_mu_is_read_saved_canonical_and_run() {
     let mill = &model.instances[2].attributes;
     assert_eq!(mill.process_time, Some(SimTime::from_secs(20)));
     assert_eq!(mill.process_time_rules.as_deref(), Some(&["when class = Frame then 45s".to_string(), "when step = Welding then 00:01:00".into(), "otherwise default".into()][..]));
+    // Any form of a time is read, each written back as the line's own: a bare number with its unit.
+    let typed = line(json!({ "rules": ["when class = Frame then 45", "when step = Welding then 1min", "otherwise default"], "default": "20s" }), json!([]));
+    let read = load(&typed).unwrap();
+    let mill = &read.instances[2].attributes;
+    assert_eq!(mill.process_time, Some(SimTime::from_secs(20)));
+    assert_eq!(mill.process_time_rules.as_deref(), Some(&["when class = Frame then 45s".to_string(), "when step = Welding then 1min".into(), "otherwise default".into()][..]));
     assert_eq!(load(&model.save()).unwrap(), model);
     // A Big frame is a Frame: 45 s; a tote 20 s, the Station's own. Both Sources offer at the same
     // instants, frames first.
@@ -122,7 +128,6 @@ fn a_process_times_line_that_doesnt_fit_is_a_problem_where_it_is_written() {
     assert!(!found.iter().any(|problem| problem.starts_with(&at(5))), "{found:#?}");
 
     for (process_time, part) in [
-        (json!({ "rules": ["when class = Frame then 45"] , "default": "20" }), "with its unit, such as `45s`"),
         (json!({ "rules": ["when class = Frame then soon"], "default": "20" }), "isn't a time"),
         (json!({ "rules": ["when class = Frame then 45s"] }), "`default` is the Station's own time"),
         (json!({ "rules": [], "default": "20" }), "at least one"),

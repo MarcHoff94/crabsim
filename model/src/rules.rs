@@ -172,7 +172,7 @@ fn reading(text: &str) -> Result<(Named, &str), String> {
     } else if let Some(rest) = rest.strip_prefix("last ") {
         let typed = rest.split_whitespace().next().unwrap_or_default();
         let Some((length, written)) = time_value(typed) else {
-            return Err(format!("`last` takes a length of time, such as `30min`, `1h` or `8:00:00`, not `{typed}`"));
+            return Err(format!("`last` takes a length of time, such as `300s`, `30min`, `1h` or `8:00:00`, not `{typed}`"));
         };
         if length == SimTime::ZERO {
             return Err("`last` takes a length longer than 0".into());
@@ -431,7 +431,7 @@ impl Line {
 
 // ---------- A Station's process time by MU ----------
 
-const TIME_FORM: &str = "write a line of a process time as `when <conditions> then <time>` or `otherwise <time>`, a time with its unit or `default` for the Station's own, such as `when class = Frame then 30s` or `when step = Deburr then 1:20`";
+const TIME_FORM: &str = "write a line of a process time as `when <conditions> then <time>` or `otherwise <time>`, a time, such as `30s`, `2min`, `1:20` or a number of seconds, or `default` for the Station's own, such as `when class = Frame then 30s` or `when step = Deburr then 1:20`";
 
 /// A line of a Station's process time by MU (ADR 0030), read: the conditions a distribution
 /// rule has, without the next destination, and a time.
@@ -453,7 +453,6 @@ impl TimeLine {
         }
         match time_value(then) {
             Some(time) => Ok(TimeLine { when, then: Some(time) }),
-            None if then.parse::<f64>().is_ok() => Err(format!("a line's time is written with its unit, such as `{then}s`, `1:30` or `2min`, not `{then}`")),
             None => Err(format!("`{then}` isn't a time: {TIME_FORM}")),
         }
     }
@@ -776,6 +775,8 @@ mod tests {
             ("when class != Frame, Panel then weighted among A, B", "when class != Frame, Panel then weighted among A, B"),
             ("otherwise default", "otherwise default"),
             ("otherwise round robin", "otherwise round robin"),
+            ("when Mill.working_share last 300 >= 50% then to A", "when Mill.working_share last 300s >= 50% then to A"),
+            ("when Mill.working_share last 1d >= 50% then to A", "when Mill.working_share last 1d >= 50% then to A"),
         ] {
             let line = Line::parse(typed).unwrap_or_else(|error| panic!("{typed}: {error}"));
             assert_eq!(line.text(), canonical);

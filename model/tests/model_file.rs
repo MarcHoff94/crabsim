@@ -293,24 +293,45 @@ fn a_problem_names_its_instance_and_prints_on_one_line() {
     assert_eq!(problem.name.as_deref(), Some("Station 3"));
     assert_eq!(
         problem.to_string(),
-        "/instances/0/attributes/process_time \"Station 3\": \"1:75\" is not a time, which is written such as \"90\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\""
+        "/instances/0/attributes/process_time \"Station 3\": \"1:75\" is not a time, which is written such as \"300s\", \"5min\", \"2h\", \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"300\" for seconds"
     );
 }
 
 #[test]
-fn a_time_with_a_unit_letter_or_not_written_as_text_says_so() {
+fn a_time_with_a_unit_it_doesnt_have_or_not_written_as_text_says_so() {
     let text = file(json!([
-        { "name": "In", "class": "Source", "successors": ["Out"], "attributes": { "interval": "10s" } },
+        { "name": "In", "class": "Source", "successors": ["Out"], "attributes": { "interval": "10m" } },
         { "name": "Mill", "class": "Station", "attributes": { "process_time": 10 } },
         { "name": "Out", "class": "Drain" },
     ]));
     assert_eq!(
         found(&text),
         vec![
-            "/instances/0/attributes/interval: \"10s\" is not a time: a time has no unit letters, apart from d for days, and is written such as \"10\", \"0:10\", \"8:00:00\" or \"2d 06:00:00\"",
-            "/instances/1/attributes/process_time: 10 is not a time: write it as text, such as \"90\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\"",
+            "/instances/0/attributes/interval: \"10m\" is not a time: its unit is s, min, h or d, one to a time, such as \"300s\", \"5min\", \"1.5h\" or \"2d\", or it is written such as \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"300\" for seconds",
+            "/instances/1/attributes/process_time: 10 is not a time: write it as text, such as \"300s\", \"5min\", \"2h\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\"",
         ]
     );
+}
+
+#[test]
+fn a_time_is_read_in_any_form_and_saved_as_the_window_shows_time() {
+    let mut value: Value = serde_json::from_str(&file(json!([
+        { "name": "In", "class": "Source", "successors": ["Mill"], "attributes": { "interval": "300s" } },
+        { "name": "Mill", "class": "Station", "successors": ["Store"], "attributes": { "process_time": "2min", "failures": [{ "name": "Wear", "availability": 0.9, "repair_time": { "constant": "90s" } }] } },
+        { "name": "Store", "class": "Buffer", "successors": ["Out"], "attributes": { "dwelling_time": "1.5h" } },
+        { "name": "Out", "class": "Drain" },
+    ])))
+    .unwrap();
+    value["format_version"] = json!(3);
+    value["stages"] = json!({ "verification": { "length": "1d", "warm_up": "2h" }, "validation": { "length": "3600" } });
+    let model = load(&value.to_string()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let saved: Value = serde_json::from_str(&model.save()).unwrap();
+    let attributes = |at: usize| &saved["instances"][at]["attributes"];
+    assert_eq!(attributes(0)["interval"], "00:05:00");
+    assert_eq!(attributes(1)["process_time"], "00:02:00");
+    assert_eq!(attributes(1)["failures"][0]["repair_time"]["constant"], "00:01:30");
+    assert_eq!(attributes(2)["dwelling_time"], "01:30:00");
+    assert_eq!(saved["stages"], json!({ "verification": { "length": "1d 00:00:00", "warm_up": "02:00:00" }, "validation": { "length": "01:00:00" } }));
 }
 
 #[test]

@@ -542,7 +542,7 @@ fn with_store(shared: &Shared, store: &mut Option<Store>, write: impl FnOnce(&mu
 
 /// A time as an operation takes it, or why not.
 fn time_input(name: &str, typed: &str) -> Result<SimTime, OperationError> {
-    parse_time(typed).ok_or_else(|| OperationError::invalid_input(format!("`{name}` isn't a time: write it as 90, 1:30, 8:00:00 or 30d 12:00:00, not `{typed}`")))
+    parse_time(typed).ok_or_else(|| OperationError::invalid_input(format!("`{name}` isn't a time: write it as 300s, 5min, 2h, 30d, 1:30, 8:00:00, 30d 12:00:00 or 300 for seconds, not `{typed}`")))
 }
 
 /// The run `id` names, as `run-<n>`.
@@ -565,8 +565,8 @@ pub struct StartRunInput {
     /// reproduces every observation.
     #[serde(default)]
     pub seed: u64,
-    /// How long each observation runs after the warm-up, in simulated time written as the UI
-    /// shows it, such as "8:00:00", "30d" or "365d".
+    /// How long each observation runs after the warm-up, in simulated time, such as "8h",
+    /// "8:00:00", "30d", "365d" or "3600s".
     pub length: String,
     /// Simulated time at the start of each observation that its statistics leave out, such as
     /// "1d". None if left out.

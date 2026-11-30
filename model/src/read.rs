@@ -757,11 +757,11 @@ impl Reader {
         let time = value.as_str().and_then(parse_time);
         if time.is_none() {
             let message = match value.as_str() {
-                None => format!("{value} is not a time: write it as text, such as \"90\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\""),
-                Some(text) if text.chars().any(|c| c.is_alphabetic() && c != 'd') => format!(
-                    "{value} is not a time: a time has no unit letters, apart from d for days, and is written such as \"10\", \"0:10\", \"8:00:00\" or \"2d 06:00:00\""
+                None => format!("{value} is not a time: write it as text, such as \"300s\", \"5min\", \"2h\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\""),
+                Some(text) if text.chars().any(char::is_alphabetic) => format!(
+                    "{value} is not a time: its unit is s, min, h or d, one to a time, such as \"300s\", \"5min\", \"1.5h\" or \"2d\", or it is written such as \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"300\" for seconds"
                 ),
-                Some(_) => format!("{value} is not a time, which is written such as \"90\", \"1:30\", \"8:00:00\" or \"2d 06:00:00\""),
+                Some(_) => format!("{value} is not a time, which is written such as \"300s\", \"5min\", \"2h\", \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"300\" for seconds"),
             };
             self.problem(pointer.to_owned(), name, message);
         }

@@ -41,7 +41,8 @@ pub enum ParamType {
     Float,
     /// True or false, passed as 1 or 0.
     Bool,
-    /// A length of simulation time, written as the UI shows time, passed as milliseconds.
+    /// A length of simulation time, written as anywhere in crabsim, such as `300s` or `1:30`,
+    /// passed as milliseconds.
     Time,
     /// An instance's name, resolved to its object when the model is built, so a misspelled name
     /// is a problem before the run.
@@ -284,14 +285,14 @@ fn value_of(ty: ParamType, value: &serde_json::Value, object: &dyn Fn(&str) -> O
         (ParamType::Int, Json::Number(number)) => number.as_i64().map(Value::Int).ok_or_else(|| format!("{number} isn't a whole number")),
         (ParamType::Float, Json::Number(number)) => number.as_f64().filter(|f| f.is_finite()).map(Value::Float).ok_or_else(|| format!("{number} isn't a number")),
         (ParamType::Bool, Json::Bool(b)) => Ok(Value::Int(*b as i64)),
-        (ParamType::Time, Json::String(text)) => crabsim::time::parse_time(text).map(|time| Value::Int(time.as_millis() as i64)).ok_or_else(|| format!("`{text}` isn't a time, such as `1:30` or `2d 06:00:00`")),
+        (ParamType::Time, Json::String(text)) => crabsim::time::parse_time(text).map(|time| Value::Int(time.as_millis() as i64)).ok_or_else(|| format!("`{text}` isn't a time, such as `300s`, `5min`, `1:30` or `2d 06:00:00`")),
         (ParamType::Object, Json::String(name)) => object(name).map(|id| Value::Int(id as i64)).ok_or_else(|| format!("there is no instance `{name}`")),
         (ParamType::Text, Json::String(text)) => Ok(Value::Text(text.clone())),
         (ty, other) => Err(format!("{other} isn't {}", match ty {
             ParamType::Int => "a whole number",
             ParamType::Float => "a number",
             ParamType::Bool => "true or false",
-            ParamType::Time => "a time as text, such as \"1:30\"",
+            ParamType::Time => "a time as text, such as \"300s\" or \"1:30\"",
             ParamType::Object => "an instance's name",
             ParamType::Text => "text",
         })),

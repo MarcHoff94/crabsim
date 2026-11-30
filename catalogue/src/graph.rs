@@ -1491,7 +1491,7 @@ fn find_instances(
             Attribute::Interval | Attribute::ProcessTime | Attribute::DwellingTime => {
                 let time = condition.value.as_str().and_then(parse_time).or_else(|| condition.value.as_f64().map(SimTime::from_secs_f64));
                 Wanted::Time(time.ok_or_else(|| {
-                    OperationError::invalid_input(format!("`{}` is a time: write it as 90, 1:30 or 8:00:00, not {}", attribute.name(), condition.value))
+                    OperationError::invalid_input(format!("`{}` is a time: write it as 300s, 5min, 2h, 1:30, 8:00:00 or 300 for seconds, not {}", attribute.name(), condition.value))
                 })?)
             }
             Attribute::StartingMus | Attribute::Capacity => {

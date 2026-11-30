@@ -339,7 +339,7 @@ pub fn parse(line: &str, model: &Model, context: &Context) -> Result<Parsed, Str
     let window = |command: &str| -> Option<Result<WindowCommand, String>> {
         let (verb, rest) = command.split_once(' ').map_or((command, ""), |(verb, rest)| (verb, rest.trim()));
         Some(match verb {
-            "goto" => parse_time(rest).map(WindowCommand::GoTo).ok_or_else(|| format!("`{rest}` isn't a time: type one such as 2d or 1:30:00")),
+            "goto" => parse_time(rest).map(WindowCommand::GoTo).ok_or_else(|| format!("`{rest}` isn't a time: type one such as 300s, 2h, 2d or 1:30:00")),
             "speed" => rest.parse::<f64>().ok().filter(|speed| *speed > 0.0).map(WindowCommand::Speed).ok_or_else(|| format!("`{rest}` isn't a speed: type one such as 100")),
             "seed" => rest.parse::<u64>().map(WindowCommand::Seed).map_err(|_| format!("`{rest}` isn't a seed: type a whole number")),
             "open" if !rest.is_empty() => Ok(WindowCommand::Open(rest.to_string())),
@@ -829,7 +829,7 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                 None => (repair, crabsim_model::TimeBasis::Simulation),
             };
             let repair = repair.trim();
-            let time = parse_time(repair).filter(|time| *time > SimTime::ZERO).ok_or_else(|| format!("`{repair}` isn't a repair time: type one such as 2:00"))?;
+            let time = parse_time(repair).filter(|time| *time > SimTime::ZERO).ok_or_else(|| format!("`{repair}` isn't a repair time: type one such as 120s, 2min or 2:00"))?;
             let repair = crabsim::time::format_time_exact(time);
             let profile = profile.clone();
             (

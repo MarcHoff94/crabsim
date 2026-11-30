@@ -266,7 +266,7 @@ impl PlanRows {
             let time = row.time.trim();
             if !time.is_empty() {
                 if parse_time(time).is_none() {
-                    return Err(format!("step {}: `{time}` isn't a time: type one such as 45 or 1:30, or leave it empty for the Station's own", index + 1));
+                    return Err(format!("step {}: `{time}` isn't a time: type one such as 45s, 2min or 1:30, or leave it empty for the Station's own", index + 1));
                 }
                 step.insert("process_time".into(), json!(time));
             }
@@ -938,7 +938,7 @@ impl Form {
         let time = |index: usize| -> Result<Value, String> {
             parse_time(text(index))
                 .map(|_| json!(text(index)))
-                .ok_or_else(|| format!("`{}` isn't a time: type one such as 45, 0:45 or 1:30:00", text(index)))
+                .ok_or_else(|| format!("`{}` isn't a time: type one such as 45s, 2min, 0:45 or 1:30:00", text(index)))
         };
         let float = |index: usize| -> Result<f64, String> {
             text(index).parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("`{}` isn't a number", text(index)))

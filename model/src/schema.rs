@@ -11,11 +11,13 @@
 use schemars::JsonSchema;
 use serde_json::Value;
 
-/// A time, written as crabsim's UI shows it: seconds, minutes and seconds, or hours, minutes and
-/// seconds, with days in front and a fraction of a second at the end. Such as "90", "1:30",
-/// "8:00:00", "2d 06:00:00", "3d" or "0:00:12.5".
+/// A time: a number with its unit, s, min, h or d, such as "300s", "5min", "1.5h" or "2d"; a bare
+/// number of seconds, such as "300"; or as crabsim's UI shows time: minutes and seconds, or hours,
+/// minutes and seconds, with days in front and a fraction of a second at the end, such as "1:30",
+/// "8:00:00", "2d 06:00:00" or "0:00:12.5". crabsim saves it as the UI shows it, "300s" as
+/// "00:05:00".
 #[derive(JsonSchema)]
-#[schemars(extend("pattern" = r"^\s*(\d+\s*d(\s*((\d+:)?\d+:)?\d+(\.\d+)?)?|((\d+:)?\d+:)?\d+(\.\d+)?)\s*$"))]
+#[schemars(extend("pattern" = r"^\s*((\d+\.?\d*|\.\d+)\s*(s|min|h|d)|\d+\s*d(\s*((\d+:)?\d+:)?\d+(\.\d+)?)?|((\d+:)?\d+:)?\d+(\.\d+)?)\s*$"))]
 pub struct Time(pub String);
 
 /// A name: not empty, and with no spaces at either end.
@@ -278,7 +280,7 @@ pub struct CodeCallFile {
     #[schemars(regex(pattern = r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$"))]
     pub function: String,
     /// Each parameter's value by name, as the function declares them: a number, true or false, a
-    /// time as text such as "1:30", or an instance's name.
+    /// time as text such as "300s" or "1:30", or an instance's name.
     pub with: Option<serde_json::Map<String, serde_json::Value>>,
 }
 

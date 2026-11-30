@@ -272,6 +272,10 @@ fn a_time_field_gives_the_time_typed_or_says_what_is_wrong() {
     typed(&mut form, &["1:30"]);
     assert_eq!(form.value(), Ok(json!("1:30")));
     assert!(!form.matches(Some(&json!("00:00:45"))), "something waits to be applied");
+    for any_form in ["300s", "5min", "1.5h", "1d", "300"] {
+        typed(&mut form, &[any_form]);
+        assert_eq!(form.value(), Ok(json!(any_form)), "the model file reads it and saves it as the window shows time");
+    }
     typed(&mut form, &["soon"]);
     assert!(form.value().unwrap_err().contains("isn't a time"));
 }
@@ -736,6 +740,10 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     workspace.apply_pending();
     assert_eq!(of(&workspace, "P1", "process_time"), (Some(json!({ "rules": ["otherwise 9s"], "default": "00:00:30" })), ValueFrom::Instance));
+    workspace.set_attribute("P1", "process_time", json!({ "rules": ["otherwise 90"], "default": "300s" }), false).unwrap();
+    assert_eq!(workspace.check(), Some(ModelChange::Changed));
+    workspace.apply_pending();
+    assert_eq!(of(&workspace, "P1", "process_time"), (Some(json!({ "rules": ["otherwise 90s"], "default": "00:05:00" })), ValueFrom::Instance), "any form, saved in each place's own");
     let refused = workspace.set_attribute("P1", "process_time", json!({ "rules": ["otherwise soon"], "default": "0:30" }), false).unwrap_err();
     assert!(matches!(&refused, Refusal::Invalid(message) if message.contains("isn't a time")), "{refused:?}");
 }

@@ -3156,13 +3156,13 @@ fn top_bar(
         });
     });
     ui.horizontal(|ui| {
-        const END_HINT: &str = "A time at which the run halts by itself, exactly there, such as 8:00:00 or 30d. Start goes no further until it is moved or cleared.";
+        const END_HINT: &str = "A time at which the run halts by itself, exactly there, such as 8h, 8:00:00 or 30d. Start goes no further until it is moved or cleared.";
         ui.label("End at").on_hover_text(END_HINT);
         let hint = view.end_time().map_or_else(|| "no end".to_string(), format_time);
         let field = ui.add(egui::TextEdit::singleline(end_text).desired_width(90.0).hint_text(hint)).on_hover_text(END_HINT);
         let end = view.end_time_target(end_text);
         let set = ui.add_enabled(end.is_ok(), egui::Button::new("Set")).on_disabled_hover_text(match end {
-            Err(EndTimeProblem::NotATime) => "Type a time such as 8:00:00 or 30d",
+            Err(EndTimeProblem::NotATime) => "Type a time such as 8h, 8:00:00, 30d or 300s",
             Err(EndTimeProblem::NotLater) => "Only a time later than the one shown",
             Ok(_) => "",
         });
@@ -3194,7 +3194,7 @@ fn top_bar(
         let target = view.jump_target(jump_text);
         let go = ui.add_enabled(target.is_ok(), egui::Button::new("Go")).on_disabled_hover_text(match target {
             Err(JumpProblem::NotInitialised) => "Init first to go back, or type a later time",
-            Err(JumpProblem::NotATime) => "Type a time such as 1:30, 02:00:00 or 1d 06:00:00",
+            Err(JumpProblem::NotATime) => "Type a time such as 300s, 2h, 1:30, 02:00:00 or 1d 06:00:00",
             Ok(_) => "",
         });
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -3347,7 +3347,7 @@ fn confirm_long_trip(ctx: &egui::Context, ui: &mut Ui) -> Option<Request> {
     answer
 }
 
-const PERIOD_HINT: &str = "The measuring period: a stretch of simulated time whose figures count as one sample, such as 1:00:00. The statistics window gives intervals from the spread between periods once 5 are complete. Make it long against the time between failures.";
+const PERIOD_HINT: &str = "The measuring period: a stretch of simulated time whose figures count as one sample, such as 1h or 1:00:00. The statistics window gives intervals from the spread between periods once 5 are complete. Make it long against the time between failures.";
 
 const SEED_HINT: &str = "The number every random value in a run follows from, such as when a Station fails. The same seed gives the same result.";
 
@@ -3781,13 +3781,13 @@ fn object_window_contents(
                 }
                 section.horizontal(|row| {
                     row.label("Change to");
-                    let field = row.add(egui::TextEdit::singleline(process_time_text).desired_width(80.0).hint_text("such as 25"));
+                    let field = row.add(egui::TextEdit::singleline(process_time_text).desired_width(80.0).hint_text("such as 25s"));
                     focus_if_wanted(row, &field, &Section::focus_key(stream, "process_time"));
                     let typed = parse_time(process_time_text).filter(|&time| time > SimTime::ZERO);
                     let set = row
                         .add_enabled(typed.is_some(), egui::Button::new("Set"))
                         .on_hover_text("From the next MU on. The MU in work keeps its time.")
-                        .on_disabled_hover_text("Type a time longer than zero, such as 25 or 1:30");
+                        .on_disabled_hover_text("Type a time longer than zero, such as 25s, 2min or 1:30");
                     let entered = field.lost_focus() && row.input(|input| input.key_pressed(egui::Key::Enter));
                     if let (true, Some(time)) = (set.clicked() || entered, typed) {
                         asked.push(WindowAsk::Intervention(Intervention::SetProcessTime(time)));

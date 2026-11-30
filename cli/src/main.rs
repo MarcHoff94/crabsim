@@ -46,8 +46,8 @@ struct SingleRun {
     /// Seed for the run's random numbers. The same seed gives the same results.
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    /// Simulated length, written as the UI shows time, such as `90`, `1:30`, `8:00:00` or
-    /// `30d 12:00:00`.
+    /// Simulated length, such as `300s`, `8h`, `365d`, `1:30`, `8:00:00`, `30d 12:00:00` or `300`
+    /// for seconds.
     #[arg(long, default_value = "1d", value_parser = length)]
     length: SimTime,
     /// Writes the lines the model's code logs to this file, each with its time, object and
@@ -140,7 +140,7 @@ enum Command {
         /// The experiment's seed. Observation k gets its own seed from it.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Simulated length of each observation after the warm-up, such as `8:00:00` or `30d`.
+        /// Simulated length of each observation after the warm-up, such as `8h`, `8:00:00` or `30d`.
         #[arg(long, default_value = "1d")]
         length: String,
         /// Simulated time at the start of each observation that its statistics leave out.
@@ -473,7 +473,7 @@ enum EditorsAction {
 }
 
 fn length(typed: &str) -> Result<SimTime, String> {
-    parse_time(typed).ok_or_else(|| "not a time: write it as 90, 1:30, 8:00:00 or 30d 12:00:00".to_string())
+    parse_time(typed).ok_or_else(|| "not a time: write it as 300s, 5min, 2h, 30d, 1:30, 8:00:00, 30d 12:00:00 or 300 for seconds".to_string())
 }
 
 

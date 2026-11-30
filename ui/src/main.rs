@@ -231,6 +231,7 @@ fn main() {
             chat: ChatPanel::default(),
             markdown: egui_commonmark::CommonMarkCache::default(),
             waker: None,
+            lit_clock: std::time::Instant::now(),
         })
         .insert_resource(Session(Mutex::new(session)))
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
@@ -431,6 +432,9 @@ struct Ui {
     markdown: egui_commonmark::CommonMarkCache,
     /// Wakes an idle window when the agent sends something, set on the first frame.
     waker: Option<Waker>,
+    /// The clock objects an agent changed are lit by: Bevy's real time is the last frame's for the
+    /// first frames after an idle spell.
+    lit_clock: std::time::Instant,
 }
 
 /// An undo or redo the user is asked about first.
@@ -710,6 +714,10 @@ const CLICK_PIXELS: f64 = 6.0;
 const HANDLE_COLOUR: Color = Color::srgb(0.45, 0.75, 1.0);
 /// Objects matching a search.
 const SEARCHED: Color = Color::srgb(0.95, 0.85, 0.3);
+/// What an agent changed, lit for a moment.
+const LIT: Color = Color::srgb(0.45, 0.95, 0.75);
+/// How often the window draws while something lit fades.
+const LIT_FRAME: Duration = Duration::from_millis(33);
 /// The highlighted route in the Paths tab.
 const ROUTE: Color = Color::srgb(1.0, 0.62, 0.2);
 /// A weighted object's preferred successors in the Paths tab's Strategies view.
@@ -777,8 +785,23 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     }
     match ui.workspace.check() {
         Some(ModelChange::Changed) if ui.view.reloads_now() => {
-            ui.workspace.apply_pending();
+            // What an agent's change touched lights up for a moment (spec issue 174, PR 2).
+            let touched = ui.workspace.apply_pending();
             replace_session(ui, &session, false, wall);
+            // Timed by the window's own clock: after an idle spell Bevy's real time is the last
+            // frame's, seconds old, for the first frames.
+            ui.view.light_up(&touched, ui.lit_clock.elapsed());
+            // Nothing else wakes an idle window while the light fades, and egui's delayed repaint
+            // doesn't either: the event loop is woken for each frame, as the chat's agent wakes it.
+            if !touched.is_empty() && let Some(waker) = ui.waker.clone() {
+                std::thread::spawn(move || {
+                    let until = std::time::Instant::now() + crabsim_ui::view::LIT_FOR;
+                    while std::time::Instant::now() < until {
+                        std::thread::sleep(LIT_FRAME);
+                        waker();
+                    }
+                });
+            }
         }
         Some(ModelChange::Changed) => {
             ui.view.set_model_changed(true);
@@ -1293,6 +1316,13 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
         let outline = object.outline(0.3);
         gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.25)), HANDLE_COLOUR);
     }
+    // What an agent changed, lit for a moment and fading.
+    for (id, left) in ui.view.lit(ui.lit_clock.elapsed()) {
+        if let Some(object) = ui.view.objects().get(id as usize) {
+            let outline = object.outline(0.45);
+            gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.22)), LIT.with_alpha(left));
+        }
+    }
     // What a search found.
     for &id in &ui.search.0 {
         if let Some(object) = ui.view.objects().get(id as usize) {
@@ -1354,10 +1384,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let _ = proxy.send_event(WinitUserEvent::WakeUp);
         }));
     }
-    // What the chat's agent sent since the last frame.
-    if ui.workspace.poll_chat() {
+    // What the chat's agent sent since the last frame, and its requests as cards.
+    if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
         ctx.request_repaint();
     }
+
     let mut root = egui::Ui::new(
         ctx.clone(),
         "root".into(),
@@ -1575,8 +1606,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // The chat, docked at the window's right edge beside the tabs.
     if ui.chat.shown() {
         let asked = {
+            let selected: Vec<String> = ui.view.selection().iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
             let Ui { workspace, chat, markdown, .. } = &mut *ui;
-            chat_side_panel(&mut root, workspace, chat, markdown)
+            chat_side_panel(&mut root, workspace, &selected, chat, markdown)
         };
         if let Some(asked) = asked {
             chat_asked(&ctx, ui, asked);
@@ -6585,9 +6617,14 @@ const CANVAS_LEAST: f32 = 200.0;
 
 /// What the chat panel asks for.
 enum ChatAsk {
-    Send(String),
+    /// The user's message, with the open model and the selection that go with it.
+    Send(String, crabsim_chat::Attached),
+    /// Selects the object named on the canvas, from a link in the agent's message.
+    Select(String),
     Stop,
     Answer(usize, usize),
+    /// The user's answer on the request card at a place, with the comment typed on it.
+    AnswerCard(usize, crabsim_chat::Answer, String),
     Mode(String),
     Setting(String, String),
     Hide,
@@ -6619,13 +6656,29 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             if let Some(waker) = ui.waker.clone() {
                 ui.workspace.restart_chat(waker);
             }
+            ui.chat.comments.clear();
             want_focus(ctx, "chat");
+        }
+        ChatAsk::Select(name) => {
+            if let Some(id) = ui.view.objects().iter().find(|object| object.name == name).map(|object| object.id) {
+                ui.view.select(Some(id));
+                if let Some(camera) = ui.camera.as_mut() {
+                    camera.centre = ui.view.objects()[id as usize].centre;
+                    ui.camera_moved = true;
+                }
+            }
+        }
+        ChatAsk::AnswerCard(at, answer, comment) => {
+            // Refused, the card says why and keeps what was typed.
+            if ui.workspace.answer_card(at, answer, Some(&comment)).is_ok() {
+                ui.chat.comments.remove(&at);
+            }
         }
         asked => {
             let Some(chat) = ui.workspace.chat_mut() else { return };
             match asked {
-                ChatAsk::Send(text) => {
-                    chat.send(&text);
+                ChatAsk::Send(text, attached) => {
+                    chat.send_attached(&text, &attached);
                 }
                 ChatAsk::Answer(at, choice) => {
                     let _ = chat.answer(at, choice);
@@ -6642,13 +6695,13 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
 /// The chat docked at the window's right edge, resizable, added before the tabs and the models
 /// list. It never takes the canvas's last `CANVAS_LEAST`: egui grows a panel to fit what it holds,
 /// up to its widest, and keeps that width.
-fn chat_side_panel(root: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+fn chat_side_panel(root: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let widest = (root.available_width() - INSPECTOR_WIDTH - MODELS_WIDTH - CANVAS_LEAST).clamp(CHAT_NARROWEST, CHAT_WIDEST);
     egui::Panel::right("chat")
         .resizable(true)
         .default_size(CHAT_WIDTH)
         .size_range(CHAT_NARROWEST..=widest)
-        .show(root, |panel| within_width(panel, |inside| chat_panel(inside, workspace, state, markdown)))
+        .show(root, |panel| within_width(panel, |inside| chat_panel(inside, workspace, selected, state, markdown)))
         .inner
 }
 
@@ -6666,7 +6719,7 @@ fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 
 /// The chat: its header with the agent's mode, settings and context, the conversation, and the
 /// field to write in, at the foot.
-fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let mut asked = None;
     let Some(chat) = workspace.chat() else {
         state.had_keyboard = false;
@@ -6742,8 +6795,28 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
         // Enter sends, taken before the field would read it; Shift+Enter starts a new line, so
         // only an Enter with no modifier is taken (`consume_key` would take Shift+Enter too).
         // Once the agent has ended, Enter sends nothing and what was written stays.
+        // What goes with the message: the open model and the selection, as chips to take off.
+        let attached = state.attached(workspace.opened(), selected);
+        if !attached.is_empty() {
+            foot.horizontal_wrapped(|row| {
+                row.weak("With");
+                for chip in attached.model.iter().chain(&attached.objects) {
+                    if row.small_button(format!("{chip} \u{d7}")).on_hover_text("Goes with your message, so the agent knows what you mean. Click to leave it off this message").clicked() {
+                        state.take_off(chip);
+                    }
+                }
+            });
+        }
+        // `@` offers the open model's objects by name; Tab or a click writes the first or the one.
+        state.links.names(workspace.file_hash(), || workspace.model().instances.iter().map(|instance| instance.name.clone()).collect());
+        let offered = state.at_candidates(state.links.cached());
+        let mut completed = false;
+        if state.had_keyboard && !offered.is_empty() && foot.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            state.complete_at(&offered[0]);
+            completed = true;
+        }
         if state.had_keyboard && foot.input_mut(plain_enter) && !ended {
-            asked = state.take_draft().map(ChatAsk::Send).or(asked.take());
+            asked = state.take_draft().map(|text| ChatAsk::Send(text, attached.clone())).or(asked.take());
         }
         let hint = if ended {
             "The agent ended: what you write waits until you start it again"
@@ -6764,6 +6837,27 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
         let response = foot.add(field);
         focus_if_wanted(foot, &response, "chat");
         state.had_keyboard = response.has_focus();
+        if !offered.is_empty() && !completed {
+            foot.horizontal_wrapped(|row| {
+                row.weak("Objects");
+                for name in &offered {
+                    if row.small_button(name).on_hover_text("Writes its name (Tab writes the first)").clicked() {
+                        state.complete_at(name);
+                        completed = true;
+                    }
+                }
+            });
+        }
+        // Written by Tab or a click, the cursor goes to the end, after the name.
+        if completed {
+            if let Some(mut edit) = egui::text_edit::TextEditState::load(foot.ctx(), response.id) {
+                let end = egui::text::CCursor::new(state.draft.chars().count());
+                edit.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                edit.store(foot.ctx(), response.id);
+            }
+            // Tab also moves egui's keyboard on to the next widget: the field takes it back.
+            want_focus(foot.ctx(), "chat");
+        }
         foot.horizontal(|row| {
             if working {
                 row.spinner();
@@ -6778,7 +6872,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
                 }
             } else if row.button("Send").on_hover_text("Sends what you wrote (Enter)").clicked() {
                 if let Some(text) = state.take_draft() {
-                    asked = Some(ChatAsk::Send(text));
+                    asked = Some(ChatAsk::Send(text, attached.clone()));
                 }
             }
         });
@@ -6786,7 +6880,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, state: &mut ChatPanel
     });
     egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(panel, |list| {
         for (at, entry) in conversation.entries().iter().enumerate() {
-            chat_entry(list, at, entry, markdown, &mut asked);
+            chat_entry(list, at, entry, markdown, state, &mut asked);
         }
         if *conversation.phase() == Phase::Starting {
             // Wrapped: the agent's command line, with its paths, is often wider than the chat.
@@ -6815,17 +6909,28 @@ fn new_row_unless_fits(row: &mut egui::Ui, text: &str) {
     }
 }
 
-/// The agent's Markdown: its tables drawn by the chat, with cells that wrap, and the rest by
-/// `egui_commonmark` (`crabsim_ui::markdown`).
-fn agent_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, text: &str) {
-    for block in crabsim_ui::markdown::blocks(text) {
+/// The agent's Markdown in its blocks, the open model's objects linked: the object whose link was
+/// clicked, if one was. Its links are egui_commonmark's link hooks, so none opens a browser and
+/// none shows crabsim's own address on hover.
+fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, blocks: &[(crabsim_ui::markdown::Block, Vec<String>)]) -> Option<String> {
+    let mut clicked = None;
+    for (block, names) in blocks {
         match block {
             crabsim_ui::markdown::Block::Text(text) => {
-                egui_commonmark::CommonMarkViewer::new().show(list, markdown, &text);
+                for name in names {
+                    markdown.add_link_hook(crabsim_ui::markdown::object_link(name));
+                }
+                egui_commonmark::CommonMarkViewer::new().show(list, markdown, text);
+                for name in names {
+                    if markdown.get_link_hook(&crabsim_ui::markdown::object_link(name)) == Some(true) {
+                        clicked = Some(name.clone());
+                    }
+                }
             }
-            crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, &header, &rows),
+            crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, header, rows),
         }
     }
+    clicked
 }
 
 /// A cell's text, bold and code kept, for a wrapping label.
@@ -6915,25 +7020,34 @@ fn plain_enter(input: &mut egui::InputState) -> bool {
 }
 
 /// One entry of the conversation.
-fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
+fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut egui_commonmark::CommonMarkCache, state: &mut ChatPanel, asked: &mut Option<ChatAsk>) {
     match entry {
         ChatEntry::Note(text) => {
             egui::CollapsingHeader::new(egui::RichText::new("What crabsim told the agent").weak()).id_salt(("chat note", at)).default_open(false).show(list, |inside| {
                 inside.label(text);
             });
         }
-        ChatEntry::User { text, steered } => {
+        ChatEntry::User { text, steered, attached } => {
             list.add_space(6.0);
             egui::Frame::new().fill(egui::Color32::from_rgb(40, 52, 72)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
                 inside.set_width(inside.available_width());
                 inside.label(text);
+                let mut with: Vec<&str> = attached.model.iter().map(String::as_str).collect();
+                with.extend(attached.objects.iter().map(String::as_str));
+                if !with.is_empty() {
+                    inside.weak(format!("with {}", with.join(", ")));
+                }
                 if *steered {
                     inside.weak("into the agent's running turn");
                 }
             });
             list.add_space(4.0);
         }
-        ChatEntry::Agent { text, .. } => agent_markdown(list, markdown, text),
+        ChatEntry::Agent { text, .. } => {
+            if let Some(name) = linked_markdown(list, markdown, state.links.of_message(at, text)) {
+                *asked = Some(ChatAsk::Select(name));
+            }
+        }
         ChatEntry::Thought { text, .. } => {
             egui::CollapsingHeader::new(egui::RichText::new("Thinking").weak().italics()).id_salt(("chat thought", at)).default_open(false).show(list, |inside| {
                 inside.weak(text);
@@ -7024,10 +7138,88 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
             });
             list.add_space(4.0);
         }
+        ChatEntry::Request(card) => request_card(list, at, card, &mut state.comments, asked),
+        ChatEntry::Crabsim(text) => {
+            list.add_space(6.0);
+            egui::Frame::new().fill(egui::Color32::from_rgb(36, 52, 44)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
+                inside.set_width(inside.available_width());
+                inside.weak("crabsim told the agent");
+                inside.label(text.trim_start_matches("[crabsim] "));
+            });
+            list.add_space(4.0);
+        }
         ChatEntry::Info(text) => {
             list.weak(egui::RichText::new(text).italics());
         }
     }
+}
+
+/// A request of the agent's as a card (spec issue 174, PR 2): where it comes from, its
+/// restatement and draft lines, and while it waits a comment field and the three answers, Ask for
+/// changes and Decline once a comment says what or why. Answered, it says what the user said.
+fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard, comments: &mut HashMap<usize, String>, asked: &mut Option<ChatAsk>) {
+    use crabsim_chat::{Answer, Standing};
+    let refused = egui::Color32::from_rgb(230, 120, 110);
+    list.add_space(4.0);
+    egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(30, 50, 56)).show(list, |inside| {
+        inside.set_width(inside.available_width());
+        let by = if card.agent.is_empty() { String::new() } else { format!(", by {}", card.agent) };
+        inside.weak(format!("Request {} in {}{by}", card.id, card.path));
+        let origin = card.origin();
+        if !origin.is_empty() {
+            inside.label(egui::RichText::new(origin).italics());
+        }
+        if let Some(restatement) = &card.restatement {
+            inside.label(restatement);
+        }
+        for draft in &card.drafts {
+            inside.add(egui::Label::new(egui::RichText::new(&draft.text).monospace()).wrap());
+            let replaces = draft.replaces.as_ref().map(|line| format!(", replaces {line}")).unwrap_or_default();
+            inside.weak(format!("{} at {}{replaces}", draft.id, draft.stage));
+            if let Some(why) = &draft.cannot_be_met {
+                inside.colored_label(refused, format!("Can't be met: {why}"));
+            }
+        }
+        for line in &card.removes {
+            inside.weak(format!("Removes the agreed line {line}"));
+        }
+        match &card.standing {
+            Standing::Waiting => {
+                let comment = comments.entry(at).or_default();
+                inside.add(egui::TextEdit::multiline(comment).hint_text("What to change, or why you decline").desired_rows(1).desired_width(f32::INFINITY));
+                let written = !comment.trim().is_empty();
+                inside.horizontal_wrapped(|row| {
+                    for answer in [Answer::Accept, Answer::AskForChanges, Answer::Decline] {
+                        let hint = match answer {
+                            Answer::Accept => "Agrees the whole request: its drafts become agreed lines, and the agent builds to them",
+                            Answer::AskForChanges => "The agent revises the request as your comment says, and it waits for you again",
+                            Answer::Decline => "The request stays declined, with your comment as the reason, so no agent proposes it again without knowing",
+                        };
+                        let button = row.add_enabled(written || !answer.needs_comment(), egui::Button::new(answer.label())).on_hover_text(hint).on_disabled_hover_text("Write in the comment first what to change, or why you decline");
+                        if button.clicked() {
+                            *asked = Some(ChatAsk::AnswerCard(at, answer, comment.clone()));
+                        }
+                    }
+                });
+                if let Some(why) = &card.refusal {
+                    inside.colored_label(refused, why);
+                }
+            }
+            Standing::Answered { answer, comment } => {
+                inside.strong(match comment {
+                    Some(comment) => format!("{}: {comment}", answer.given()),
+                    None => answer.given().to_string(),
+                });
+            }
+            Standing::Revised => {
+                inside.weak("Changed since: see its card further down");
+            }
+            Standing::Gone => {
+                inside.weak(format!("No longer in {}", card.path));
+            }
+        }
+    });
+    list.add_space(4.0);
 }
 
 #[cfg(test)]
@@ -7061,9 +7253,21 @@ mod tests {
     /// A workspace on a new folder whose chat's agent is a fake one replaying the first turn,
     /// waiting for its session.
     fn chatting(folder: &std::path::Path) -> Workspace {
+        chatting_on(folder, None)
+    }
+
+    /// As `chatting`, with the model `(path, text)` written and open, if given.
+    fn chatting_on(folder: &std::path::Path, model: Option<(&str, &str)>) -> Workspace {
         let _ = std::fs::remove_dir_all(folder);
         std::fs::create_dir_all(folder).unwrap();
+        if let Some((path, text)) = model {
+            let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(folder, crabsim_catalogue::Source::Cli)).unwrap();
+            user.call("write_model", serde_json::json!({ "path": path, "text": text })).unwrap();
+        }
         let mut workspace = Workspace::open(folder);
+        if let Some((path, _)) = model {
+            assert!(workspace.open_model(path));
+        }
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -7094,7 +7298,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), events, ..Default::default() };
             let mut asked = None;
             let _ = ctx.run_ui(input, |root| {
-                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, panel, &mut markdown)).inner;
+                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, &[], panel, &mut markdown)).inner;
             });
             asked
         };
@@ -7106,8 +7310,50 @@ mod tests {
         assert!(frame(typed, &mut panel).is_none(), "Shift+Enter doesn't send");
         assert_eq!(panel.draft, "Add a Buffer\nbefore the Press");
         let asked = frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut panel);
-        assert!(matches!(asked, Some(ChatAsk::Send(text)) if text == "Add a Buffer\nbefore the Press"));
+        assert!(matches!(asked, Some(ChatAsk::Send(text, _)) if text == "Add a Buffer\nbefore the Press"));
         assert_eq!(panel.draft, "", "and Enter didn't add a line either");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// `@` in the chat's field offers the open model's objects, Tab writes the first with the
+    /// cursor after it, and the message goes with the open model (spec issue 174, PR 2).
+    #[test]
+    fn at_in_the_chat_offers_the_objects_and_tab_writes_the_first() {
+        const LINE: &str = r#"{"format_version":3,"instances":[
+          {"name":"In","class":"Source","attributes":{"interval":"10"}},
+          {"name":"Press A","class":"Station","attributes":{"process_time":"8"}},
+          {"name":"Out","class":"Drain"}],"connections":[
+          {"from":"In","to":"Press A","exit":1,"entrance":1},
+          {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-at-{}", std::process::id()));
+        let workspace = chatting_on(&folder, Some(("line.json", LINE)));
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = ctx.run_ui(input, |root| {
+                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, &[], panel, &mut markdown)).inner;
+            });
+            asked
+        };
+        want_focus(&ctx, "chat");
+        frame(Vec::new(), &mut panel);
+        frame(Vec::new(), &mut panel);
+        frame(vec![egui::Event::Text("Make @pr".into())], &mut panel);
+        assert_eq!(panel.at_candidates(panel.links.cached()), ["Press A"], "the open model's objects");
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], &mut panel);
+        assert_eq!(panel.draft, "Make Press A ");
+        frame(Vec::new(), &mut panel);
+        assert!(panel.had_keyboard, "the cursor stays in the chat");
+        frame(vec![egui::Event::Text("faster".into())], &mut panel);
+        assert_eq!(panel.draft, "Make Press A faster", "typing goes on after the name");
+        let asked = frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut panel);
+        let Some(ChatAsk::Send(text, attached)) = asked else { panic!("Enter sends") };
+        assert_eq!(text, "Make Press A faster");
+        assert_eq!(attached.model.as_deref(), Some("line.json"), "the open model goes with it");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -7166,7 +7412,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |root| {
                 let before = root.available_rect_before_wrap().width();
-                chat_side_panel(root, &workspace, &mut panel, &mut markdown);
+                chat_side_panel(root, &workspace, &[], &mut panel, &mut markdown);
                 let chat = before - root.available_rect_before_wrap().width();
                 inspector_panel(root, |panel| panel.label("Status"));
                 egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("line.json"));
@@ -7284,7 +7530,7 @@ mod tests {
             let mut chat_left = f32::INFINITY;
             let output = ctx.run_ui(input, |root| {
                 if shown {
-                    chat_side_panel(root, workspace, &mut panel, &mut markdown);
+                    chat_side_panel(root, workspace, &[], &mut panel, &mut markdown);
                     chat_left = root.available_rect_before_wrap().right();
                 }
                 inspector_panel(root, |panel| panel.label("Status"));
@@ -7330,7 +7576,7 @@ mod tests {
         let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), events, ..Default::default() };
             let mut asked = None;
-            let _ = ctx.run_ui(input, |root| asked = chat_side_panel(root, &workspace, panel, &mut markdown));
+            let _ = ctx.run_ui(input, |root| asked = chat_side_panel(root, &workspace, &[], panel, &mut markdown));
             asked
         };
         // t6

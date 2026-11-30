@@ -3,7 +3,7 @@
 //! `crabsim-mcp` on it, and its conversation goes through the workspace, here with a fake agent
 //! replaying `crabsim-chat`'s recorded sessions. The panel's own state and keys, with no window.
 
-use crabsim_chat::{Chat, Entry, FakeAgent, Phase, Recording, Sent, Setup};
+use crabsim_chat::{Answer, Chat, Entry, FakeAgent, Phase, Recording, Sent, Setup};
 use crabsim_ui::chat::{ChatPanel, Escape};
 use crabsim_ui::workspace::Workspace;
 use std::path::{Path, PathBuf};
@@ -161,4 +161,215 @@ fn the_panel_opens_with_t6_hides_with_one_key_and_esc_stops_or_gives_the_keys_ba
     assert_eq!(panel.draft, "Make it hold 5\n\nand run it");
     panel.give_back(String::new());
     assert_eq!(panel.draft, "Make it hold 5\n\nand run it");
+}
+
+/// Source every 10 s, Press A 8 s, then a Drain.
+const LINE: &str = r#"{"format_version":3,"instances":[
+  {"name":"In","class":"Source","attributes":{"interval":"10"}},
+  {"name":"Press A","class":"Station","attributes":{"process_time":"8"}},
+  {"name":"Out","class":"Drain"}],"connections":[
+  {"from":"In","to":"Press A","exit":1,"entrance":1},
+  {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
+
+/// The agent's own `crabsim-mcp`, which a fake agent doesn't start: a catalogue opened as an agent
+/// over MCP, named as Claude Code names itself.
+fn agents_crabsim(folder: &Folder) -> crabsim_catalogue::Catalogue {
+    let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Mcp)).unwrap();
+    agent.set_client_name("claude-code");
+    agent
+}
+
+/// Answers the open permission card with `choice`, once the agent asks.
+fn allow(workspace: &mut Workspace, choice: usize) {
+    until(workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    let at = workspace.chat().unwrap().conversation().open_permissions()[0];
+    workspace.chat_mut().unwrap().answer(at, choice).unwrap();
+}
+
+/// Spec issue 174, PR 2: the agent's request is a card in the chat, and the user's answer on it
+/// goes to the agent as a turn of crabsim's own, once, through the catalogue's `answer_request`
+/// and `take_answers`.
+#[test]
+fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
+    let folder = Folder::new("requests");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
+    drop(user);
+    let (mut workspace, started) = workspace(&folder, "answer-turn.acp");
+    let agent = agents_crabsim(&folder);
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
+    workspace.chat_mut().unwrap().send("Keep the press busy");
+    // What the recorded agent does through its own crabsim-mcp, done here as it asks.
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
+    allow(&mut workspace, 1);
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent
+        .call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] }))
+        .unwrap();
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text.starts_with("r1 waits"))) && !chat.conversation().working());
+    assert!(workspace.sync_requests(), "the claim tells the agent's name, and its requests are read");
+    let conversation = workspace.chat().unwrap().conversation();
+    assert_eq!(conversation.agents(), ["claude-code"]);
+    let waiting = conversation.waiting_cards();
+    assert_eq!(waiting.len(), 1, "{:#?}", conversation.entries());
+    let at = waiting[0];
+    let card = conversation.card(at).unwrap();
+    assert_eq!((card.path.as_str(), card.id.as_str()), ("line.json", "r1"));
+    assert_eq!(card.restatement.as_deref(), Some("Press A works at least 70% of the time"));
+    workspace.sync_requests();
+    assert_eq!(workspace.chat().unwrap().conversation().waiting_cards(), [at], "read again, the same card");
+
+    // Asking for changes needs a comment: refused, the card says why and still waits.
+    assert!(workspace.answer_card(at, Answer::AskForChanges, Some("  ")).is_err());
+    let card = workspace.chat().unwrap().conversation().card(at).unwrap();
+    assert!(card.waits() && card.refusal.as_deref().is_some_and(|why| why.contains("comment")), "{card:?}");
+    workspace.answer_card(at, Answer::Accept, Some("good")).unwrap();
+    assert!(!workspace.chat().unwrap().conversation().card(at).unwrap().waits());
+    assert!(workspace.sync_requests(), "the answer goes to the agent");
+    let conversation = workspace.chat().unwrap().conversation();
+    let told: Vec<&String> = conversation.entries().iter().filter_map(|entry| if let Entry::Crabsim(text) = entry { Some(text) } else { None }).collect();
+    assert_eq!(told.len(), 1, "{:#?}", conversation.entries());
+    assert!(told[0].contains("In line.json: r1 is accepted, saying \"good\""), "{}", told[0]);
+    until(&mut workspace, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    started.lock().unwrap().fakes[0].finished(Duration::from_secs(5)).unwrap();
+    // Given to the agent once: its own wait has nothing new.
+    let waited = agent.call("wait_for_answer", serde_json::json!({ "path": "line.json", "wait_s": 1 })).unwrap();
+    assert_eq!(waited["answered"], serde_json::json!(false), "{waited:#}");
+    let accepted = workspace.chat().unwrap().conversation().card(at).unwrap().standing.clone();
+    assert_eq!(accepted, crabsim_chat::Standing::Answered { answer: Answer::Accept, comment: Some("good".to_string()) });
+}
+
+/// An answer given in the Status tab reaches the agent the chat hosts too, and its card says so.
+#[test]
+fn an_answer_in_the_status_tab_goes_to_the_agent_and_onto_its_card() {
+    let folder = Folder::new("requests-status");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
+    drop(user);
+    let (mut workspace, started) = workspace(&folder, "answer-turn.acp");
+    let agent = agents_crabsim(&folder);
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
+    workspace.chat_mut().unwrap().send("Keep the press busy");
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
+    allow(&mut workspace, 1);
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] })).unwrap();
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })) && !chat.conversation().working());
+    workspace.sync_requests();
+    let at = workspace.chat().unwrap().conversation().waiting_cards()[0];
+    assert!(!workspace.sync_requests(), "nothing new: an idle window reads nothing");
+    assert!(workspace.open_model("line.json"));
+    workspace.answer("r1", "decline", Some("not now")).unwrap();
+    assert!(workspace.sync_requests());
+    let conversation = workspace.chat().unwrap().conversation();
+    assert_eq!(conversation.card(at).unwrap().standing, crabsim_chat::Standing::Answered { answer: Answer::Decline, comment: Some("not now".to_string()) });
+    assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Crabsim(text) if text.contains("r1 is declined"))), "{:#?}", conversation.entries());
+    until(&mut workspace, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    started.lock().unwrap().fakes[0].finished(Duration::from_secs(5)).unwrap();
+}
+
+/// The owner's trial of 2026-11-30: the agent proposed a request, released its claim and ended its
+/// turn without waiting, and an answer given in the Status tab never reached it, so the owner had
+/// to tell it in the chat. Its requests are known by what its own change said, though the claim
+/// that names it is gone before the window looks, and the answer goes to it as a turn.
+#[test]
+fn an_answer_reaches_an_agent_that_released_its_claim_and_ended_its_turn() {
+    let folder = Folder::new("requests-released");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
+    drop(user);
+    let (mut workspace, started) = workspace(&folder, "release-turn.acp");
+    let agent = agents_crabsim(&folder);
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
+    workspace.chat_mut().unwrap().send("Keep the press busy");
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
+    allow(&mut workspace, 1);
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] })).unwrap();
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
+    agent.call("release_model", serde_json::json!({ "path": "line.json" })).unwrap();
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })) && !chat.conversation().working());
+    // Only now does the window look: nobody holds the file any more.
+    assert!(workspace.sync_requests());
+    let conversation = workspace.chat().unwrap().conversation();
+    assert_eq!(conversation.agents(), ["claude-code"], "from the request its own change wrote");
+    let at = conversation.waiting_cards()[0];
+    assert!(workspace.open_model("line.json"));
+    workspace.answer("r1", "ask_for_changes", Some("make it 75%")).unwrap();
+    assert!(workspace.sync_requests());
+    let conversation = workspace.chat().unwrap().conversation();
+    assert!(matches!(conversation.card(at).unwrap().standing, crabsim_chat::Standing::Answered { answer: Answer::AskForChanges, .. }));
+    assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Crabsim(text) if text.contains("revise r1 as the user asked: \"make it 75%\""))), "{:#?}", conversation.entries());
+    until(&mut workspace, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    started.lock().unwrap().fakes[0].finished(Duration::from_secs(5)).unwrap();
+}
+
+/// What goes with a message (spec issue 174, PR 2): the open model and the selection, each a chip
+/// the user can take off for the next message, all back once it is sent.
+#[test]
+fn a_message_goes_with_the_open_model_and_the_selection_unless_taken_off() {
+    let mut panel = ChatPanel::default();
+    let selected = ["Press A".to_string(), "Mill".to_string()];
+    let all = crabsim_chat::Attached { model: Some("line.json".to_string()), objects: selected.to_vec() };
+    assert_eq!(panel.attached(Some("line.json"), &selected), all);
+    panel.take_off("Press A");
+    assert_eq!(panel.attached(Some("line.json"), &selected).objects, ["Mill"]);
+    panel.take_off("line.json");
+    assert_eq!(panel.attached(Some("line.json"), &selected).model, None);
+    panel.draft = "Make it faster".to_string();
+    assert!(panel.take_draft().is_some());
+    assert_eq!(panel.attached(Some("line.json"), &selected), all, "each message starts with every chip");
+    assert_eq!(panel.attached(None, &[]), crabsim_chat::Attached::default());
+}
+
+/// `@` in the chat's field offers the open model's objects by name, and choosing one writes it.
+#[test]
+fn at_offers_the_objects_by_name_and_writes_the_one_chosen() {
+    let names = ["Press A", "Press B", "Mill", "Drain"].map(String::from);
+    let mut panel = ChatPanel::default();
+    panel.draft = "Make @pr".to_string();
+    assert_eq!(panel.at_candidates(&names), ["Press A", "Press B"]);
+    panel.complete_at("Press B");
+    assert_eq!(panel.draft, "Make Press B ");
+    assert!(panel.at_candidates(&names).is_empty(), "written, nothing more to offer");
+    panel.draft = "@".to_string();
+    assert_eq!(panel.at_candidates(&names).len(), 4, "every object, before anything is typed");
+    panel.draft = "Mail me@pr".to_string();
+    assert!(panel.at_candidates(&names).is_empty(), "an @ inside a word isn't one");
+    panel.draft = "Look at @mill and".to_string();
+    assert!(panel.at_candidates(&names).is_empty(), "only at the end of what is typed");
+    panel.draft = "@ill".to_string();
+    assert_eq!(panel.at_candidates(&names), ["Mill"], "a part of a name");
+    let many: Vec<String> = (1..=20).map(|n| format!("Station {n}")).collect();
+    panel.draft = "@st".to_string();
+    assert_eq!(panel.at_candidates(&many).len(), crabsim_ui::chat::AT_OFFERED);
+}
+
+/// An agent's change to the open model, taken into the window, says which objects it touched, so
+/// they light up (spec issue 174, PR 2).
+#[test]
+fn a_change_an_agent_makes_to_the_open_model_says_what_it_touched() {
+    let folder = Folder::new("touched");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
+    drop(user);
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    let agent = agents_crabsim(&folder);
+    agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "a faster press", "doing": "changing it" })).unwrap();
+    agent
+        .call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "12" }] }))
+        .unwrap();
+    assert!(matches!(workspace.check(), Some(crabsim_ui::workspace::ModelChange::Changed)));
+    assert_eq!(workspace.apply_pending(), ["Press A"]);
 }

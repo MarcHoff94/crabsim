@@ -9,4 +9,6 @@ A message crabsim sent is a pattern: a string `"*"` matches anything, and `cwd`,
 These first ones were written by hand for spec issue 174's PR 1, following ACP version 1's schema
 (agentclientprotocol.com) and what the prototype on `prototype/acp-chat` parsed from
 `@agentclientprotocol/claude-agent-acp` 0.113.0. Sessions recorded with Claude Code in the window
-(`crabsim-ui --chat-log <file>`) should replace or join them.
+(`crabsim-ui --chat-log <file>`) should replace or join them. `requests.acp`, `answer-turn.acp`,
+`release-turn.acp` (the owner's trial of 2026-11-30) and `attached.acp`, for PR 2, were written by hand
+the same way.

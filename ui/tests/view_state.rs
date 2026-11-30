@@ -9,7 +9,7 @@ use crabsim::random_numbers::Distribution;
 use crabsim_ui::camera::Camera;
 use crabsim_ui::view::{
     label_size, wall_time_roughly, Control, GoingOn, JumpProblem, Point, Rect, Shade, ViewState,
-    DEFAULT_SPEED, MAX_LABEL_PIXELS, MAX_SPEED, MIN_LABEL_PIXELS, MIN_SPEED,
+    DEFAULT_SPEED, LIT_FOR, MAX_LABEL_PIXELS, MAX_SPEED, MIN_LABEL_PIXELS, MIN_SPEED,
 };
 use std::time::Duration;
 
@@ -561,4 +561,21 @@ fn a_run_error_stays_and_going_back_is_still_offered() {
     // Going back or Reset reports the state, then that the session is halted again.
     view.observe(&SessionOutput::Status(SessionStatus::Halted), Duration::from_secs(2));
     assert_eq!(view.error(), None);
+}
+
+/// Objects an agent changed light up for a moment and fade (spec issue 174, PR 2).
+#[test]
+fn objects_an_agent_changed_light_up_for_a_moment_and_fade() {
+    let model = demo::model();
+    let mut view = ViewState::new(&model);
+    let wall = Duration::from_secs(100);
+    let name = view.objects()[3].name.clone();
+    view.light_up(&[name, "no such object".to_string()], wall);
+    let lit = view.lit(wall);
+    assert_eq!(lit.len(), 1);
+    assert_eq!(lit[0].0, 3);
+    assert!((lit[0].1 - 1.0).abs() < 1e-6, "{lit:?}");
+    let half = view.lit(wall + LIT_FOR / 2);
+    assert!((half[0].1 - 0.5).abs() < 0.05, "fading: {half:?}");
+    assert!(view.lit(wall + LIT_FOR).is_empty(), "faded");
 }

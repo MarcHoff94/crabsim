@@ -47,7 +47,7 @@ fn a_first_turn_shows_thinking_tool_calls_a_plan_and_the_answer() {
 
     let entries = conversation.entries();
     assert_eq!(entries[0], Entry::Note(NOTE.to_string()), "crabsim's note is at the top");
-    assert!(matches!(&entries[1], Entry::User { text, steered: false } if text == "Which station is the bottleneck in line.json?"));
+    assert!(matches!(&entries[1], Entry::User { text, steered: false, .. } if text == "Which station is the bottleneck in line.json?"));
     assert_eq!(entries[2], Entry::Thought { message: None, text: "The user wants the bottleneck. I'll read the status first.".to_string() }, "chunks join");
     let Entry::Tool(search) = &entries[3] else { panic!("{:?}", entries[3]) };
     assert!(search.hidden, "loading tools is the agent's plumbing");

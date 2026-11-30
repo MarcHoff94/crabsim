@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<WaitForAnswer>()]
+    vec![entry::<WaitForAnswer>(), entry::<TakeAnswers>()]
 }
 
 /// How long `wait_for_answer` waits when not told: a couple of minutes, shorter than most
@@ -87,7 +87,7 @@ pub(crate) fn take_unseen(catalogue: &Catalogue, path: &str, model: &Model, agen
 }
 
 /// `agent`'s requests in `model` waiting for the user's answer.
-fn waiting_for_user(model: &Model, agent: &str) -> Vec<String> {
+pub(crate) fn waiting_for_user(model: &Model, agent: &str) -> Vec<String> {
     model.requests.iter().filter(|request| request.agent.as_deref() == Some(agent) && request.waiting_for() == Some(WaitingFor::User)).map(|request| request.id.clone()).collect()
 }
 
@@ -235,5 +235,51 @@ impl Operation for WaitForAnswer {
             waited_s: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             claim,
         })
+    }
+}
+
+// --- take_answers ---
+
+pub struct TakeAnswers;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeAnswersInput {
+    /// The model file, in the models folder, such as `line.json`.
+    pub path: String,
+    /// The agent, by the name its requests give it, such as `claude-code`.
+    pub agent: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TakeAnswersOutput {
+    pub path: String,
+    pub agent: String,
+    /// What the user said in the agent's requests that it hadn't been given, oldest first, now
+    /// kept as given to it.
+    pub answers: Vec<NewAnswer>,
+    /// The agent's requests still waiting for the user's answer, by id.
+    pub waiting: Vec<String>,
+    /// What the agent does next with what it is given, in a sentence addressed to it.
+    pub next: String,
+}
+
+impl Operation for TakeAnswers {
+    const NAME: &'static str = "take_answers";
+    const DESCRIPTION: &'static str = "For a front-end hosting an agent, such as crabsim's chat (spec issue 174): takes what the user said in the agent's requests in a model file that the agent hadn't been given, the answers and notes of the user's changes to drafts, as given to it, so the front-end passes them on as a message of its own and neither wait_for_answer nor get_status gives them again. `agent` is the name the requests give their agent. The user's alone.";
+    const EFFECT: Effect = Effect::ReadOnly;
+    const USER_ONLY: bool = true;
+    type Input = TakeAnswersInput;
+    type Output = TakeAnswersOutput;
+
+    fn run(catalogue: &Catalogue, input: TakeAnswersInput) -> Result<TakeAnswersOutput, OperationError> {
+        if !catalogue.source().is_user() {
+            return Err(OperationError::invalid_input(format!("`{}` is for the user's front-end hosting an agent: as an agent, wait for the user's answer with wait_for_answer", Self::NAME)));
+        }
+        let (_, text) = read_file(catalogue, &input.path)?;
+        let (model, _) = crabsim_model::load_what_can_be_read(&text);
+        let answers = take_unseen(catalogue, &input.path, &model, &input.agent)?;
+        let waiting = waiting_for_user(&model, &input.agent);
+        Ok(TakeAnswersOutput { next: next(&answers, &waiting), path: input.path, agent: input.agent, answers, waiting })
     }
 }

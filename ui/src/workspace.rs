@@ -419,7 +419,12 @@ impl Workspace {
         if let Some(comment) = comment.map(str::trim).filter(|comment| !comment.is_empty()) {
             input["comment"] = json!(comment);
         }
-        catalogue.call("answer_request", input).map(|_| ()).map_err(|error| Refusal::Invalid(error.message))
+        catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.message))?;
+        // The chat's card shows it, and its agent is given it if the chat hosts the agent.
+        if let Some(chat) = self.chat.as_mut() {
+            chat.conversation_mut().answered_elsewhere();
+        }
+        Ok(())
     }
 
     /// Waits for the checks and runs this window started, for tests.
@@ -495,17 +500,24 @@ impl Workspace {
         }
     }
 
+    /// The open model file's hash as last read, which changes with every change to it.
+    pub fn file_hash(&self) -> Option<&str> {
+        self.read.as_ref().map(|read| read.hash.as_str())
+    }
+
     /// Whether the open file's model changed and the window hasn't used it yet.
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
 
-    /// Uses the changed model: `description` and `session` give it from now on.
-    pub fn apply_pending(&mut self) {
-        if let Some((description, model)) = self.pending.take() {
-            self.description = description;
-            self.model = model;
-        }
+    /// Uses the changed model: `description` and `session` give it from now on. Gives the
+    /// instances the change touched, by name, which the window lights up (spec issue 174, PR 2).
+    pub fn apply_pending(&mut self) -> Vec<String> {
+        let Some((description, model)) = self.pending.take() else { return Vec::new() };
+        let touched = crate::history::touched(&self.model, &model);
+        self.description = description;
+        self.model = model;
+        touched
     }
 
     /// Every attribute the instance's built-in class has, with its value and where it comes
@@ -1495,4 +1507,64 @@ impl Workspace {
     pub fn poll_chat(&mut self) -> bool {
         self.chat.as_mut().is_some_and(Chat::poll)
     }
+
+    /// Keeps the chat's request cards and the agent's answers in step with the models folder
+    /// (spec issue 174, PR 2): the agent's name, from who holds a file it claimed; its requests
+    /// in the files it works on, as cards, read when a turn ends, a wait for an answer begins or
+    /// the user answers, on a card or in the Status tab; and the user's answers it wasn't given,
+    /// taken for it and sent as a turn of crabsim's own while it waits for the user. Only this
+    /// window answers while it holds the folder, so nothing is read on a timer and an idle window
+    /// stays idle. Whether anything was read or sent.
+    pub fn sync_requests(&mut self) -> bool {
+        let (Some(catalogue), Some(chat)) = (self.catalogue.as_ref(), self.chat.as_mut()) else { return false };
+        let conversation = chat.conversation_mut();
+        for path in conversation.claims_to_read() {
+            if let Ok(editors) = catalogue.call("get_editors", json!({ "path": path })) {
+                if let Some(client) = editors["files"][0]["claim"]["client"].as_str() {
+                    conversation.learn_agent(client);
+                }
+            }
+        }
+        if !conversation.may_have_requests() {
+            return false;
+        }
+        let files = conversation.files().to_vec();
+        let mut changed = false;
+        if conversation.take_reading() {
+            for path in &files {
+                if let Ok(status) = catalogue.call("get_status", json!({ "path": path })) {
+                    conversation.read_requests(path, &status);
+                }
+            }
+            changed = true;
+        }
+        if conversation.ready_for_answers() && conversation.take_delivery() {
+            let agents = conversation.agents().to_vec();
+            let taken: Vec<Value> = files.iter().flat_map(|path| agents.iter().map(move |agent| (path, agent))).filter_map(|(path, agent)| catalogue.call("take_answers", json!({ "path": path, "agent": agent })).ok()).collect();
+            changed |= chat.tell(&taken);
+        }
+        changed
+    }
+
+    /// Answers the request on the chat's card at `at`, through `answer_request` as the user: the
+    /// card shows the answer, which goes to the agent with the next `sync_requests`, or why
+    /// crabsim refused it, the card still waiting.
+    pub fn answer_card(&mut self, at: usize, answer: crabsim_chat::Answer, comment: Option<&str>) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let chat = self.chat.as_mut().ok_or("the chat isn't open")?;
+        let card = chat.conversation().card(at).ok_or("there is no request there")?.clone();
+        let comment = comment.map(str::trim).filter(|comment| !comment.is_empty());
+        let mut input = json!({ "path": card.path, "request": card.id, "answer": answer.name() });
+        if let Some(comment) = comment {
+            input["comment"] = json!(comment);
+        }
+        match catalogue.call("answer_request", input) {
+            Ok(_) => chat.conversation_mut().card_answered(at, answer, comment.map(str::to_string)),
+            Err(error) => {
+                chat.conversation_mut().card_refused(at, error.message.clone());
+                Err(error.message)
+            }
+        }
+    }
 }
+

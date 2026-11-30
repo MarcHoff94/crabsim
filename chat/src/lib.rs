@@ -8,14 +8,17 @@
 //! - `words`: crabsim's operations in crabsim's words.
 //! - `link`: the agent's process, and `Chat`, a conversation on its link.
 //! - `replay`: recorded sessions and the fake agent replaying them, for tests.
+//! - `requests`: the agent's requests as cards, and what crabsim tells it of the answers.
 
 pub mod conversation;
 pub mod link;
 pub mod permissions;
 pub mod replay;
+pub mod requests;
 pub mod words;
 
-pub use conversation::{Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, ToolCall, ToolStatus};
+pub use conversation::{Attached, Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, ToolCall, ToolStatus};
 pub use link::{AgentCommand, CLAUDE_ADAPTER, Chat, Incoming, Link, Waker, find_mcp};
 pub use permissions::{Choice, Operations, Whose};
 pub use replay::{FakeAgent, Recording, Replay};
+pub use requests::{Answer, DraftLine, RequestCard, Standing};

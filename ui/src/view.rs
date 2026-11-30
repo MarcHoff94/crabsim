@@ -343,7 +343,12 @@ pub const HANDLE_GAP: f64 = 0.3;
 /// Space between objects placed by the fallback, for objects the model hasn't placed.
 const FALLBACK_SPACING: f64 = 3.0;
 
+/// How long an object an agent changed stays lit, fading.
+pub const LIT_FOR: Duration = Duration::from_millis(2500);
+
 pub struct ViewState {
+    /// Objects an agent changed, each with when it stops being lit (spec issue 174, PR 2).
+    lit: Vec<(u32, Duration)>,
     objects: Vec<ObjectView>,
     connections: Vec<Connection>,
     /// The model's kinds of MU, for an MU's size on a conveyor (ADR 0021).
@@ -1051,6 +1056,7 @@ impl ViewState {
             initialised: false,
             error: None,
             settle_until: STARTUP,
+            lit: Vec::new(),
             speed: DEFAULT_SPEED,
             time_mode: TimeMode::Continuous,
             pace: VecDeque::new(),
@@ -1563,6 +1569,25 @@ impl ViewState {
     /// so a halted window costs nothing.
     pub fn wants_frames(&self, wall: Duration) -> bool {
         self.status == SessionStatus::Advancing || wall < self.settle_until
+    }
+
+    /// Lights up the objects named, such as those an agent's change touched, for `LIT_FOR` from
+    /// wall time `wall`, so the user sees what changed (spec issue 174, PR 2). The window wakes
+    /// itself for the frames while they fade, so `wants_frames` doesn't count them.
+    pub fn light_up(&mut self, names: &[String], wall: Duration) {
+        self.lit.retain(|&(_, until)| wall < until);
+        for name in names {
+            if let Some(id) = self.objects.iter().find(|object| &object.name == name).map(|object| object.id) {
+                self.lit.retain(|&(lit, _)| lit != id);
+                self.lit.push((id, wall + LIT_FOR));
+            }
+        }
+    }
+
+    /// The objects lit at wall time `wall`, each with how much of its light is left, from 1 as it
+    /// lights up to 0 as it goes out.
+    pub fn lit(&self, wall: Duration) -> Vec<(u32, f32)> {
+        self.lit.iter().filter(|&&(_, until)| wall < until).map(|&(id, until)| (id, (until - wall).as_secs_f32() / LIT_FOR.as_secs_f32())).collect()
     }
 
     // ---------- MUs ----------

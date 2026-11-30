@@ -213,3 +213,86 @@ fn only_an_agent_waits_for_an_answer() {
     let refused = both.agent.call("wait_for_answer", json!({ "path": "line.json", "wait_s": 0 })).unwrap_err();
     assert!(refused.message.contains("wait_s"), "{refused}");
 }
+
+/// A user catalogue whose sweep drops claims unused for `timeout`, as the agent's does.
+fn user_with_timeout(folder: &TempFolder, timeout: Duration) -> Catalogue {
+    let mut settings = Settings::new(&folder.path, Source::Cli);
+    settings.edit_timeout = timeout;
+    Catalogue::open(settings).unwrap()
+}
+
+/// What `take_answers` gives, checked against its schema.
+fn take(catalogue: &Catalogue, agent: &str) -> Value {
+    let output = catalogue.call("take_answers", json!({ "path": "line.json", "agent": agent })).unwrap_or_else(|error| panic!("{error}"));
+    common::assert_fits_its_schema(catalogue, "take_answers", &output);
+    output
+}
+
+/// crabsim's chat hosting the agent gives it the user's answers as a message of its own (spec
+/// issue 174, PR 2): it takes them for the agent, as given, so neither wait_for_answer nor
+/// get_status gives them again, and each answer still reaches the agent once.
+#[test]
+fn a_host_takes_its_agents_answers_once_and_the_agent_isnt_given_them_again() {
+    let both = Both::new("answers-host");
+    both.answer("r1", "accept", Some("good"));
+    let taken = take(&both.user, "test-harness");
+    assert_eq!(answers(&taken), [("r1".to_string(), "accept".to_string(), "good".to_string())]);
+    assert_eq!(taken["answers"][0]["state"], json!("accepted"));
+    assert!(taken["next"].as_str().unwrap().contains("r1 is accepted"), "{taken:#}");
+    assert!(answers(&take(&both.user, "test-harness")).is_empty(), "taken once");
+    assert_eq!(both.status(&both.agent)["unseen_answers"], json!([]), "the agent was given it by its host");
+    let started = Instant::now();
+    let waited = both.wait(&both.agent, 30.0);
+    assert!(started.elapsed() < Duration::from_secs(5), "nothing waits for the user, so at once");
+    assert_eq!(waited["answered"], json!(false));
+}
+
+#[test]
+fn a_host_takes_nothing_its_agent_was_given_already() {
+    let both = Both::new("answers-host-late");
+    both.answer("r1", "decline", Some("not now"));
+    assert_eq!(both.status(&both.agent)["unseen_answers"].as_array().unwrap().len(), 1, "given through get_status");
+    let taken = take(&both.user, "test-harness");
+    assert!(answers(&taken).is_empty(), "{taken:#}");
+    assert!(taken["next"].as_str().unwrap().contains("none of"), "{taken:#}");
+}
+
+#[test]
+fn only_the_user_takes_answers_and_only_those_of_the_agent_named() {
+    let both = Both::new("answers-host-whose");
+    let refused = both.agent.call("take_answers", json!({ "path": "line.json", "agent": "test-harness" })).expect_err("an agent waits with wait_for_answer");
+    assert!(refused.message.contains("only for the user"), "{}", refused.message);
+    both.answer("r1", "accept", None);
+    assert!(answers(&take(&both.user, "other-harness")).is_empty(), "another agent's answers aren't its own");
+    let waited = both.wait(&both.agent, 30.0);
+    assert_eq!(answers(&waited), [("r1".to_string(), "accept".to_string(), String::new())], "still its own agent's to be given");
+}
+
+/// The claim of an agent whose request waits for the user's answer lasts while the user reads,
+/// however long, so an agent in crabsim's chat that ended its turn keeps the file (spec issue 172's
+/// user story 9, and spec issue 174's PR 2). Once the request is answered it lapses as any unused
+/// claim does.
+#[test]
+fn a_claim_lasts_while_a_request_of_its_agent_waits_for_the_user() {
+    let timeout = Duration::from_millis(400);
+    let both = Both::with_timeout("answers-claim-lasts", timeout);
+    let user = user_with_timeout(&both.folder, timeout);
+    let holder = |user: &Catalogue| user.call("get_editors", json!({ "path": "line.json" })).unwrap()["files"][0]["claim"]["client"].clone();
+    std::thread::sleep(timeout * 3);
+    assert_eq!(holder(&user), json!("test-harness"), "r1 waits for the user, so the claim lasts");
+    std::thread::sleep(timeout * 3);
+    assert_eq!(holder(&user), json!("test-harness"), "for as long as it waits");
+    both.answer("r1", "ask_for_changes", Some("make it 75%"));
+    std::thread::sleep(timeout * 3);
+    assert_eq!(holder(&user), Value::Null, "waiting for its agent now, the unused claim lapses");
+}
+
+#[test]
+fn a_claim_of_an_agent_whose_requests_dont_wait_for_the_user_lapses_as_before() {
+    let timeout = Duration::from_millis(400);
+    let both = Both::with_timeout("answers-claim-lapses", timeout);
+    both.answer("r1", "accept", None);
+    let user = user_with_timeout(&both.folder, timeout);
+    std::thread::sleep(timeout * 3);
+    assert_eq!(user.call("get_editors", json!({ "path": "line.json" })).unwrap()["files"], json!([]));
+}

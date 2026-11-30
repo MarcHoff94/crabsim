@@ -135,6 +135,11 @@ struct Claim {
     /// The file's hash after the agent's last change to it, or when it claimed it if it has made
     /// none. A file whose hash differs was changed by someone else since.
     hash: Option<String>,
+    /// When a sweep last found a request of the agent's waiting for the user's answer in the
+    /// file, which keeps the claim as activity would, without the agent seeming active: the
+    /// claim lasts while the user reads (spec issue 172's user story 9).
+    #[serde(default)]
+    awaits_user: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,7 +169,7 @@ impl State {
                 if let Some(process) = old.process {
                     let goal = old.purpose.unwrap_or_default();
                     let hash = self.records.get(path).cloned();
-                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash });
+                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, awaits_user: 0 });
                 }
             }
         }
@@ -313,17 +318,29 @@ impl Editing {
         }
         let agents = &state.agents;
         let gone = |process: &str| agents.get(process).is_none_or(|agent| agent.blocked);
-        for file in state.files.values_mut() {
+        let models = crabsim_folder.parent().unwrap_or(crabsim_folder);
+        for (key, file) in state.files.iter_mut() {
             if file.user.as_ref().is_some_and(|hold| !alive(&hold.process)) {
                 file.user = None;
                 if let Some(claim) = &mut file.claim {
                     claim.last_active = now;
                 }
             }
-            if let Some(claim) = &file.claim
-                && (gone(&claim.process) || (file.user.is_none() && now.saturating_sub(claim.last_active) > timeout))
-            {
+            let Some(claim) = &mut file.claim else { continue };
+            if gone(&claim.process) {
                 file.claim = None;
+                continue;
+            }
+            let unused = file.user.is_none() && now.saturating_sub(claim.last_active.max(claim.awaits_user)) > timeout;
+            if unused {
+                // Read only once a claim would lapse, and then once a timeout, so a sweep reads
+                // no model file while its claims are in use.
+                let client = agents.get(&claim.process).map(|agent| agent.client.as_str()).unwrap_or_default();
+                if awaits_user(&models.join(key), client) {
+                    claim.awaits_user = now;
+                } else {
+                    file.claim = None;
+                }
             }
         }
         state.files.retain(|_, file| file.user.is_some() || file.claim.is_some());
@@ -706,6 +723,13 @@ impl Editing {
 }
 
 /// The key of a model file, for recording a copy.
+/// Whether the model file at `file` has a request of the agent called `client` waiting for the
+/// user's answer.
+fn awaits_user(file: &Path, client: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else { return false };
+    !client.is_empty() && !crate::answers::waiting_for_user(&crabsim_model::load_what_can_be_read(&text).0, client).is_empty()
+}
+
 pub(crate) fn key_of(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
     key(catalogue, path)
 }
@@ -889,7 +913,7 @@ impl Operation for ClaimModel {
             }
             None => {
                 let trail = vec![Activity { doing: doing.clone(), since: now }];
-                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash });
+                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, awaits_user: 0 });
             }
         }
         let file = editing.view(&path).expect("just claimed");

@@ -7,6 +7,7 @@
 //! a field an agent leaves out or adds changes nothing else.
 
 use crate::permissions::{self, AgentOption, Choice, Decision, Operations, Whose};
+use crate::requests::{self, Answer, RequestCard, Standing};
 use crate::words;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,7 @@ pub const PROTOCOL_VERSION: u64 = 1;
 /// What crabsim tells the agent about the chat, with the user's first message, and shows folded
 /// at the top of the conversation, so nothing reaches the agent unseen. The process stays in
 /// `crabsim-mcp`'s instructions, the same for agents inside and outside crabsim.
-pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat.";
+pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim].";
 
 /// How the conversation is set up.
 #[derive(Debug, Clone)]
@@ -152,13 +153,47 @@ pub struct Permission {
     pub answer: Option<String>,
 }
 
+/// What goes with a message (spec issue 174, PR 2): the model open in crabsim's window and the
+/// objects selected on its canvas, as chips the user can take off.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Attached {
+    pub model: Option<String>,
+    pub objects: Vec<String>,
+}
+
+/// "A", "A and B", "A, B and C".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+impl Attached {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.objects.is_empty()
+    }
+
+    /// As crabsim tells the agent, in a block of its own before the user's words: none when
+    /// nothing goes with the message.
+    pub fn said(&self) -> Option<String> {
+        let selected = if self.objects.is_empty() { String::new() } else { format!(", with {} selected", listed(&self.objects)) };
+        match &self.model {
+            Some(model) => Some(format!("[crabsim] In crabsim's window the user has {model} open{selected}.")),
+            None if self.objects.is_empty() => None,
+            None => Some(format!("[crabsim] In crabsim's window the user has {} selected.", listed(&self.objects))),
+        }
+    }
+}
+
 /// What the conversation shows, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     /// What crabsim tells the agent about the chat, folded at the top.
     Note(String),
-    /// The user's message, `steered` when it went into a running turn.
-    User { text: String, steered: bool },
+    /// The user's message, `steered` when it went into a running turn, with what went with it.
+    User { text: String, steered: bool, attached: Attached },
     /// The agent's message, in markdown, built up from its chunks.
     Agent { message: Option<String>, text: String },
     /// The agent's thinking, shown folded.
@@ -166,6 +201,10 @@ pub enum Entry {
     Tool(ToolCall),
     Plan(Vec<PlanStep>),
     Permission(Permission),
+    /// A request of the agent's, as a card with the user's three answers.
+    Request(RequestCard),
+    /// A message crabsim sent the agent as a turn of its own, such as the user's answers.
+    Crabsim(String),
     /// crabsim's line about the conversation, such as the turn being stopped.
     Info(String),
 }
@@ -265,10 +304,33 @@ pub struct Conversation {
     /// The prompts the agent hasn't answered, by id: while any is, it works.
     prompts: HashSet<u64>,
     queued: Vec<String>,
+    /// What goes with the messages kept for the end of a turn: the latest's.
+    queued_attached: Attached,
     note_sent: bool,
     cancelling: bool,
     /// crabsim's changing operations the user allowed for this conversation.
     allowed: HashSet<String>,
+    /// The model files the agent's calls of crabsim's operations named, in the order first named.
+    files: Vec<String>,
+    /// Files the agent claimed, whose claim the window hasn't looked at yet.
+    claims: Vec<String>,
+    /// The claim calls already noted, by id.
+    claim_calls: HashSet<String>,
+    /// The waits for an answer already noted, by id.
+    wait_calls: HashSet<String>,
+    /// The requests the agent's own changes named, by file: they tell the name its requests give
+    /// it, even when it released its claim before the window looked.
+    marks: Vec<(String, Mark)>,
+    /// The `edit_model` calls already noted, by id.
+    edit_calls: HashSet<String>,
+    /// The names the agent's requests give it, learnt from its claims.
+    agents: Vec<String>,
+    /// The requests are to be read again: a turn ended, a wait began or a card was answered.
+    reading: bool,
+    /// The user's answers the agent wasn't given are to be asked for.
+    delivery: bool,
+    /// crabsim's messages kept until the agent's turn ends.
+    told: Vec<String>,
 }
 
 fn text_of(value: &Value) -> String {
@@ -334,9 +396,20 @@ impl Conversation {
             tools: HashMap::new(),
             prompts: HashSet::new(),
             queued: Vec::new(),
+            queued_attached: Attached::default(),
             note_sent: false,
             cancelling: false,
             allowed: HashSet::new(),
+            files: Vec::new(),
+            claims: Vec::new(),
+            claim_calls: HashSet::new(),
+            wait_calls: HashSet::new(),
+            marks: Vec::new(),
+            edit_calls: HashSet::new(),
+            agents: Vec::new(),
+            reading: false,
+            delivery: false,
+            told: Vec::new(),
         };
         conversation.request(
             "initialize",
@@ -416,35 +489,53 @@ impl Conversation {
     /// Sends the user's message: a turn of its own while the agent waits, into its running turn
     /// where it steers, and otherwise kept until its turn ends.
     pub fn send(&mut self, text: &str) -> Sent {
+        self.send_attached(text, &Attached::default())
+    }
+
+    /// Sends the user's message as `send` does, with the open model and the selection `attached`,
+    /// told the agent in a block of crabsim's own before the user's words.
+    pub fn send_attached(&mut self, text: &str, attached: &Attached) -> Sent {
         let text = text.trim();
         if text.is_empty() || matches!(self.phase, Phase::Ended(_)) {
             return Sent::Not;
         }
         match self.phase {
             Phase::Ready => {
-                self.prompt(text.to_string(), false);
+                self.prompt(text.to_string(), false, attached.clone());
                 Sent::Prompted
             }
             Phase::Working if self.header.steers && !self.cancelling => {
-                self.prompt(text.to_string(), true);
+                self.prompt(text.to_string(), true, attached.clone());
                 Sent::Steered
             }
             _ => {
                 self.queued.push(text.to_string());
+                if !attached.is_empty() {
+                    self.queued_attached = attached.clone();
+                }
                 Sent::Queued
             }
         }
     }
 
-    fn prompt(&mut self, text: String, steered: bool) {
+    fn prompt(&mut self, text: String, steered: bool, attached: Attached) {
+        let said = attached.said();
+        self.prompt_as(text.clone(), said, Entry::User { text, steered, attached });
+    }
+
+    /// Sends `text` as a turn, or into the running one, after `said` if given, shown as `entry`.
+    fn prompt_as(&mut self, text: String, said: Option<String>, entry: Entry) {
         let Some(session) = self.session.clone() else { return };
         let mut blocks = Vec::new();
         if !self.note_sent {
             blocks.push(json!({ "type": "text", "text": NOTE }));
             self.note_sent = true;
         }
+        if let Some(said) = said {
+            blocks.push(json!({ "type": "text", "text": said }));
+        }
         blocks.push(json!({ "type": "text", "text": text }));
-        self.entries.push(Entry::User { text, steered });
+        self.entries.push(entry);
         let id = self.request("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Asked::Prompt);
         self.prompts.insert(id);
         self.phase = Phase::Working;
@@ -455,6 +546,7 @@ impl Conversation {
     /// for the user to send again or not.
     pub fn cancel(&mut self) -> String {
         let back = std::mem::take(&mut self.queued).join("\n\n");
+        self.queued_attached = Attached::default();
         if !self.working() {
             return back;
         }
@@ -647,15 +739,24 @@ impl Conversation {
         if self.prompts.is_empty() && self.phase == Phase::Working {
             self.phase = Phase::Ready;
             self.cancelling = false;
+            self.reading = true;
+            self.delivery = true;
             self.send_queued();
         }
     }
 
-    /// The messages kept for the end of a turn go as one turn.
+    /// The messages kept for the end of a turn go as one turn: the user's first, then crabsim's.
     fn send_queued(&mut self) {
-        if !self.queued.is_empty() && self.phase == Phase::Ready {
+        if self.phase != Phase::Ready {
+            return;
+        }
+        if !self.queued.is_empty() {
             let text = std::mem::take(&mut self.queued).join("\n\n");
-            self.prompt(text, false);
+            let attached = std::mem::take(&mut self.queued_attached);
+            self.prompt(text, false, attached);
+        } else if !self.told.is_empty() {
+            let text = std::mem::take(&mut self.told).join("\n\n");
+            self.prompt_as(text.clone(), None, Entry::Crabsim(text));
         }
     }
 
@@ -765,7 +866,7 @@ impl Conversation {
                     hidden: false,
                     note: None,
                 }));
-                self.tools.insert(id, self.entries.len() - 1);
+                self.tools.insert(id.clone(), self.entries.len() - 1);
                 self.entries.len() - 1
             }
         };
@@ -797,5 +898,234 @@ impl Conversation {
             call.whose = permissions::whose(update, &operations);
         }
         call.hidden |= permissions::is_plumbing(update);
+        let Whose::Crabsim { operation, .. } = call.whose.clone() else { return };
+        let (status, input) = (call.status, call.input.clone());
+        self.noted(&id, &operation, status, &input);
+    }
+
+    /// Notes what a call of crabsim's operation says about the agent's requests: the files it
+    /// works on, a claim whose holder tells the agent's name, and a wait for the user's answer,
+    /// while which its cards should show.
+    fn noted(&mut self, id: &str, operation: &str, status: ToolStatus, input: &Value) {
+        let Some(path) = input["path"].as_str().map(str::to_string) else { return };
+        if !self.files.contains(&path) {
+            self.files.push(path.clone());
+        }
+        match operation {
+            "claim_model" if status == ToolStatus::Completed && self.claim_calls.insert(id.to_string()) => self.claims.push(path),
+            "wait_for_answer" if self.wait_calls.insert(id.to_string()) => self.reading = true,
+            "edit_model" if status == ToolStatus::Completed && self.edit_calls.insert(id.to_string()) => {
+                let marks: Vec<Mark> = input["changes"].as_array().into_iter().flatten().filter_map(Mark::of).collect();
+                if !marks.is_empty() {
+                    self.marks.extend(marks.into_iter().map(|mark| (path.clone(), mark)));
+                    self.reading = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A request one of the agent's own `edit_model` changes named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mark {
+    /// By its id, as revising one does.
+    Id(String),
+    /// A new request without an id, by what it says.
+    Said { words: Option<String>, reason: Option<String> },
+}
+
+impl Mark {
+    fn of(change: &Value) -> Option<Mark> {
+        let text = |key: &str| change[key].as_str().map(str::to_string);
+        match change["change"].as_str()? {
+            "add_request" => match text("id") {
+                Some(id) => Some(Mark::Id(id)),
+                None => Some(Mark::Said { words: text("words"), reason: text("reason") }),
+            },
+            "set_request" | "remove_request" => text("id").map(Mark::Id),
+            "add_draft" | "set_draft" | "remove_draft" => text("request").map(Mark::Id),
+            _ => None,
+        }
+    }
+
+    /// It names `request`, as `get_status` gives it.
+    fn names(&self, request: &Value) -> bool {
+        match self {
+            Mark::Id(id) => request["id"] == id.as_str(),
+            Mark::Said { words, reason } => (words.is_some() || reason.is_some()) && request["words"].as_str() == words.as_deref() && request["reason"].as_str() == reason.as_deref(),
+        }
+    }
+}
+
+/// Requests as cards (spec issue 174, PR 2). The window reads what the catalogue says and gives
+/// it here: who holds a file the agent claimed (`claims_to_read`, `learn_agent`), the requests of
+/// the files it works on (`files`, `read_requests`, when `take_reading` says), and the answers it
+/// wasn't given (`take_answers` for each file, when `ready_for_answers` and `take_delivery` say),
+/// which `tell` sends as a turn of crabsim's own.
+impl Conversation {
+    /// The model files the agent's calls of crabsim's operations named, in the order first named.
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    /// The files the agent claimed since last asked, whose holder tells the agent's name.
+    pub fn claims_to_read(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.claims)
+    }
+
+    /// The name the agent's requests give it, such as `claude-code`, from its claim.
+    pub fn learn_agent(&mut self, name: &str) {
+        if !name.is_empty() && !self.agents.iter().any(|known| known == name) {
+            self.agents.push(name.to_string());
+            self.reading = true;
+        }
+    }
+
+    /// The names the agent's requests give it.
+    pub fn agents(&self) -> &[String] {
+        &self.agents
+    }
+
+    /// Whether the agent may have requests: it is known by name, or its changes named requests
+    /// whose agent reading tells.
+    pub fn may_have_requests(&self) -> bool {
+        !self.agents.is_empty() || !self.marks.is_empty()
+    }
+
+    /// Whether the requests are to be read now: a turn ended, a wait for the user's answer began,
+    /// a card was answered or the agent's name was learnt. Asking clears it.
+    pub fn take_reading(&mut self) -> bool {
+        std::mem::take(&mut self.reading)
+    }
+
+    /// Whether the answers the agent wasn't given are to be asked for: a turn ended or a card was
+    /// answered. Asking clears it.
+    pub fn take_delivery(&mut self) -> bool {
+        std::mem::take(&mut self.delivery)
+    }
+
+    /// Whether the answers the agent wasn't given may be taken for it now: it waits for the user
+    /// and is known by name. While it works, its own wait or reading may take them, and anything
+    /// left is taken when its turn ends.
+    pub fn ready_for_answers(&self) -> bool {
+        self.phase == Phase::Ready && !self.agents.is_empty()
+    }
+
+    /// Takes in `get_status`'s output for the file at `path`: each of the agent's requests waiting
+    /// for the user gets a card, at the end of the conversation, unless its latest card shows it
+    /// as it is; a card whose request was answered elsewhere says so, one whose request changed
+    /// while it waited is marked revised, and one whose request is gone says that.
+    pub fn read_requests(&mut self, path: &str, status: &Value) {
+        let Some(found) = status["requests"].as_array() else { return };
+        // The agent's own changes tell whose its requests are, as its claim does.
+        for request in found {
+            if self.marks.iter().any(|(file, mark)| file == path && mark.names(request)) {
+                if let Some(agent) = request["agent"].as_str().filter(|agent| !self.agents.iter().any(|known| known == agent)) {
+                    self.agents.push(agent.to_string());
+                }
+            }
+        }
+        let mut present = HashSet::new();
+        for request in found {
+            if !self.agents.iter().any(|agent| request["agent"] == agent.as_str()) {
+                continue;
+            }
+            let fresh = RequestCard::from_status(path, request);
+            present.insert(fresh.id.clone());
+            let waits = requests::waits_for_user(request);
+            let latest = self.entries.iter().rposition(|entry| matches!(entry, Entry::Request(card) if card.path == path && card.id == fresh.id));
+            match latest.map(|at| &mut self.entries[at]) {
+                Some(Entry::Request(card)) if waits => {
+                    if card.waits() && card.asks_as(&fresh) {
+                        continue;
+                    }
+                    if card.waits() {
+                        card.standing = Standing::Revised;
+                    }
+                    self.entries.push(Entry::Request(fresh));
+                }
+                Some(Entry::Request(card)) => {
+                    if card.waits() {
+                        card.standing = requests::answered(request).unwrap_or(Standing::Gone);
+                    }
+                }
+                _ if waits => self.entries.push(Entry::Request(fresh)),
+                _ => {}
+            }
+        }
+        for entry in &mut self.entries {
+            if let Entry::Request(card) = entry
+                && card.path == path
+                && card.waits()
+                && !present.contains(&card.id)
+            {
+                card.standing = Standing::Gone;
+            }
+        }
+    }
+
+    /// The card at `at` in `entries`.
+    pub fn card(&self, at: usize) -> Option<&RequestCard> {
+        match self.entries.get(at) {
+            Some(Entry::Request(card)) => Some(card),
+            _ => None,
+        }
+    }
+
+    /// The cards waiting for the user's answer, by their place in `entries`.
+    pub fn waiting_cards(&self) -> Vec<usize> {
+        self.entries.iter().enumerate().filter(|(_, entry)| matches!(entry, Entry::Request(card) if card.waits())).map(|(at, _)| at).collect()
+    }
+
+    /// The user's answer on the card at `at`, once crabsim took it (`answer_request`): the card
+    /// shows it, and the requests are read again and the answer passed on.
+    pub fn card_answered(&mut self, at: usize, answer: Answer, comment: Option<String>) -> Result<(), String> {
+        let Some(Entry::Request(card)) = self.entries.get_mut(at) else { return Err("there is no request there".to_string()) };
+        if !card.waits() {
+            return Err(format!("{} isn't waiting for your answer", card.id));
+        }
+        let comment = comment.map(|comment| comment.trim().to_string()).filter(|comment| !comment.is_empty());
+        if answer.needs_comment() && comment.is_none() {
+            return Err(match answer {
+                Answer::AskForChanges => "say what you want changed".to_string(),
+                _ => "say why you decline it".to_string(),
+            });
+        }
+        card.standing = Standing::Answered { answer, comment };
+        card.refusal = None;
+        self.reading = true;
+        self.delivery = true;
+        Ok(())
+    }
+
+    /// The user answered a request elsewhere, such as in the Status tab: its card is read again,
+    /// and the agent is given the answer.
+    pub fn answered_elsewhere(&mut self) {
+        self.reading = true;
+        self.delivery = true;
+    }
+
+    /// crabsim refused the user's answer on the card at `at`, saying why: it still waits.
+    pub fn card_refused(&mut self, at: usize, why: String) {
+        if let Some(Entry::Request(card)) = self.entries.get_mut(at) {
+            card.refusal = Some(why);
+            self.reading = true;
+        }
+    }
+
+    /// Sends the agent what the user said in its requests, from `take_answers`' outputs, as a turn
+    /// of crabsim's own, or once its turn ends if it works. Whether it was sent now.
+    pub fn tell(&mut self, taken: &[Value]) -> bool {
+        let Some(text) = requests::told(taken) else { return false };
+        if matches!(self.phase, Phase::Ended(_)) {
+            return false;
+        }
+        if self.phase != Phase::Ready {
+            self.told.push(text);
+            return false;
+        }
+        self.prompt_as(text.clone(), None, Entry::Crabsim(text));
+        true
     }
 }

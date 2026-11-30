@@ -150,6 +150,124 @@ pub fn spans(text: &str) -> Vec<Span> {
     spans
 }
 
+/// Where a link to an object on the canvas points: crabsim's own, never opened in a browser.
+const OBJECT_LINK: &str = "crabsim:object/";
+
+/// The link to the object named `name` on the canvas.
+pub fn object_link(name: &str) -> String {
+    let mut link = OBJECT_LINK.to_string();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            link.push(byte as char);
+        } else {
+            link.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    link
+}
+
+/// The object a link points at, if it is a link to one.
+pub fn object_of_link(link: &str) -> Option<String> {
+    let encoded = link.strip_prefix(OBJECT_LINK)?.as_bytes();
+    let mut bytes = Vec::new();
+    let mut at = 0;
+    while at < encoded.len() {
+        if encoded[at] == b'%' && at + 2 < encoded.len() {
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&encoded[at + 1..at + 3]).ok()?, 16).ok()?);
+            at += 3;
+        } else {
+            bytes.push(encoded[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The agent's Markdown with every object named in `names` a link to it on the canvas (spec
+/// issue 174, PR 2), the longest name first, and the names linked, each once, in the order found.
+/// Only a whole name is one, not part of a longer word; a code span is one only if it holds a
+/// name and nothing else; fenced code and the agent's own links stay as they are.
+pub fn link_objects(text: &str, names: &[String]) -> (String, Vec<String>) {
+    let mut sorted: Vec<&str> = names.iter().map(String::as_str).filter(|name| !name.is_empty()).collect();
+    sorted.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut found: Vec<String> = Vec::new();
+    let mut note = |name: &str| {
+        if !found.iter().any(|known| known == name) {
+            found.push(name.to_string());
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<&str> = None;
+    for (number, line) in text.split('\n').enumerate() {
+        if number > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if let Some(open) = fence {
+            if trimmed.starts_with(open) {
+                fence = None;
+            }
+            out.push_str(line);
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+            out.push_str(line);
+            continue;
+        }
+        link_line(line, &sorted, &mut out, &mut note);
+    }
+    (out, found)
+}
+
+/// One line outside fenced code, with its objects linked.
+fn link_line(line: &str, names: &[&str], out: &mut String, note: &mut impl FnMut(&str)) {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut at = 0;
+    while at < line.len() {
+        let rest = &line[at..];
+        // A code span: a link if it holds a name and nothing else.
+        if rest.starts_with('`') {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            let fence = &rest[..ticks];
+            if let Some(close) = rest[ticks..].find(fence) {
+                let inner = &rest[ticks..ticks + close];
+                match names.iter().find(|name| **name == inner.trim()) {
+                    Some(name) => {
+                        out.push_str(&format!("[{name}]({})", object_link(name)));
+                        note(name);
+                    }
+                    None => out.push_str(&rest[..ticks + close + ticks]),
+                }
+                at += ticks + close + ticks;
+                continue;
+            }
+        }
+        // The agent's own link, kept whole.
+        if rest.starts_with('[') {
+            if let Some(middle) = rest.find("](") {
+                if let Some(end) = rest[middle..].find(')') {
+                    out.push_str(&rest[..middle + end + 1]);
+                    at += middle + end + 1;
+                    continue;
+                }
+            }
+        }
+        let before = line[..at].chars().next_back();
+        if !word(before) {
+            if let Some(name) = names.iter().find(|name| rest.starts_with(**name) && !word(rest[name.len()..].chars().next())) {
+                out.push_str(&format!("[{name}]({})", object_link(name)));
+                note(name);
+                at += name.len();
+                continue;
+            }
+        }
+        let c = rest.chars().next().expect("not at the end");
+        out.push(c);
+        at += c.len_utf8();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +309,29 @@ mod tests {
         let span = |text: &str, bold, code| Span { text: text.into(), bold, code };
         assert_eq!(spans("**Sources:** two, `Source StatorA` and more"), [span("Sources:", true, false), span(" two, ", false, false), span("Source StatorA", false, true), span(" and more", false, false)]);
         assert_eq!(spans("an `unclosed tick"), [span("an ", false, false), span("`unclosed tick", false, false)]);
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn object_names_become_links_to_the_canvas_the_longest_first() {
+        let (linked, found) = link_objects("Press A is busy, so Press waits; Pressure is no object.", &names(&["Press", "Press A"]));
+        assert_eq!(linked, format!("[Press A]({}) is busy, so [Press]({}) waits; Pressure is no object.", object_link("Press A"), object_link("Press")));
+        assert_eq!(found, names(&["Press A", "Press"]));
+        assert_eq!(object_of_link(&object_link("Station 1 (B)")).as_deref(), Some("Station 1 (B)"));
+        assert_eq!(object_of_link("https://example.com"), None);
+    }
+
+    #[test]
+    fn a_name_in_code_is_a_link_only_as_the_whole_code_span() {
+        let (linked, _) = link_objects("Set `Press A` and `Press A.process_time`.", &names(&["Press A"]));
+        assert_eq!(linked, format!("Set [Press A]({}) and `Press A.process_time`.", object_link("Press A")));
+        let fenced = "```\nPress A\n```";
+        assert_eq!(link_objects(fenced, &names(&["Press A"])).0, fenced, "fenced code stays as it is");
+        let link = "[Press A](https://example.com) and Press A";
+        assert_eq!(link_objects(link, &names(&["Press A"])).0, format!("[Press A](https://example.com) and [Press A]({})", object_link("Press A")), "a link stays");
+        assert_eq!(link_objects("Station 10 and Station 1", &names(&["Station 1"])).0, format!("Station 10 and [Station 1]({})", object_link("Station 1")), "not inside a longer name");
     }
 }

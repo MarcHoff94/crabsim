@@ -1,0 +1,25 @@
+# The owner's trial of 2026-11-30: the agent claims line.json, proposes r1, releases its claim
+# and ends its turn, never calling wait_for_answer; the user asks for changes in the Status tab,
+# and crabsim sends the answer as a turn of its own, on which the agent carries on.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-r","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Keep the press busy"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_20","title":"mcp__crabsim__claim_model","kind":"other","status":"pending","rawInput":{"path":"line.json","goal":"keep the press busy","doing":"proposing"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__claim_model"}}}}}
+<- {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_20"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_20","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_21","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"add_request","words":"keep the press busy","restatement":"Press A works at least 70% of the time","drafts":[{"id":"busy","text":"Press A.working_share since start >= 70%"}]}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_21"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_21","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_25","title":"mcp__crabsim__release_model","kind":"other","status":"pending","rawInput":{"path":"line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__release_model"}}}}}
+<- {"jsonrpc":"2.0","id":2,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_25"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":2,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_25","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I proposed r1; it waits for your answer."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":[{"type":"text","text":"*"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Revising r1 as you asked."}}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

@@ -283,6 +283,19 @@ impl Chat {
         &self.conversation
     }
 
+    /// The conversation, for what sends the agent nothing, such as reading requests into cards;
+    /// anything it does send goes with the next `poll`.
+    pub fn conversation_mut(&mut self) -> &mut Conversation {
+        &mut self.conversation
+    }
+
+    /// Sends the agent what the user said in its requests (`Conversation::tell`).
+    pub fn tell(&mut self, taken: &[serde_json::Value]) -> bool {
+        let sent = self.conversation.tell(taken);
+        self.flush();
+        sent
+    }
+
     fn log(&mut self, line: String) {
         if let Some(log) = self.log.as_mut() {
             let _ = writeln!(log, "{line}");
@@ -341,6 +354,13 @@ impl Chat {
     /// Sends the user's message (`Conversation::send`).
     pub fn send(&mut self, text: &str) -> Sent {
         let sent = self.conversation.send(text);
+        self.flush();
+        sent
+    }
+
+    /// Sends the user's message with the open model and the selection (`Conversation::send_attached`).
+    pub fn send_attached(&mut self, text: &str, attached: &crate::conversation::Attached) -> Sent {
+        let sent = self.conversation.send_attached(text, attached);
         self.flush();
         sent
     }

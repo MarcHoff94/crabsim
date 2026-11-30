@@ -1,0 +1,13 @@
+# The open model and the selection go with the user's message (spec issue 174, PR 2), as a block
+# of crabsim's own before the user's words; a message with nothing attached goes alone.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-a"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-a","prompt":[{"type":"text","text":"*"},{"type":"text","text":"[crabsim] In crabsim's window the user has line.json open, with Press A and Mill selected."},{"type":"text","text":"Make them faster"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-a","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"On it."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-a","prompt":[{"type":"text","text":"[crabsim] In crabsim's window the user has line.json open."},{"type":"text","text":"And the Drain?"}]}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"sess-a","prompt":[{"type":"text","text":"Thanks"}]}}
+<- {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}

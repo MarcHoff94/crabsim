@@ -1,0 +1,41 @@
+# Requests as cards in the chat (spec issue 174, PR 2). In the first turn the agent claims
+# line.json, proposes r1 and waits for the answer with wait_for_answer, which gives it the user's
+# answer within the turn, so crabsim sends nothing more. In the second it proposes r2 and ends its
+# turn; the user asks for changes on r2's card, and crabsim sends the answer as a turn of its own,
+# on which the agent revises r2.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-r","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Keep the press busy"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_20","title":"mcp__crabsim__claim_model","kind":"other","status":"pending","rawInput":{"path":"line.json","goal":"keep the press busy","doing":"proposing"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__claim_model"}}}}}
+<- {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_20"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_20","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_21","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"add_request","words":"keep the press busy","restatement":"Press A works at least 70% of the time","drafts":[{"id":"busy","text":"Press A.working_share since start >= 70%"}]}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_21"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_21","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_22","title":"mcp__crabsim__wait_for_answer","kind":"other","status":"pending","rawInput":{"path":"line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__wait_for_answer"}}}}}
+<- {"jsonrpc":"2.0","id":2,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_22"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":2,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_22","status":"in_progress"}}}
+# Here the user accepts r1 on its card, while the agent waits.
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_22","status":"completed","rawOutput":{"answered":true}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"r1 is accepted. I'll build to it."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":[{"type":"text","text":"And ship 300 an hour"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_23","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"add_request","words":"ship 300 an hour","drafts":[{"id":"out","text":"model.throughput_per_hour since start >= 300/h"}]}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","id":3,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_23"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":3,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_23","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"r2 waits for your answer on its card."}}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+# The user asks for changes on r2's card, and crabsim sends the answer as a turn of its own.
+-> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":[{"type":"text","text":"*"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_24","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"set_draft","request":"r2","id":"out","text":"model.throughput_per_hour since start >= 320/h"}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","id":4,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_24"},"options":[{"optionId":"allow_always","name":"Always Allow","kind":"allow_always"},{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":4,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_24","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"r2 now asks for 320 an hour, and waits for your answer again."}}}}
+<- {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}

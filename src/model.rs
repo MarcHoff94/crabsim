@@ -474,6 +474,10 @@ impl ModelDescription {
     /// or an exit side, never both, and has one connection.
     pub fn connect_at(&mut self, from: u32, from_side: Option<Side>, to: u32, to_side: Option<Side>) {
         assert!((to as usize) < self.objects.len(), "object {to} is not in the model");
+        // Either would panic in a run, as an MU is offered to them: refused here, as a model file's
+        // check refuses both.
+        assert_ne!(from, to, "object {from} can't lead to itself");
+        assert!(!matches!(self.objects[to as usize], ModelObject::Source(_)), "object {to} is a Source: no connection leads into a Source");
         let is_cross = |objects: &[ModelObject], id: u32| matches!(objects.get(id as usize), Some(ModelObject::Conveyor(conveyor)) if conveyor.cross().is_some());
         assert_eq!(is_cross(&self.objects, from), from_side.is_some(), "a side is given for the end of a connection that is a cross conveyor, and only for it");
         assert_eq!(is_cross(&self.objects, to), to_side.is_some(), "a side is given for the end of a connection that is a cross conveyor, and only for it");

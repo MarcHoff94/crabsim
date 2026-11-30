@@ -1627,14 +1627,33 @@ fn a_connection_must_name_an_object_in_the_model() {
 }
 
 #[test]
-#[should_panic]
-fn a_connection_from_an_object_to_itself_panics_when_used() {
+#[should_panic(expected = "can't lead to itself")]
+fn a_connection_from_an_object_to_itself_is_refused() {
+    // Refused as it is made: a run would otherwise panic as the Station passes an MU to itself.
     let mut model = ModelDescription::new();
     let st = preloaded_station(&mut model, 10, 1);
     model.connect(st, st);
-    let mut run = recorded(model.build(0));
-    run.init().unwrap();
-    let _ = run.advance_to(secs(10));
+}
+
+#[test]
+#[should_panic(expected = "no connection leads into a Source")]
+fn a_connection_into_a_source_is_refused() {
+    // Refused as it is made: a run would otherwise panic as the Station offers its MU to the Source.
+    let mut model = ModelDescription::new();
+    let src = source(&mut model, 1);
+    let st = station(&mut model, 5);
+    model.connect(src, st);
+    model.connect(st, src);
+}
+
+#[test]
+#[should_panic(expected = "no connection leads into a Source")]
+fn a_connection_into_a_source_is_refused_at_a_cross_conveyors_side_too() {
+    let mut model = ModelDescription::new();
+    let src = source(&mut model, 1);
+    let cross = model.add_cross_conveyor(0.6, 0.6, 0.5);
+    model.connect_at(src, None, cross, Some(crabsim::Side::Back));
+    model.connect_at(cross, Some(crabsim::Side::Front), src, None);
 }
 
 #[test]

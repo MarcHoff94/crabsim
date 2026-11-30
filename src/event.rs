@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 
 use std::cmp::Ordering;
 
@@ -437,11 +436,9 @@ pub type ProfileIndex = u8;
 
 #[derive(Debug, Clone)]
 pub enum EventType {
-    MUEntrance,
     MUExit(ExitTicket),
     /// A successor has room: `from` is that successor, which the predecessor may now try.
     BlockedRetry { from: u32 },
-    Finished,
     /// A random failure of the object's failure profile at this index begins, or ends.
     StartFailure(ProfileIndex),
     EndFailure(ProfileIndex),

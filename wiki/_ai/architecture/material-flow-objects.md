@@ -5,23 +5,24 @@ section: architecture
 ---
 
 ## Facts
-- `enum ModelObject { Source, Station(SingleStation), Buffer, Drain, #[cfg(test)] RecordsThenFails }`; traits dispatched by `on_the_object!`
-- Traits: `EventInterface` (init, execute_event, reset, report, clear_statistics, ids, seed), `StopCtrl` (`todo!()` everywhere), `MaterialFlow` (entrance/exit allowed, `process_mu_entrance`, blocked list, notify), `SuccessorContainer` (successors as ids, `succ_pointer`, `take_content(now)`, `statistics_mut`)
-- Station: entrance only when Idle, not stopped, not locked; exit when Idle or Blocked and not stopped, never Processing
-- Station stops: random failure, forced failure, Pause, each its own flag; first interruption freezes work, last to end resumes; completion time = entry + process time + time stopped, overlaps once
-- `state()` reports the most serious interruption as `stop` (Failure > ForcedFailure > Pause) and all of them, with since when, in `interruptions`
-- `FailureProfile::new(availability, mttr_distribution, seed)`; MTBF mean = mttr_mean / (1/availability - 1); 1.0 = never fails; distributions CONSTANT, UNIFORM, NORMAL, ERLANG
-- Source creates the first MU at Init, the next once one moves; never accepts MUs; no stops yet
-- Drain: entrance always open, records `MuLeft` and exit statistics, keeps no MU, handles no events
+- `enum ModelObject { Source, Station(SingleStation), MultiStation, Buffer, Drain, Conveyor(Box<Conveyor>), #[cfg(test)] RecordsThenFails }`; traits dispatched by `on_the_object!`; every entry 592 bytes (a size test, ADR 0005 amended)
+- Traits: `EventInterface` (init, execute_event scheduling through `context.schedule`, reset, report, clear_statistics, ids, seed), `MaterialFlow` (entrance/exit allowed, `accepts` an `Offer`, `arriving`, `reserve`, `process_mu_entrance`, the waiting line, `wake_on_listing`), `Interruptible` (every type, ADR 0020), `SuccessorContainer` (Source, Station, Buffer, Conveyor: successors as ids, distribution, `take_content(now)`, what it offers, `statistics_mut`)
+- Station: capacity 1 is a `SingleStation`, above 1 a `MultiStation` (individual or batch start); its time is its plan step's, else its time rules', else its own
+- Interruptions: failures of named profiles, stops by hand (`StopOn`/`StopOff`), pauses (`PauseOn`/`PauseOff`), kept by `Interruptions`; first freezes work, last to end resumes; completion time = entry + process time + time interrupted, overlaps once
+- `state()` reports the most serious as `interrupted` (Failed > Stopped > Paused) and all of them, with since when, in `interruptions`
+- `FailureProfile::new(availability, mttr_distribution, seed)`; an object has a list of them, each with its stream and time basis; MTBF mean = mttr_mean / (1/availability - 1); 1.0 = never fails
+- Source creates the first MU at Init, ready after one interval, the next once one moves; never takes MUs; interrupted, its interval freezes
+- A successor taking a conveyor's MU reserves a place and is Receiving until it arrives (see Conveyors)
+- Drain: entrance open unless interrupted, records `MuLeft` and exit statistics, keeps no MU
 
 ## Invariants
 - Every object calls `update_statistics` at the end of everything it handles
 - Every object implements `reset` fully, incl. starting MUs; new fields need reset tests
-- A second random failure while failed is discarded; random failures continue under a forced one
+- Random failures carry on under a stop by hand
 
 ## Pitfalls
-- Buffer: `VecDeque` of MUs in entry order with each one's ready time; `Capacity::Limited(n)` or `Unlimited` (ADR 0019); `dwelling_time`; `ExitStrategy` first in first out or last in first out picks the offered MU (`offered`), so movement code never knows it; one `MUExit` per MU at the end of its dwelling; `pass_on` moves every ready MU until refused, then blocked; retries to its own waiting predecessors after any MU left; reports `Idle` empty, `Processing` holding, `Blocked`; starting MUs; no stops yet
+- Buffer: `VecDeque` of MUs in entry order with each one's ready time; `Capacity::Limited(n)` or `Unlimited` (ADR 0019); `dwelling_time`; `ExitStrategy` picks the offered MU (`offered`), so movement code never knows it; one `MUExit` per MU at the end of its dwelling; `pass_on` moves every ready MU until refused, then blocked; retries to its own waiting predecessors after any MU left; reports `Idle` empty, `Processing` holding, `Blocked`; starting MUs; interrupted, it takes and releases nothing, its dwelling running on unless `stop_freezes_dwelling`
 
 ## Code locations
-- `src/materialflow_objects/model_object.rs`, `flows.rs`, `source.rs`, `station.rs`, `buffer.rs`, `drain.rs`
+- `src/materialflow_objects/model_object.rs`, `flows.rs`, `interruptions.rs`, `source.rs`, `station.rs`, `multi_station.rs`, `buffer.rs`, `drain.rs`, `conveyor.rs`, `cross.rs`
 - `src/random_numbers.rs`, `src/statistics.rs`

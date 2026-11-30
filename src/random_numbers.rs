@@ -72,14 +72,6 @@ impl DistributionSampler {
 mod tests {
     use super::*;
 
-    // Helper to compute mean and variance of a slice
-    fn mean_variance(xs: &[f64]) -> (f64, f64) {
-        let n = xs.len() as f64;
-        let mean = xs.iter().sum::<f64>() / n;
-        let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
-        (mean, var)
-    }
-
     // Simple histogram printer for debugging distributions
     fn print_histogram(xs: &[f64], min: f64, max: f64, bins: usize, title: &str) {
         let mut counts = vec![0usize; bins];

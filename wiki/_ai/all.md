@@ -51,18 +51,22 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 ### Moveable Units
 
 #### Facts
-- `MoveableUnit { id: u32, left_source: SimTime, kind: MuKindId }`
-- Ids are unique across the model, from `EventContext::new_mu_id`, starting above the highest configured starting MU id
-- Source holds the MU it is creating (first one at Init); Station holds at most one (`content: Option<MoveableUnit>`), entrance locked while it does; Drain keeps none
-- A Station's starting MU (`add_station_holding`) is part of its default state: worked on from Init, a fresh copy after Reset
-- Occurrences along the way: `MuCreated` → `MuMoved` → `WorkStarted` → `WorkFinished` → ... → `MuLeft { lead_time }`
-- Lead time runs from leaving the Source to entering the Drain
+- `MoveableUnit` is 16 bytes (ADR 0027): `id: u32`, `step: u16` (its work plan step, ADR 0026), `detour: DestinationId`, and one `u64` packing when it left its Source (48 bits of ms) and its kind (16 bits); read with `left_source()` and `kind()`
+- 48 bits of ms are about 8,900 years: a run refuses to go further (`RunError::BeyondTimeLimit`)
+- An MU class (model file) has `length`, `width` and `booking_point` (0 front, 1 rear); the engine holds them as `MuKind`s, the built-in MU (0.6 × 0.4 m, booked at its centre) first; a Source makes every MU of its kind (`set_mu_kind`)
+- A kind can have a work plan (`add_mu_kind_with_plan`); a Source gives each MU its first step; alike classes still get separate kinds (`add_separate_mu_kind`)
+- Ids are unique across the run, from `EventContext::new_mu_id`, starting above the highest configured starting MU id
+- A Source creates its first MU at Init, ready to leave after one interval; a Station holds one MU (capacity 1) or up to its capacity (`MultiStation`); a Buffer holds MUs in entry order; a Conveyor holds its belt's MUs front first; a Drain keeps none
+- Occurrences along the way: `MuCreated` (with its kind) → `MuMoved` → `WorkStarted` → `WorkFinished` → ... → `MuLeft { lead_time }`; onto and off conveyors also `MotionPlanned` and `Reserved`
 
 #### Invariants
 - Per-MU data exists only through recorded occurrences (ADR 0004); a headless run records nothing, so memory stays flat
+- An MU stays 16 bytes: a size test keeps it there
 
 #### Code locations
-- `MoveableUnit` — `src/materialflow_objects/flows.rs`
+- `MoveableUnit`, `MuKindId` — `src/materialflow_objects/flows.rs`
+- `MuKind`, `add_mu_kind`, `add_mu_kind_with_plan`, `set_mu_kind` — `src/model.rs`
+- `Routing`, `PlanStep` — `src/routing.rs`
 - `Source::create_mu` — `src/materialflow_objects/source.rs`
 - `Drain::process_mu_entrance` — `src/materialflow_objects/drain.rs`
 
@@ -142,25 +146,55 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 ### Material Flow Objects
 
 #### Facts
-- `enum ModelObject { Source, Station(SingleStation), Buffer, Drain, #[cfg(test)] RecordsThenFails }`; traits dispatched by `on_the_object!`
-- Traits: `EventInterface` (init, execute_event, reset, report, clear_statistics, ids, seed), `StopCtrl` (`todo!()` everywhere), `MaterialFlow` (entrance/exit allowed, `process_mu_entrance`, blocked list, notify), `SuccessorContainer` (successors as ids, `succ_pointer`, `take_content(now)`, `statistics_mut`)
-- Station: entrance only when Idle, not stopped, not locked; exit when Idle or Blocked and not stopped, never Processing
-- Station stops: random failure, forced failure, Pause, each its own flag; first interruption freezes work, last to end resumes; completion time = entry + process time + time stopped, overlaps once
-- `state()` reports the most serious interruption as `stop` (Failure > ForcedFailure > Pause) and all of them, with since when, in `interruptions`
-- `FailureProfile::new(availability, mttr_distribution, seed)`; MTBF mean = mttr_mean / (1/availability - 1); 1.0 = never fails; distributions CONSTANT, UNIFORM, NORMAL, ERLANG
-- Source creates the first MU at Init, the next once one moves; never accepts MUs; no stops yet
-- Drain: entrance always open, records `MuLeft` and exit statistics, keeps no MU, handles no events
+- `enum ModelObject { Source, Station(SingleStation), MultiStation, Buffer, Drain, Conveyor(Box<Conveyor>), #[cfg(test)] RecordsThenFails }`; traits dispatched by `on_the_object!`; every entry 592 bytes (a size test, ADR 0005 amended)
+- Traits: `EventInterface` (init, execute_event scheduling through `context.schedule`, reset, report, clear_statistics, ids, seed), `MaterialFlow` (entrance/exit allowed, `accepts` an `Offer`, `arriving`, `reserve`, `process_mu_entrance`, the waiting line, `wake_on_listing`), `Interruptible` (every type, ADR 0020), `SuccessorContainer` (Source, Station, Buffer, Conveyor: successors as ids, distribution, `take_content(now)`, what it offers, `statistics_mut`)
+- Station: capacity 1 is a `SingleStation`, above 1 a `MultiStation` (individual or batch start); its time is its plan step's, else its time rules', else its own
+- Interruptions: failures of named profiles, stops by hand (`StopOn`/`StopOff`), pauses (`PauseOn`/`PauseOff`), kept by `Interruptions`; first freezes work, last to end resumes; completion time = entry + process time + time interrupted, overlaps once
+- `state()` reports the most serious as `interrupted` (Failed > Stopped > Paused) and all of them, with since when, in `interruptions`
+- `FailureProfile::new(availability, mttr_distribution, seed)`; an object has a list of them, each with its stream and time basis; MTBF mean = mttr_mean / (1/availability - 1); 1.0 = never fails
+- Source creates the first MU at Init, ready after one interval, the next once one moves; never takes MUs; interrupted, its interval freezes
+- A successor taking a conveyor's MU reserves a place and is Receiving until it arrives (see Conveyors)
+- Drain: entrance open unless interrupted, records `MuLeft` and exit statistics, keeps no MU
 
 #### Invariants
 - Every object calls `update_statistics` at the end of everything it handles
 - Every object implements `reset` fully, incl. starting MUs; new fields need reset tests
-- A second random failure while failed is discarded; random failures continue under a forced one
+- Random failures carry on under a stop by hand
 
 #### Pitfalls
+- Buffer: `VecDeque` of MUs in entry order with each one's ready time; `Capacity::Limited(n)` or `Unlimited` (ADR 0019); `dwelling_time`; `ExitStrategy` picks the offered MU (`offered`), so movement code never knows it; one `MUExit` per MU at the end of its dwelling; `pass_on` moves every ready MU until refused, then blocked; retries to its own waiting predecessors after any MU left; reports `Idle` empty, `Processing` holding, `Blocked`; starting MUs; interrupted, it takes and releases nothing, its dwelling running on unless `stop_freezes_dwelling`
 
 #### Code locations
-- `src/materialflow_objects/model_object.rs`, `flows.rs`, `source.rs`, `station.rs`, `buffer.rs`, `drain.rs`
+- `src/materialflow_objects/model_object.rs`, `flows.rs`, `interruptions.rs`, `source.rs`, `station.rs`, `multi_station.rs`, `buffer.rs`, `drain.rs`, `conveyor.rs`, `cross.rs`
 - `src/random_numbers.rs`, `src/statistics.rs`
+
+### Conveyors
+
+#### Facts
+- A conveyor (`Conveyor`, spec issue 133, ADR 0021 to 0024) has a length, width, speed, gap and `accumulating`; its MUs are front first, each with its front's position at a time and its speed (the conveyor's, 0 standing, or the slower of two conveyors'), so position later is a formula (ADR 0022)
+- It queues only events at which something changes (`EventType::Conveyor`, `ConveyorStep`: `FrontAtEnd`, `Booked`, `CloseUp`, `Room`, `Wake`, `Straddle`, cross conveyor steps, rear steps for user code), all worked out again by `replan` on any change; older ones are voided by a plan count
+- It takes an MU only knowing which (`accepts` with an `Offer`): from an object without geometry the booking point enters at the start (booking offset + gap free); from a conveyor the front enters (gap free)
+- While predecessors wait in its line it takes an MU only from one answering its retry (`flows::waiting_ahead_of`, ADR 0018 as amended 2026-11-30): its room comes between events and its own `Room` event sends the retries
+- The front MU reaching the end is offered; the successor taking it reserves a place (`reserve`) and the MU is handed over as its booking point crosses the end (`hand_over`, ADR 0023)
+- Conveyor to conveyor: the second reserves the space under the front (`reserved_by`); the MU is the first's until its booking point crosses, at the slower speed, never into the second's last MU (`tail_lead`); then the second's with its rear on the first (`straddle_from`, `led_by`)
+- Receiving: a Station, Buffer or Drain that has reserved a place for a conveyor's MU, doing nothing else (`ProcessState::Receiving`, `time_receiving`, `Reserved` occurrence); a Station of capacity 1 locks its entrance, the others count `incoming`
+- A cross conveyor is a conveyor with a `Cross` part: four sides, one MU at a time, its exit chosen as the MU is let in (`decide_exit`), an MU no exit lists going straight across; a turning MU stops at the centre for `switch_time` and leaves sideways lying crosswise; `release_time` after a turned MU
+- Statistics: busy in three parts (partly blocked, full, not full), a fill histogram, length taken and crossing times (`BeltKeeper`, `BeltStatistics`); a cross conveyor adds switching share and MUs out by side (`CrossStatistics`)
+
+#### Invariants
+- A transfer once begun always finishes, even if the receiver is interrupted
+- Interrupted, every MU stands and the conveyor takes and passes on none
+- A conveyor fed by one predecessor gives the same results with or without the waiting-line rule
+
+#### Pitfalls
+- `accepts` judges the MU offered: a too-wide MU waits for ever, but holds up no other predecessor, since a retry answered is accepted whoever waits
+- A Conveyor is boxed in `ModelObject`, so it doesn't set every object's size
+
+#### Code locations
+- `Conveyor`, `ConveyorStep`, `replan`, `settle`, `accepts`, `offer`, `hand_over`, `decide_exit` — `src/materialflow_objects/conveyor.rs`
+- `Cross`, `Side`, `CrossStatistics` — `src/materialflow_objects/cross.rs`
+- `Offer`, `waiting_ahead_of`, `try_to_reserve_successor` — `src/materialflow_objects/flows.rs`
+- `BeltKeeper`, `BeltStatistics` — `src/statistics.rs`
 
 ### Live Session & UI
 
@@ -280,20 +314,21 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 ### Event Types
 
 #### Facts
-- `MUExit(ExitTicket)`: work done; Station ignores it if stopped or stale, else `WorkFinished` + move; Source moves and creates the next MU
+- `MUExit(ExitTicket)`: a Source's interval, a Station's work or a Buffer's dwelling time is over; ignored if stale (`stop_count`) or for an MU no longer worked on, else the object passes its MU on
 - `BlockedRetry { from }`: successor `from` has room; offered to `from` only; runs first at its time
-- `StartFailure`/`EndFailure`: random failures; first scheduled by `init`, each `EndFailure` schedules the next; repair time sampled
-- `ForceFailureOn`/`ForceFailureOff`: user-forced failure, own flag, counts as failure
-- `PauseOn`/`PauseOff`: planned stop, not against availability
-- Defined but unused: `MUEntrance`, `Finished`
+- `StartFailure(ProfileIndex)`/`EndFailure(ProfileIndex)`: random failures of the profile at that place in the object's list; checked lazily against its time basis, requeued for the rest if too little counted
+- `StopOn`/`StopOff`: a stop by hand, counts as a failure; `PauseOn`/`PauseOff`: planned, not against availability; both scheduled from outside (`schedule_event`), on any object
+- `Conveyor(ConveyorTicket)`: a conveyor's own step (`FrontAtEnd`, `Booked`, `CloseUp`, `Room`, `Wake`, `Straddle`, cross conveyor steps, rear steps for user code), stale once it replans
+- `Decided`: user code's answer, handed to the object at once, never queued; `Timer { function, data }`: user code's timer, queued for `NO_OBJECT`
 - `EventTemplate { eventtype, exec_time, object_id }` (relative); `ScheduledEvent { time, seq, object_id, eventtype }` (32 bytes)
 
 #### Invariants
 - Order: earliest time; at one time `BlockedRetry` first; then lowest `seq`
 - Events are engine internals; views see only occurrences
+- A queue entry stays 32 bytes, which is why `ProfileIndex` is a `u8` and a `ConveyorStep` a plain byte in its ticket
 
 #### Code locations
-- `src/event.rs`; handling in `src/materialflow_objects/station.rs`, `source.rs`
+- `src/event.rs`; `ConveyorStep` in `src/materialflow_objects/conveyor.rs`; interruptions in `src/materialflow_objects/interruptions.rs`
 
 ### Configuration Flags
 

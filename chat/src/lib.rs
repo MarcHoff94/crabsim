@@ -9,16 +9,23 @@
 //! - `link`: the agent's process, and `Chat`, a conversation on its link.
 //! - `replay`: recorded sessions and the fake agent replaying them, for tests.
 //! - `requests`: the agent's requests as cards, and what crabsim tells it of the answers.
+//! - `registry`: the agents the ACP registry lists, and how each is installed here.
+//! - `install`: installing them into crabsim's own folder, and which the user chose.
+//! - `login`: the agent's own logins, run in a window of their own.
 
 pub mod conversation;
+pub mod install;
 pub mod link;
+pub mod login;
 pub mod permissions;
+pub mod registry;
 pub mod replay;
 pub mod requests;
 pub mod words;
 
 pub use conversation::{Attached, Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, ToolCall, ToolStatus};
 pub use link::{AgentCommand, CLAUDE_ADAPTER, Chat, Incoming, Link, Waker, find_mcp};
+pub use login::{ConsoleWindow, Login, LoginCard, LoginKind, LoginState};
 pub use permissions::{Choice, Operations, Whose};
 pub use replay::{FakeAgent, Recording, Replay};
 pub use requests::{Answer, DraftLine, RequestCard, Standing};

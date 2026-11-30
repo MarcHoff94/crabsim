@@ -190,9 +190,22 @@ fn an_agent_that_doesnt_steer_gets_waiting_messages_as_one_turn_and_offers_its_s
     assert!(!conversation.working());
 }
 
+/// An agent refusing a session for a login but offering none ends the conversation; one offering
+/// logins shows them on a card (`tests/login.rs`).
 #[test]
-fn an_agent_without_a_login_ends_the_conversation_saying_how_to_go_on() {
-    let (mut conversation, mut replay) = replay("no-login.acp");
+fn an_agent_needing_a_login_it_offers_no_way_to_ends_the_conversation_saying_how_to_go_on() {
+    let recording = Recording::parse(concat!(
+        "-> {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}
+",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":[],\"agentInfo\":{\"name\":\"some-agent\",\"version\":\"1\"}}}
+",
+        "-> {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"*\",\"mcpServers\":\"*\"}}
+",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}
+",
+    ))
+    .unwrap();
+    let (mut conversation, mut replay) = (Conversation::new(setup()), Replay::new(recording));
     assert_eq!(conversation.send("Hello"), Sent::Queued, "kept until the session opens");
     replay.finished(&mut conversation).unwrap();
     let Phase::Ended(why) = conversation.phase() else { panic!("{:?}", conversation.phase()) };

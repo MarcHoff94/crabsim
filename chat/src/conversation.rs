@@ -6,6 +6,7 @@
 //! and the header's mode, settings and context. JSON is read leniently, as the prototype did, so
 //! a field an agent leaves out or adds changes nothing else.
 
+use crate::login::{Login, LoginCard, LoginKind, LoginState};
 use crate::permissions::{self, AgentOption, Choice, Decision, Operations, Whose};
 use crate::requests::{self, Answer, RequestCard, Standing};
 use crate::words;
@@ -15,6 +16,9 @@ use std::path::PathBuf;
 
 /// The protocol version crabsim speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
+
+/// The JSON-RPC code ACP gives an agent's refusal for want of a login.
+const AUTH_REQUIRED: i64 = -32000;
 
 /// What crabsim tells the agent about the chat, with the user's first message, and shows folded
 /// at the top of the conversation, so nothing reaches the agent unseen. The process stays in
@@ -40,6 +44,8 @@ pub enum Phase {
     Ready,
     /// The agent works on a turn.
     Working,
+    /// The agent refused a session until the user logs in, through one of its logins on a card.
+    LoggingIn,
     /// The agent ended, or never started, with why.
     Ended(String),
 }
@@ -205,6 +211,8 @@ pub enum Entry {
     Request(RequestCard),
     /// A message crabsim sent the agent as a turn of its own, such as the user's answers.
     Crabsim(String),
+    /// The agent's logins, offered when it refused a session or a message for want of one.
+    Login(LoginCard),
     /// crabsim's line about the conversation, such as the turn being stopped.
     Info(String),
 }
@@ -284,6 +292,7 @@ const STEERING_AGENTS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
 enum Asked {
     Initialize,
     NewSession,
+    Authenticate,
     Prompt,
     SetMode { before: Option<String> },
     SetSetting { id: String, before: String },
@@ -331,6 +340,10 @@ pub struct Conversation {
     delivery: bool,
     /// crabsim's messages kept until the agent's turn ends.
     told: Vec<String>,
+    /// The logins the agent offers.
+    logins: Vec<Login>,
+    /// The login card whose login runs, by its place in `entries`.
+    logging_in: Option<usize>,
 }
 
 fn text_of(value: &Value) -> String {
@@ -410,12 +423,14 @@ impl Conversation {
             reading: false,
             delivery: false,
             told: Vec::new(),
+            logins: Vec::new(),
+            logging_in: None,
         };
         conversation.request(
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "auth": { "terminal": true } },
                 "clientInfo": { "name": "crabsim", "title": "crabsim", "version": env!("CARGO_PKG_VERSION") }
             }),
             Asked::Initialize,
@@ -605,6 +620,79 @@ impl Conversation {
         }
     }
 
+    /// The models folder, the agent's working directory.
+    pub fn models(&self) -> &std::path::Path {
+        &self.setup.models
+    }
+
+    // Logins (spec issue 174, PR 3).
+
+    /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
+    fn open_session(&mut self) {
+        let models = self.setup.models.display().to_string();
+        let server = json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] });
+        self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
+        self.phase = Phase::Starting;
+    }
+
+    /// Shows the agent's logins on a card: for its session, which opens once the user logged in,
+    /// or for a message, which the user sends again.
+    fn offer_logins(&mut self, why: String, for_session: bool) {
+        self.entries.push(Entry::Login(LoginCard { why, methods: self.logins.clone(), state: LoginState::Waiting, opens_session: for_session }));
+        if for_session {
+            self.phase = Phase::LoggingIn;
+        }
+    }
+
+    /// Starts the login `id` on the card at `at`: the arguments and environment to run the
+    /// agent's own command with in a window of its own, or none when the agent runs it itself,
+    /// asked through `authenticate`.
+    #[allow(clippy::type_complexity)]
+    pub fn log_in(&mut self, at: usize, id: &str) -> Result<Option<(Vec<String>, Vec<(String, String)>)>, String> {
+        let Some(Entry::Login(card)) = self.entries.get_mut(at) else { return Err("There's no login card there.".to_string()) };
+        if matches!(card.state, LoginState::Running(_) | LoginState::Done) {
+            return Err("A login runs already.".to_string());
+        }
+        let method = card.methods.iter().find(|method| method.id == id).cloned().ok_or_else(|| format!("The agent offers no login {id}."))?;
+        let run = match method.kind {
+            LoginKind::Terminal { args, env } => Some((args, env)),
+            LoginKind::Agent => None,
+            LoginKind::Unknown(kind) => return Err(format!("crabsim can't run a login of the kind {kind}.")),
+        };
+        card.state = LoginState::Running(method.name);
+        self.logging_in = Some(at);
+        if run.is_none() {
+            self.request("authenticate", json!({ "methodId": id }), Asked::Authenticate);
+        }
+        Ok(run)
+    }
+
+    /// crabsim couldn't open a window for the login, so the card shows `line` for the user to run
+    /// in a terminal, saying `why`; `login_ended` once the user says it's done.
+    pub fn login_shown(&mut self, line: String, why: String) {
+        if let Some(Entry::Login(card)) = self.logging_in.and_then(|at| self.entries.get_mut(at)) {
+            card.state = LoginState::ToRun { line, why };
+        }
+    }
+
+    /// The login running ended: logged in, the session is asked for again, or the user sends
+    /// their message again; otherwise the card says why, offering the logins again.
+    pub fn login_ended(&mut self, outcome: Result<(), String>) {
+        let Some(at) = self.logging_in.take() else { return };
+        let Some(Entry::Login(card)) = self.entries.get_mut(at) else { return };
+        match outcome {
+            Ok(()) => {
+                card.state = LoginState::Done;
+                if card.opens_session {
+                    self.open_session();
+                } else {
+                    self.info("Logged in. Send your message again.");
+                }
+            }
+            Err(why) => card.state = LoginState::Failed(why),
+        }
+    }
+
     // What the agent sends.
 
     /// The agent's process ended, or couldn't start, with why.
@@ -645,9 +733,14 @@ impl Conversation {
             let said = error["message"].as_str().map_or_else(|| error.to_string(), str::to_string);
             match asked {
                 Asked::Initialize => self.ended(format!("The agent couldn't start: {said}")),
+                Asked::NewSession if error["code"] == AUTH_REQUIRED && !self.logins.is_empty() => self.offer_logins(said, true),
                 Asked::NewSession => self.ended(format!("The agent couldn't open a session: {said}. If it needs a login, log in through the agent's own login first, then open the chat again.")),
+                Asked::Authenticate => self.login_ended(Err(format!("The agent refused the login: {said}"))),
                 Asked::Prompt => {
                     self.info(format!("The agent refused the message: {said}"));
+                    if error["code"] == AUTH_REQUIRED && !self.logins.is_empty() {
+                        self.offer_logins(said, false);
+                    }
                     self.turn_ended(id);
                 }
                 Asked::SetMode { before } => {
@@ -675,10 +768,10 @@ impl Conversation {
                 if result["protocolVersion"].as_u64().is_some_and(|version| version != PROTOCOL_VERSION) {
                     self.info(format!("The agent speaks protocol version {}; crabsim speaks {PROTOCOL_VERSION}", result["protocolVersion"]));
                 }
-                let models = self.setup.models.display().to_string();
-                let server = json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] });
-                self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
+                self.logins = result["authMethods"].as_array().map(|methods| methods.iter().filter_map(Login::read).collect()).unwrap_or_default();
+                self.open_session();
             }
+            Asked::Authenticate => self.login_ended(Ok(())),
             Asked::NewSession => {
                 self.session = result["sessionId"].as_str().map(str::to_string);
                 self.header.modes = items(&result["modes"]["availableModes"], "id");

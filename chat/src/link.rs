@@ -4,6 +4,7 @@
 //! dropping it ends the agent.
 
 use crate::conversation::{Conversation, Sent, Setup};
+use crate::login::{LoginWindow, Terminal};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,11 +24,13 @@ pub enum Incoming {
     Closed,
 }
 
-/// The agent's command: a program and its arguments, as given to the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The agent's command: a program, its arguments and what it adds to the environment, as given
+/// to the window or installed from the ACP registry.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentCommand {
     pub program: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
 }
 
 /// Claude Code through its ACP adapter, pinned at the version the prototype tried, through npm,
@@ -67,13 +70,13 @@ impl AgentCommand {
         }
         let mut words = words.into_iter();
         let program = words.next().ok_or("the command is empty")?;
-        Ok(AgentCommand { program, args: words.collect() })
+        Ok(AgentCommand { program, args: words.collect(), env: Vec::new() })
     }
 
     /// Claude Code through npm's `npx`, which Windows names `npx.cmd`.
     pub fn claude() -> AgentCommand {
         let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
-        AgentCommand { program: npx.to_string(), args: vec!["-y".to_string(), CLAUDE_ADAPTER.to_string()] }
+        AgentCommand { program: npx.to_string(), args: vec!["-y".to_string(), CLAUDE_ADAPTER.to_string()], env: Vec::new() }
     }
 
     /// As one line, for showing.
@@ -120,7 +123,7 @@ impl Link {
     /// which call `waker` after each line.
     pub fn spawn(command: &AgentCommand, cwd: &Path, waker: Waker) -> std::io::Result<Link> {
         let mut process = Command::new(&command.program);
-        process.args(&command.args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        process.args(&command.args).envs(command.env.iter().map(|(key, value)| (key, value))).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -184,7 +187,7 @@ impl Link {
 /// library says "exit status: 1" on Unix and "exit code: 1" on Windows. A Windows crash's code is
 /// given in hex, as Windows writes it, such as "exit code 0xc0000005", and a Unix signal as the
 /// standard library words it.
-fn worded(status: std::process::ExitStatus) -> String {
+pub(crate) fn worded(status: std::process::ExitStatus) -> String {
     match status.code() {
         Some(code) if code < 0 => format!("exit code {:#x}", code as u32),
         Some(code) => format!("exit code {code}"),
@@ -237,6 +240,11 @@ pub struct Chat {
     log: Option<std::fs::File>,
     stderr: Vec<String>,
     command: Option<String>,
+    /// The agent's command, which its terminal logins run with their own arguments.
+    agent: Option<AgentCommand>,
+    waker: Option<Waker>,
+    /// The window a login runs in.
+    login: Option<Box<dyn LoginWindow>>,
 }
 
 impl Chat {
@@ -244,8 +252,8 @@ impl Chat {
     /// conversation with it, keeping every line both ways in `log` if given (`record_to`). One
     /// that can't start is a conversation that ended, saying why.
     pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
-        let link = Link::spawn(command, &setup.models, waker);
-        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stderr: Vec::new(), command: Some(command.line()) };
+        let link = Link::spawn(command, &setup.models, waker.clone());
+        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
         if let Some(log) = log {
             if let Err(error) = chat.record_to(log) {
                 chat.conversation.ended(format!("The chat's log {} can't be written: {error}", log.display()));
@@ -262,7 +270,7 @@ impl Chat {
 
     /// The conversation on a link given, such as a fake agent's.
     pub fn on(link: Link, setup: Setup) -> Chat {
-        let mut chat = Chat { conversation: Conversation::new(setup), link: Some(link), log: None, stderr: Vec::new(), command: None };
+        let mut chat = Chat { conversation: Conversation::new(setup), link: Some(link), log: None, stderr: Vec::new(), command: None, agent: None, waker: None, login: None };
         chat.flush();
         chat
     }
@@ -306,7 +314,12 @@ impl Chat {
     /// anything changed, so the window draws again.
     pub fn poll(&mut self) -> bool {
         let read = self.link.as_mut().map(Link::read).unwrap_or_default();
-        let changed = !read.is_empty();
+        let mut changed = !read.is_empty();
+        if let Some(outcome) = self.login.as_mut().and_then(|window| window.ended()) {
+            self.login = None;
+            self.conversation.login_ended(outcome);
+            changed = true;
+        }
         for incoming in read {
             match incoming {
                 Incoming::Line(line) => {
@@ -377,6 +390,29 @@ impl Chat {
         let answered = self.conversation.answer(at, choice);
         self.flush();
         answered
+    }
+
+    /// Starts the login `id` on the card at `at` (`Conversation::log_in`): a terminal login runs
+    /// the agent's own command with the login's arguments in a window `terminal` opens, in the
+    /// models folder, and the card shows the command to run instead if it opens none.
+    pub fn log_in(&mut self, at: usize, id: &str, terminal: &dyn Terminal) -> Result<(), String> {
+        if let Some((args, env)) = self.conversation.log_in(at, id)? {
+            let agent = self.agent.clone().unwrap_or_default();
+            let command = AgentCommand { program: agent.program, args: agent.args.into_iter().chain(args).collect(), env: agent.env.into_iter().chain(env).collect() };
+            let waker = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
+            match terminal.open(&command, self.conversation.models(), waker) {
+                Ok(window) => self.login = Some(window),
+                Err(why) => self.conversation.login_shown(command.line(), why),
+            }
+        }
+        self.flush();
+        Ok(())
+    }
+
+    /// The user ran the login shown in a terminal of their own.
+    pub fn logged_in(&mut self) {
+        self.conversation.login_ended(Ok(()));
+        self.flush();
     }
 
     pub fn set_mode(&mut self, mode: &str) {

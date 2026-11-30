@@ -162,6 +162,32 @@ impl Finished {
         stage_lines(now, stage).iter().all(|(id, line)| then.get(id) == Some(line))
     }
 
+    /// How this check went for `stage` as the model is now, for its summary, and whether nothing
+    /// of the stage is agreed: met or not met by the agreed lines it judged; with nothing agreed,
+    /// how the waiting drafts it judged went, since drafts count for no stage, so "not met" would
+    /// say a line failed when none had.
+    fn outcome(&self, now: &Model, stage: CheckStage) -> (&'static str, bool) {
+        let agreed = now.expectations.iter().filter(|expectation| expectation.stage == stage);
+        if agreed.clone().next().is_some() {
+            let judged = agreed.clone().any(|expectation| self.verdicts.contains_key(&expectation.id));
+            return (if !judged { "checked" } else if self.passed(now, stage) { "met" } else { "not met" }, false);
+        }
+        let lines = now.lines();
+        let drafts: Vec<Verdict> = lines
+            .iter()
+            .filter(|line| matches!(line.place, crabsim_model::LinePlace::Draft { .. }) && line.expectation.stage == stage)
+            .filter_map(|line| self.verdicts.get(&line.expectation.id).map(|result| result.verdict))
+            .collect();
+        let outcome = if drafts.is_empty() {
+            "checked"
+        } else if drafts.iter().all(|verdict| *verdict == Verdict::Met) {
+            "drafts met"
+        } else {
+            "drafts not all met"
+        };
+        (outcome, true)
+    }
+
     /// Whether every line of `stage` agreed in `now` that this check judged is met, and there is
     /// one at least. Drafts count for no stage.
     fn passed(&self, now: &Model, stage: CheckStage) -> bool {
@@ -391,12 +417,15 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutpu
             None if checks.running.is_empty() => "never checked".to_string(),
             None => format!("being checked by {}", checks.running.join(", ")),
             Some(finished) => {
-                let outcome = if passed { "met" } else { "not met" };
+                let (outcome, nothing_agreed) = finished.outcome(&model, stage);
                 let mut summary = format!("{outcome} by {}", finished.runs.join(", "));
                 match (current, not_checked_since) {
                     (true, _) => {}
                     (false, Some(change)) => summary += &format!(", not checked since change {change}"),
                     (false, None) => summary += ", not checked since the file changed",
+                }
+                if nothing_agreed {
+                    summary += "; nothing agreed yet";
                 }
                 if !checks.running.is_empty() {
                     summary += &format!("; being checked again by {}", checks.running.join(", "));
@@ -604,12 +633,12 @@ fn next_step(
         return next;
     }
     if !has(CheckStage::Validation) {
-        return format!("verified. Next: add randomness, such as failures, and reference figures from the real line to validate `{path}` against: expectations at the validation stage with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`");
+        return format!("validate `{path}`: add randomness, such as failures, and reference figures from the real line to check it against, expectations at the validation stage with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`");
     }
     if let Some(next) = check(CheckStage::Validation, validation) {
         return next;
     }
-    "validated: every agreed expectation is met".to_string()
+    "nothing: every agreed expectation is met, and the model is validated".to_string()
 }
 
 // --- check_stage ---

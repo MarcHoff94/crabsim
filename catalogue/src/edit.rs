@@ -80,7 +80,7 @@ pub struct DraftInput {
     pub assumptions: Option<String>,
     /// Where it comes from: a SysML element, a document or a person.
     pub source: Option<String>,
-    /// How long its check runs after the warm-up, such as "8:00:00".
+    /// How long its check runs after the warm-up, such as "8h" or "8:00:00".
     pub length: Option<String>,
     /// Its check's warm-up, such as "1d".
     pub warm_up: Option<String>,
@@ -197,7 +197,7 @@ pub enum Change {
         assumptions: Option<String>,
         /// Where it comes from: a SysML element, a document or a person.
         source: Option<String>,
-        /// How long its check runs after the warm-up, such as "8:00:00".
+        /// How long its check runs after the warm-up, such as "8h" or "8:00:00".
         length: Option<String>,
         /// Its check's warm-up, such as "1d".
         warm_up: Option<String>,

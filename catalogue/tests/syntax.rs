@@ -5,7 +5,7 @@
 mod common;
 
 use common::Setup;
-use crabsim_model::expect::Check;
+use crabsim_model::expect::{Check, Target};
 use crabsim_model::rules::{Line, TimeLine};
 use serde_json::{json, Value};
 
@@ -104,27 +104,25 @@ fn every_failures_list_and_work_plan_it_gives_as_an_example_is_valid_in_a_model(
 }
 
 #[test]
-fn every_time_it_gives_as_an_example_is_read_where_its_meaning_says() {
+fn every_time_it_gives_as_an_example_is_read_the_same_in_a_model_file_and_a_line() {
     let setup = Setup::new("syntax-times");
     for (text, means) in examples(&setup, "time") {
-        let in_file = crabsim::time::parse_time(&text).is_some();
-        let in_line = Check::parse(&format!("Shipping.mean_lead_time_s since start <= {text}")).is_ok();
-        let (file, line) = if means.ends_with("in a model file") {
-            (true, false)
-        } else if means.ends_with("in a line") {
-            (false, true)
-        } else {
-            assert!(means.ends_with("in either"), "{text}: say where it is read: {means}");
-            (true, true)
-        };
-        assert_eq!((in_file, in_line), (file, line), "{text}: {means}");
+        let in_file = crabsim::time::parse_time(&text).unwrap_or_else(|| panic!("a model file reads `{text}`: {means}"));
+        let line = Check::parse(&format!("Shipping.mean_lead_time_s since start <= {text}")).unwrap_or_else(|error| panic!("a line reads `{text}`: {error}"));
+        let Target::Number { value, .. } = line.target else { panic!("`{text}` is a number of seconds in a line: {line:?}") };
+        assert_eq!(value, in_file.as_secs_f64(), "{text}: {means}");
     }
-    // What the notes say a model file refuses, it refuses.
+    // What the notes say a model file saves, it saves; and what they say it refuses, it refuses.
     let syntax = setup.ok("syntax", json!({ "kind": "time" }));
     let notes = syntax["notes"].to_string();
-    assert!(notes.contains("`2h`") && notes.contains("warm_up"), "{notes}");
-    let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
-    model["stages"] = json!({ "verification": { "warm_up": "2h" } });
+    assert!(notes.contains("`\\\"00:05:00\\\"`") && notes.contains("`1h 30min` is refused"), "{notes}");
+    let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw", "process_time": "300s" }]), json!([]))).unwrap();
+    model["stages"] = json!({ "verification": { "warm_up": "1.5h" } });
+    setup.ok("write_model", json!({ "path": "times.json", "text": model.to_string() }));
+    let saved: Value = serde_json::from_str(setup.ok("read_model", json!({ "path": "times.json" }))["text"].as_str().unwrap()).unwrap();
+    assert_eq!(saved["stages"]["verification"]["warm_up"], "01:30:00", "{saved}");
+    assert!(saved.to_string().contains(r#""process_time":"00:05:00""#), "{saved}");
+    model["stages"] = json!({ "verification": { "warm_up": "1h 30min" } });
     let checked = setup.ok("validate_model", json!({ "text": model.to_string() }));
     assert!(checked["problems"].as_array().unwrap().iter().any(|problem| problem["pointer"] == "/stages/verification/warm_up"), "{checked}");
 }
@@ -137,10 +135,10 @@ fn a_refused_line_or_value_names_the_kind_syntax_gives_its_form_for() {
         (json!({ "change": "add_expectation", "text": "Mill.working_share since start >= 60" }), "expectation"),
         (json!({ "change": "add_expectation", "text": "Weld 1.entering_mu.class always = Frame" }), "expectation"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "distribution", "value": { "rules": ["when class = Frame then go to Weld 1"] } }), "distribution_rules"),
-        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": { "rules": ["when class = Frame then 30"], "default": "20" } }), "process_time_rules"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": { "rules": ["when class = Frame then 30 parsecs"], "default": "20" } }), "process_time_rules"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "failures", "value": [{ "name": "Wear", "availability": 1.5, "repair_time": { "constant": "1:00" } }] }), "failures"),
         (json!({ "change": "set_attribute", "target": { "class": "Frame" }, "attribute": "work_plan", "value": [{ "where": "Saw" }] }), "work_plan"),
-        (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2h" }), "time"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2 hours" }), "time"),
     ] {
         let refused = setup.err("edit_model", json!({ "path": "line.json", "changes": [change.clone()] }));
         let message = refused["message"].as_str().unwrap();

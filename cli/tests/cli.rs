@@ -65,6 +65,15 @@ fn the_length_is_written_as_the_ui_shows_time() {
 }
 
 #[test]
+fn the_length_is_typed_in_any_form_and_printed_as_the_ui_shows_time() {
+    let output = crabsim(&["--model", &demo_file(), "--length", "5400s"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains("for 01:30:00"), "{printed}");
+}
+
+#[test]
 fn a_length_that_isnt_a_time_is_refused() {
     let output = crabsim(&["--model", &demo_file(), "--length", "soon"]);
 

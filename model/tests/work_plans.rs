@@ -184,7 +184,7 @@ fn work_plans_belong_to_mu_classes_and_detours_to_stations() {
 #[test]
 fn a_work_plan_that_can_t_be_read_says_how_one_is_written() {
     let text = file(
-        json!([{ "name": "Housing", "parent": "MU", "attributes": { "work_plan": [{ "process_time": "5" }, { "at": "Saw", "process_time": "5 s" }, { "at": "Saw", "time": "5" }] } }]),
+        json!([{ "name": "Housing", "parent": "MU", "attributes": { "work_plan": [{ "process_time": "5" }, { "at": "Saw", "process_time": "5 seconds" }, { "at": "Saw", "time": "5" }] } }]),
         json!([{ "name": "Saw", "class": "Station" }]),
     );
     assert_problem(&text, "/classes/0/attributes/work_plan/0", "`at` is missing");

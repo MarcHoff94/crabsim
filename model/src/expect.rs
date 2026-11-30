@@ -324,7 +324,7 @@ impl Check {
                 let next = skip_spaces(&chars, word_end(at));
                 let typed = word(next);
                 let Some((length, written)) = time_value(&typed) else {
-                    return error(next, format!("`last` takes a length of time, such as `1h`, `30min` or `8:00:00`, not `{typed}`"));
+                    return error(next, format!("`last` takes a length of time, such as `300s`, `30min`, `1h` or `8:00:00`, not `{typed}`"));
                 };
                 if length == SimTime::ZERO {
                     return error(next, "`last` takes a length longer than 0".into());
@@ -650,7 +650,7 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     }
     let value = typed.trim_end();
     if value.is_empty() {
-        return error(value_at, "the line ends before its value, a time with its unit, such as `1h`".into());
+        return error(value_at, "the line ends before its value, a time such as `1h` or `300s`".into());
     }
     match target(figure.unit(), value) {
         Ok(target) => Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target, tolerance: None }),
@@ -671,19 +671,19 @@ pub(crate) fn plain(value: f64) -> String {
     format!("{rounded}")
 }
 
-/// A length of time with its unit: `90s`, `30min`, `2h`, `1d`, or as the UI writes time, such as
-/// `1:30` or `2d 06:00:00`. A bare number isn't one: its unit wouldn't be explicit.
+/// A length of time as a line takes it, read as everywhere a time is entered (`parse_time`): a
+/// number with its unit (`300s`, `5min`, `2h`, `1d`), a bare number of seconds, or as the UI writes
+/// time (`1:30`, `2d 06:00:00`). Written back with its unit as typed, a bare number with `s`, so the
+/// line's unit is never in doubt, and a clock form as `format_time_exact` writes it.
 pub(crate) fn time_value(typed: &str) -> Option<(SimTime, String)> {
-    for (suffix, seconds) in [("min", 60.0), ("s", 1.0), ("h", 3_600.0)] {
-        if let Some(amount) = typed.strip_suffix(suffix).and_then(number) {
-            return Some((SimTime::from_secs_f64(amount * seconds), format!("{}{suffix}", plain(amount))));
-        }
+    if let Some((amount, unit)) = crabsim::time::split_unit(typed) {
+        return Some((crabsim::time::parse_time(typed)?, format!("{}{unit}", plain(amount))));
     }
-    if typed.contains(':') || typed.contains('d') {
-        let time = crabsim::time::parse_time(typed)?;
-        return Some((time, format_time_exact(time)));
+    if let Some(seconds) = number(typed.trim()) {
+        return Some((SimTime::from_secs_f64(seconds), format!("{}s", plain(seconds))));
     }
-    None
+    let time = crabsim::time::parse_time(typed)?;
+    Some((time, format_time_exact(time)))
 }
 
 /// The value a line compares with, read in the figure's unit.
@@ -704,7 +704,7 @@ pub(crate) fn target(unit: Unit, typed: &str) -> Result<Target, String> {
         }
         Unit::Time => match time_value(typed) {
             Some((time, written)) => number_target(time.as_secs_f64(), written),
-            None => Err(format!("a time is written with its unit, such as `90s`, `30min`, `2h` or `1:30`, not `{typed}`")),
+            None => Err(format!("a time is written such as `300s`, `5min`, `2h`, `1d`, `1:30` or a number of seconds, not `{typed}`")),
         },
         Unit::Count | Unit::Mus => match number(typed) {
             Some(value) => number_target(value, plain(value)),
@@ -1374,6 +1374,12 @@ mod tests {
             ("Line 1.2 Mill.idle_share last 1h < 12.50%", "Line 1.2 Mill.idle_share last 1h < 12.5%"),
             ("model.mean_lead_time_s since start <= 1:30:00", "model.mean_lead_time_s since start <= 01:30:00"),
             ("Drain.lead_time_s always <= 90s", "Drain.entering_mu.lead_time_s <= 90s"),
+            ("Press.mean_lead_time_s since start <= 300", "Press.mean_lead_time_s since start <= 300s"),
+            ("Press.mean_lead_time_s since start <= 300s", "Press.mean_lead_time_s since start <= 300s"),
+            ("Press.mean_lead_time_s since start <= 5min", "Press.mean_lead_time_s since start <= 5min"),
+            ("Press.idle_share last 300 < 20%", "Press.idle_share last 300s < 20%"),
+            ("Press.idle_share last 1.5d < 20%", "Press.idle_share last 1.5d < 20%"),
+            ("Press.idle_share last 1d < 20%", "Press.idle_share last 1d < 20%"),
             ("Mill.state now != failed", "Mill.state now != failed"),
         ] {
             let check = Check::parse(typed).unwrap_or_else(|error| panic!("{typed}: {error}"));
@@ -1393,7 +1399,6 @@ mod tests {
             ("Press.busy since start >= 60%", 1, "no figure"),
             ("Press.working_share lately >= 60%", 21, "time scope"),
             ("Press.max_mus last 1h <= 3", 15, "read since start"),
-            ("Press.mean_lead_time_s since start <= 90", 39, "unit"),
             ("mean Buffer.mus always <= 3", 17, "every"),
             ("Mill.state now >= busy", 16, "= or !="),
             ("model.working_share since start >= 50%", 7, "the model has no"),

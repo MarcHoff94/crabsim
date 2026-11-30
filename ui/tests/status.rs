@@ -49,7 +49,7 @@ fn opening_a_model_verifies_it_and_the_status_says_where_it_stands() {
     assert!(status.verification.current);
     let busy = &status.expectations[0];
     assert_eq!((busy.verdict.as_deref(), busy.verdict_text().as_str()), (Some("met"), "met"));
-    assert!(status.next.starts_with("verified. Next"), "{}", status.next);
+    assert!(status.next.starts_with("validate `line.json`"), "{}", status.next);
     // Opened again as it is, it isn't checked again.
     assert!(workspace.open_model("line.json"));
     assert!(!workspace.status().unwrap().checking());

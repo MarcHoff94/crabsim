@@ -142,7 +142,7 @@ fn only_what_is_agreed_makes_a_stage_and_validation_comes_after_verification() {
     assert_eq!(validated["runs"].as_array().unwrap().len(), 1);
     assert_eq!(validated["status"]["stage"], "validated", "{validated:#}");
     assert_eq!(validated["status"]["validation"]["settings"]["observations"], 10, "the stage's own");
-    assert!(validated["status"]["next"].as_str().unwrap().starts_with("validated"));
+    assert!(validated["status"]["next"].as_str().unwrap().starts_with("nothing: every agreed expectation is met"));
     // The validation run had randomness and its expectation's own observations.
     let run = validated["runs"][0].as_str().unwrap();
     let rows = folder.user.call("query_results", json!({ "sql": format!("SELECT deterministic, observations, stage FROM runs WHERE id = '{run}'") })).unwrap();
@@ -198,6 +198,31 @@ fn an_agent_releasing_its_claim_or_an_experiment_has_the_model_verified_if_it_is
 }
 
 #[test]
+fn a_check_of_drafts_alone_says_how_they_went_and_that_nothing_is_agreed_yet() {
+    let folder = Folder::new("stages-drafts-only", json!([]));
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
+    let propose = |words: &str, id: &str, text: &str| {
+        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
+    };
+    propose("keep the press busy", "busy", "Press A.working_share since start >= 70%");
+    let checked = folder.check("verification");
+    let summary = |checked: &Value| checked["status"]["verification"]["summary"].as_str().unwrap().to_string();
+    let run = |checked: &Value| checked["runs"][0].as_str().unwrap().to_string();
+    // Drafts count for no stage, so the stage isn't met, but nothing failed either.
+    assert_eq!(checked["status"]["stage"], "draft");
+    assert_eq!(summary(&checked), format!("drafts met by {}; nothing agreed yet", run(&checked)), "{checked:#}");
+    propose("ship a lot", "lots", "Out.mus_in since start >= 10000");
+    let checked = folder.check("verification");
+    assert_eq!(summary(&checked), format!("drafts not all met by {}; nothing agreed yet", run(&checked)), "{checked:#}");
+    // Once a line is agreed, the stage is met or not by the agreed lines alone.
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    let status = folder.status(&folder.user);
+    assert_eq!(status["verification"]["summary"], format!("met by {}", run(&checked)), "{status:#}");
+    folder.settle(&agent);
+}
+
+#[test]
 fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next_step_follows() {
     let folder = Folder::new("stages-requests", json!([]));
     let agent = folder.agent();
@@ -219,7 +244,9 @@ fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next
     folder.settle(&agent);
     let status = folder.status(&agent);
     assert_eq!(status["requests"][0]["state"], "met", "{status:#}");
-    assert!(status["next"].as_str().unwrap().starts_with("verified. Next: add randomness"), "{status:#}");
+    // The next step is what to do, as every other is: the stage is the status's `stage`.
+    let next = status["next"].as_str().unwrap();
+    assert!(next.starts_with("validate `line.json`: add randomness") && !next.contains("verified"), "{status:#}");
     // A change since leaves the latest check's word, until a check finds it broken.
     folder.edit(json!([{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "2" }]));
     let status = folder.status(&agent);

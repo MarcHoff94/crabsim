@@ -263,11 +263,33 @@ fn fails_at_25() -> SimulationRun {
 }
 
 /// Source -> Drain with an MU every second, and an edge into a Source that panics at t=1000.
+/// User code that panics at its first call, as any fault might while a run computes.
+#[derive(Clone)]
+struct Panics(&'static str);
+
+impl crabsim::Hooks for Panics {
+    fn call(&mut self, _: &crabsim::HookCall, _: &mut crabsim::simulation_run::HookRun<'_>) -> Result<Option<crabsim::Decision>, crabsim::HookError> {
+        panic!("{}", self.0)
+    }
+    fn clear(&mut self) {}
+    fn clone_hooks(&self) -> Box<dyn crabsim::Hooks> {
+        Box::new(self.clone())
+    }
+}
+
+/// Adds to `model` a Source of `interval` into a Drain whose hook on entry panics with
+/// `message`, so the run panics as the first MU arrives there, at `interval`.
+fn panicking_at(model: &mut ModelDescription, interval: SimTime, message: &'static str) {
+    let source = model.add_source(interval);
+    let drain = model.add_drain();
+    model.connect(source, drain);
+    model.set_object_hooks(drain, crabsim::ObjectHooks { on_entry: Some(crabsim::Hook::new(0)), ..crabsim::ObjectHooks::default() });
+    model.set_hooks(Box::new(Panics(message)));
+}
+
 fn panics_at_1000() -> SimulationRun {
     let mut model = source_every(secs(1));
-    let first = model.add_source(secs(1000));
-    let second = model.add_source(secs(1000));
-    model.connect(first, second);
+    panicking_at(&mut model, secs(1000), "the hook panics");
     model.build(0)
 }
 
@@ -1163,17 +1185,15 @@ fn a_panic_while_building_the_run_is_reported_and_hangs_nothing() {
 
 #[test]
 fn a_panic_during_a_run_is_reported_and_hangs_nothing() {
-    // An edge into a Source panics when the first MU tries to move.
+    // User code panics as the first MU reaches the Drain.
     let mut watched = Watched::new(|| {
         let mut model = ModelDescription::new();
-        let first = model.add_source(secs(1));
-        let second = model.add_source(secs(1));
-        model.connect(first, second);
+        panicking_at(&mut model, secs(1), "the hook panics");
         model.build(0)
     });
     watched.session.start().unwrap();
     watched.at(5);
-    assert_eq!(wait_for_panic_report(&watched.session), "Source cannot receive blocked objects");
+    assert_eq!(wait_for_panic_report(&watched.session), "the hook panics");
     assert_eq!(watched.session.sync(), Err(SessionError::Ended));
     finishes("dropping a session whose thread panicked", move || drop(watched.session));
 }

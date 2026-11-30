@@ -348,11 +348,6 @@ fn roll_all(stretches: &mut [Stretch], objects: &[ModelObject], now: SimTime) ->
 }
 
 impl Ruled {
-    /// The exits the line at `at` allows, for round robin or weighted among some.
-    pub(crate) fn rules_mask(&self, at: usize) -> &[bool] {
-        &self.masks[at]
-    }
-
     /// The mask of the line at `at` as a bit per exit, for a cross conveyor's at most 8.
     pub(crate) fn bits(&self, at: usize) -> u8 {
         self.masks[at].iter().take(8).enumerate().fold(0, |bits, (exit, &allowed)| if allowed { bits | 1 << exit } else { bits })

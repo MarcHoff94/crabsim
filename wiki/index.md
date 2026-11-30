@@ -34,6 +34,7 @@ How the main components are structured and why.
 - [Overview](architecture/overview.md)
 - [Simulation Run](architecture/simulation-run.md)
 - [Material Flow Objects](architecture/material-flow-objects.md)
+- [Conveyors](architecture/conveyors.md)
 - [Live Session & UI](architecture/live-session-and-ui.md)
 - [Operation Catalogue](architecture/operation-catalogue.md)
 

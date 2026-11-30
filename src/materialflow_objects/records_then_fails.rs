@@ -22,7 +22,8 @@ impl RecordsThenFails {
 
 impl EventInterface for RecordsThenFails {
     fn init(&mut self, _context: &mut EventContext) -> Result<Vec<EventTemplate>, InitError> {
-        Ok(vec![EventTemplate { eventtype: EventType::Finished, exec_time: self.at, object_id: self.base.object_id }])
+        // Any event will do: it fails on whichever it gets.
+        Ok(vec![EventTemplate { eventtype: EventType::MUExit(crate::event::ExitTicket::new(0)), exec_time: self.at, object_id: self.base.object_id }])
     }
     fn execute_event(
         &mut self,

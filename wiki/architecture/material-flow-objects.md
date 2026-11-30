@@ -5,6 +5,7 @@ related:
   - material-flow-model
   - blocked-retry
   - moveable-units
+  - conveyors
 ---
 
 # Material Flow Objects
@@ -16,13 +17,17 @@ A run holds its objects as one `Vec<ModelObject>`, indexed by id (ADR 0005):
 ```rust
 pub enum ModelObject {
     Source(Source),
-    Station(SingleStation),
+    Station(SingleStation),       // a Station of capacity 1, the cheaper path
+    MultiStation(MultiStation),   // a Station with a capacity above 1
     Buffer(Buffer),
     Drain(Drain),
+    Conveyor(Box<Conveyor>),      // a conveyor or cross conveyor, boxed: every entry takes the largest's size
     #[cfg(test)]
     RecordsThenFails(RecordsThenFails),  // only tests fail part way through an event
 }
 ```
+
+Every entry is 592 bytes, which a size test keeps it at (ADR 0005, amended).
 
 `ModelObject` implements every trait by dispatching with a `match` (the `on_the_object!` macro), so there are no trait objects and no downcasts. Objects refer to each other by id only: `succ` and `blockedlist` hold ids. While one object handles an event it reaches the others through `OtherObjects`, which the run builds by splitting the `Vec` around it.
 
@@ -31,26 +36,28 @@ pub enum ModelObject {
 ```
 EventInterface
   init(context) → first events
-  execute_event(context, eventtype, others) → new events
+  execute_event(context, eventtype, others)   schedules what follows through context.schedule
   reset()                     back to the default state
   report(now) → ObjectState    state and statistics
   clear_statistics(now)
   get/set_object_id, set_random_seed
 
-StopCtrl                      todo!() everywhere: stops work through events instead
-  set_stop, remove_stop
-
-MaterialFlow : EventInterface + StopCtrl
+MaterialFlow : EventInterface
   is_entrance_allowed, is_exit_allowed
-  process_mu_entrance(mu, context) → maybe an event
-  add_blocked, remove_blocked, notify_blocked_predecessors
+  accepts(offer, now)         for an object whose geometry counts: does this MU fit now
+  arriving, reserve           a conveyor's handover: who hands it, and a place reserved for it
+  process_mu_entrance(mu, arrival, context) → maybe an event
+  add_blocked, relist_blocked, notify_blocked_predecessors, wake_on_listing
 
-SuccessorContainer            Source, Station and Buffer
-  successors() → &[u32], succ_pointer, succ_pointer_mut
-  take_content(now), clear_content_and_idle, statistics_mut
+Interruptible                every type: failures, stops by hand and pauses (ADR 0020)
+  interruption_parts, stop_began, stop_ended, handle_interruption
+
+SuccessorContainer            Source, Station, Buffer and Conveyor
+  successors() → &[u32], distribution_mut, succ_pointer, succ_pointer_mut
+  take_content(now), offered_since, offered_kind, offered_mu, clear_content_and_idle, statistics_mut
 ```
 
-`SuccessorContainer` is what `try_to_move_to_successor` works on, so it needs no concrete type. What becomes of `StopCtrl` is to decide when stops reach the other object types.
+`SuccessorContainer` is what `try_to_move_to_successor` works on, so it needs no concrete type. `Interruptions` keeps an object's interruptions and failure profiles in one place, and the type only says what stopping and resuming mean for it.
 
 Every object must:
 - tell its `StatisticsKeeper` what it ended up doing, at the end of everything it handles (`update_statistics`),
@@ -58,43 +65,19 @@ Every object must:
 
 ## Source
 
-- Creates an MU every `proc_time` (its interval). It creates the first at Init, records `MuCreated`, and schedules its `MUExit`.
-- On `MUExit` it pushes the MU on. Once it has moved, it creates the next at once. If every successor refuses, it becomes `Blocked` and waits for a retry.
-- It never accepts an MU, and has no failures or stops yet.
+- Creates an MU every interval (`proc_time`), the first at Init, recording `MuCreated` with its kind, and schedules its `MUExit` for when the interval is over.
+- On `MUExit` it passes the MU on, and once it has moved, creates the next. Refused everywhere, it is `Blocked` and waits in line; it answers a retry only once its MU's interval is over.
+- It never takes an MU. Interrupted, its interval freezes, so its next MU comes later by the interruption's length.
 
-## Station (`SingleStation`)
+## Station (`SingleStation` and `MultiStation`)
 
-Works on one MU at a time for its process time.
+A Station of capacity 1 is a `SingleStation`, the cheaper path; one with a capacity above 1 is a `MultiStation`: one machine working on several MUs at once, starting each on entry or all once full (`StartMode`).
 
-```rust
-pub struct SingleStation {
-    pub proc_time: SimTime,              // can change during a run
-    pub configured_proc_time: SimTime,   // Reset returns proc_time to this
-    pub completion_time: Option<SimTime>,
-    pub interrupted_remain_proc_time: Option<SimTime>,
-    pub stop_count: u32,                 // makes queued exits stale
-    pub failure_profile: FailureProfile,
-    pub starting_content: Option<MoveableUnit>,
-    pub content: Option<MoveableUnit>,
-    pub succ: Vec<u32>,
-    pub succ_pointer: usize,
-    pub blockedlist: Vec<u32>,
-    pub entrancelocked: bool,
-    pub state: ProcessState,             // Idle | Processing | Blocked
-    failed: bool, forced: bool, paused: bool,
-    interrupted_since: [SimTime; 3],     // when each kind of interruption began
-    pub statistics: StatisticsKeeper,
-    // ...
-}
-```
-
-- **Entrance** is open only when Idle, not stopped and not locked. **Exit** is allowed when Idle or Blocked and not stopped, never while Processing.
-- **Work:** an MU entering starts work at once: `WorkStarted`, then an `MUExit` after the process time. On `MUExit` it records `WorkFinished` and pushes the MU on. If that works it becomes Idle and sends retries to waiting predecessors; if not, it becomes Blocked.
-- **Stops:** a random failure, a forced failure and a Pause are separate interruptions, each with its own flag, and the Station is stopped while any is active. Only the first interruption of a stop freezes the work (remaining time saved, `stop_count` bumped), and only the last to end resumes it: work carries on with its remaining time, a Blocked Station tries its move again, and an Idle one sends retries. So completion time is entry plus process time plus time stopped, with overlaps counted once.
-- **Random failures:** `init` schedules the first `StartFailure` if the profile is active. `StartFailure` samples a repair time and schedules `EndFailure`, and `EndFailure` schedules the next `StartFailure`. A failure arriving while already failed is discarded.
-- **Forced failure:** started and ended by the user (`ForceFailureOn`, `ForceFailureOff`). It has its own flag, so random failures carry on underneath it, and it counts as a failure in statistics.
-- **Pause:** `PauseOn`, `PauseOff`. Planned, so it doesn't count against availability.
-- `state()` reports the most serious active interruption as `stop` (failure, then forced failure, then pause) and lists every active one, with when it began, in `interruptions`.
+- **Its time** for an MU is its plan step's own time when the MU is on plan there, else its time rules' (ADR 0030), else its own (`proc_time`, which an intervention can change during a run).
+- **Entrance** is open only when it has room and isn't interrupted; a Station of capacity 1 also closes it while receiving. **Exit** is allowed when an MU's work is finished and it isn't interrupted.
+- **Work:** an MU entering starts work: `WorkStarted`, then an `MUExit` when its time is up. On it the Station records `WorkFinished` and passes the MU on. Moved, it sends retries to those waiting; refused everywhere, it is Blocked. Work outranks blocking: a `MultiStation` is Blocked only with nothing in work.
+- **Interruptions** (ADR 0020): random failures of its failure profiles, stops by hand (`StopOn`, `StopOff`) and pauses (`PauseOn`, `PauseOff`), kept by its `Interruptions`. Overlapping ones make one interruption: only the first freezes the work (the time left saved, `stop_count` bumped so queued exits go stale), and only the last to end resumes it. So completion time is entry plus process time plus time interrupted, overlaps counted once. A stop by hand counts as a failure in statistics; a pause doesn't count against availability.
+- `state()` reports the most serious active interruption as `interrupted` (failed, then stopped, then paused) and lists every active one, with when it began, in `interruptions`.
 
 ### FailureProfile
 
@@ -106,7 +89,7 @@ FailureProfile::new(
 )
 ```
 
-The mean time between failures is `mttr_mean / (1/availability - 1)`, with the same distribution shape as the repair time. `availability = 1.0` makes the profile inactive. The run gives every object its own seed at Init, and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL` and `ERLANG`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
+An object has a list of named, independent profiles (`set_failure_profiles`), each with its own stream and a time basis: simulation, working or processing time, checked lazily. The mean time between failures is `mttr_mean / (1/availability - 1)`, with the same distribution shape as the repair time. `availability = 1.0` makes the profile inactive. Each object's random numbers come from the run's seed and its stream (ADR 0012), and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL` and `ERLANG`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
 
 ## Buffer
 
@@ -118,18 +101,25 @@ Holds MUs, up to its `Capacity` or without limit (ADR 0019), each for the `dwell
 - **Room again:** after any MU has left, it sends retries to the predecessors waiting for it.
 - **States:** `Idle` when empty, `Processing` while holding MUs, `Blocked` when an MU that may leave can't. Holding time is kept as busy time.
 - **Starting MUs** count as entered at Init, in their order, and Reset brings them back.
-- It can't be stopped yet.
+- **Interrupted,** it takes and releases nothing. Its dwelling time runs on, unless `stop_freezes_dwelling` freezes it.
+
+## Conveyor
+
+A conveyor has geometry: its MUs take room along it, and the booking point decides when one passes on, so a successor taking one from it reserves a place and is **Receiving** until the MU arrives. See [Conveyors](conveyors.md).
 
 ## Drain
 
-- Its entrance is always open, so predecessors never wait for it.
+- Its entrance is open unless it is interrupted, and predecessors that waited then get retries.
 - On entry it counts the exit in its statistics (lead time, exit intervals) and records `MuLeft`. It keeps no MU.
 - It handles no events of its own.
 
 ## Code references
 
 - `ModelObject`, `OtherObjects`, `on_the_object!` — `src/materialflow_objects/model_object.rs`
-- Traits, `MoveableUnit`, `FailureProfile`, `ProcessState`, `InterruptionState` — `src/materialflow_objects/flows.rs`
+- Traits, `MoveableUnit`, `FailureProfile`, `ProcessState` — `src/materialflow_objects/flows.rs`
+- `Interruptions`, `Interruptible` — `src/materialflow_objects/interruptions.rs`
+- `MultiStation` — `src/materialflow_objects/multi_station.rs`
+- `Conveyor`, `Cross` — `src/materialflow_objects/conveyor.rs`, `cross.rs`
 - `Source` — `src/materialflow_objects/source.rs`
 - `SingleStation` — `src/materialflow_objects/station.rs`
 - `Buffer` — `src/materialflow_objects/buffer.rs`

@@ -609,6 +609,6 @@ mod tests {
     #[test]
     fn other_events_are_not_its_business() {
         let mut fixture = Fixture::new(None);
-        assert!(fixture.interruptions.handle(&EventType::MUEntrance, ID, &mut fixture.context, &mut fixture.statistics).is_none());
+        assert!(fixture.interruptions.handle(&EventType::BlockedRetry { from: 0 }, ID, &mut fixture.context, &mut fixture.statistics).is_none());
     }
 }

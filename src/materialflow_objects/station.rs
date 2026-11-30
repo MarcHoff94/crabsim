@@ -45,7 +45,6 @@ pub struct SingleStation {
 	pub distribution: Distributing,
 	pub blockedlist: Vec<Waiting>,
 	pub entrancelocked: bool,
-	pub exitlocked: bool,
 	pub state: ProcessState,
 	pub statistics: StatisticsKeeper,
 	/// Where MUs go before carrying on with their plan, set on each as it enters (ADR 0026), or
@@ -78,7 +77,6 @@ impl SingleStation {
 			distribution: Distributing::RoundRobin,
 			blockedlist: Vec::new(),
 			entrancelocked: false,
-			exitlocked: false,
 			state: ProcessState::Idle,
 			statistics: StatisticsKeeper::new(1),
 			detour: NO_DESTINATION,
@@ -342,9 +340,6 @@ impl MaterialFlow for SingleStation {
 		}
 	}
 	fn is_exit_allowed(&self) -> bool {
-		if self.exitlocked {
-			return false;
-		}
 		match self.state {
 			// Idle: allow exit when not interrupted
 			ProcessState::Idle => !self.is_interrupted(),
@@ -406,7 +401,6 @@ impl EventInterface for SingleStation {
 		self.succ_pointer = 0;
 		self.blockedlist.clear();
 		self.entrancelocked = false;
-		self.exitlocked = false;
 		self.state = ProcessState::Idle;
 		self.interruptions.reset();
 		self.statistics.reset();

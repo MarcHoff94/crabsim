@@ -63,7 +63,7 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     assert!(why.contains("In (an MU every 10s)") && why.contains("360/h"), "{why}");
     assert!(drafts[1].get("cannot_be_met").is_none(), "{seen:#}");
     let next = seen["next"].as_str().unwrap();
-    assert!(next.starts_with("crabsim works out that fast, drafted in r1, can't be met as the model is") && next.ends_with("revise it (set_draft) before the user answers"), "{seen:#}");
+    assert!(next.starts_with("crabsim works out that fast, drafted in r1, can't be met as the model is") && next.ends_with("revise it (set_draft; syntax gives the form of a line) before the user answers"), "{seen:#}");
     assert!(status(&user)["next"].as_str().unwrap().ends_with("ask for changes, decline it, or change the model"), "{:#}", status(&user));
     // validate_model says so in its warnings, at the draft.
     let validated = agent.call("validate_model", json!({ "path": "line.json" })).unwrap();

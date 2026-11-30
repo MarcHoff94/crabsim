@@ -38,6 +38,7 @@ mod process;
 mod results;
 mod stages;
 mod store;
+mod syntax;
 
 pub use crate::edit::word_change;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};

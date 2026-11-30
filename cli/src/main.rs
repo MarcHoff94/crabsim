@@ -167,6 +167,14 @@ enum Command {
         #[arg(long)]
         of: Option<String>,
     },
+    /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
+    /// entering_mu, distribution_rules, process_time_rules, failures, work_plan or time.
+    Syntax {
+        #[arg(long)]
+        models: PathBuf,
+        /// The kind, such as entering_mu.
+        kind: String,
+    },
     /// Lists the runs in a models folder's results store, newest first, by people and agents.
     Runs {
         #[arg(long)]
@@ -551,6 +559,11 @@ fn main() -> ExitCode {
         Some(Command::Figures { models, of }) => catalogue(&models).and_then(|catalogue| {
             let figures = catalogue.call("list_figures", json!({ "of": of }))?;
             print!("{}", tables::figures(&figures));
+            Ok(true)
+        }),
+        Some(Command::Syntax { models, kind }) => catalogue(&models).and_then(|catalogue| {
+            let syntax = catalogue.call("syntax", json!({ "kind": kind }))?;
+            print!("{}", tables::syntax(&syntax));
             Ok(true)
         }),
         Some(Command::Results { models, run, objects, classes, values }) => catalogue(&models).and_then(|catalogue| {

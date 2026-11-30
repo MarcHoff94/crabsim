@@ -168,6 +168,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("forget_run", json!({ "run": "run-1" })),
         ("query_results", json!({ "sql": "SELECT 1" })),
         ("list_figures", json!({})),
+        ("syntax", json!({ "kind": "time" })),
         ("check_stage", json!({ "path": "line.json" })),
         ("get_status", json!({ "path": "line.json" })),
         ("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })),

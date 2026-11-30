@@ -52,6 +52,19 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "list_models" => same("Listed the models".to_string()),
         "model_file_format" => same("Read the model file format".to_string()),
         "list_figures" => same("Read the figures crabsim measures".to_string()),
+        "syntax" => {
+            let what = match input["kind"].as_str().unwrap_or_default() {
+                "expectation" => "an expectation",
+                "entering_mu" => "a limit on each entering MU",
+                "distribution_rules" => "distribution rules",
+                "process_time_rules" => "a process time by MU",
+                "failures" => "failures",
+                "work_plan" => "a work plan",
+                "time" => "a time",
+                _ => "a line",
+            };
+            same(format!("Read how to write {what}"))
+        }
         "get_editors" => same("Read who holds the models".to_string()),
         "get_history" => same(format!("Read {path}'s change history")),
         "run_status" => same(format!("Read how {run} stands")),

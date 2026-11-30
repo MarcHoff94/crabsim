@@ -152,7 +152,7 @@ _Avoid_: Routing (a conveyor's path), recipe
 A destination a Station sends its MUs to before they carry on with their work plan, such as Rework. It is cleared when the MU reaches it.
 
 **Current step**:
-The step an MU is on: what its detour names while it has one, otherwise what its work plan's current step names, and none without a plan or past its last step. Expectations and rule lines read it as `step`, by the class or instance it names, such as `Mill.step always in Welding, Deburr` (ADR 0026, ADR 0030).
+The step an MU is on: what its detour names while it has one, otherwise what its work plan's current step names, and none without a plan or past its last step. Expectations and rule lines read it as `step`, by the class or instance it names, such as `Mill.entering_mu.step in Welding, Deburr` (ADR 0026, ADR 0030).
 
 **Geometry-aware object**:
 A material-flow object whose results depend on real sizes and paths, such as a conveyor, which cannot take an MU wider than itself. It reads the MU's size. A Source, Station, Buffer or Drain is not one: they take any MU.

@@ -1,0 +1,159 @@
+//! The syntax operation (spec issue 172's PR 3) through `call(name, JSON)`, as an agent uses it:
+//! the form of each kind of line or value with examples, every example read by crabsim's own
+//! reader as its meaning says, and refusals and `get_status`'s next step naming it.
+
+mod common;
+
+use common::Setup;
+use crabsim_model::expect::Check;
+use crabsim_model::rules::{Line, TimeLine};
+use serde_json::{json, Value};
+
+const KINDS: [&str; 7] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time"];
+
+fn examples(setup: &Setup, kind: &str) -> Vec<(String, String)> {
+    let syntax = setup.ok("syntax", json!({ "kind": kind }));
+    syntax["examples"].as_array().unwrap().iter().map(|example| (example["text"].as_str().unwrap().to_string(), example["means"].as_str().unwrap().to_string())).collect()
+}
+
+#[test]
+fn syntax_gives_the_form_of_each_kind_with_examples() {
+    let setup = Setup::agent("syntax-kinds");
+    for kind in KINDS {
+        let syntax = setup.ok("syntax", json!({ "kind": kind }));
+        assert_eq!(syntax["kind"], kind);
+        for field in ["what", "form"] {
+            assert!(syntax[field].as_str().is_some_and(|text| text.len() > 20), "{kind}'s {field}: {syntax}");
+        }
+        let examples = syntax["examples"].as_array().unwrap();
+        assert!(examples.len() >= 2, "{kind}: {syntax}");
+        for example in examples {
+            assert!(example["text"].as_str().is_some_and(|text| !text.is_empty()) && example["means"].as_str().is_some_and(|text| !text.is_empty()), "{kind}: {example}");
+        }
+        assert!(!syntax["notes"].as_array().unwrap().is_empty(), "{kind}: {syntax}");
+    }
+    // The operation is read-only, and an unknown kind is refused naming the kinds there are.
+    let effect = serde_json::to_value(setup.catalogue.operations().find(|operation| operation.name == "syntax").unwrap().effect).unwrap();
+    assert_eq!(effect, "read_only");
+    let refused = setup.err("syntax", json!({ "kind": "colour" }));
+    assert_eq!(refused["kind"], "invalid_input", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("entering_mu"), "{refused}");
+}
+
+#[test]
+fn every_line_it_gives_as_an_example_reads_as_written() {
+    let setup = Setup::new("syntax-lines");
+    for kind in ["expectation", "entering_mu"] {
+        for (text, _) in examples(&setup, kind) {
+            let check = Check::parse(&text).unwrap_or_else(|error| panic!("{kind}: {text}: {error}"));
+            assert_eq!(check.text(), text, "{kind}: the example is written canonical");
+            assert_eq!(check.about_entering(), kind == "entering_mu", "{kind}: {text}");
+        }
+    }
+    for (text, _) in examples(&setup, "distribution_rules") {
+        let line = Line::parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(line.text(), text);
+    }
+    for (text, _) in examples(&setup, "process_time_rules") {
+        let line = TimeLine::parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(line.text(), text);
+    }
+}
+
+/// A line of Saw, Mill, Inspection and the Welding Station Weld 1 into Shipping, with a Frame MU
+/// class made by Frames, its `work_plan` `plan` and Mill's `failures` `failures`.
+fn model_with(plan: Value, failures: Value) -> String {
+    json!({
+        "format_version": 3,
+        "classes": [
+            { "name": "Frame", "parent": "MU", "attributes": { "work_plan": plan } },
+            { "name": "Welding", "parent": "Station", "attributes": { "process_time": "30" } }
+        ],
+        "instances": [
+            { "name": "Frames", "class": "Source", "attributes": { "interval": "60", "mu_class": "Frame" } },
+            { "name": "Saw", "class": "Station", "attributes": { "process_time": "20" } },
+            { "name": "Mill", "class": "Station", "attributes": { "process_time": "20", "failures": failures } },
+            { "name": "Weld 1", "class": "Welding" },
+            { "name": "Inspection", "class": "Station" },
+            { "name": "Shipping", "class": "Drain" }
+        ],
+        "connections": [
+            { "from": "Frames", "to": "Saw", "exit": 1, "entrance": 1 },
+            { "from": "Saw", "to": "Mill", "exit": 1, "entrance": 1 },
+            { "from": "Mill", "to": "Weld 1", "exit": 1, "entrance": 1 },
+            { "from": "Weld 1", "to": "Inspection", "exit": 1, "entrance": 1 },
+            { "from": "Inspection", "to": "Shipping", "exit": 1, "entrance": 1 }
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn every_failures_list_and_work_plan_it_gives_as_an_example_is_valid_in_a_model() {
+    let setup = Setup::new("syntax-values");
+    for (text, means) in examples(&setup, "failures") {
+        let failures: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        let checked = setup.ok("validate_model", json!({ "text": model_with(json!([{ "at": "Saw" }]), failures) }));
+        assert_eq!(checked["problems"], json!([]), "{text} ({means})");
+    }
+    for (text, means) in examples(&setup, "work_plan") {
+        let plan: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        let checked = setup.ok("validate_model", json!({ "text": model_with(plan, json!([])) }));
+        assert_eq!(checked["problems"], json!([]), "{text} ({means})");
+    }
+}
+
+#[test]
+fn every_time_it_gives_as_an_example_is_read_where_its_meaning_says() {
+    let setup = Setup::new("syntax-times");
+    for (text, means) in examples(&setup, "time") {
+        let in_file = crabsim::time::parse_time(&text).is_some();
+        let in_line = Check::parse(&format!("Shipping.mean_lead_time_s since start <= {text}")).is_ok();
+        let (file, line) = if means.ends_with("in a model file") {
+            (true, false)
+        } else if means.ends_with("in a line") {
+            (false, true)
+        } else {
+            assert!(means.ends_with("in either"), "{text}: say where it is read: {means}");
+            (true, true)
+        };
+        assert_eq!((in_file, in_line), (file, line), "{text}: {means}");
+    }
+    // What the notes say a model file refuses, it refuses.
+    let syntax = setup.ok("syntax", json!({ "kind": "time" }));
+    let notes = syntax["notes"].to_string();
+    assert!(notes.contains("`2h`") && notes.contains("warm_up"), "{notes}");
+    let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
+    model["stages"] = json!({ "verification": { "warm_up": "2h" } });
+    let checked = setup.ok("validate_model", json!({ "text": model.to_string() }));
+    assert!(checked["problems"].as_array().unwrap().iter().any(|problem| problem["pointer"] == "/stages/verification/warm_up"), "{checked}");
+}
+
+#[test]
+fn a_refused_line_or_value_names_the_kind_syntax_gives_its_form_for() {
+    let setup = Setup::new("syntax-refusals");
+    setup.ok("write_model", json!({ "path": "line.json", "text": model_with(json!([{ "at": "Saw" }]), json!([])) }));
+    for (change, kind) in [
+        (json!({ "change": "add_expectation", "text": "Mill.working_share since start >= 60" }), "expectation"),
+        (json!({ "change": "add_expectation", "text": "Weld 1.entering_mu.class always = Frame" }), "expectation"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "distribution", "value": { "rules": ["when class = Frame then go to Weld 1"] } }), "distribution_rules"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": { "rules": ["when class = Frame then 30"], "default": "20" } }), "process_time_rules"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "failures", "value": [{ "name": "Wear", "availability": 1.5, "repair_time": { "constant": "1:00" } }] }), "failures"),
+        (json!({ "change": "set_attribute", "target": { "class": "Frame" }, "attribute": "work_plan", "value": [{ "where": "Saw" }] }), "work_plan"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2h" }), "time"),
+    ] {
+        let refused = setup.err("edit_model", json!({ "path": "line.json", "changes": [change.clone()] }));
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains("syntax") && message.contains(&format!("`{kind}`")), "{change}: {refused}");
+    }
+}
+
+#[test]
+fn get_status_names_syntax_where_an_agent_writes_lines() {
+    let setup = Setup::agent("syntax-status");
+    setup.ok("claim_model", json!({ "path": "line.json", "goal": "a line", "doing": "writing it" }));
+    setup.ok("write_model", json!({ "path": "line.json", "text": model_with(json!([{ "at": "Saw" }]), json!([])) }));
+    let status = setup.ok("get_status", json!({ "path": "line.json" }));
+    let next = status["next"].as_str().unwrap();
+    assert!(next.contains("syntax"), "{next}");
+}

@@ -1532,7 +1532,7 @@
           "pattern": "^\\S+$"
         },
         "text": {
-          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. The figures are the results store's, which list_figures gives with their units and scopes.",
+          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. The figures are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
           "type": "string"
         },
         "stage": {

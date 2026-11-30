@@ -165,15 +165,15 @@ fn a_step_names_what_it_stands_for() {
 #[test]
 fn a_limit_on_which_mus_an_object_takes_reads_and_fits_the_model() {
     for (typed, canonical) in [
-        ("Mill.step always in Welding,Shipping", "Mill.step always in Welding, Shipping"),
-        ("every Welding.class always not in  Tote", "every Welding.class always not in Tote"),
+        ("Mill.step always in Welding,Shipping", "Mill.entering_mu.step in Welding, Shipping"),
+        ("every Welding.class always not in  Tote", "every Welding.entering_mu.class != Tote"),
     ] {
         let check = expect::Check::parse(typed).unwrap_or_else(|error| panic!("{typed}: {error}"));
         assert_eq!(check.text(), canonical);
         assert_eq!(expect::Check::parse(canonical).unwrap(), check);
     }
     for (typed, part) in [
-        ("Mill.step since start in Welding", "with `always`"),
+        ("Mill.step since start in Welding", "of each MU as it enters"),
         ("Mill.class always = Frame", "`in` or `not in`"),
         ("Mill.mus always in Frame", "`in` and `not in` are for which MUs"),
         ("model.class always in Frame", "the model has no `class`"),
@@ -213,12 +213,12 @@ fn a_rename_reaches_the_names_a_line_reads() {
 #[test]
 fn a_rename_reaches_the_names_a_limit_lists() {
     let check = expect::Check::parse("every Welding.step always in Welding, Weld 1").unwrap();
-    assert_eq!(check.renamed("Weld 1", "Weld A", false).unwrap().text(), "every Welding.step always in Welding, Weld A");
-    assert_eq!(check.renamed("Welding", "Joining", true).unwrap().text(), "every Joining.step always in Joining, Weld 1");
+    assert_eq!(check.renamed("Weld 1", "Weld A", false).unwrap().text(), "every Welding.entering_mu.step in Welding, Weld A");
+    assert_eq!(check.renamed("Welding", "Joining", true).unwrap().text(), "every Joining.entering_mu.step in Joining, Weld 1");
     let check = expect::Check::parse("Mill.class always in Frame").unwrap();
     assert!(check.renamed("Frame", "Panel", false).is_none(), "an instance's rename never reaches an MU class");
-    assert_eq!(check.renamed("Frame", "Panel", true).unwrap().text(), "Mill.class always in Panel");
-    assert_eq!(check.renamed("Mill", "Mill 2", false).unwrap().text(), "Mill 2.class always in Frame");
+    assert_eq!(check.renamed("Frame", "Panel", true).unwrap().text(), "Mill.entering_mu.class = Panel");
+    assert_eq!(check.renamed("Mill", "Mill 2", false).unwrap().text(), "Mill 2.entering_mu.class = Frame");
 }
 
 /// Runs the model's expectations as a check does, watching what they name, and judges them.

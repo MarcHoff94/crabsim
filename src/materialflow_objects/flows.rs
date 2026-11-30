@@ -357,6 +357,19 @@ pub fn retries_for_blocked(blockedlist: &mut Vec<Waiting>, from: u32, context: &
 	});
 }
 
+/// Whether `from`, offering an MU, would get ahead of predecessors waiting in this line: it isn't
+/// answering a retry, and some wait ahead of it, or at all if it isn't listed. An object whose room
+/// comes between events, a conveyor, takes MUs only by retry while any wait, so that none reaches
+/// the room ahead of them before its retries go out (ADR 0018).
+#[inline]
+pub fn waiting_ahead_of(blockedlist: &[Waiting], from: u32) -> bool {
+	let own = blockedlist.iter().position(|waiting| waiting.id == from);
+	if own.is_some_and(|at| blockedlist[at].retried) {
+		return false;
+	}
+	blockedlist[..own.unwrap_or(blockedlist.len())].iter().any(|waiting| !waiting.retried)
+}
+
 /// The predecessors waiting in a line, longest-waiting first, for a state report.
 pub fn waiting_ids(blockedlist: &[Waiting]) -> Vec<u32> {
 	blockedlist.iter().filter(|waiting| !waiting.retried).map(|waiting| waiting.id).collect()

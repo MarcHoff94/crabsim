@@ -275,6 +275,13 @@ impl Chat {
         chat
     }
 
+    /// The same chat, its agent's terminal logins running `command` with their arguments, as a
+    /// chat `start`ed has, for a fake agent standing for an installed one.
+    pub fn with_agent(mut self, command: AgentCommand) -> Chat {
+        self.agent = Some(command);
+        self
+    }
+
     /// Keeps every line from now on, both ways, in `file`, as `-> ` for crabsim's and `<- ` for the agent's,
     /// the agent's stderr as `stderr: `: a recording a fake agent replays.
     pub fn record_to(&mut self, file: &Path) -> std::io::Result<()> {

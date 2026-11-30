@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use crate::error::{InitError, MaterialflowError, RunTimeError};
 use crate::event::{EventContext, EventTemplate, EventType};
 use crate::flows::{
-	list_blocked, relist_blocked, retries_for_blocked, try_to_reserve_successor, waiting_ids, BaseObject, Distributing, EventInterface, MaterialFlow, MoveableUnit,
+	list_blocked, relist_blocked, retries_for_blocked, try_to_reserve_successor, waiting_ahead_of, waiting_ids, BaseObject, Distributing, EventInterface, MaterialFlow, MoveableUnit,
 	MuKindId, Offer, ProcessState, SuccessorContainer, Waiting,
 };
 use crate::materialflow_objects::OtherObjects;
@@ -1383,9 +1383,12 @@ impl MaterialFlow for Conveyor {
 	fn is_entrance_allowed(&self) -> bool {
 		false
 	}
+	/// While predecessors wait in its line, only one answering its retry: its room comes as its MUs
+	/// move, between events, and the MU close behind one that just went in reaches the end of its
+	/// conveyor at the very instant there is room again, ahead of the retries (ADR 0018).
 	#[inline(never)]
 	fn accepts(&self, offer: &Offer, now: SimTime) -> bool {
-		if self.interruptions.is_interrupted() || self.reserved_by.is_some() || !self.fits(offer) {
+		if self.interruptions.is_interrupted() || self.reserved_by.is_some() || !self.fits(offer) || waiting_ahead_of(&self.blockedlist, offer.from) {
 			return false;
 		}
 		if self.cross.is_some() {

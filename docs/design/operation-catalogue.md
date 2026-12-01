@@ -246,7 +246,7 @@ On 2026-11-08 an agent in Claude Code used `crabsim-mcp` alone, without crabsim'
 - `crabsim results --models <folder> <run> [--object ...] [--class ...] [--values]`: the `run_results` summary, as tables, with every observation in a table of its own with `--values`.
 - `crabsim query --models <folder> "<sql>"`: `query_results`, as a table.
 - `crabsim compare --models <folder> <run-a> <run-b> [--object ...] [--class ...]`: `compare_runs`, as a table per object.
-- `crabsim edit --models <folder> <path> <changes.json | -> [--expected-hash] [--take-over]`: `edit_model` with the changes from a file or stdin. A person using the CLI is the user, so `--take-over` makes this one change while an agent holds the right, which the agent keeps.
+- `crabsim edit --models <folder> <path> <changes.json | -> [--expected-hash] [--take-over]`: `edit_model` with the changes from a file or stdin, a byte order mark before the JSON dropped, since Windows PowerShell 5.1 puts one before what it pipes to a program and `Set-Content -Encoding utf8` before what it writes; `call` reads its input from stdin the same way. A person using the CLI is the user, so `--take-over` makes this one change while an agent holds the right, which the agent keeps.
 - `crabsim attributes --models <folder> <path> <name> [--class]`: `get_attributes`, as a table.
 - `crabsim adopt --models <folder> <path>`: `adopt_model`.
 - `crabsim queue show|take|release|give|move|remove|block|unblock --models <folder> ...`: the user's controls of the edit queue, each printing the queue after. They're grouped under `queue`, where issue 45 had `crabsim take` and `crabsim release` at the top level.

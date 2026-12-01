@@ -1,15 +1,19 @@
 # crabsim
 
-A discrete-event simulator for any material flow, such as a factory line, written in Rust. A model is made of Sources, Stations, Buffers and Drains that create, work on, hold and take out moveable units (MUs), and Conveyors that carry them along curved and rising paths. Any object can fail at random, be paused or be stopped by hand, and every object keeps statistics such as busy, blocked and failed time, lead time and throughput.
+A discrete-event simulator for any material flow, such as a factory line, written in Rust. A model is made of Sources, Stations, Buffers and Drains that create, work on, hold and take out moveable units (MUs), and Conveyors that carry them along curved and rising paths. Any object can fail at random, be paused or be stopped by hand, and every object keeps statistics such as busy, blocked and failed time, lead time and throughput. Rules, or code of your own, decide where each MU goes and how long it takes, and expectations say what a model must do, so crabsim can check it.
+
+An AI agent can do anything you can, through the same operations: build a model, run it and read the results, from its own harness or from a chat in crabsim's window. What it proposes a model must do, you agree or decline.
 
 crabsim exists to simulate long periods as fast as possible: a year of the demo model takes about 1.2 seconds, at about 12.5 million events per second, and a run's memory stays flat however long it is. A live session can also play a run at a chosen speed, step forward and back through it, and take interventions while it plays, which is what the window shows.
 
-**Status:** the engine, the window, the command line and the server for AI agents all work on the same model files and the same operations.
+**Status:** the engine, the window, the command line, the server for AI agents and the chat all work on the same model files and the same operations.
 
 - **Models** are model files, readable JSON, kept in a models folder. Classes derive from the built-in Source, Station, Buffer and Drain, or from each other, and an instance sets only the values it changes.
 - **The window**, a Bevy application with egui panels (ADR 0006), lists a folder's models and plays the one you choose live in 2D. You build models in it too: place instances from a class, connect them, set values and make classes, with the mouse or from the keyboard.
 - **The command line** runs model files headless, runs experiments of several observations and keeps their results, compares runs and changes models.
 - **The MCP server** gives AI agents the same operations. An agent claims a model before changing it, and you see and manage its claims.
+- **The chat** hosts an AI agent in crabsim's window, docked at its right or in a window of its own. You choose the agent the first time you open it, such as Claude Code or GitHub Copilot, from the Agent Client Protocol's registry, and crabsim installs it ([#174](https://github.com/MarcHoff94/crabsim/issues/174), ADR 0031).
+- **Expectations** are lines saying what a model must do, such as `every Press.working_share since start >= 60%` or `Weld 1.entering_mu.class = Frame`. crabsim checks them in two stages: verification runs without randomness, and validation runs an experiment with it. Each line gets a verdict: met, not met, or undecided until more observations decide it. Some can't be met at all, which crabsim works out without a run. An agent proposes lines as a request, which you accept, ask to change or decline in the Status tab, and only lines you agreed count ([#172](https://github.com/MarcHoff94/crabsim/issues/172), ADR 0030).
 - **Undo and redo** take back any change to a model file, yours or an agent's, from a change history kept beside the models.
 - **Buffers** hold MUs between machines, up to a capacity or without limit, for a dwelling time, first in, first out or last in, first out. `models/buffered-line.json` is an example.
 - **Stations** work on one MU at a time, or on several at once with a capacity, each MU starting as it enters or all together once full.
@@ -17,11 +21,20 @@ crabsim exists to simulate long periods as fast as possible: a year of the demo 
 - **Conveyors** carry MUs along a path of straights, arcs, transition curves and helices, rising or falling, at a speed, holding as many as fit. MUs close up behind one that stops, or the whole conveyor stops with it, and pass smoothly from one conveyor to the next. An object taking an MU from a conveyor is Receiving until the MU is in. A conveyor measures how full it was and how long MUs took to cross it, and can be the likely bottleneck. Only a path's length in 3D changes results, so a curve costs nothing more to run. `models/conveyor-line.json` is an example.
 - **Failures** come from named failure profiles, several on one object if you like, such as "Tool wear" and "Jam", each with its own availability, repair time and random numbers, counting down on simulation time, working time or only while busy. The statistics show what each one cost.
 - **Work plans and destinations** send each MU the way its next step lies, and at a **cross conveyor** MUs go straight through or turn, after a switch time ([#148](https://github.com/MarcHoff94/crabsim/issues/148)). `models/cross-line.json` is an example.
-- **Not yet:** MUs that drive themselves, such as shuttles, accelerating and braking on their trips; and failure profiles that take turns, so that a failure due while another is being repaired waits for it ([#129](https://github.com/MarcHoff94/crabsim/issues/129)). The plan for what comes next is in `docs/agents/handoff.md`.
+- **Rules** decide where an object sends each MU, as when/then lines such as `when class = Frame then to Weld 1` or `when Mill.state now = failed then to Rework`. Lines can read the MU's class or step, the time of day, another object's state, or a figure over the last half hour. A Station's process time can be lines too, such as `when class = Door then 45s` ([#162](https://github.com/MarcHoff94/crabsim/issues/162)).
+- **User code** decides what rules can't. A function of yours runs as an MU comes into an object or leaves it, at a conveyor at its front, booking point or rear, or to choose where the MU goes next. It reads the whole run and acts through crabsim: moving any MU, setting process times, pausing objects and starting timers. Code is written in Rust with the `crabsim-guest` crate and compiled to WebAssembly, and runs in a sandbox. A model file names it by module and function ([#156](https://github.com/MarcHoff94/crabsim/issues/156), ADR 0029). See "User code" below.
+- **Not yet:**
+  - user code shown and edited in the window, and compiled by crabsim for agents ([#156](https://github.com/MarcHoff94/crabsim/issues/156));
+  - MUs that drive themselves, such as shuttles, accelerating and braking on their trips ([#133](https://github.com/MarcHoff94/crabsim/issues/133));
+  - failure profiles that take turns, so that a failure due while another is being repaired waits for it ([#129](https://github.com/MarcHoff94/crabsim/issues/129)).
+
+  The plan for what comes next is under "Possible next steps" in `docs/agents/handoff.md`.
 
 ## Requirements
 
-Rust, installed through [rustup](https://rustup.rs). The repo pins its Rust version in `rust-toolchain.toml`, so rustup fetches the right one by itself the first time you build. On Windows you also need the Visual Studio C++ build tools, which the rustup installer offers.
+Rust, installed through [rustup](https://rustup.rs). The repo pins its Rust version in `rust-toolchain.toml`, so rustup fetches the right one by itself the first time you build, with the WebAssembly target that code modules are built for. On Windows you also need the Visual Studio C++ build tools, which the rustup installer offers.
+
+The chat's agent needs its own account, such as a Claude subscription for Claude Code. crabsim installs the agent, and the Node.js it may need, into a folder of its own.
 
 ## Quick start
 
@@ -74,14 +87,22 @@ $env:RUST_LOG = 'info'
 Hover over any control to see what it does, and press `?` for the list of keys.
 
 - **Run:** Init, Start, Halt and Reset, a speed, stepping back and forward, and going to a time. With Animate off a run goes as fast as it can.
-- **Look:** click an object for a summary in the inspector, or double-click it for its own window, which shows its state, statistics and every attribute with where its value comes from. The statistics window gives each Drain's throughput, every Station's shares of time, the Buffers' and Conveyors' fill, how long MUs took to cross each Conveyor, each cross conveyor's switching share and MUs out by side, how many MUs each Station worked on on and off their work plan, and the likely bottleneck. `i` steps the canvas's text through names, names with annotations (a cross conveyor's exits, a conveyor's rises and heights), and none. The Paths tab draws routes, weights and distribution strategies on the canvas.
+- **Look:** click an object for a summary in the inspector, or double-click it for its own window, which shows its state, statistics and every attribute with where its value comes from. The statistics window (Statistics in the top bar, or `t2`) gives each Drain's throughput, every Station's shares of time, the Buffers' and Conveyors' fill, how long MUs took to cross each Conveyor, each cross conveyor's switching share and MUs out by side, how many MUs each Station worked on on and off their work plan, and the likely bottleneck, with 95% intervals once enough measuring periods are complete. `i` steps the canvas's text through names, names with annotations (a cross conveyor's exits, a conveyor's rises and heights), and none. The Paths tab (`t3`) draws routes, weights and distribution strategies on the canvas.
 - **Experiment during a run:** pause or stop any object by hand, or change a Station's process time. Each intervention leaves a mark, and going back past one asks first.
-- **Build**, with no run in progress: drag a class onto the canvas, drag from an object's handle to connect it, drag objects to move them, and change values in an object's window. Double-click a class for a window of its own, where a work plan is a row per step. A place, such as a step's, a detour or a cross conveyor's exit, is typed, with the names that match listed under it. Right-click a class to derive, duplicate, rename or remove it.
+- **Build**, with no run in progress: drag a class onto the canvas, drag from an object's handle to connect it, drag objects to move them, and change values in an object's window. Double-click a class for a window of its own, where a work plan is a row per step. A place, such as a step's, a detour or a cross conveyor's exit, is typed, with the names that match listed under it. Right-click a class to derive, duplicate, rename or remove it. Tick Rules in an object's Distribution field, or a Station's Process time field, to write when/then lines.
 - **Conveyors** are drawn along their paths, with arrows the way MUs go and, with `i`, labels for rises and heights. A conveyor's window edits its path a segment at a time, or all at once in a short form such as `4, arc 2 90, helix 1.2 2 rise 3`, where a negative angle turns right. It also says how each end sits against its neighbours. Right-click an object and choose Attach to line it up with a neighbour, or select several and choose Attach them.
 - **Cross conveyors** are drawn with an arrow in at each entry side and out at each exit side. Their MUs stand at the centre while switching and leave sideways. A connection dragged to or from one meets the free side nearest where you let go, and a selected connection has a menu to move it to another side.
 - **From the keyboard:** `h` `j` `k` `l` move between objects, Space starts and halts, and `:` opens a command line, such as `:add Mill; connect Split > Mill 3` or `:set Belt.path 4, arc 2 90; attach Mill to Belt`. `qa` records the lines you give into a macro and `@a` runs it.
 - **Undo:** `u` takes back the latest change to the model and Ctrl+R redoes it, with a count such as `3u`. It asks first before taking back an agent's change. The Agents tab lists every change with who made it, and a click on one goes back to it.
-- **Agents:** the Agents tab shows which agent holds which model, its goal and what it's doing, and lets you take the model, revoke the claim or block the agent.
+- **Agents:** the Agents tab (`t4`) shows which agent holds which model, its goal and what it's doing, and lets you take the model, revoke the claim or block the agent.
+- **Status** (`t5`) says where the open model stands: its stage, each request an agent made with its reason and its draft lines, every expectation's verdict, and what to do next. Answer a waiting request there with Accept, Ask for changes or Decline, the last two with a comment. Verify and Validate check the model's stages.
+- **Chat** (`t6`, or Chat in the top bar) talks to an agent beside the model:
+  - **Starting:** the first time, you pick an agent and crabsim installs it, then starts it in the models folder with crabsim's operations. Build `crabsim-mcp` first (see "AI agents" below), since the chat's agent uses it. To give the agent as a command instead, start the window with `--agent`, such as `--agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`, which needs Node.js.
+  - **Writing:** `@` names an object of the open model, and `/` the agent's own commands. The objects you select go with your message.
+  - **What the agent does:** crabsim's operations show in crabsim's words, and before each that changes a model you choose Allow once, Allow for this conversation or Deny. Its requests appear as cards you answer in the chat.
+  - **Where it sits:** Pop out puts the chat in a window of its own, such as on a second screen, and Dock brings it back. `C` hides it.
+
+  An object named in the agent's messages is a link: a click selects it on the canvas.
 
 Undo is for the model file. In a run, going back in time is what takes an intervention away.
 
@@ -105,10 +126,32 @@ cargo run --release --bin crabsim -- runs --models models
 cargo run --release --bin crabsim -- results --models models run-1
 ```
 
+See where a model stands: its stage, its requests, each expectation's verdict and what to do next:
+
+```powershell
+cargo run --release --bin crabsim -- status --models models demo.json
+```
+
+The demo has no expectations yet. On a model of your own, here `line.json` in a folder `my-models`, add one, which is agreed at once since it's yours. The change is piped in as JSON:
+
+```powershell
+'[{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 200/h"}]' | cargo run --release --bin crabsim -- edit --models my-models line.json -
+```
+
+Then check the verification stage, a run without randomness, and wait for the verdicts:
+
+```powershell
+cargo run --release --bin crabsim -- check --models my-models line.json --stage verification
+```
+
+A model file crabsim didn't write itself, such as one copied into the folder, needs `adopt` once first. An agent's lines arrive as requests, which `answer` answers.
+
 The other subcommands, each with `--help`:
 
 | Subcommand | Does |
 |---|---|
+| `answer` | Answers an agent's request: `accept`, `ask-for-changes` or `decline`, the last two with `--comment` |
+| `figures`, `syntax` | Lists the figures expectations and rules can read, and gives the form of a kind of line, such as `syntax distribution_rules`, with examples |
 | `compare` | Compares two runs, each figure's difference with a 95% interval |
 | `query` | Runs one read-only SQL query on the results store |
 | `validate` | Lists a model's problems and warnings |
@@ -118,6 +161,7 @@ The other subcommands, each with `--help`:
 | `history`, `undo`, `redo` | Lists a model's changes and steps through them |
 | `adopt` | Accepts a file changed outside crabsim, such as by a text editor |
 | `editors` | Shows which agents hold which models, and revokes or blocks them |
+| `operations`, `call` | Lists the operations agents get, and calls one with a JSON input, as you or, with `--agent`, as an agent |
 
 While a window has a models folder open, the command line can read and run there but changes nothing.
 
@@ -129,7 +173,71 @@ While a window has a models folder open, the command line can read and run there
 cargo build --release -p crabsim-mcp
 ```
 
-Then point your harness, such as Claude Code or VS Code with GitHub Copilot, at `target\release\crabsim-mcp.exe` with the arguments `--models <folder>`. Build it again after pulling, with every harness using it closed, since Windows won't replace a running program: nothing else rebuilds it, and an old one tells agents what crabsim did then. It warns agents itself when it's older than its source. The server refuses a folder that holds source code, so give it a folder of models only. What the operations are and what they may touch is in `docs/design/operation-catalogue.md`.
+Then point your harness, such as Claude Code or VS Code with GitHub Copilot, at `target\release\crabsim-mcp.exe` with the arguments `--models <folder>`. Build it again after pulling, with every harness using it closed, since Windows won't replace a running program: nothing else rebuilds it, and an old one tells agents what crabsim did then. It warns agents itself when it's older than its source. The server refuses a folder that holds source code, so give it a folder of models only, with code modules' sources at most in its `code/` folder. What the operations are and what they may touch is in `docs/design/operation-catalogue.md`.
+
+An agent works in five steps, which the server's instructions give it, starting from `get_status`, which says where a model stands and what to do next:
+1. **Agree:** it proposes what the model must do as a request, with your words or its own reason and draft lines, and waits for your answer. Nothing it proposes counts until you accept it, and it can't change the lines you agreed, only propose to replace them.
+2. **Build** the model without randomness first.
+3. **Verify:** a check without randomness judges the verification lines. crabsim also verifies when the agent lets a model go and before every experiment.
+4. **Add randomness,** such as failures.
+5. **Validate** against figures from the real line, each with a tolerance, by an experiment's 95% intervals.
+
+An agent with a shell but no MCP, or an agent in a script, can call the same operations with `crabsim call --agent <name> <operation> '<json>'`, as that agent from one command to the next. `crabsim call --help` gives the process.
+
+The chat in crabsim's window starts an agent with this server already given, on the window's models folder, so there's nothing to set up there but building `crabsim-mcp`.
+
+## User code
+
+A code module is a Rust crate built for WebAssembly with the `crabsim-guest` crate (`guest/`), whose `hook!` declares the functions a model can call, each with typed parameters. `code-examples/routing` is one, and `code-examples/routing/every-nth.json` a model that uses it. One of its functions:
+
+```rust
+use crabsim_guest::*;
+
+hook! {
+    /// Sends every n-th MU to `left` and the others to `right`.
+    fn every_nth(_call: Call, n: Int, left: Object, right: Object) -> Answer {
+        let count = with_state(|count: &mut i64| {
+            *count += 1;
+            *count
+        });
+        Answer::Successor(if count % n == 0 { left } else { right })
+    }
+}
+```
+
+A model file names it by module and function, with its parameters, here as a Station's distribution:
+
+```json
+"distribution": { "code": { "function": "routing.every_nth", "with": { "n": 3, "left": "Left", "right": "Right" } } }
+```
+
+An answer can also be `Answer::Default`, the object's own strategy, or `Answer::Hold`. Besides a distribution, an object can have `on_entry` and `on_exit`, with `at` naming the trigger points, and a model can have `hooks` that run around Init and Reset. Code runs in a sandbox, with a limit on the work of each call and on its memory, and the same seed still gives the same result. `docs/design/model-file.md` has the form, and `docs/design/code-interface.md` and ADR 0029 the rest.
+
+To try it, build the module for WebAssembly, then put it in the `code/` folder of a models folder beside the model, here `target/code-demo`:
+
+```powershell
+cargo build --release --target wasm32-unknown-unknown --manifest-path code-examples/routing/Cargo.toml
+```
+
+```powershell
+New-Item -ItemType Directory -Force target/code-demo/code
+```
+
+```powershell
+Copy-Item code-examples/routing/every-nth.json target/code-demo/
+```
+
+```powershell
+Copy-Item code-examples/routing/target/wasm32-unknown-unknown/release/routing.wasm target/code-demo/code/
+```
+
+Run it for a simulated day, with the lines the code logs going to a file. Every third MU goes to Left:
+
+```powershell
+cargo run --release --bin crabsim -- --model target/code-demo/every-nth.json --length 1d --code-log target/code-demo/code.log
+```
+
+The window runs it too, with `--models target/code-demo`.
 
 ## Using it as a library
 
@@ -167,11 +275,13 @@ The same seed always gives the same result. For a run to watch, `LiveSession` ta
   - **`model.rs`:** builds a model.
   - **`live_session.rs`:** plays a run on a clock.
   - **`picture.rs`:** what a UI shows.
-  - **`statistics.rs`:** statistics.
-  - **`materialflow_objects/`:** Sources, Stations, Buffers, Drains and Conveyors.
-- `model/` reads, checks and saves model files, and works out conveyors' paths (`model/src/path.rs`). `models/` holds the example models and the format's schema.
+  - **`statistics.rs`:** statistics, and **`figures.rs`** the figures expectations and rules read.
+  - **`rules.rs`:** when/then lines, and **`hooks.rs`** how the engine calls user code.
+  - **`materialflow_objects/`:** Sources, Stations, Buffers, Drains, Conveyors and cross conveyors.
+- `model/` reads, checks and saves model files, with their expectations, requests and rules, and works out conveyors' paths (`model/src/path.rs`). `models/` holds the example models and the format's schema.
 - `catalogue/` is the operation catalogue: every capability as an operation with typed input and output, which the front-ends below all use.
-- `cli/` is the command line, `mcp/` the MCP server for agents, and `ui/` the window, a Bevy application.
+- `cli/` is the command line, `mcp/` the MCP server for agents, `ui/` the window, a Bevy application, and `chat/` the chat's side of the Agent Client Protocol.
+- `code-host/` runs code modules with wasmtime, `guest/` is the `crabsim-guest` crate code is written with, and `code-examples/` holds an example module.
 - `tests/` holds the behaviour tests, and `benches/reference.rs` the benchmark.
 - `docs/` holds the decisions (`adr/`), design notes and measurements (`design/`), and the handoff for whoever works on it next (`agents/handoff.md`).
 - `GLOSSARY.md` defines the terms, such as Halt, Interrupted, Stopped and Paused, which mean different things here.
@@ -181,4 +291,5 @@ The same seed always gives the same result. For a run to watch, `LiveSession` ta
 - **`CLAUDE.md`:** how the code is built and the conventions to keep.
 - **`docs/agents/handoff.md`:** the agreed design, including what isn't built yet, and the order of work.
 - **`docs/design/first-profile.md`:** the current performance baseline.
+- **`docs/design/performance-trade-offs.md`:** every performance trade-off made, what it cost, and the ideas for making crabsim faster.
 - **`docs/design/ui-prototype.md`:** the throwaway prototype that settled the window's technology, on the branch `prototype/ui-bevy`.

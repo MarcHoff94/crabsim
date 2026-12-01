@@ -591,7 +591,7 @@ fn main() -> ExitCode {
                 std::fs::read_to_string(&changes)
             }
             .map_err(|error| OperationError::invalid_input(format!("the changes can't be read from `{changes}`: {error}")))?;
-            let changes: Value = serde_json::from_str(&text).map_err(|error| OperationError::invalid_input(format!("the changes aren't JSON: {error}")))?;
+            let changes: Value = serde_json::from_str(without_byte_order_mark(&text)).map_err(|error| OperationError::invalid_input(format!("the changes aren't JSON: {error}")))?;
             let mut input = json!({ "path": path, "changes": changes });
             if let Some(expected_hash) = expected_hash {
                 input["expected_hash"] = json!(expected_hash);
@@ -808,6 +808,12 @@ fn operations(name: Option<&str>, all: bool, agent: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// JSON as read, without the byte order mark Windows PowerShell 5.1 puts before what it pipes to a
+/// program and what `Set-Content -Encoding utf8` writes.
+fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// One operation as JSON in and out, for agents with a shell, as the user or, with `agent`, as
 /// that agent. Waits for the runs it started, which would be cancelled when the process ends.
 fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input: Option<&str>) -> ExitCode {
@@ -826,7 +832,7 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
         }
         Some(text) => text.to_string(),
     };
-    let input: Value = match serde_json::from_str(&text) {
+    let input: Value = match serde_json::from_str(without_byte_order_mark(&text)) {
         Ok(input) => input,
         Err(error) => return fail(OperationError::invalid_input(format!("the input isn't JSON: {error}. Give an object, such as '{{\"path\": \"line.json\"}}'"))),
     };

@@ -212,3 +212,40 @@ fn an_agent_needing_a_login_it_offers_no_way_to_ends_the_conversation_saying_how
     assert!(why.contains("Authentication required") && why.contains("log in"), "{why}");
     assert_eq!(conversation.send("Hello?"), Sent::Not);
 }
+
+/// An agent reads its own commands, such as Copilot's `/model`, only at the very start of what it
+/// is sent: Copilot 1.0.117, sent `/model` after crabsim's note on 2026-12-01, answered it as a
+/// message instead. So a message starting with `/` goes alone, its chips with it shown as not sent,
+/// and crabsim's note and what the user attached go with the next message.
+#[test]
+fn a_message_starting_with_a_slash_goes_to_the_agent_alone_as_its_command() {
+    let recording = Recording::parse(concat!(
+        "-> {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":[],\"agentInfo\":{\"name\":\"Copilot\",\"version\":\"1.0.117\"}}}\n",
+        "-> {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"*\",\"mcpServers\":\"*\"}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s\"}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"model\",\"description\":\"Select the AI model for this session\",\"input\":{\"hint\":\"model\"}},{\"name\":\"env\",\"description\":\"Show loaded environment details\"}]}}}\n",
+        "-> {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"/model auto\"}]}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Model set to Auto.\"}}}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+        "-> {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"*\"},{\"type\":\"text\",\"text\":\"[crabsim] In crabsim's window the user has line.json open.\"},{\"type\":\"text\",\"text\":\"Which Station is the bottleneck?\"}]}}\n",
+        "<- {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+    ))
+    .unwrap();
+    let (mut conversation, mut replay) = (Conversation::new(setup()), Replay::new(recording));
+    replay.exchange(&mut conversation).unwrap();
+    let commands: Vec<(&str, Option<&str>)> = conversation.header().commands.iter().map(|command| (command.name.as_str(), command.hint.as_deref())).collect();
+    assert_eq!(commands, [("model", Some("model")), ("env", None)], "with what each takes");
+    assert_eq!(conversation.header().commands[0].description, "Select the AI model for this session");
+
+    let attached = crabsim_chat::Attached { model: Some("line.json".to_string()), objects: Vec::new() };
+    assert_eq!(conversation.send_attached("/model auto", &attached), Sent::Prompted);
+    assert!(
+        matches!(conversation.entries().last(), Some(Entry::User { text, attached, .. }) if text == "/model auto" && attached.is_empty()),
+        "nothing went with it: {:?}",
+        conversation.entries().last()
+    );
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(conversation.send_attached("Which Station is the bottleneck?", &attached), Sent::Prompted);
+    replay.finished(&mut conversation).unwrap();
+}

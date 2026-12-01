@@ -355,6 +355,40 @@ fn at_offers_the_objects_by_name_and_writes_the_one_chosen() {
     assert_eq!(panel.at_candidates(&many).len(), crabsim_ui::chat::AT_OFFERED);
 }
 
+/// `/` at the start of the chat's field offers the agent's own commands, such as Copilot's `/model`,
+/// which the chat never showed until the owner tried Copilot on 2026-12-01, and choosing one writes
+/// it. A command goes to the agent alone, so no chips show for it.
+#[test]
+fn a_slash_offers_the_agents_commands_and_writes_the_one_chosen() {
+    let command = |name: &str, hint: Option<&str>| crabsim_chat::SlashCommand { name: name.to_string(), description: format!("What {name} does"), hint: hint.map(str::to_string) };
+    let commands = [command("model", Some("model")), command("compact", Some("focus instructions")), command("env", None), command("mcp", Some("list"))];
+    let names = |offered: Vec<crabsim_chat::SlashCommand>| offered.into_iter().map(|command| command.name).collect::<Vec<_>>();
+    let mut panel = ChatPanel::default();
+    panel.draft = "/".to_string();
+    assert_eq!(names(panel.slash_candidates(&commands)), ["model", "compact", "env", "mcp"], "every command, before anything is typed");
+    panel.draft = "/m".to_string();
+    assert_eq!(names(panel.slash_candidates(&commands)), ["model", "mcp", "compact"], "those beginning with it, then those holding it");
+    panel.draft = "/pac".to_string();
+    assert_eq!(names(panel.slash_candidates(&commands)), ["compact"], "a part of a name");
+    panel.draft = "/mo".to_string();
+    panel.complete_slash("model");
+    assert_eq!(panel.draft, "/model ");
+    assert!(panel.slash_candidates(&commands).is_empty(), "written, nothing more to offer");
+    panel.draft = "Use /model".to_string();
+    assert!(panel.slash_candidates(&commands).is_empty(), "only at the start of the message");
+    panel.draft = "/model auto".to_string();
+    assert!(panel.slash_candidates(&commands).is_empty());
+    let many: Vec<_> = (1..=40).map(|n| command(&format!("command{n}"), None)).collect();
+    panel.draft = "/".to_string();
+    assert_eq!(panel.slash_candidates(&many).len(), crabsim_ui::chat::SLASH_OFFERED);
+
+    let selected = ["Press A".to_string()];
+    panel.draft = "/model auto".to_string();
+    assert!(panel.attached(Some("line.json"), &selected).is_empty(), "a command goes alone");
+    panel.draft = "Make it /faster".to_string();
+    assert!(!panel.attached(Some("line.json"), &selected).is_empty());
+}
+
 /// An agent's change to the open model, taken into the window, says which objects it touched, so
 /// they light up (spec issue 174, PR 2).
 #[test]

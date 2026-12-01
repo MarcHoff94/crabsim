@@ -2,7 +2,9 @@
 //! agent it can run a terminal for logins (`clientCapabilities.auth.terminal`), so an agent such
 //! as Claude's adapter offers each login as arguments to its own command, which crabsim runs in a
 //! console window of its own; the user logs in there, and crabsim never sees, stores or passes on
-//! a credential. A login the agent runs itself is asked of it through `authenticate`.
+//! a credential. An agent offering its login the older way, as a program of its own in
+//! `_meta["terminal-auth"]`, as GitHub Copilot does, has that program run the same way. A login the
+//! agent runs itself is asked of it through `authenticate`.
 
 use crate::link::{AgentCommand, Waker};
 use serde_json::Value;
@@ -20,23 +22,60 @@ pub struct Login {
 /// How a login runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginKind {
-    /// The agent's own command with these arguments and environment, in a terminal of its own.
-    Terminal { args: Vec<String>, env: Vec<(String, String)> },
+    /// In a terminal of its own.
+    Terminal(TerminalLogin),
     /// The agent runs it itself, asked through `authenticate`.
     Agent,
     /// A kind crabsim doesn't run.
     Unknown(String),
 }
 
+/// A login run in a terminal of its own: the agent's own command with these arguments (ACP's
+/// `type: "terminal"`), or a program of its own the agent names, offered the older way in
+/// `_meta["terminal-auth"]`, as GitHub Copilot 1.0.117 does with its `copilot login`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalLogin {
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl TerminalLogin {
+    /// What runs for it, given the agent's own command, whose environment goes with it either way,
+    /// such as the Node.js crabsim installed the agent on.
+    pub fn command(&self, agent: &AgentCommand) -> AgentCommand {
+        let env = agent.env.iter().chain(&self.env).cloned().collect();
+        match &self.program {
+            Some(program) => AgentCommand { program: program.clone(), args: self.args.clone(), env },
+            None => AgentCommand { program: agent.program.clone(), args: agent.args.iter().chain(&self.args).cloned().collect(), env },
+        }
+    }
+}
+
+/// A login's arguments and environment as the agent gives them, read leniently.
+fn args_and_env(value: &Value) -> (Vec<String>, Vec<(String, String)>) {
+    let args = value["args"].as_array().map(|args| args.iter().filter_map(|arg| arg.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let env = value["env"].as_object().map(|env| env.iter().filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_string()))).collect()).unwrap_or_default();
+    (args, env)
+}
+
 impl Login {
+    /// A login as the agent offers it in `authMethods`: ACP's `type`, or, with none, a program of
+    /// its own in `_meta["terminal-auth"]`, the older way, which crabsim runs as it runs a terminal
+    /// login, never asking it of the agent through `authenticate`.
     pub(crate) fn read(value: &Value) -> Option<Login> {
         let text = |key: &str| value[key].as_str().map(str::to_string);
+        let older = &value["_meta"]["terminal-auth"];
         let kind = match value["type"].as_str() {
+            Some("terminal") => {
+                let (args, env) = args_and_env(value);
+                LoginKind::Terminal(TerminalLogin { program: None, args, env })
+            }
+            None if older["command"].is_string() => {
+                let (args, env) = args_and_env(older);
+                LoginKind::Terminal(TerminalLogin { program: older["command"].as_str().map(str::to_string), args, env })
+            }
             None | Some("agent") => LoginKind::Agent,
-            Some("terminal") => LoginKind::Terminal {
-                args: value["args"].as_array().map(|args| args.iter().filter_map(|arg| arg.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-                env: value["env"].as_object().map(|env| env.iter().filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_string()))).collect()).unwrap_or_default(),
-            },
             Some(other) => LoginKind::Unknown(other.to_string()),
         };
         Some(Login { id: text("id")?, name: text("name")?, description: text("description").unwrap_or_default().trim().to_string(), kind })

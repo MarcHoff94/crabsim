@@ -6,7 +6,7 @@
 //! and the header's mode, settings and context. JSON is read leniently, as the prototype did, so
 //! a field an agent leaves out or adds changes nothing else.
 
-use crate::login::{Login, LoginCard, LoginKind, LoginState};
+use crate::login::{Login, LoginCard, LoginKind, LoginState, TerminalLogin};
 use crate::permissions::{self, AgentOption, Choice, Decision, Operations, Whose};
 use crate::requests::{self, Answer, RequestCard, Standing};
 use crate::words;
@@ -278,10 +278,26 @@ pub struct Header {
     /// Every setting it offers, as menus.
     pub settings: Vec<Setting>,
     pub context: Option<Context>,
-    /// Its slash commands, with what each does.
-    pub commands: Vec<(String, String)>,
+    /// Its own commands, which a message starting with `/` gives it.
+    pub commands: Vec<SlashCommand>,
     /// A message sent while it works goes into the running turn.
     pub steers: bool,
+}
+
+/// One of the agent's own commands, such as Copilot's `/model`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    /// Without its `/`.
+    pub name: String,
+    pub description: String,
+    /// What it takes after its name, such as "model", if anything.
+    pub hint: Option<String>,
+}
+
+/// Whether a message gives the agent one of its own commands: it starts with `/`, which an agent
+/// reads only at the very start of what it is sent, so it goes alone.
+pub fn is_command(text: &str) -> bool {
+    text.trim_start().starts_with('/')
 }
 
 /// The agents known to take a prompt sent during a turn into that turn: Claude's ACP adapter, as
@@ -430,7 +446,8 @@ impl Conversation {
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "auth": { "terminal": true } },
+                // `_meta["terminal-auth"]` says crabsim also runs a login offered the older way.
+                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "auth": { "terminal": true }, "_meta": { "terminal-auth": true } },
                 "clientInfo": { "name": "crabsim", "title": "crabsim", "version": env!("CARGO_PKG_VERSION") }
             }),
             Asked::Initialize,
@@ -534,15 +551,20 @@ impl Conversation {
     }
 
     fn prompt(&mut self, text: String, steered: bool, attached: Attached) {
+        // An agent reads its own command only at the very start of what it is sent: Copilot 1.0.117,
+        // sent `/model` after crabsim's note on 2026-12-01, answered it as a message. So a command
+        // goes alone, and the note and what was attached wait for the next message.
+        let attached = if is_command(&text) { Attached::default() } else { attached };
         let said = attached.said();
         self.prompt_as(text.clone(), said, Entry::User { text, steered, attached });
     }
 
-    /// Sends `text` as a turn, or into the running one, after `said` if given, shown as `entry`.
+    /// Sends `text` as a turn, or into the running one, after `said` if given, shown as `entry`;
+    /// crabsim's note goes with the first message that isn't the agent's command.
     fn prompt_as(&mut self, text: String, said: Option<String>, entry: Entry) {
         let Some(session) = self.session.clone() else { return };
         let mut blocks = Vec::new();
-        if !self.note_sent {
+        if !self.note_sent && !is_command(&text) {
             blocks.push(json!({ "type": "text", "text": NOTE }));
             self.note_sent = true;
         }
@@ -644,18 +666,16 @@ impl Conversation {
         }
     }
 
-    /// Starts the login `id` on the card at `at`: the arguments and environment to run the
-    /// agent's own command with in a window of its own, or none when the agent runs it itself,
-    /// asked through `authenticate`.
-    #[allow(clippy::type_complexity)]
-    pub fn log_in(&mut self, at: usize, id: &str) -> Result<Option<(Vec<String>, Vec<(String, String)>)>, String> {
+    /// Starts the login `id` on the card at `at`: the login to run in a window of its own, or none
+    /// when the agent runs it itself, asked through `authenticate`.
+    pub fn log_in(&mut self, at: usize, id: &str) -> Result<Option<TerminalLogin>, String> {
         let Some(Entry::Login(card)) = self.entries.get_mut(at) else { return Err("There's no login card there.".to_string()) };
         if matches!(card.state, LoginState::Running(_) | LoginState::Done) {
             return Err("A login runs already.".to_string());
         }
         let method = card.methods.iter().find(|method| method.id == id).cloned().ok_or_else(|| format!("The agent offers no login {id}."))?;
         let run = match method.kind {
-            LoginKind::Terminal { args, env } => Some((args, env)),
+            LoginKind::Terminal(login) => Some(login),
             LoginKind::Agent => None,
             LoginKind::Unknown(kind) => return Err(format!("crabsim can't run a login of the kind {kind}.")),
         };
@@ -910,7 +930,16 @@ impl Conversation {
                 }
             }
             "available_commands_update" => {
-                self.header.commands = update["availableCommands"].as_array().into_iter().flatten().map(|command| (text_of(&command["name"]), text_of(&command["description"]))).collect();
+                self.header.commands = update["availableCommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|command| SlashCommand {
+                        name: text_of(&command["name"]),
+                        description: text_of(&command["description"]),
+                        hint: command["input"]["hint"].as_str().filter(|hint| !hint.is_empty()).map(str::to_string),
+                    })
+                    .collect();
             }
             "current_mode_update" => self.header.mode = update["currentModeId"].as_str().map(str::to_string),
             "config_option_update" => self.read_settings(&update["configOptions"]),

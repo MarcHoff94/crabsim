@@ -4,7 +4,7 @@
 //! window closes with success; a login the agent runs itself is asked of it. crabsim never sees a
 //! credential: it only runs the agent's command.
 
-use crabsim_chat::login::{LoginKind, LoginState, LoginWindow, Terminal};
+use crabsim_chat::login::{LoginKind, LoginState, LoginWindow, Terminal, TerminalLogin};
 use crabsim_chat::{AgentCommand, Chat, Conversation, Entry, LoginCard, Operations, Phase, Recording, Replay, Sent, Setup, Waker};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ fn an_agent_needing_a_login_shows_its_logins_on_a_card_and_the_session_opens_onc
     assert_eq!(conversation.send("Hello"), Sent::Queued, "kept until the session opens");
 
     let run = conversation.log_in(at, "claude-ai-login").unwrap();
-    assert_eq!(run, Some((vec!["--cli".to_string(), "auth".to_string(), "login".to_string(), "--claudeai".to_string()], Vec::new())));
+    assert_eq!(run, Some(TerminalLogin { program: None, args: words(&["--cli", "auth", "login", "--claudeai"]), env: Vec::new() }), "the agent's own command");
     assert_eq!(card(&conversation).1.state, LoginState::Running("Claude Subscription".to_string()));
     replay.exchange(&mut conversation).unwrap();
     assert_eq!(*conversation.phase(), Phase::LoggingIn, "nothing goes to the agent while the login's window is open");
@@ -55,6 +55,50 @@ fn an_agent_needing_a_login_shows_its_logins_on_a_card_and_the_session_opens_onc
     assert_eq!(*conversation.phase(), Phase::Ready, "the session opened and the message kept for it went");
     assert_eq!(card(&conversation).1.state, LoginState::Done);
     assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text == "Logged in and ready.")));
+}
+
+fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+/// Where Copilot's login program was, as the recording has it.
+const COPILOT: &str = r"C:\Users\someone\AppData\Local\crabsim\agents\github-copilot-cli\1.0.117\node_modules\@github\copilot-win32-x64\copilot.exe";
+
+/// GitHub Copilot offers its login the older way, a program of its own in `_meta["terminal-auth"]`
+/// with no type, which crabsim read as a login the agent runs itself until the owner tried Copilot on
+/// 2026-12-01. crabsim says it reads logins offered so, runs that program in a window of its own
+/// rather than asking the agent through `authenticate`, and asks for the session again once it closes.
+#[test]
+fn a_login_offered_the_older_way_runs_the_program_the_agent_names() {
+    let (mut conversation, mut replay) = replay("copilot-login.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::LoggingIn);
+    let (at, login) = card(&conversation);
+    assert_eq!(login.methods[0].name, "Log in with Copilot CLI");
+    assert_eq!(login.methods[0].description, "Run `copilot login` in the terminal");
+    let copilot = TerminalLogin { program: Some(COPILOT.to_string()), args: words(&["login"]), env: Vec::new() };
+    assert_eq!(login.methods[0].kind, LoginKind::Terminal(copilot.clone()));
+    assert_eq!(conversation.send("Hello"), Sent::Queued);
+
+    assert_eq!(conversation.log_in(at, "copilot-login").unwrap(), Some(copilot));
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::LoggingIn, "nothing is asked of the agent while the login's window is open");
+    conversation.login_ended(Ok(()));
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready);
+    assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text == "Logged in and ready.")));
+}
+
+/// A terminal login's command: the agent's own with the login's arguments, or the program the agent
+/// names with them; the agent's environment goes with either, such as the Node.js crabsim installed.
+#[test]
+fn a_terminal_login_runs_the_agents_command_or_the_program_it_names_in_the_agents_environment() {
+    let agent = AgentCommand { program: "node.exe".to_string(), args: words(&["loader.js", "--acp"]), env: vec![("PATH".to_string(), "node-dir".to_string())] };
+    let own = TerminalLogin { program: None, args: words(&["--cli", "login"]), env: vec![("NO_BROWSER".to_string(), "1".to_string())] };
+    let both = vec![("PATH".to_string(), "node-dir".to_string()), ("NO_BROWSER".to_string(), "1".to_string())];
+    assert_eq!(own.command(&agent), AgentCommand { program: "node.exe".to_string(), args: words(&["loader.js", "--acp", "--cli", "login"]), env: both });
+    let named = TerminalLogin { program: Some("copilot.exe".to_string()), args: words(&["login"]), env: Vec::new() };
+    assert_eq!(named.command(&agent), AgentCommand { program: "copilot.exe".to_string(), args: words(&["login"]), env: agent.env.clone() });
 }
 
 #[test]
@@ -122,13 +166,31 @@ fn until(chat: &mut Chat, done: impl Fn(&Chat) -> bool) {
 }
 
 fn logging_in(terminal: &FakeTerminal) -> (Chat, usize) {
-    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("login.acp").display().to_string()], env: vec![("AGENT_SETTING".to_string(), "on".to_string())] };
+    logging_in_with(terminal, "login.acp", "claude-ai-login")
+}
+
+fn logging_in_with(terminal: &FakeTerminal, recorded: &str, login: &str) -> (Chat, usize) {
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording(recorded).display().to_string()], env: vec![("AGENT_SETTING".to_string(), "on".to_string())] };
     let mut chat = Chat::start(&command, setup(), Arc::new(|| {}), None);
     until(&mut chat, |chat| *chat.conversation().phase() == Phase::LoggingIn);
     assert_eq!(chat.send("Hello"), Sent::Queued);
     let at = card(chat.conversation()).0;
-    chat.log_in(at, "claude-ai-login", terminal).unwrap();
+    chat.log_in(at, login, terminal).unwrap();
     (chat, at)
+}
+
+#[test]
+fn a_login_program_the_agent_names_opens_in_a_window_of_its_own_in_the_agents_environment() {
+    let terminal = FakeTerminal::default();
+    let (mut chat, _) = logging_in_with(&terminal, "copilot-login.acp", "copilot-login");
+    let ran = terminal.ran.lock().unwrap().clone();
+    assert_eq!(ran.len(), 1);
+    let (command, _) = &ran[0];
+    assert_eq!(command.program, COPILOT, "Copilot's own login program, not the agent's command");
+    assert_eq!(command.args, ["login"]);
+    assert!(command.env.contains(&("AGENT_SETTING".to_string(), "on".to_string())));
+    *terminal.closes.lock().unwrap() = Some(Ok(()));
+    until(&mut chat, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text == "Logged in and ready.")));
 }
 
 #[test]

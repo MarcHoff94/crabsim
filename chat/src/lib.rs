@@ -23,9 +23,9 @@ pub mod replay;
 pub mod requests;
 pub mod words;
 
-pub use conversation::{Attached, Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, ToolCall, ToolStatus};
+pub use conversation::{Attached, Context, Conversation, Entry, Header, MenuItem, NOTE, Permission, Phase, PlanStep, Sent, Setting, Setup, SlashCommand, ToolCall, ToolStatus, is_command};
 pub use link::{AgentCommand, CLAUDE_ADAPTER, Chat, Incoming, Link, Waker, find_mcp};
-pub use login::{ConsoleWindow, Login, LoginCard, LoginKind, LoginState};
+pub use login::{ConsoleWindow, Login, LoginCard, LoginKind, LoginState, TerminalLogin};
 pub use permissions::{Choice, Operations, Whose};
 pub use replay::{FakeAgent, Recording, Replay};
 pub use requests::{Answer, DraftLine, RequestCard, Standing};

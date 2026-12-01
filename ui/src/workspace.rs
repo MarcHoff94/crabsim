@@ -847,7 +847,7 @@ impl Workspace {
                     Issue {
                         warning,
                         pointer,
-                        name: found["name"].as_str().map(str::to_owned),
+                        name: found["name"].as_str().map(|name| name.replace(" \u{2192} ", " to ")),
                         message: found["message"].as_str().unwrap_or_default().replace(" \u{2192} ", " to "),
                         instance,
                         class,

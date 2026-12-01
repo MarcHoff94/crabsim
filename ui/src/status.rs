@@ -295,8 +295,8 @@ impl ExpectationLine {
     pub fn details(&self, stage: &CheckSettings, checked_at: Option<&str>) -> Vec<String> {
         let mut details = Vec::new();
         match &self.settings {
-            Some(own) => details.push(format!("Checked over {}, its own settings", own.words())),
-            None => details.push(format!("Checked over {}, as its stage is", stage.words())),
+            Some(own) => details.push(format!("Its check runs over {}, its own settings", own.words())),
+            None => details.push(format!("Its check runs over {}, as its stage's do", stage.words())),
         }
         if let Some(source) = &self.source {
             details.push(format!("Source: {source}"));
@@ -305,7 +305,7 @@ impl ExpectationLine {
             details.push(format!("Assumes: {assumptions}"));
         }
         if let Some(run) = &self.run {
-            let when = checked_at.map(|at| format!(", ended {}", at.replace('T', " ").trim_end_matches('Z'))).unwrap_or_default();
+            let when = checked_at.map(|at| format!(", ended {}", when(at))).unwrap_or_default();
             details.push(format!("Judged by {run}{when}: {}", self.verdict_text()));
         }
         match (&self.ci95, &self.band) {
@@ -360,6 +360,13 @@ impl ExpectationLine {
             replaces: optional(&line["replaces"]),
         }
     }
+}
+
+/// When something happened, as `get_status` gives it, to the minute: "2026-12-01 13:11 UTC".
+pub fn when(at: &str) -> String {
+    let at = at.trim_end_matches('Z').replace('T', " ");
+    let minute: String = at.chars().take(16).collect();
+    format!("{minute} UTC")
 }
 
 fn capitalised(text: &str) -> String {
@@ -599,7 +606,8 @@ impl Status {
         let stage = step.stage.as_deref().unwrap_or("verification");
         let (is, it) = if step.lines.len() == 1 { ("is", "it") } else { ("are", "them") };
         match step.kind.as_str() {
-            "fix_problems" => format!("Fix the model's {} {}: they stop it running.", self.problems, if self.problems == 1 { "problem" } else { "problems" }),
+            "fix_problems" if self.problems == 1 => "Fix the model's problem: it stops the model running.".to_string(),
+            "fix_problems" => format!("Fix the model's {} problems: they stop it running.", self.problems),
             "agree" => "Agree what the model must do: add a line of your own, or tell an agent what you want and answer the request it proposes.".to_string(),
             "drafts_cannot_be_met" if step.whose == "user" => {
                 format!("crabsim works out that {} in {requests} can't be met as the model is: ask for changes, decline it, or change the model.", listed(&step.lines))
@@ -879,6 +887,9 @@ pub struct StatusWindow {
     scroll_to: Option<String>,
     /// The field for a line of the user's own is to take the keyboard, once.
     line_wanted: bool,
+    /// The field a pencil opened is to take the keyboard, once: a draft's by its request and id, a
+    /// line's by its id, a stage's settings by the stage.
+    field_wanted: Option<String>,
     /// One of its controls had the keyboard on the last frame.
     pub had_keyboard: bool,
     /// What is typed on each waiting request's card, by its id.
@@ -968,6 +979,15 @@ impl StatusWindow {
         std::mem::take(&mut self.line_wanted)
     }
 
+    /// Whether the field opened for `key` is to take the keyboard, once.
+    pub fn take_field_wish(&mut self, key: &str) -> bool {
+        if self.field_wanted.as_deref() == Some(key) {
+            self.field_wanted = None;
+            return true;
+        }
+        false
+    }
+
     /// Flips whether a row, group or request is unfolded.
     pub fn toggle(&mut self, key: &str) {
         if !self.unfolded.remove(key) {
@@ -982,17 +1002,20 @@ impl StatusWindow {
     /// The pencil on a draft: a field with its text.
     pub fn edit_draft(&mut self, request: &str, draft: &ExpectationLine) {
         self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), revised: None });
+        self.field_wanted = Some(format!("draft {request} {}", draft.id));
     }
 
     /// The pencil on a line of the user's own: its fields, `stage` being the settings its stage
     /// checks it with.
     pub fn edit_line(&mut self, line: &ExpectationLine, stage: &CheckSettings) {
         self.lines.insert(line.id.clone(), LineEdit::of(line, stage));
+        self.field_wanted = Some(format!("change {}", line.id));
     }
 
     /// The pencil on a stage's settings.
     pub fn edit_settings(&mut self, stage: &str, settings: &CheckSettings) {
         self.settings = Some((stage.to_string(), SettingsEdit::of(settings)));
+        self.field_wanted = Some(format!("stage {stage}"));
     }
 
     /// What is left of the window's fields once an action went through: a change saved, the field

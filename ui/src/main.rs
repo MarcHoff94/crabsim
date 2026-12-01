@@ -628,7 +628,11 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             StatusAction::RemoveRequests(ids) => {
                 let status = ui.status.as_ref().and_then(|(status, _)| status.as_ref().ok());
                 let theirs: Vec<String> = ids.iter().filter_map(|id| status.and_then(|status| status.request(id)).filter(|request| request.stands()).map(|request| request.lines.clone())).flatten().collect();
-                let what = if ids.len() == 1 { ids[0].clone() } else { format!("these {} requests", ids.len()) };
+                let what = match ids.as_slice() {
+                    [one] => one.clone(),
+                    [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                    [] => String::new(),
+                };
                 let mut text = format!("Remove {what} from the record? The change history keeps it, so undo (u) brings it back.");
                 if !theirs.is_empty() {
                     text += &format!(" The agreed lines {} become your own.", theirs.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", "));
@@ -660,7 +664,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             Err(DraftRefusal::Revised(now)) => {
                 ui.status_window.revised(request, id, now);
                 ui.status_window.note = Some(format!("The agent revised `{id}` since you began: its new text is above the field"));
-                ui.status = None;
+                read_status_again(ui);
                 return;
             }
             Err(DraftRefusal::Refused(refusal)) => Err(refusal),
@@ -702,10 +706,15 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             ui.history = None;
         }
         // An agent holds the model: as everywhere else, the user may change it anyway.
-        Err(Refusal::NotEditor(why)) if action.takes_over() && !take_over => {
-            let agent = agent_holding(ui).unwrap_or_else(|| "An agent".to_string());
+        Err(Refusal::NotEditor(_)) if action.takes_over() && !take_over => {
+            ui.editors = Some(ui.workspace.editors());
+            let holding = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.agent_holding(path).cloned());
+            let agent = match holding {
+                Some(claim) => format!("{} ({}) holds the model, with the goal \"{}\"", claim.agent, claim.client, claim.goal),
+                None => "An agent holds the model".to_string(),
+            };
             ui.status_window.asking = Some(Question {
-                text: format!("{agent} holds the model: {why}. Change it anyway? The agent keeps its claim and reads the model again before its next change."),
+                text: format!("{agent}. Change it anyway? The agent keeps its claim, and reads the model again before its next change."),
                 yes: "Change anyway".to_string(),
                 action,
                 take_over: true,
@@ -713,7 +722,15 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         }
         Err(refusal) => ui.status_window.note = Some(refused_text(&refusal)),
     }
-    ui.status = None;
+    read_status_again(ui);
+}
+
+/// The status is read again on the next frame, what was read staying on screen meanwhile, so the
+/// Status window keeps where it was scrolled to.
+fn read_status_again(ui: &mut Ui) {
+    if let Some((_, read)) = ui.status.as_mut() {
+        *read = Duration::ZERO;
+    }
 }
 
 /// The names of the objects selected on the canvas, which go with a message to the chat's agent.
@@ -5085,18 +5102,24 @@ fn prose(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// As `prose`, in `colour`, such as faint for what is secondary or red for a refusal.
 fn prose_in(ui: &mut egui::Ui, text: &str, colour: egui::Color32) -> egui::Response {
-    let style = ui.style().clone();
+    let job = marked(ui, text, colour);
+    ui.add(egui::Label::new(job).wrap())
+}
+
+/// crabsim's text in `colour`, what its backticks mark drawn as code.
+fn marked(ui: &egui::Ui, text: &str, colour: egui::Color32) -> egui::text::LayoutJob {
+    let style = ui.style();
     let mut job = egui::text::LayoutJob::default();
     for span in crabsim_ui::markdown::spans(text) {
         let format = egui::TextFormat {
-            font_id: if span.code { egui::TextStyle::Monospace.resolve(&style) } else { egui::TextStyle::Body.resolve(&style) },
+            font_id: if span.code { egui::TextStyle::Monospace.resolve(style) } else { egui::TextStyle::Body.resolve(style) },
             color: colour,
             background: if span.code { ui.visuals().code_bg_color } else { egui::Color32::TRANSPARENT },
             ..Default::default()
         };
         job.append(&span.text, 0.0, format);
     }
-    ui.add(egui::Label::new(job).wrap())
+    job
 }
 
 /// A line drawn as code, each object it names a link that selects it on the canvas: the name
@@ -5294,16 +5317,17 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         let lines: Vec<&ExpectationLine> = status.expectations.iter().filter(|line| line.stage == stage).collect();
         let mut latest = check.summary.clone();
         if !lines.is_empty() && check.checked_at.is_some() {
-            let met = lines.iter().filter(|line| line.rank() == crabsim_ui::status::Rank::Met).count();
+            let met = lines.iter().filter(|line| line.verdict.as_deref() == Some("met")).count();
             latest += &format!("; {met} of {} met", lines.len());
         }
         if let Some(at) = &check.checked_at {
-            latest += &format!(", ended {}", at.replace('T', " ").trim_end_matches('Z'));
+            latest += &format!(", ended {}", crabsim_ui::status::when(at));
         }
         ui.indent(("stage check", stage), |inside| {
             let faint = inside.visuals().weak_text_color();
             prose_in(inside, &latest, faint);
         });
+        let wanted = state.take_field_wish(&format!("stage {stage}"));
         if let Some((at, edit)) = state.settings.as_mut().filter(|(at, _)| at == stage) {
             let mut close = false;
             ui.indent(("stage settings", at.clone()), |inside| {
@@ -5314,7 +5338,10 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                         ("Observations", &mut edit.observations, "How many observations each check runs, from 1"),
                     ] {
                         grid.label(label).on_hover_text(hint);
-                        grid.add(egui::TextEdit::singleline(value).id_salt(("stage settings", stage, label)).desired_width(160.0));
+                        let field = grid.add(egui::TextEdit::singleline(value).id_salt(("stage settings", stage, label)).desired_width(160.0));
+                        if label == "Length" && wanted {
+                            field.request_focus();
+                        }
                         grid.end_row();
                     }
                 });
@@ -5421,11 +5448,15 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                     prose_in(card, &format!("Can't be met: {}", why.strip_prefix("it can't be met: ").unwrap_or(why)), red).on_hover_text("crabsim works this out from the model, without running it");
                 }
                 let mut close = false;
+                let wanted = state.take_field_wish(&format!("draft {} {}", request.id, draft.id));
                 if let Some(edit) = state.drafts.get_mut(&key) {
                     if let Some(revised) = &edit.revised {
                         prose(card, &format!("{} revised it since you began: `{revised}`. Carry your change over, then Save.", request.agent.as_deref().unwrap_or("Its agent")));
                     }
-                    card.add(egui::TextEdit::singleline(&mut edit.text).id_salt(("draft", &key)).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                    let field = card.add(egui::TextEdit::singleline(&mut edit.text).id_salt(("draft", &key)).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                    if wanted {
+                        field.request_focus();
+                    }
                     let checked = state.checks.check(&edit.text, model.0, model.1);
                     if let Err(why) = &checked {
                         prose_in(card, why, red);
@@ -5532,10 +5563,14 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                             }
                         }
                     });
+                    let wanted = state.take_field_wish(&format!("change {}", line.id));
                     if let Some(edit) = state.lines.get_mut(&line.id) {
                         let mut close = false;
                         ui.indent(("change line", &line.id), |inside| {
-                            let (ready, _) = line_fields(inside, &format!("change {}", line.id), edit, model, &mut state.checks, line.settings.is_some() || line.source.is_some() || line.assumptions.is_some());
+                            let (ready, field) = line_fields(inside, &format!("change {}", line.id), edit, model, &mut state.checks, line.settings.is_some() || line.source.is_some() || line.assumptions.is_some());
+                            if wanted {
+                                field.request_focus();
+                            }
                             inside.horizontal(|row| {
                                 if row.add_enabled(ready, egui::Button::new("Save")).clicked() {
                                     acted = Some(StatusAction::ChangeLine { id: line.id.clone(), edit: edit.clone() });
@@ -5586,9 +5621,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         }
         match &state.syntax {
             Some(Ok(forms)) => {
-                for form in forms {
+                for (form, kind) in forms.iter().zip(["A line", "A line about each MU entering an object"]) {
                     frame.add_space(4.0);
-                    prose(frame, &format!("{}: `{}`", form.what, form.form));
+                    prose(frame, &format!("{kind}: `{}`", form.form));
                     for (text, means) in &form.examples {
                         frame.add(egui::Label::new(egui::RichText::new(text).code()).wrap());
                         frame.indent(("means", text), |inside| {
@@ -7396,7 +7431,8 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<crabsim_ui::wor
                     list.horizontal_wrapped(|row| {
                         row.label(egui::RichText::new(kind).color(colour).strong());
                         let what = issue.name.as_deref().map_or(String::new(), |name| format!("{name}: "));
-                        let line = row.add(egui::Label::new(format!("{what}{}", issue.message)).sense(egui::Sense::click())).on_hover_text(&issue.pointer);
+                        let job = marked(row, &format!("{what}{}", issue.message), row.visuals().text_color());
+                        let line = row.add(egui::Label::new(job).sense(egui::Sense::click())).on_hover_text(&issue.pointer);
                         if line.clicked() {
                             clicked = Some(issue.clone());
                         }
@@ -9270,7 +9306,7 @@ mod tests {
         assert!(text.contains("Verify the model: it changed since its last verification"), "{text}");
         assert!(text.contains("a day, 1 observation") && text.contains("a day after a 2 h warm-up, 10 observations"), "{text}");
         assert!(!text.contains('`'), "backticks are drawn as code: {text}");
-        assert!(text.contains("Checked over a day, 1 observation, as its stage is"), "a line unfolded: {text}");
+        assert!(text.contains("Its check runs over a day, 1 observation, as its stage's do"), "a line unfolded: {text}");
         let missing: Vec<char> = ['\u{1f58a}', '\u{d7}', '\u{2026}', '\u{b7}', '\u{b1}']
             .into_iter()
             .filter(|&glyph| !ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), glyph)))

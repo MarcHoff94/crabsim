@@ -310,9 +310,9 @@ fn agreed_lines_list_what_is_not_met_first_and_fold_a_requests_lines_all_met() {
     assert_eq!(
         details,
         [
-            "Checked over a day after a 2 h warm-up, 10 observations, as its stage is",
+            "Its check runs over a day after a 2 h warm-up, 10 observations, as its stage's do",
             "Source: the MES",
-            "Judged by run-7, ended 2026-12-01 10:00:00: met",
+            "Judged by run-7, ended 2026-12-01 10:00 UTC: met",
             "95% interval 355/h to 361/h, against the band 342/h to 378/h"
         ]
     );

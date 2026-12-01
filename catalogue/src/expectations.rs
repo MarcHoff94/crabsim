@@ -122,7 +122,7 @@ pub struct SubjectVerdict {
 }
 
 /// A limit's first violation.
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 pub struct ViolationResult {
     /// The observation it happened in, from 1.
     pub observation: u32,

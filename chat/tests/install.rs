@@ -157,7 +157,7 @@ fn an_archive_reaching_outside_its_folder_is_refused() {
     let registry = listing("1.0.0", url, &sha256(&archive), "./agent.exe", &[]);
     let plan = install::plan(registry.get("fake").unwrap(), Some(PLATFORM), &home).unwrap();
     let refused = install::install(&plan, &home, &FakeFetch::default().serving(url, archive), &mut no_progress).unwrap_err();
-    assert!(refused.contains("outside"), "{refused}");
+    assert!(refused.contains("a file reaching outside its folder (../escaped.txt)"), "{refused}");
     assert!(!root.join("agents").join("escaped.txt").exists());
     assert!(!root.join("agents").join("fake").join("escaped.txt").exists());
     assert!(!root.join("agents").join("fake").exists());
@@ -341,4 +341,51 @@ fn an_install_on_a_thread_of_its_own_tells_how_far_it_is_and_how_it_ended() {
     };
     assert_eq!(outcome.unwrap().version, "1.0.0");
     assert!(woken.load(Ordering::Relaxed) > 1, "the window is woken as it goes and when it ends");
+}
+
+#[test]
+fn tidying_keeps_the_versions_installed_however_the_folder_is_written_and_removes_the_rest() {
+    let root = folder("tidy");
+    let home = Home::new(&root);
+    let archive = zipped(&[("agent.exe", b"agent")]);
+    let url = "https://example.test/tidy.zip";
+    let registry = listing("1.0.0", url, &sha256(&archive), "./agent.exe", &[]);
+    let plan = install::plan(registry.get("fake").unwrap(), Some(PLATFORM), &home).unwrap();
+    install::install(&plan, &home, &FakeFetch::default().serving(url, archive), &mut no_progress).unwrap();
+    // What an interrupted install and an older crabsim left.
+    std::fs::create_dir_all(root.join("agents/fake/1.1.0.partial")).unwrap();
+    std::fs::create_dir_all(root.join("agents/fake/0.9.0")).unwrap();
+    std::fs::create_dir_all(root.join("agents/gone/2.0.0")).unwrap();
+    std::fs::create_dir_all(root.join("downloads")).unwrap();
+    // The same folder written another way.
+    let written_otherwise = root.join("..").join(root.file_name().unwrap());
+    Home::new(&written_otherwise).tidy();
+    assert!(root.join("agents/fake/1.0.0/agent.exe").is_file(), "the version installed stays");
+    for gone in ["agents/fake/1.1.0.partial", "agents/fake/0.9.0", "agents/gone", "downloads"] {
+        assert!(!root.join(gone).exists(), "{gone} is removed");
+    }
+}
+
+#[test]
+fn a_link_in_an_archive_leading_out_of_its_folder_is_refused() {
+    let root = folder("link");
+    let home = Home::new(&root);
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    builder.append_link(&mut link, "pkg/out", "../../..").unwrap();
+    let mut file = tar::Header::new_gnu();
+    file.set_size(3);
+    file.set_mode(0o644);
+    file.set_cksum();
+    builder.append_data(&mut file, "pkg/out/escaped.txt", &b"out"[..]).unwrap();
+    let archive = builder.into_inner().unwrap().finish().unwrap();
+    let url = "https://example.test/link.tar.gz";
+    let registry = listing("1.0.0", url, &sha256(&archive), "./pkg/agent", &[]);
+    let plan = install::plan(registry.get("fake").unwrap(), Some(PLATFORM), &home).unwrap();
+    let refused = install::install(&plan, &home, &FakeFetch::default().serving(url, archive), &mut no_progress).unwrap_err();
+    assert!(refused.contains("a link reaching outside its folder (pkg/out)"), "{refused}");
+    assert!(!root.join("agents").join("escaped.txt").exists());
+    assert!(!root.join("agents").join("fake").exists());
 }

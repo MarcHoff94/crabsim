@@ -292,12 +292,12 @@ impl ChatAgent {
     /// the window starts; one that failed shows why in the picker. Whether anything changed.
     pub fn poll(&mut self) -> (bool, Option<Installed>) {
         let mut changed = false;
-        if let Reading::Going(job) = &self.reading {
-            if let Some(outcome) = job.outcome() {
-                self.reading = Reading::Done(outcome);
-                self.offer = self.find_update();
-                changed = true;
-            }
+        if let Reading::Going(job) = &self.reading
+            && let Some(outcome) = job.outcome()
+        {
+            self.reading = Reading::Done(outcome);
+            self.offer = self.find_update();
+            changed = true;
         }
         let Some(outcome) = self.installing.as_ref().and_then(|(_, job)| job.outcome()) else { return (changed, None) };
         self.installing = None;

@@ -6659,7 +6659,7 @@ enum ChatAsk {
     /// Asks the user to agree to the update the registry offers.
     Update,
     CancelConsent,
-    Install(crabsim_chat::install::Plan),
+    Install(Box<crabsim_chat::install::Plan>),
     CancelInstall,
     /// Starts an agent given as a command line.
     RunCommand(String),
@@ -6725,7 +6725,7 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::Install(plan) => {
             ui.chat.consent = None;
             ui.chat.comments.clear();
-            ui.workspace.install_agent(plan);
+            ui.workspace.install_agent(*plan);
         }
         ChatAsk::CancelInstall => ui.workspace.chat_agent_mut().cancel_install(),
         ChatAsk::RunCommand(line) => match ui.workspace.run_agent_command(&line) {
@@ -6841,10 +6841,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             }
         });
     }
-    if let Some(plan) = &state.consent {
-        if let Some(consent) = consent_card(panel, plan, true) {
-            return Some(consent);
-        }
+    if let Some(plan) = &state.consent
+        && let Some(consent) = consent_card(panel, plan, true)
+    {
+        return Some(consent);
     }
     panel.horizontal_wrapped(|row| {
         if !header.modes.is_empty() {
@@ -7449,7 +7449,7 @@ fn consent_card(panel: &mut egui::Ui, plan: &crabsim_chat::install::Plan, update
         }
         card.horizontal(|row| {
             if row.button("Install").clicked() {
-                asked = Some(ChatAsk::Install(plan.clone()));
+                asked = Some(ChatAsk::Install(Box::new(plan.clone())));
             }
             if row.button("Cancel").clicked() {
                 asked = Some(ChatAsk::CancelConsent);

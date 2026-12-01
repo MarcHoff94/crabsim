@@ -265,8 +265,12 @@ impl Home {
         let Ok(ids) = std::fs::read_dir(self.root.join("agents")) else { return };
         for id in ids.flatten() {
             let Ok(versions) = std::fs::read_dir(id.path()) else { continue };
+            let named = id.file_name().to_string_lossy().into_owned();
             for version in versions.flatten() {
-                if !agents.installed.iter().any(|installed| installed.dir == version.path()) {
+                // By the agent's id and version, which the folders are named by, rather than by
+                // the whole path, which could be written another way for the same folder.
+                let kept = version.file_name().to_string_lossy().into_owned();
+                if !agents.installed.iter().any(|installed| installed.id == named && installed.version == kept) {
                     let _ = std::fs::remove_dir_all(version.path());
                 }
             }

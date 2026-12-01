@@ -39,7 +39,7 @@ use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
 use crabsim_ui::history::{Entry, History, Jump};
-use crabsim_ui::status::{check_line, line_parts, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusWindow};
+use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusWindow};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
@@ -563,7 +563,7 @@ fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWind
     let asked = {
         let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
         let status = ui.status.as_ref().map(|(status, _)| status);
-        status_in_window(&mut root, ui.workspace.opened(), status, &mut ui.status_window, ui.workspace.model(), &names)
+        status_in_window(&mut root, ui.workspace.opened(), status, &mut ui.status_window, (ui.workspace.model(), ui.workspace.file_hash()), &names)
     };
     if let Some(asked) = asked {
         status_asked(ui, asked);
@@ -5121,14 +5121,17 @@ fn line_code(ui: &mut egui::Ui, text: &str, names: &[String]) -> Option<String> 
     clicked
 }
 
+/// The model a line typed in the Status window is checked against, and its file's hash.
+type Against<'m> = (&'m crabsim_model::Model, Option<&'m str>);
+
 /// The width the Status window's fields take, leaving room for a button beside them.
 const STATUS_FIELD: f32 = 360.0;
 
 /// A line being written: its text, checked as it is typed, and its stage, source, assumptions and
 /// own check settings, under a Details fold. Whether what is typed can be saved.
-fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &crabsim_model::Model, details_open: bool) -> (bool, egui::Response) {
+fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &Against, checks: &mut LineChecks, details_open: bool) -> (bool, egui::Response) {
     let field = ui.add(egui::TextEdit::singleline(&mut edit.text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text("Press.working_share since start >= 60%").desired_width(f32::INFINITY));
-    let checked = check_line(&edit.text, model);
+    let checked = checks.check(&edit.text, model.0, model.1);
     if let Err(why) = &checked
         && !edit.text.trim().is_empty()
     {
@@ -5169,12 +5172,12 @@ fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &crabs
 /// check settings and latest checks, the next step, the requests waiting as cards, what the model
 /// must do grouped by stage, a line of the user's own to add, and the requests that stand or were
 /// set aside. Esc gives the keys back to the main window; Tab and Enter work its controls.
-fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &crabsim_model::Model, names: &[String]) -> Option<StatusAsk> {
+fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: Against, names: &[String]) -> Option<StatusAsk> {
     let mut asked = None;
     let escaped = root.input(|input| input.key_pressed(egui::Key::Escape));
     egui::CentralPanel::default().show(root, |panel| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |inside| {
-            if let Some(action) = status_contents(inside, path, status, state, model, names) {
+            if let Some(action) = status_contents(inside, path, status, state, &model, names) {
                 asked = Some(StatusAsk::Act(action));
             }
         });
@@ -5213,7 +5216,7 @@ fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Res
 }
 
 /// What the Status window shows, the action the user took, if any.
-fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &crabsim_model::Model, names: &[String]) -> Option<StatusAction> {
+fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &Against, names: &[String]) -> Option<StatusAction> {
     let mut acted = None;
     let Some(path) = path else {
         ui.weak("Open a model to see where it stands.");
@@ -5423,7 +5426,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                         prose(card, &format!("{} revised it since you began: `{revised}`. Carry your change over, then Save.", request.agent.as_deref().unwrap_or("Its agent")));
                     }
                     card.add(egui::TextEdit::singleline(&mut edit.text).id_salt(("draft", &key)).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                    let checked = check_line(&edit.text, model);
+                    let checked = state.checks.check(&edit.text, model.0, model.1);
                     if let Err(why) = &checked {
                         prose_in(card, why, red);
                     }
@@ -5532,7 +5535,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                     if let Some(edit) = state.lines.get_mut(&line.id) {
                         let mut close = false;
                         ui.indent(("change line", &line.id), |inside| {
-                            let (ready, _) = line_fields(inside, &format!("change {}", line.id), edit, model, line.settings.is_some() || line.source.is_some() || line.assumptions.is_some());
+                            let (ready, _) = line_fields(inside, &format!("change {}", line.id), edit, model, &mut state.checks, line.settings.is_some() || line.source.is_some() || line.assumptions.is_some());
                             inside.horizontal(|row| {
                                 if row.add_enabled(ready, egui::Button::new("Save")).clicked() {
                                     acted = Some(StatusAction::ChangeLine { id: line.id.clone(), edit: edit.clone() });
@@ -5573,7 +5576,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             }
         });
         frame.weak("Agreed at once, as you write it: only you change it.");
-        let (ready, field) = line_fields(frame, "new line", &mut state.new_line, model, false);
+        let (ready, field) = line_fields(frame, "new line", &mut state.new_line, model, &mut state.checks, false);
         if state.take_line_wish() {
             field.request_focus();
             field.scroll_to_me(Some(egui::Align::Center));
@@ -9219,7 +9222,7 @@ mod tests {
         let frame = |events: Vec<egui::Event>, state: &mut StatusWindow| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 900.0))), events, ..Default::default() };
             let mut asked = None;
-            let _ = ctx.run_ui(input, |root| asked = status_in_window(root, Some("line.json"), Some(&status), state, &model, &[]));
+            let _ = ctx.run_ui(input, |root| asked = status_in_window(root, Some("line.json"), Some(&status), state, (&model, None), &[]));
             asked
         };
         // t5 in the main window.
@@ -9256,7 +9259,7 @@ mod tests {
             for _ in 0..3 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
                 let output = ctx.run_ui(input, |root| {
-                    status_in_window(root, Some("line.json"), Some(&status), &mut state, &model, &["Press".to_string()]);
+                    status_in_window(root, Some("line.json"), Some(&status), &mut state, (&model, None), &["Press".to_string()]);
                 });
                 problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
                 text = drawn_text(&output);

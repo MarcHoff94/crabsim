@@ -691,6 +691,29 @@ pub fn check_line(text: &str, model: &crabsim_model::Model) -> Result<(), String
     }
 }
 
+/// The lines checked as they were typed, by their text, for the model whose hash they were checked
+/// against: checking one against the model reads a copy of it, too slow to do on every frame of a
+/// large model.
+#[derive(Debug, Clone, Default)]
+pub struct LineChecks {
+    of: Option<String>,
+    known: HashMap<String, Result<(), String>>,
+}
+
+/// The most lines `LineChecks` keeps before it starts afresh.
+const CHECKS_KEPT: usize = 64;
+
+impl LineChecks {
+    /// `check_line` of `text` in `model`, whose file's hash is `of`, worked out once for each.
+    pub fn check(&mut self, text: &str, model: &crabsim_model::Model, of: Option<&str>) -> Result<(), String> {
+        if self.of.as_deref() != of || self.known.len() >= CHECKS_KEPT {
+            self.of = of.map(str::to_string);
+            self.known.clear();
+        }
+        self.known.entry(text.to_string()).or_insert_with(|| check_line(text, model)).clone()
+    }
+}
+
 /// A line being written or changed in the window: the user's own, new or agreed, or a draft.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LineEdit {
@@ -876,6 +899,8 @@ pub struct StatusWindow {
     pub asking: Option<Question>,
     /// The forms of lines and their examples, once `?` asked for them.
     pub syntax: Option<Result<Vec<Syntax>, String>>,
+    /// The lines typed, as checked against the model.
+    pub checks: LineChecks,
 }
 
 impl StatusWindow {

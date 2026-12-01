@@ -5,7 +5,7 @@
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::status::{check_line, line_parts, CheckSettings, LineEdit, NextButton, Row, SettingsEdit, Status};
+use crabsim_ui::status::{check_line, line_parts, CheckSettings, LineChecks, LineEdit, NextButton, Row, SettingsEdit, Status};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -205,6 +205,12 @@ fn the_users_own_lines_and_stage_settings_change_past_an_agent_only_as_a_take_ov
     assert!(at.starts_with("At character 21"), "{at}");
     let unknown = check_line("Mill.working_share since start >= 60%", workspace.model()).unwrap_err();
     assert!(unknown.contains("Mill"), "{unknown}");
+    // The window keeps each line's check until the model changes.
+    let mut checks = LineChecks::default();
+    let mut renamed = workspace.model().clone();
+    renamed.instances[1].name = "Mill".to_string();
+    assert!(checks.check("Mill.working_share since start >= 60%", workspace.model(), Some("before")).is_err());
+    assert!(checks.check("Mill.working_share since start >= 60%", &renamed, Some("after")).is_ok(), "checked again against the model as it is now");
     let syntax = workspace.syntax().unwrap();
     assert!(syntax.len() == 2 && syntax[1].examples.iter().any(|(text, _)| text.contains("entering_mu")), "{syntax:#?}");
 }

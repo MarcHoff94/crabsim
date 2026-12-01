@@ -83,4 +83,4 @@ The UI filters this logging out, because Bevy's logger would otherwise print it.
 cargo bench --bench reference
 ```
 
-About a minute. It runs a copy of the demo model and 429 copies side by side (6,006 objects), and reports events per second, simulated time per wall second and peak memory. The baseline is in `docs/design/first-profile.md`.
+About five minutes. It runs a copy of the demo model and 429 copies side by side (6,006 objects), and reports events per second, simulated time per wall second and peak memory. The baseline is in `docs/design/first-profile.md`.

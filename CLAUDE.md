@@ -51,7 +51,7 @@ cargo test <test_name>
 # Run the long-run test (minutes, on demand, in release)
 cargo test --release --test simulation_run -- --ignored --nocapture the_demo_model
 
-# Run the benchmark (about a minute)
+# Run the benchmark (about five minutes)
 cargo bench --bench reference
 
 # Build the MCP server, then run it as `crabsim-mcp --models <folder>` from a harness, over stdio.

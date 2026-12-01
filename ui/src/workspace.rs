@@ -14,6 +14,7 @@
 use crate::editing::{ActRefusal, EditAction, Editors};
 use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
+use crate::status::{LineEdit, SettingsEdit, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use crate::agents::ChatAgent;
@@ -200,6 +201,24 @@ pub enum Refusal {
     NoModel,
     /// The model file's history holds nothing to undo, or nothing to redo.
     Nothing(String),
+}
+
+/// Why a change to a draft was refused.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftRefusal {
+    /// Its agent revised it since the window read it: its text now.
+    Revised(String),
+    Refused(Refusal),
+}
+
+/// A refusal of the catalogue's in the window's words.
+fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
+    match error.kind {
+        ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
+        ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
+        // The window's font has no arrow, so a connection's name reads "In to Mill" there.
+        _ => Refusal::Invalid(error.to_string().replace(" → ", " to ")),
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -410,6 +429,102 @@ impl Workspace {
             chat.conversation_mut().answered_elsewhere();
         }
         Ok(())
+    }
+
+    /// Changes the draft `id` of the waiting request `request` to `text`, from `was`, its text as
+    /// the window read it (spec issue 172, PR 4). Part of answering, it goes through an agent's
+    /// claim, which the agent keeps, and doesn't refuse the agent's next change; the agent is told
+    /// through the request's thread. Refused with the agent's new text if it revised the draft
+    /// since.
+    pub fn change_draft(&mut self, request: &str, id: &str, was: &str, text: &str) -> Result<(), DraftRefusal> {
+        self.draft_change(request, id, json!({ "change": "set_draft", "request": request, "id": id, "text": text, "was": was }))
+    }
+
+    /// Removes the draft `id` of the waiting request `request`, as `change_draft` changes one.
+    pub fn remove_draft(&mut self, request: &str, id: &str, was: &str) -> Result<(), DraftRefusal> {
+        self.draft_change(request, id, json!({ "change": "remove_draft", "request": request, "id": id, "was": was }))
+    }
+
+    fn draft_change(&mut self, request: &str, id: &str, change: Value) -> Result<(), DraftRefusal> {
+        let path = self.opened.clone().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
+        let catalogue = self.catalogue.as_ref().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
+        match catalogue.call("edit_model", json!({ "path": path, "changes": [change] })) {
+            Ok(_) => {}
+            Err(error) if error.kind == ErrorKind::Conflict => {
+                let now = self.status().ok().and_then(|status| status.request(request)?.drafts.iter().find(|draft| draft.id == id).map(|draft| draft.text.clone()));
+                return Err(match now {
+                    Some(now) => DraftRefusal::Revised(now),
+                    None => DraftRefusal::Refused(Refusal::Invalid(error.message)),
+                });
+            }
+            Err(error) => return Err(DraftRefusal::Refused(refusal_of(error))),
+        }
+        // The chat's card for the request is revised, and its agent told if the chat hosts it.
+        if let Some(chat) = self.chat.as_mut() {
+            chat.conversation_mut().answered_elsewhere();
+        }
+        Ok(())
+    }
+
+    /// Adds a line of the user's own, agreed at once (`add_expectation`). `take_over` makes the
+    /// change while an agent holds the model, which keeps its claim.
+    pub fn add_line(&mut self, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
+        let mut change = json!({ "change": "add_expectation", "text": line.text.trim(), "stage": line.stage });
+        let observations = line.observations().map_err(Refusal::Invalid)?;
+        for (key, value) in [("source", &line.source), ("assumptions", &line.assumptions), ("length", &line.length), ("warm_up", &line.warm_up)] {
+            if !value.trim().is_empty() {
+                change[key] = json!(value.trim());
+            }
+        }
+        if let Some(observations) = observations {
+            change["observations"] = json!(observations);
+        }
+        self.change(change, take_over)
+    }
+
+    /// Changes the agreed line `id` to what `line` gives, its empty fields taking out what it had
+    /// (`set_expectation`).
+    pub fn change_line(&mut self, id: &str, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
+        let observations = line.observations().map_err(Refusal::Invalid)?;
+        let change = json!({
+            "change": "set_expectation", "id": id, "text": line.text.trim(), "stage": line.stage,
+            "source": line.source.trim(), "assumptions": line.assumptions.trim(),
+            "length": line.length.trim(), "warm_up": line.warm_up.trim(), "observations": observations.unwrap_or(0),
+        });
+        self.change(change, take_over)
+    }
+
+    /// Removes the agreed line `id` (`remove_expectation`).
+    pub fn remove_line(&mut self, id: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "remove_expectation", "id": id }), take_over)
+    }
+
+    /// Sets how a stage's checks run (`set_stage_settings`): `stage` is verification or
+    /// validation.
+    pub fn set_stage_settings(&mut self, stage: &str, edit: &SettingsEdit, take_over: bool) -> Result<(), Refusal> {
+        let (length, warm_up, observations) = edit.checked().map_err(Refusal::Invalid)?;
+        self.change(json!({ "change": "set_stage_settings", "stage": stage, "length": length, "warm_up": warm_up, "observations": observations }), take_over)
+    }
+
+    /// Removes requests, in one change: a request that stands leaves its agreed lines to the user
+    /// as their own (`remove_request`).
+    pub fn remove_requests(&mut self, ids: &[String], take_over: bool) -> Result<(), Refusal> {
+        let changes = ids.iter().map(|id| json!({ "change": "remove_request", "id": id })).collect();
+        self.edit(changes, None, take_over)
+    }
+
+    /// The forms of an expectation and of a line about each entering MU, with examples, as the
+    /// `syntax` operation gives them.
+    pub fn syntax(&self) -> Result<Vec<Syntax>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        ["expectation", "entering_mu"].iter().map(|kind| catalogue.call("syntax", json!({ "kind": kind })).map(|syntax| Syntax::from_json(&syntax)).map_err(|error| error.to_string())).collect()
+    }
+
+    /// How many of the open model's requests wait for the user's answer, from the model file as
+    /// the window last read it, so the top bar says so without reading the status.
+    pub fn waiting_for_user(&self) -> usize {
+        let model = self.pending.as_ref().map_or(&self.model, |(_, model)| model);
+        model.requests.iter().filter(|request| request.waiting_for() == Some(crabsim_model::WaitingFor::User)).count()
     }
 
     /// Waits for the checks and runs this window started, for tests.
@@ -1103,12 +1218,7 @@ impl Workspace {
         catalogue.set_take_over(take_over);
         let changed = catalogue.call("edit_model", input);
         catalogue.set_take_over(false);
-        changed.map(|_| ()).map_err(|error| match error.kind {
-            ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
-            ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
-            // The window's font has no arrow, so a connection's name reads "In to Mill" there.
-            _ => Refusal::Invalid(error.to_string().replace(" → ", " to ")),
-        })
+        changed.map(|_| ()).map_err(refusal_of)
     }
 
     // ---------- Undo and redo ----------

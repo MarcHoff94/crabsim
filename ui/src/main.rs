@@ -39,10 +39,10 @@ use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
 use crabsim_ui::history::{Entry, History, Jump};
-use crabsim_ui::status::{ExpectationLine, Status};
+use crabsim_ui::status::{check_line, line_parts, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusWindow};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
-use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, Refusal, ValueFrom, Workspace};
+use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -144,6 +144,8 @@ fn main() {
     // agents (spec issue 174, PR 4).
     let remembered_file = home.map(|home| home.join(crabsim_ui::chat::REMEMBERED_FILE));
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
+    // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
+    let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
     if let Some(registry) = opts.registry {
         workspace.chat_agent_mut().set_registry_url(registry);
     }
@@ -255,8 +257,7 @@ fn main() {
             pending_lines: std::collections::VecDeque::new(),
             history: None,
             status: None,
-            status_note: None,
-            status_comments: std::collections::HashMap::new(),
+            status_window: remembered_status,
             confirm_undo: None,
             select_names: None,
             grouping: false,
@@ -270,6 +271,7 @@ fn main() {
         .insert_resource(Session(Mutex::new(session)))
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
+        .init_resource::<StatusWindowOwn>()
         .add_systems(Startup, (setup, watch_the_open_file))
         .add_systems(
             Update,
@@ -287,9 +289,11 @@ fn main() {
                 .chain(),
         )
         .add_systems(Update, chat_window)
+        .add_systems(Update, status_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems)))
+        .add_systems(StatusWindowPass, status_window_pass)
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems)))
         .run();
 }
 
@@ -442,6 +446,274 @@ fn remember_the_chat(ui: Res<Ui>, mut saved: Local<Option<Remembered>>, mut exit
         }
         *saved = now;
     }
+}
+
+/// The schedule the Status window's egui context runs in (spec issue 172, PR 4), as the chat's own
+/// window runs in `ChatWindowPass`.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct StatusWindowPass;
+
+/// The Status window and the camera its egui context is on, while it is open.
+#[derive(Resource, Default)]
+struct StatusWindowOwn(Option<(Entity, Entity)>);
+
+/// The Status window's size the first time it opens, in logical points, and the least it may be.
+const STATUS_WINDOW_SIZE: (f32, f32) = (640.0, 900.0);
+const STATUS_WINDOW_LEAST: (f32, f32) = (420.0, 360.0);
+
+/// Opens and closes the Status window as it is opened and closed, keeps where it is, and brings it
+/// to the front: the first time on a screen other than the main window's if there is one, and
+/// otherwise centred over the main window. Closing it only closes it.
+fn status_window(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    mut own: ResMut<StatusWindowOwn>,
+    mut closing: MessageReader<WindowCloseRequested>,
+    mut windows: Query<(Entity, &mut Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
+    monitors: Query<(Entity, &Monitor)>,
+) {
+    let ui = &mut *ui;
+    for request in closing.read() {
+        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
+            commands.entity(camera).despawn();
+            own.0 = None;
+            ui.status_window.close();
+            ui.main_wanted = true;
+        }
+    }
+    let screens: Vec<(Entity, Screen)> = monitors
+        .iter()
+        .map(|(entity, monitor)| {
+            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
+            (entity, screen)
+        })
+        .collect();
+    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
+    if let Some((window, _)) = own.0
+        && let Ok((_, window, on, _)) = windows.get(window)
+        && let WindowPosition::At(at) = window.position
+        && let Some(screen) = screen_of(on)
+    {
+        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
+        if ui.status_window.place() != Some(&place) {
+            ui.status_window.moved_to(place);
+        }
+    }
+    match (ui.status_window.shown(), own.0) {
+        (true, None) => {
+            let main = windows.iter().find(|(.., primary)| *primary);
+            let main_screen = main.and_then(|(_, _, on, _)| screen_of(on));
+            let (width, height) = ui.status_window.place().map_or(STATUS_WINDOW_SIZE, |place| (place.width, place.height));
+            // With no other screen, centred over the main window.
+            let alone = match main {
+                Some((_, window, _, _)) => match window.position {
+                    WindowPosition::At(at) => {
+                        let scale = window.resolution.scale_factor();
+                        let size = ((width * scale).round() as u32, (height * scale).round() as u32);
+                        crabsim_ui::chat::centred_over((at.x, at.y), (window.physical_width(), window.physical_height()), size)
+                    }
+                    _ => main_screen.map_or(Placement::Automatic, Placement::CentredOn),
+                },
+                None => Placement::Automatic,
+            };
+            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
+            let position = match crabsim_ui::chat::placement_or(ui.status_window.place(), &listed, main_screen, alone) {
+                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
+                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
+                Placement::Automatic => WindowPosition::Automatic,
+            };
+            let window = commands
+                .spawn(Window {
+                    title: "crabsim: status".into(),
+                    position,
+                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
+                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: STATUS_WINDOW_LEAST.0, min_height: STATUS_WINDOW_LEAST.1, ..default() },
+                    // Brought to the front once it is there, as the chat's own window is.
+                    focused: false,
+                    ..default()
+                })
+                .id();
+            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(StatusWindowPass))).id();
+            own.0 = Some((window, camera));
+        }
+        (false, Some((window, camera))) => {
+            commands.entity(camera).despawn();
+            commands.entity(window).despawn();
+            own.0 = None;
+        }
+        _ => {}
+    }
+    if let Some((window, _)) = own.0
+        && windows.contains(window)
+        && ui.status_window.take_to_front()
+        && let Ok((_, mut window, _, _)) = windows.get_mut(window)
+        && !window.focused
+    {
+        window.focused = true;
+    }
+}
+
+/// Draws the Status window in its own egui context, while it is open.
+fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWindowOwn>, mut ui: ResMut<Ui>) -> Result {
+    let Some((_, camera)) = own.0 else { return Ok(()) };
+    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
+    let ctx = context.get_mut().clone();
+    let ui = &mut *ui;
+    let mut root = egui::Ui::new(ctx.clone(), "status window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
+    let asked = {
+        let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
+        let status = ui.status.as_ref().map(|(status, _)| status);
+        status_in_window(&mut root, ui.workspace.opened(), status, &mut ui.status_window, ui.workspace.model(), &names)
+    };
+    if let Some(asked) = asked {
+        status_asked(ui, asked);
+        // The main window's pass reads the status again on its next frame.
+        ctx.request_repaint();
+    }
+    // A check going on is read again while the window is open.
+    if matches!(&ui.status, Some((Ok(status), _)) if status.checking()) {
+        ctx.request_repaint_after(STATUS_READ_CHECKING);
+    }
+    Ok(())
+}
+
+/// Writes where the Status window was into crabsim's own folder for the user, once it closed or as
+/// crabsim ends with it open, so moving it isn't written on every step of the move.
+fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
+    let Some(file) = &ui.remembered_file else { return };
+    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
+    let now = ui.status_window.place().cloned();
+    let saved = saved.get_or_insert_with(|| now.clone());
+    if *saved != now && (ending || !ui.status_window.shown()) {
+        if let Some(place) = &now
+            && let Err(why) = crabsim_ui::chat::write_place(file, STATUS_REMEMBERED, place)
+        {
+            warn!("{why}");
+        }
+        *saved = now;
+    }
+}
+
+/// Where `window.json` keeps the Status window's place, beside the chat's.
+const STATUS_REMEMBERED: &str = "status";
+
+/// Does what the Status window asked: an action, asking first where it must, the answer to its
+/// question, or giving the keys back to the main window.
+fn status_asked(ui: &mut Ui, asked: StatusAsk) {
+    match asked {
+        StatusAsk::GiveBack => ui.main_wanted = true,
+        StatusAsk::Confirm(false) => ui.status_window.asking = None,
+        StatusAsk::Confirm(true) => {
+            if let Some(question) = ui.status_window.asking.take() {
+                status_act(ui, question.action, true, question.take_over);
+            }
+        }
+        StatusAsk::Act(action) => status_act(ui, action, false, false),
+    }
+}
+
+/// The agent holding the open model, as "agent-3 (claude-code)", if one does.
+fn agent_holding(ui: &Ui) -> Option<String> {
+    let path = ui.workspace.opened()?;
+    ui.editors.as_ref()?.as_ref().ok()?.agent_holding(path).map(|claim| format!("{} ({})", claim.agent, claim.client))
+}
+
+/// Carries out what the user did in the Status window. A removal asks first; a change of the
+/// user's own that an agent's claim refuses asks "Change anyway", as every other change of the
+/// user's does. `confirmed` once asked, and `take_over` past an agent's claim.
+fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: bool) {
+    if action.asks_first() && !confirmed {
+        let held = agent_holding(ui);
+        let text = match &action {
+            StatusAction::RemoveRequests(ids) => {
+                let status = ui.status.as_ref().and_then(|(status, _)| status.as_ref().ok());
+                let theirs: Vec<String> = ids.iter().filter_map(|id| status.and_then(|status| status.request(id)).filter(|request| request.stands()).map(|request| request.lines.clone())).flatten().collect();
+                let what = if ids.len() == 1 { ids[0].clone() } else { format!("these {} requests", ids.len()) };
+                let mut text = format!("Remove {what} from the record? The change history keeps it, so undo (u) brings it back.");
+                if !theirs.is_empty() {
+                    text += &format!(" The agreed lines {} become your own.", theirs.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", "));
+                }
+                text
+            }
+            StatusAction::RemoveLine(id) => format!("Remove your line `{id}`? Undo (u) brings it back."),
+            _ => String::new(),
+        };
+        let (text, yes) = match &held {
+            Some(agent) => (format!("{text} {agent} holds the model: this changes it past its claim, and the agent reads it again before its next change."), "Remove anyway"),
+            None => (text, "Remove"),
+        };
+        ui.status_window.asking = Some(Question { text, yes: yes.to_string(), action, take_over: held.is_some() });
+        return;
+    }
+    let done = match &action {
+        StatusAction::Answer { request, answer, comment } => ui.workspace.answer(request, answer, comment.as_deref()).map(|()| match *answer {
+            "accept" => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+            "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
+            _ => format!("Declined {request}: it stays, set aside, with your reason"),
+        }),
+        StatusAction::Check(stage) => match ui.workspace.check_stage(stage) {
+            Ok(runs) => Ok(format!("Checking {stage} with {}", runs.join(", "))),
+            Err(why) => Err(Refusal::Invalid(why)),
+        },
+        StatusAction::ChangeDraft { request, id, was, text } => match ui.workspace.change_draft(request, id, was, text) {
+            Ok(()) => Ok(format!("Changed `{id}` of {request}: its agent is told")),
+            Err(DraftRefusal::Revised(now)) => {
+                ui.status_window.revised(request, id, now);
+                ui.status_window.note = Some(format!("The agent revised `{id}` since you began: its new text is above the field"));
+                ui.status = None;
+                return;
+            }
+            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
+        },
+        StatusAction::RemoveDraft { request, id, was } => match ui.workspace.remove_draft(request, id, was) {
+            Ok(()) => Ok(format!("Took `{id}` out of {request}: its agent is told")),
+            Err(DraftRefusal::Revised(_)) => Err(Refusal::Invalid(format!("The agent revised `{id}` since the window read it: look at it again before you take it out"))),
+            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
+        },
+        StatusAction::AddLine(line) => ui.workspace.add_line(line, take_over).map(|()| "Added your line: it is agreed".to_string()),
+        StatusAction::ChangeLine { id, edit } => ui.workspace.change_line(id, edit, take_over).map(|()| format!("Changed your line `{id}`")),
+        StatusAction::RemoveLine(id) => ui.workspace.remove_line(id, take_over).map(|()| format!("Removed your line `{id}`")),
+        StatusAction::StageSettings { stage, edit } => ui.workspace.set_stage_settings(stage, edit, take_over).map(|()| format!("The {stage} stage's checks run over {} now", crabsim_ui::status::CheckSettings { length: edit.length.clone(), warm_up: edit.warm_up.clone(), observations: edit.observations.trim().parse().unwrap_or(1) }.words())),
+        StatusAction::RemoveRequests(ids) => ui.workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
+        StatusAction::ShowProblems => {
+            ui.validation = Some(ui.workspace.validate());
+            ui.main_wanted = true;
+            return;
+        }
+        StatusAction::Select(name) => {
+            if let Some(id) = ui.view.objects().iter().find(|object| &object.name == name).map(|object| object.id) {
+                ui.view.select(Some(id));
+                if let Some(camera) = ui.camera.as_mut() {
+                    camera.centre = ui.view.objects()[id as usize].centre;
+                    ui.camera_moved = true;
+                }
+            }
+            return;
+        }
+        StatusAction::Syntax => {
+            ui.status_window.syntax = Some(ui.workspace.syntax());
+            return;
+        }
+    };
+    match done {
+        Ok(note) => {
+            ui.status_window.done(&action);
+            ui.status_window.note = Some(note);
+            ui.history = None;
+        }
+        // An agent holds the model: as everywhere else, the user may change it anyway.
+        Err(Refusal::NotEditor(why)) if action.takes_over() && !take_over => {
+            let agent = agent_holding(ui).unwrap_or_else(|| "An agent".to_string());
+            ui.status_window.asking = Some(Question {
+                text: format!("{agent} holds the model: {why}. Change it anyway? The agent keeps its claim and reads the model again before its next change."),
+                yes: "Change anyway".to_string(),
+                action,
+                take_over: true,
+            });
+        }
+        Err(refusal) => ui.status_window.note = Some(refused_text(&refusal)),
+    }
+    ui.status = None;
 }
 
 /// The names of the objects selected on the canvas, which go with a message to the chat's agent.
@@ -604,13 +876,12 @@ struct Ui {
     /// The open model's change history, as last read, while the Agents tab shows it. `None` reads
     /// it again.
     history: Option<Result<History, String>>,
-    /// Where the open model stands, as last read while the Status tab shows it, and when, in wall
-    /// time. `None` reads it again.
+    /// Where the open model stands, as last read while the Status window is open, and when, in
+    /// wall time. `None` reads it again.
     status: Option<(Result<Status, String>, Duration)>,
-    /// What the last action in the Status tab did, or why it was refused.
-    status_note: Option<String>,
-    /// The comment typed under each waiting request in the Status tab, by its id.
-    status_comments: std::collections::HashMap<String, String>,
+    /// The Status window (spec issue 172, PR 4): open or closed, where it was, and what is typed
+    /// and unfolded in it.
+    status_window: StatusWindow,
     /// An undo or redo waiting for the user to confirm it.
     confirm_undo: Option<StepAsk>,
     /// The instances to select once the model an undo or redo just saved is drawn, by name,
@@ -869,19 +1140,10 @@ enum Tab {
     Inspector,
     Paths,
     Agents,
-    Status,
 }
 
-/// What the Status tab asks for.
-enum StatusAsk {
-    /// Answers a waiting request: `accept`, `ask_for_changes` or `decline`, with the comment typed
-    /// under it.
-    Answer { request: String, answer: &'static str, comment: Option<String> },
-    /// Checks a stage: verification or validation.
-    Check(&'static str),
-}
-
-/// How often the Status tab reads the status again while it shows it, quicker while a check runs.
+/// How often the Status window reads the status again while it is open, quicker while a check
+/// runs.
 const STATUS_READ_AGAIN: Duration = Duration::from_secs(3);
 const STATUS_READ_CHECKING: Duration = Duration::from_millis(500);
 
@@ -1664,9 +1926,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if ui.tab == Tab::Agents && ui.history.is_none() && ui.workspace.opened().is_some() {
         ui.history = Some(ui.workspace.history());
     }
-    // Where the open model stands, for the Status tab, read again every few seconds while it
-    // shows it, on frames drawn anyway, and quickly while a check runs, which wakes the window.
-    if ui.tab == Tab::Status && ui.workspace.opened().is_some() {
+    // Where the open model stands, for the Status window, read again every few seconds while it
+    // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
+    if ui.status_window.shown() && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) {
@@ -1701,11 +1963,16 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut chat_toggled = false;
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, chat, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, chat, status_window, .. } = &mut *ui;
         let mut chat_shown = chat.shown();
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, &mut chat_shown);
+        let mut status_clicked = false;
+        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
         if chat_shown != chat.shown() {
             chat_toggled = true;
+        }
+        // Open or not, the button brings it to the front with the keyboard.
+        if status_clicked {
+            status_window.open();
         }
     });
     if chat_toggled && ui.chat.toggle() {
@@ -1761,7 +2028,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut dock_asked = None;
     let mut editors_action = None;
     let mut history_clicked = None;
-    let mut status_asked = None;
     let mut several_asked = None;
     // The values shared by several selected objects, read again when the selection changes.
     let several: Vec<u32> = ui.view.selection().to_vec();
@@ -1817,14 +2083,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 (Tab::Inspector, "Inspector", "A summary of the object clicked on the canvas. Double-click it for a window with everything about it (t1)"),
                 (Tab::Paths, "Paths", "See the model's routes, weights and distribution strategies on the canvas. Values change in the inspector (t3)"),
                 (Tab::Agents, "Agents", "The AI agents changing this folder's models, what they're doing, and your control of them (t4)"),
-                (Tab::Status, "Status", "Where the model stands: what you asked for, the expectations that check it, their verdicts, its stage, and what to do next (t5)"),
             ] {
                 if row.selectable_label(ui.tab == tab, label).on_hover_text(hint).clicked() && ui.tab != tab {
                     ui.tab = tab;
                     ui.editors = None;
                     ui.history = None;
-                    ui.status = None;
-                    ui.status_note = None;
                     ui.editors_note = None;
                 }
             }
@@ -1856,7 +2119,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                 history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
             }
-            Tab::Status => status_asked = status_tab(panel, ui.workspace.opened().is_some(), ui.status.as_ref().map(|(status, _)| status), ui.status_note.as_deref(), &mut ui.status_comments),
         });
     }).1;
     // Full states are asked for while the statistics window is open, or the Paths tab weighs the
@@ -1885,29 +2147,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             open_window(ui, id);
         }
         None => {}
-    }
-    // The user answers a request, or checks a stage.
-    if let Some(asked) = status_asked {
-        ui.status_note = Some(match asked {
-            StatusAsk::Answer { request, answer, comment } => match ui.workspace.answer(&request, answer, comment.as_deref()) {
-                Ok(()) => {
-                    ui.history = None;
-                    ui.status_comments.remove(&request);
-                    match answer {
-                        "accept" => format!("Accepted {request}: its lines are agreed, and only you change them now"),
-                        "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
-                        _ => format!("Declined {request}: it stays, folded away, with your reason"),
-                    }
-                }
-                Err(refusal) => refused_text(&refusal),
-            },
-            StatusAsk::Check(stage) => match ui.workspace.check_stage(stage) {
-                Ok(runs) => format!("Checking {stage} with {}", runs.join(", ")),
-                Err(why) => why,
-            },
-        });
-        ui.status = None;
-        ui.view.commanded(wall);
     }
     // A click on a change goes back, or on, to the model as it was after it, asking first.
     if let Some(number) = history_clicked {
@@ -2391,6 +2630,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.model_generation += 1;
     if new_model {
         ui.paths = ui.paths.for_another_model();
+        ui.status_window.another_model();
     }
     ui.history = None;
     ui.status = None;
@@ -3323,6 +3563,7 @@ fn top_bar(
     keep_changes: &mut bool,
     statistics_open: &mut bool,
     chat_shown: &mut bool,
+    status: (bool, &mut bool),
 ) -> Option<Request> {
     let mut request = None;
     // Two rows, each narrower than the window's minimum width, so neither wraps or loses a
@@ -3468,6 +3709,14 @@ fn top_bar(
             let chat = "Talk to an agent, such as Claude Code, beside the model: it changes models through crabsim's operations, and every call it makes shows (t6 opens it, C shows or hides it)";
             if ui.selectable_label(*chat_shown, "Chat").on_hover_text(chat).clicked() {
                 *chat_shown = !*chat_shown;
+            }
+            // Read from the model file, so it says so with the window closed.
+            let waiting = workspace.waiting_for_user();
+            let label = if waiting > 0 { format!("Status \u{b7} {waiting} waiting") } else { "Status".to_string() };
+            let status_hint = "Where the model stands, in a window of its own: what it must do and whether it does, the requests waiting for your answer, and what to do next (t5)";
+            let (status_open, status_clicked) = status;
+            if ui.selectable_label(status_open, label).on_hover_text(status_hint).clicked() {
+                *status_clicked = true;
             }
             if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
                 *statistics_open = !*statistics_open;
@@ -4807,146 +5056,633 @@ fn refused_text(refusal: &Refusal) -> String {
     }
 }
 
-/// The Status tab: where the open model stands, the requests with their drafts and what was
-/// said, the three answers on a request waiting for the user, each agreed expectation with its
-/// verdict, and Verify and Validate.
-fn status_tab(ui: &mut egui::Ui, opened: bool, status: Option<&Result<Status, String>>, note: Option<&str>, comments: &mut std::collections::HashMap<String, String>) -> Option<StatusAsk> {
-    ui.heading("Status");
-    let mut asked = None;
-    let status = match (opened, status) {
-        (false, _) => {
-            ui.label(egui::RichText::new("Open a model to see where it stands.").weak());
-            return None;
-        }
-        (true, Some(Ok(status))) => status,
-        (true, Some(Err(error))) => {
-            ui.label(egui::RichText::new(error).weak());
-            return None;
-        }
-        (true, None) => return None,
-    };
-    let stage_colour = match status.stage.as_str() {
-        "validated" => egui::Color32::from_rgb(80, 200, 120),
-        "verified" => egui::Color32::from_rgb(120, 180, 240),
-        _ => egui::Color32::from_rgb(200, 200, 200),
-    };
-    ui.horizontal(|row| {
-        row.label("Stage:");
-        row.colored_label(stage_colour, egui::RichText::new(&status.stage).strong())
-            .on_hover_text("Draft until a deterministic run meets every agreed verification expectation; verified then; validated once runs with randomness also meet the agreed validation expectations. crabsim sets it from its checks.");
-    });
-    for (name, check) in [("Verification", &status.verification), ("Validation", &status.validation)] {
-        ui.label(egui::RichText::new(format!("{name}: {}", check.summary)).small());
+/// What the Status window asks of the main window.
+#[derive(Debug, Clone, PartialEq)]
+enum StatusAsk {
+    Act(StatusAction),
+    /// Esc: the keys go back to the canvas, in the main window.
+    GiveBack,
+    /// Its question answered: go ahead, or not.
+    Confirm(bool),
+}
+
+/// A verdict as a word and its colour, as the Status window marks a line.
+fn verdict_mark(line: &ExpectationLine) -> (&'static str, egui::Color32) {
+    match (line.verdict.as_deref(), line.current) {
+        (Some("met"), true) => ("met", egui::Color32::from_rgb(80, 200, 120)),
+        (Some("undecided"), true) => ("undecided", egui::Color32::from_rgb(240, 200, 80)),
+        (Some(_), false) => ("before a change", egui::Color32::GRAY),
+        (Some(_), true) => ("not met", egui::Color32::from_rgb(230, 90, 80)),
+        (None, _) => ("unchecked", egui::Color32::GRAY),
     }
-    ui.horizontal(|row| {
-        let verify = row
-            .add_enabled(status.has_stage("verification") && status.verification.running.is_empty(), egui::Button::new("Verify"))
-            .on_hover_text("Runs the model without randomness, no failures, and judges the verification lines, drafts too. Also done by itself when the model opens and when an agent releases it");
-        if verify.clicked() {
-            asked = Some(StatusAsk::Check("verification"));
-        }
-        let validate = row
-            .add_enabled(status.has_stage("validation") && status.validation.running.is_empty(), egui::Button::new("Validate"))
-            .on_hover_text("Runs an experiment with randomness and judges the validation lines by their 95% intervals");
-        if validate.clicked() {
-            asked = Some(StatusAsk::Check("validation"));
-        }
-    });
-    if let Some(note) = note {
-        ui.colored_label(egui::Color32::from_rgb(240, 200, 80), note);
-    }
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(format!("Next: {}", status.next)).italics());
-    let expectation_line = |ui: &mut egui::Ui, expectation: &ExpectationLine| {
-        let colour = match (expectation.verdict.as_deref(), expectation.current) {
-            (Some("met"), true) => egui::Color32::from_rgb(80, 200, 120),
-            (Some("not_met" | "error"), true) => egui::Color32::from_rgb(230, 90, 80),
-            (Some("undecided"), true) => egui::Color32::from_rgb(240, 200, 80),
-            _ => egui::Color32::GRAY,
+}
+
+/// crabsim's text with what its backticks mark drawn as code, wrapping.
+fn prose(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let colour = ui.visuals().text_color();
+    prose_in(ui, text, colour)
+}
+
+/// As `prose`, in `colour`, such as faint for what is secondary or red for a refusal.
+fn prose_in(ui: &mut egui::Ui, text: &str, colour: egui::Color32) -> egui::Response {
+    let style = ui.style().clone();
+    let mut job = egui::text::LayoutJob::default();
+    for span in crabsim_ui::markdown::spans(text) {
+        let format = egui::TextFormat {
+            font_id: if span.code { egui::TextStyle::Monospace.resolve(&style) } else { egui::TextStyle::Body.resolve(&style) },
+            color: colour,
+            background: if span.code { ui.visuals().code_bg_color } else { egui::Color32::TRANSPARENT },
+            ..Default::default()
         };
-        ui.horizontal_wrapped(|row| {
-            row.colored_label(colour, expectation.verdict_text());
-            row.label(format!("{}: {}", expectation.id, expectation.text));
+        job.append(&span.text, 0.0, format);
+    }
+    ui.add(egui::Label::new(job).wrap())
+}
+
+/// A line drawn as code, each object it names a link that selects it on the canvas: the name
+/// clicked, if one was.
+fn line_code(ui: &mut egui::Ui, text: &str, names: &[String]) -> Option<String> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing.x = 0.0;
+        for (part, name) in line_parts(text, names) {
+            match name {
+                Some(name) => {
+                    if row.link(egui::RichText::new(part).code()).on_hover_text(format!("Select {name} on the canvas")).clicked() {
+                        clicked = Some(name);
+                    }
+                }
+                None => {
+                    row.label(egui::RichText::new(part).code());
+                }
+            }
+        }
+    });
+    clicked
+}
+
+/// The width the Status window's fields take, leaving room for a button beside them.
+const STATUS_FIELD: f32 = 360.0;
+
+/// A line being written: its text, checked as it is typed, and its stage, source, assumptions and
+/// own check settings, under a Details fold. Whether what is typed can be saved.
+fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &crabsim_model::Model, details_open: bool) -> (bool, egui::Response) {
+    let field = ui.add(egui::TextEdit::singleline(&mut edit.text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text("Press.working_share since start >= 60%").desired_width(f32::INFINITY));
+    let checked = check_line(&edit.text, model);
+    if let Err(why) = &checked
+        && !edit.text.trim().is_empty()
+    {
+        prose_in(ui, why, egui::Color32::from_rgb(230, 120, 110));
+    }
+    ui.horizontal(|row| {
+        row.label("Stage");
+        egui::ComboBox::from_id_salt((salt, "stage")).selected_text(if edit.stage == "validation" { "Validation" } else { "Verification" }).show_ui(row, |menu| {
+            menu.selectable_value(&mut edit.stage, "verification".to_string(), "Verification")
+                .on_hover_text("Judged by a run without randomness: the model behaves as built");
+            menu.selectable_value(&mut edit.stage, "validation".to_string(), "Validation")
+                .on_hover_text("Judged by an experiment with randomness against the real line, such as a reference figure with a tolerance");
         });
-        let mut said = vec![expectation.stage.clone()];
-        said.extend(expectation.replaces.iter().map(|out| format!("replaces {out}")));
-        said.extend(expectation.source.iter().map(|source| format!("from {source}")));
-        said.extend(expectation.found.iter().map(|found| format!("found {found}")));
-        said.extend(expectation.note.iter().cloned());
-        ui.label(egui::RichText::new(said.join("; ")).small().weak());
-        if let Some(why) = &expectation.cannot_be_met {
-            ui.colored_label(egui::Color32::from_rgb(230, 90, 80), format!("Can't be met: {}", why.strip_prefix("it can't be met: ").unwrap_or(why)))
-                .on_hover_text("crabsim works this out from the model, without running it");
-        }
-    };
-    let request_block = |ui: &mut egui::Ui, request: &crabsim_ui::status::RequestLine, comments: &mut std::collections::HashMap<String, String>, asked: &mut Option<StatusAsk>| {
-        ui.label(egui::RichText::new(format!("{}: {}", request.id, request.origin())).strong());
-        let by = request.agent.as_ref().map(|agent| format!(", by {agent}")).unwrap_or_default();
-        ui.label(egui::RichText::new(format!("{}{by}", request.state_text())).small());
-        if let Some(restatement) = &request.restatement {
-            ui.label(format!("Restated: {restatement}"));
-        }
-        if request.state == "waiting" || request.state == "declined" {
-            for draft in &request.drafts {
-                ui.indent(("draft", &request.id, &draft.id), |ui| expectation_line(ui, draft));
+    });
+    let observations = edit.observations();
+    egui::CollapsingHeader::new("Details").id_salt((salt, "details")).default_open(details_open).show(ui, |inside| {
+        egui::Grid::new((salt, "details grid")).num_columns(2).show(inside, |grid| {
+            for (label, value, hint) in [
+                ("Source", &mut edit.source, "Where it comes from: a document, a person, the MES"),
+                ("Assumptions", &mut edit.assumptions, "What it takes for granted, such as two shifts a day"),
+                ("Length", &mut edit.length, "How long its check runs after the warm-up, such as 8h, if not as its stage's"),
+                ("Warm-up", &mut edit.warm_up, "Its check's warm-up, such as 1h, if not as its stage's"),
+                ("Observations", &mut edit.observations, "How many observations its check runs, if not as its stage's"),
+            ] {
+                grid.label(label).on_hover_text(hint);
+                grid.add(egui::TextEdit::singleline(value).id_salt((salt, label)).desired_width(STATUS_FIELD));
+                grid.end_row();
             }
-            for out in &request.removes {
-                ui.indent(("removes", &request.id, out), |ui| ui.label(format!("Removes {out}")));
+        });
+    });
+    if let Err(why) = &observations {
+        ui.colored_label(egui::Color32::from_rgb(230, 120, 110), why);
+    }
+    (checked.is_ok() && observations.is_ok(), field)
+}
+
+/// The Status window (spec issue 172, PR 4), filling a window of its own: the stages with their
+/// check settings and latest checks, the next step, the requests waiting as cards, what the model
+/// must do grouped by stage, a line of the user's own to add, and the requests that stand or were
+/// set aside. Esc gives the keys back to the main window; Tab and Enter work its controls.
+fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &crabsim_model::Model, names: &[String]) -> Option<StatusAsk> {
+    let mut asked = None;
+    let escaped = root.input(|input| input.key_pressed(egui::Key::Escape));
+    egui::CentralPanel::default().show(root, |panel| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |inside| {
+            if let Some(action) = status_contents(inside, path, status, state, model, names) {
+                asked = Some(StatusAsk::Act(action));
             }
-        } else {
-            for expectation in status.expectations_of(request) {
-                ui.indent(("expectation", &request.id, &expectation.id), |ui| expectation_line(ui, expectation));
-            }
-        }
-        for said in &request.thread {
-            ui.label(egui::RichText::new(said.text()).small().weak()).on_hover_text(said.at.as_str());
-        }
-        if request.awaits_user() {
-            let comment = comments.entry(request.id.clone()).or_default();
-            ui.add(egui::TextEdit::singleline(comment).hint_text("What to change, or why you decline").desired_width(f32::INFINITY));
-            let given = !comment.trim().is_empty();
-            let comment = given.then(|| comment.trim().to_string());
-            ui.horizontal(|row| {
-                if row.button("Accept").on_hover_text("Accepts the whole request: its drafts become agreed expectations, which only you change").clicked() {
-                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "accept", comment: comment.clone() });
+        });
+    });
+    if let Some(question) = state.asking.clone() {
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::new("status question")).show(root.ctx(), |dialog| {
+            dialog.set_max_width(420.0);
+            prose(dialog, &question.text);
+            dialog.add_space(6.0);
+            dialog.horizontal(|row| {
+                let yes = row.button(&question.yes);
+                // The first answer has the keyboard, so Enter answers it and Tab moves on.
+                if !row.memory(|memory| memory.focused().is_some()) {
+                    yes.request_focus();
                 }
-                if row.add_enabled(given, egui::Button::new("Ask for changes")).on_hover_text("Sends your comment to the agent, which works it into this request; it then waits for you again").on_disabled_hover_text("Type what you want changed first").clicked() {
-                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "ask_for_changes", comment: comment.clone() });
+                if yes.clicked() {
+                    answer = Some(true);
                 }
-                if row.add_enabled(given, egui::Button::new("Decline")).on_hover_text("Declines it with your reason: it stays, folded away, so no agent proposes it again without knowing").on_disabled_hover_text("Type why you decline it first").clicked() {
-                    *asked = Some(StatusAsk::Answer { request: request.id.clone(), answer: "decline", comment: comment.clone() });
+                if row.button("Cancel").clicked() {
+                    answer = Some(false);
                 }
             });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        if let Some(answer) = answer {
+            asked = Some(StatusAsk::Confirm(answer));
+        }
+    } else if escaped {
+        asked = Some(StatusAsk::GiveBack);
+    }
+    state.had_keyboard = root.memory(|memory| memory.focused().is_some());
+    asked
+}
+
+/// What the Status window shows, the action the user took, if any.
+fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &crabsim_model::Model, names: &[String]) -> Option<StatusAction> {
+    let mut acted = None;
+    let Some(path) = path else {
+        ui.weak("Open a model to see where it stands.");
+        return None;
+    };
+    let status = match status {
+        Some(Ok(status)) => status,
+        Some(Err(error)) => {
+            ui.weak(error);
+            return None;
+        }
+        None => {
+            ui.weak("Reading where the model stands");
+            return None;
         }
     };
-    for request in status.requests.iter().filter(|request| !request.folded()) {
-        ui.add_space(6.0);
-        ui.separator();
-        request_block(ui, request, comments, &mut asked);
-    }
-    let unrequested = status.unrequested();
-    if !unrequested.is_empty() {
-        ui.add_space(6.0);
-        ui.separator();
-        ui.label(egui::RichText::new("Your own expectations").strong());
-        for expectation in unrequested {
-            expectation_line(ui, expectation);
+    let keyboard = state.take_keyboard_wish();
+    let scroll_to = state.take_scroll();
+    let red = egui::Color32::from_rgb(230, 120, 110);
+
+    // ---- Stages ----
+    ui.horizontal_wrapped(|row| {
+        row.heading(path);
+        row.add_space(12.0);
+        let reached = match status.stage.as_str() {
+            "validated" => 2,
+            "verified" => 1,
+            _ => 0,
+        };
+        for (at, name) in ["Draft", "Verified", "Validated"].into_iter().enumerate() {
+            if at > 0 {
+                row.weak(" / ");
+            }
+            let text = egui::RichText::new(name);
+            let label = if at == reached {
+                row.label(text.strong().color(match at {
+                    2 => egui::Color32::from_rgb(80, 200, 120),
+                    1 => egui::Color32::from_rgb(120, 180, 240),
+                    _ => row.visuals().strong_text_color(),
+                }))
+            } else if at < reached {
+                row.label(text)
+            } else {
+                row.label(text.weak())
+            };
+            label.on_hover_text("Draft until a run without randomness meets every agreed verification line; verified then; validated once an experiment with randomness also meets the agreed validation lines. crabsim sets it from its checks");
+        }
+    });
+    let mut first_control: Option<egui::Response> = None;
+    for (name, stage, check_label) in [("Verification", "verification", "Verify"), ("Validation", "validation", "Validate")] {
+        let check = status.check_of(stage);
+        let editing = state.settings.as_ref().is_some_and(|(at, _)| at == stage);
+        ui.horizontal_wrapped(|row| {
+            row.strong(name);
+            row.label(check.settings.words());
+            let pencil = row.add_enabled(!editing, egui::Button::new("\u{1f58a}").small()).on_hover_text(format!("Change how the {stage} stage's checks run: their length, warm-up and observations"));
+            if pencil.clicked() {
+                state.edit_settings(stage, &check.settings);
+            }
+            first_control.get_or_insert(pencil);
+            let hint = if stage == "verification" {
+                "Runs the model without randomness, no failures, and judges the verification lines, drafts too. Also done by itself when the model opens and when an agent releases it"
+            } else {
+                "Runs an experiment with randomness and judges the validation lines by their 95% intervals"
+            };
+            let button = row.add_enabled(status.has_stage(stage) && check.running.is_empty(), egui::Button::new(check_label)).on_hover_text(hint).on_disabled_hover_text(if check.running.is_empty() {
+                format!("The model has no {stage} lines yet")
+            } else {
+                "A check is running".to_string()
+            });
+            if button.clicked() {
+                acted = Some(StatusAction::Check(stage));
+            }
+        });
+        let lines: Vec<&ExpectationLine> = status.expectations.iter().filter(|line| line.stage == stage).collect();
+        let mut latest = check.summary.clone();
+        if !lines.is_empty() && check.checked_at.is_some() {
+            let met = lines.iter().filter(|line| line.rank() == crabsim_ui::status::Rank::Met).count();
+            latest += &format!("; {met} of {} met", lines.len());
+        }
+        if let Some(at) = &check.checked_at {
+            latest += &format!(", ended {}", at.replace('T', " ").trim_end_matches('Z'));
+        }
+        ui.indent(("stage check", stage), |inside| {
+            let faint = inside.visuals().weak_text_color();
+            prose_in(inside, &latest, faint);
+        });
+        if let Some((at, edit)) = state.settings.as_mut().filter(|(at, _)| at == stage) {
+            let mut close = false;
+            ui.indent(("stage settings", at.clone()), |inside| {
+                egui::Grid::new(("stage settings grid", stage)).num_columns(2).show(inside, |grid| {
+                    for (label, value, hint) in [
+                        ("Length", &mut edit.length, "How long each observation runs after the warm-up, such as 8h or 1d"),
+                        ("Warm-up", &mut edit.warm_up, "Simulated time at the start that statistics leave out, such as 2h; 0s for none"),
+                        ("Observations", &mut edit.observations, "How many observations each check runs, from 1"),
+                    ] {
+                        grid.label(label).on_hover_text(hint);
+                        grid.add(egui::TextEdit::singleline(value).id_salt(("stage settings", stage, label)).desired_width(160.0));
+                        grid.end_row();
+                    }
+                });
+                let checked = edit.checked();
+                if let Err(why) = &checked {
+                    inside.colored_label(red, why);
+                }
+                inside.horizontal(|row| {
+                    if row.add_enabled(checked.is_ok(), egui::Button::new("Save")).clicked() {
+                        acted = Some(StatusAction::StageSettings { stage: stage.to_string(), edit: edit.clone() });
+                    }
+                    if row.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if close {
+                state.settings = None;
+            }
         }
     }
-    let folded: Vec<&crabsim_ui::status::RequestLine> = status.requests.iter().filter(|request| request.folded()).collect();
-    if !folded.is_empty() {
+    if let Some(note) = &state.note {
+        prose_in(ui, note, egui::Color32::from_rgb(240, 200, 80));
+    }
+
+    // ---- The next step ----
+    ui.add_space(6.0);
+    let mut next_button = None;
+    egui::Frame::group(ui.style()).show(ui, |frame| {
+        frame.set_width(frame.available_width());
+        frame.horizontal(|row| {
+            row.strong("Next");
+            row.weak(match status.next_step.whose.as_str() {
+                "user" => "your move",
+                "agent" => "the agent's move",
+                "crabsim" => "crabsim's move",
+                "nobody" => "",
+                _ => "yours or an agent's",
+            });
+        });
+        prose(frame, &status.next_words());
+        if let Some(button) = status.next_button() {
+            let response = frame.button(button.label());
+            next_button = Some((button, response));
+        }
+    });
+    if let Some((button, response)) = next_button {
+        if response.clicked() {
+            match &button {
+                NextButton::Answer(request) => state.open_at(request),
+                NextButton::Verify => acted = Some(StatusAction::Check("verification")),
+                NextButton::Validate => acted = Some(StatusAction::Check("validation")),
+                NextButton::ShowProblems => acted = Some(StatusAction::ShowProblems),
+                NextButton::AddLine => state.want_line(),
+            }
+        }
+        // `t5` and the Status button put the keyboard on the user's move, if there is one.
+        if keyboard {
+            response.request_focus();
+        }
+    } else if keyboard && let Some(first) = &first_control {
+        first.request_focus();
+    }
+
+    // ---- Waiting requests, as cards ----
+    for request in status.cards() {
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(format!("Declined and superseded ({})", folded.len())).default_open(false).show(ui, |ui| {
-            for request in folded {
-                ui.separator();
-                request_block(ui, request, comments, &mut asked);
+        let card = egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color).show(ui, |card| {
+            card.set_width(card.available_width());
+            let by = request.agent.as_ref().map(|agent| format!(", by {agent}")).unwrap_or_default();
+            card.horizontal_wrapped(|row| {
+                row.strong(&request.id);
+                row.label(format!("{}{by}", request.state_text()));
+            });
+            let origin = request.origin();
+            if !origin.is_empty() {
+                card.add(egui::Label::new(egui::RichText::new(origin).italics()).wrap());
+            }
+            if let Some(restatement) = &request.restatement {
+                prose(card, restatement);
+            }
+            for draft in &request.drafts {
+                let key = (request.id.clone(), draft.id.clone());
+                let (mark, colour) = verdict_mark(draft);
+                card.horizontal_wrapped(|row| {
+                    row.colored_label(colour, mark);
+                    row.strong(&draft.id);
+                    if let Some(out) = &draft.replaces {
+                        row.weak(format!("replaces {out}"));
+                    }
+                    if !state.drafts.contains_key(&key) {
+                        if let Some(name) = line_code(row, &draft.text, names) {
+                            acted = Some(StatusAction::Select(name));
+                        }
+                        if row.small_button("\u{1f58a}").on_hover_text("Change this draft before you answer: its agent is told what you changed").clicked() {
+                            state.edit_draft(&request.id, draft);
+                        }
+                    }
+                    if row.small_button("\u{d7}").on_hover_text("Take this draft out of the request before you answer: its agent is told").clicked() {
+                        acted = Some(StatusAction::RemoveDraft { request: request.id.clone(), id: draft.id.clone(), was: draft.text.clone() });
+                    }
+                });
+                if let Some(why) = &draft.cannot_be_met {
+                    prose_in(card, &format!("Can't be met: {}", why.strip_prefix("it can't be met: ").unwrap_or(why)), red).on_hover_text("crabsim works this out from the model, without running it");
+                }
+                let mut close = false;
+                if let Some(edit) = state.drafts.get_mut(&key) {
+                    if let Some(revised) = &edit.revised {
+                        prose(card, &format!("{} revised it since you began: `{revised}`. Carry your change over, then Save.", request.agent.as_deref().unwrap_or("Its agent")));
+                    }
+                    card.add(egui::TextEdit::singleline(&mut edit.text).id_salt(("draft", &key)).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                    let checked = check_line(&edit.text, model);
+                    if let Err(why) = &checked {
+                        prose_in(card, why, red);
+                    }
+                    card.horizontal(|row| {
+                        if row.add_enabled(checked.is_ok() && edit.text.trim() != edit.was, egui::Button::new("Save")).clicked() {
+                            acted = Some(StatusAction::ChangeDraft { request: request.id.clone(), id: draft.id.clone(), was: edit.was.clone(), text: edit.text.trim().to_string() });
+                        }
+                        if row.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                if close {
+                    state.drafts.remove(&key);
+                }
+            }
+            for out in &request.removes {
+                prose(card, &format!("Removes the agreed line `{out}`"));
+            }
+            for said in &request.thread {
+                let faint = card.visuals().weak_text_color();
+                prose_in(card, &said.text(), faint).on_hover_text(said.at.as_str());
+            }
+            if request.awaits_user() {
+                let comment = state.comments.entry(request.id.clone()).or_default();
+                card.add(egui::TextEdit::singleline(comment).id_salt(("comment", &request.id)).hint_text("What to change, or why you decline").desired_width(f32::INFINITY));
+                let comment = Some(comment.trim().to_string()).filter(|comment| !comment.is_empty());
+                card.horizontal(|row| {
+                    if row.button("Accept").on_hover_text("Accepts the whole request: its drafts become agreed lines, which only you change").clicked() {
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "accept", comment: comment.clone() });
+                    }
+                    let given = comment.is_some();
+                    if row.add_enabled(given, egui::Button::new("Ask for changes")).on_hover_text("Sends your comment to the agent, which works it into this request; it then waits for you again").on_disabled_hover_text("Type what you want changed first").clicked() {
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "ask_for_changes", comment: comment.clone() });
+                    }
+                    if row.add_enabled(given, egui::Button::new("Decline")).on_hover_text("Declines it with your reason: it stays, set aside, so no agent proposes it again without knowing").on_disabled_hover_text("Type why you decline it first").clicked() {
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "decline", comment: comment.clone() });
+                    }
+                });
+            }
+        });
+        if scroll_to.as_deref() == Some(request.id.as_str()) {
+            card.response.scroll_to_me(Some(egui::Align::Min));
+        }
+    }
+
+    // ---- What the model must do ----
+    ui.add_space(8.0);
+    ui.heading("What the model must do");
+    if status.expectations.is_empty() {
+        ui.weak("Nothing agreed yet: add a line of your own below, or tell an agent what you want and answer the request it proposes.");
+    }
+    for (name, stage) in [("Verification", "verification"), ("Validation", "validation")] {
+        let rows = status.stage_rows(stage, &state.unfolded);
+        if rows.is_empty() {
+            continue;
+        }
+        ui.add_space(4.0);
+        ui.strong(name);
+        let check = status.check_of(stage);
+        for row in rows {
+            match row {
+                Row::More { request, more } => {
+                    let words = status.request(&request).map(RequestLine::origin).unwrap_or_default();
+                    if ui.selectable_label(false, format!("\u{2026} {more} more for {request}, all met")).on_hover_text(words).clicked() {
+                        state.toggle(&request);
+                    }
+                }
+                Row::Line(line) => {
+                    let key = format!("line {}", line.id);
+                    let unfolded = state.is_unfolded(&key);
+                    let (mark, colour) = verdict_mark(line);
+                    ui.horizontal_wrapped(|row| {
+                        row.colored_label(colour, mark);
+                        if row.selectable_label(unfolded, egui::RichText::new(&line.id).strong()).on_hover_text("Unfold what it rests on").clicked() {
+                            state.toggle(&key);
+                        }
+                        if state.lines.contains_key(&line.id) {
+                            return;
+                        }
+                        if let Some(name) = line_code(row, &line.text, names) {
+                            acted = Some(StatusAction::Select(name));
+                        }
+                        if let Some(found) = &line.found {
+                            row.weak(format!("found {found}"));
+                        }
+                        match &line.request {
+                            Some(request) => {
+                                let words = status.request(request).map(RequestLine::origin).unwrap_or_default();
+                                row.weak(request).on_hover_text(words);
+                                if state.is_unfolded(request) && status.request(request).is_some_and(|of| of.lines.len() > 1) && row.small_button("fold").on_hover_text(format!("Fold {request}'s lines while all are met")).clicked() {
+                                    state.toggle(request);
+                                }
+                            }
+                            None => {
+                                row.weak("yours");
+                                if row.small_button("\u{1f58a}").on_hover_text("Change this line of yours").clicked() {
+                                    state.edit_line(line, &check.settings);
+                                }
+                                if row.small_button("\u{d7}").on_hover_text("Remove this line of yours, asking first").clicked() {
+                                    acted = Some(StatusAction::RemoveLine(line.id.clone()));
+                                }
+                            }
+                        }
+                    });
+                    if let Some(edit) = state.lines.get_mut(&line.id) {
+                        let mut close = false;
+                        ui.indent(("change line", &line.id), |inside| {
+                            let (ready, _) = line_fields(inside, &format!("change {}", line.id), edit, model, line.settings.is_some() || line.source.is_some() || line.assumptions.is_some());
+                            inside.horizontal(|row| {
+                                if row.add_enabled(ready, egui::Button::new("Save")).clicked() {
+                                    acted = Some(StatusAction::ChangeLine { id: line.id.clone(), edit: edit.clone() });
+                                }
+                                if row.button("Cancel").clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                        if close {
+                            state.lines.remove(&line.id);
+                        }
+                    }
+                    if unfolded {
+                        ui.indent(("details", &line.id), |inside| {
+                            for detail in line.details(&check.settings, check.checked_at.as_deref()) {
+                                prose(inside, &detail);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- A line of the user's own ----
+    ui.add_space(8.0);
+    let add = egui::Frame::group(ui.style()).show(ui, |frame| {
+        frame.set_width(frame.available_width());
+        frame.horizontal(|row| {
+            row.strong("Add a line of your own");
+            if row.small_button("?").on_hover_text("The form of a line, with examples").clicked() {
+                if state.syntax.is_some() {
+                    state.syntax = None;
+                } else {
+                    acted = Some(StatusAction::Syntax);
+                }
+            }
+        });
+        frame.weak("Agreed at once, as you write it: only you change it.");
+        let (ready, field) = line_fields(frame, "new line", &mut state.new_line, model, false);
+        if state.take_line_wish() {
+            field.request_focus();
+            field.scroll_to_me(Some(egui::Align::Center));
+        }
+        if frame.add_enabled(ready, egui::Button::new("Add")).clicked() {
+            acted = Some(StatusAction::AddLine(state.new_line.clone()));
+        }
+        match &state.syntax {
+            Some(Ok(forms)) => {
+                for form in forms {
+                    frame.add_space(4.0);
+                    prose(frame, &format!("{}: `{}`", form.what, form.form));
+                    for (text, means) in &form.examples {
+                        frame.add(egui::Label::new(egui::RichText::new(text).code()).wrap());
+                        frame.indent(("means", text), |inside| {
+                            inside.weak(means);
+                        });
+                    }
+                }
+            }
+            Some(Err(why)) => {
+                frame.colored_label(red, why);
+            }
+            None => {}
+        }
+    });
+    let _ = add;
+
+    // ---- Requests ----
+    ui.add_space(8.0);
+    let standing = status.standing();
+    if !standing.is_empty() {
+        egui::CollapsingHeader::new(format!("Requests that stand ({})", standing.len())).id_salt("requests that stand").default_open(false).show(ui, |list| {
+            for request in standing {
+                if let Some(action) = request_row(list, request, names, true) {
+                    acted = Some(action);
+                }
             }
         });
     }
-    if status.expectations.is_empty() && status.requests.is_empty() {
-        ui.label(egui::RichText::new("No expectations yet: tell an agent what you want from the model, and it proposes a request with lines crabsim can check, for you to accept, ask to change or decline.").weak());
+    let aside = status.set_aside();
+    if !aside.is_empty() {
+        let id = ui.make_persistent_id("declined and superseded");
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |header| {
+                header.label(format!("Declined and superseded ({})", aside.len()));
+                if header.small_button(format!("Remove all {}", aside.len())).on_hover_text("Removes them from the record, asking first: the change history keeps them, so undo brings them back").clicked() {
+                    acted = Some(StatusAction::RemoveRequests(aside.iter().map(|request| request.id.clone()).collect()));
+                }
+            })
+            .body(|list| {
+                for request in &aside {
+                    if let Some(action) = request_row(list, request, names, false) {
+                        acted = Some(action);
+                    }
+                }
+            });
     }
-    asked
+    acted
+}
+
+/// A request on its one line in a list: its id, standing, words cut short and the lines it gave,
+/// a click unfolding its restatement and thread. One that stands has Remove only unfolded.
+fn request_row(list: &mut egui::Ui, request: &RequestLine, names: &[String], stands: bool) -> Option<StatusAction> {
+    let mut acted = None;
+    let id = list.make_persistent_id(("request row", &request.id));
+    let mut open = list.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    list.horizontal_wrapped(|row| {
+        if row.selectable_label(open, egui::RichText::new(&request.id).strong()).on_hover_text("Unfold its restatement and what was said").clicked() {
+            open = !open;
+        }
+        row.weak(request.state_text());
+        row.label(request.short());
+        let gave = request.gave();
+        if !gave.is_empty() {
+            row.weak(format!("gave {gave}"));
+        }
+        if !stands && row.small_button("Remove").on_hover_text("Removes it from the record, asking first").clicked() {
+            acted = Some(StatusAction::RemoveRequests(vec![request.id.clone()]));
+        }
+    });
+    list.data_mut(|data| data.insert_temp(id, open));
+    if open {
+        list.indent(("request details", &request.id), |inside| {
+            let origin = request.origin();
+            if !origin.is_empty() {
+                inside.add(egui::Label::new(egui::RichText::new(origin).italics()).wrap());
+            }
+            if let Some(restatement) = &request.restatement {
+                prose(inside, restatement);
+            }
+            for draft in &request.drafts {
+                inside.horizontal_wrapped(|row| {
+                    row.strong(&draft.id);
+                    if let Some(name) = line_code(row, &draft.text, names) {
+                        acted = Some(StatusAction::Select(name));
+                    }
+                });
+            }
+            for said in &request.thread {
+                let faint = inside.visuals().weak_text_color();
+                prose_in(inside, &said.text(), faint).on_hover_text(said.at.as_str());
+            }
+            if stands && inside.small_button("Remove").on_hover_text("Removes it from the record, asking first: its agreed lines become your own").clicked() {
+                acted = Some(StatusAction::RemoveRequests(vec![request.id.clone()]));
+            }
+        });
+    }
+    acted
 }
 
 /// Undoes or redoes, saying what it did on the line at the foot of the canvas. What it touched is
@@ -5961,7 +6697,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                     ui.chat.want_keyboard();
                 }
                 _ => {
-                    ui.tab = Tab::Status;
+                    ui.status_window.open();
                     ui.status = None;
                 }
             }
@@ -6386,7 +7122,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4 t5", "the Inspector, Paths, Agents and Status tabs"), ("t2", "the statistics window"), ("t6", "the chat, with the cursor in it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -6821,6 +7557,8 @@ enum ChatAsk {
     Answer(usize, usize),
     /// The user's answer on the request card at a place, with the comment typed on it.
     AnswerCard(usize, crabsim_chat::Answer, String),
+    /// Opens the Status window at a request, by its model file and id (spec issue 172, PR 4).
+    OpenStatus(String, String),
     Mode(String),
     Setting(String, String),
     Hide,
@@ -6895,6 +7633,13 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                     camera.centre = ui.view.objects()[id as usize].centre;
                     ui.camera_moved = true;
                 }
+            }
+        }
+        ChatAsk::OpenStatus(path, request) => {
+            ui.status_window.open_at(&request);
+            ui.status = None;
+            if ui.workspace.opened() != Some(path.as_str()) {
+                ui.status_window.note = Some(format!("{request} is in {path}, which isn't the model open here: open it from the Models list"));
             }
         }
         ChatAsk::AnswerCard(at, answer, comment) => {
@@ -7775,6 +8520,12 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
                 inside.weak(format!("No longer in {}", card.path));
             }
         }
+        // Its drafts change only there; the answers stay here too.
+        if !matches!(card.standing, Standing::Gone | Standing::Revised)
+            && inside.small_button("Open in Status").on_hover_text("Opens the Status window at this request, where you can also change its drafts before you answer (t5)").clicked()
+        {
+            *asked = Some(ChatAsk::OpenStatus(card.path.clone(), card.id.clone()));
+        }
     });
     list.add_space(4.0);
 }
@@ -8435,5 +9186,92 @@ mod tests {
         let text = holds(&many);
         assert!(text.starts_with("53 MUs: MU 0, MU 1,"), "{text}");
         assert!(text.ends_with("MU 49 and 3 more"), "{text}");
+    }
+
+    /// A status as `get_status` gives it: a model changed since its check, a request waiting for
+    /// the user's answer with one draft, and two agreed lines, one of them the user's own.
+    fn waiting_status() -> Status {
+        Status::from_json(&serde_json::json!({
+            "stage": "verified",
+            "verification": { "summary": "met by run-1, not checked since change 3", "runs": ["run-1"], "settings": { "length": "1d 00:00:00", "warm_up": "00:00:00", "observations": 1 } },
+            "validation": { "summary": "never checked", "settings": { "length": "1d 00:00:00", "warm_up": "02:00:00", "observations": 10 } },
+            "requests": [{ "id": "r1", "words": "ship 300 an hour", "agent": "claude-code", "state": "waiting", "waiting_for": "user",
+                "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h", "stage": "verification", "current": false }] }],
+            "expectations": [
+                { "id": "busy", "text": "Press.working_share since start >= 70%", "stage": "verification", "verdict": "met", "current": false, "request": "r0" },
+                { "id": "mine", "text": "Press.blocked_share since start <= 5%", "stage": "verification", "verdict": "not_met", "current": true }
+            ],
+            "next": "check the verification stage: check_stage with `stage` verification",
+            "next_step": { "kind": "check", "whose": "anyone", "stage": "verification" }
+        }))
+    }
+
+    /// The Status window's keys (spec issue 172, PR 4): `t5` puts the keyboard on the user's move,
+    /// Enter presses it, Tab moves on to the next control, the answer card's pencil, which Enter
+    /// presses too, and Esc gives the keys back to the main window. No keys of its own beyond.
+    #[test]
+    fn t5_puts_the_keyboard_on_the_next_step_tab_moves_on_enter_presses_and_esc_gives_the_keys_back() {
+        let ctx = egui::Context::default();
+        let status = Ok(waiting_status());
+        let model = crabsim_model::Model::default();
+        let mut state = StatusWindow::with_place(None);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let frame = |events: Vec<egui::Event>, state: &mut StatusWindow| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 900.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = ctx.run_ui(input, |root| asked = status_in_window(root, Some("line.json"), Some(&status), state, &model, &[]));
+            asked
+        };
+        // t5 in the main window.
+        state.open();
+        assert!(state.take_to_front(), "its window comes to the front");
+        frame(Vec::new(), &mut state);
+        frame(Vec::new(), &mut state);
+        assert!(state.had_keyboard, "t5 puts the keyboard in the window");
+        assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Act(StatusAction::Check("verification"))), "on the next step's Verify");
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], &mut state);
+        assert!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state).is_none());
+        frame(Vec::new(), &mut state);
+        assert!(state.drafts.contains_key(&("r1".to_string(), "out".to_string())), "Tab went on to the card's pencil, which Enter pressed");
+        assert_eq!(frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::GiveBack));
+        // A question takes Esc for itself: it says no.
+        state.asking = Some(Question { text: "Remove r2 from the record?".to_string(), yes: "Remove".to_string(), action: StatusAction::RemoveRequests(vec!["r2".to_string()]), take_over: false });
+        frame(Vec::new(), &mut state);
+        assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Confirm(true)), "Enter answers the question's first button");
+        assert_eq!(frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Confirm(false)));
+    }
+
+    /// The Status window can be read at the sizes it opens at and a second screen gives it, its
+    /// marks drawn in glyphs its font has, and backticks drawn as code rather than shown.
+    #[test]
+    fn the_status_window_can_be_read_with_backticks_drawn_as_code() {
+        let ctx = egui::Context::default();
+        let status = Ok(waiting_status());
+        let model = crabsim_model::Model::default();
+        let mut state = StatusWindow::with_place(None);
+        state.unfolded.insert("line busy".to_string());
+        let mut problems = Vec::new();
+        let mut text = String::new();
+        for size in [egui::vec2(420.0, 600.0), egui::vec2(640.0, 900.0), egui::vec2(1200.0, 1000.0)] {
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    status_in_window(root, Some("line.json"), Some(&status), &mut state, &model, &["Press".to_string()]);
+                });
+                problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
+                text = drawn_text(&output);
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(text.contains("Verify the model: it changed since its last verification"), "{text}");
+        assert!(text.contains("a day, 1 observation") && text.contains("a day after a 2 h warm-up, 10 observations"), "{text}");
+        assert!(!text.contains('`'), "backticks are drawn as code: {text}");
+        assert!(text.contains("Checked over a day, 1 observation, as its stage is"), "a line unfolded: {text}");
+        let missing: Vec<char> = ['\u{1f58a}', '\u{d7}', '\u{2026}', '\u{b7}', '\u{b1}']
+            .into_iter()
+            .filter(|&glyph| !ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), glyph)))
+            .collect();
+        assert!(missing.is_empty(), "the font lacks {missing:?}");
     }
 }

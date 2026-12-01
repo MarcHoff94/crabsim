@@ -1,10 +1,71 @@
-//! Where the open model stands, as the Status tab shows it (ADR 0030): its stage, each stage's
-//! latest check, the requests with their drafts and what was said, every agreed expectation with
-//! its verdict, and the next step, read with `get_status`. The user answers a waiting request
-//! here, accepting it, asking for changes or declining it, and checks a stage. Plain Rust with no
-//! egui types, so it is tested without a window.
+//! Where the open model stands, as the Status window shows it (ADR 0030, spec issue 172, PR 4):
+//! its stage, each stage's check settings and latest check, the next step worded for the user,
+//! the requests waiting for the user as cards, the agreed lines grouped by stage with what is not
+//! met first, the user's own lines, and the requests that stand or were set aside, read with
+//! `get_status`. The user answers a waiting request here, changes or removes its drafts, adds,
+//! changes and removes lines of their own, changes a stage's check settings, checks a stage and
+//! removes requests. Plain Rust with no egui types, so it is tested without a window.
 
+use crate::chat::WindowPlace;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+/// How a check runs: its length after the warm-up, the warm-up and how many observations, as
+/// crabsim writes times.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CheckSettings {
+    pub length: String,
+    pub warm_up: String,
+    pub observations: u32,
+}
+
+impl CheckSettings {
+    fn from_json(settings: &Value) -> CheckSettings {
+        CheckSettings { length: text(&settings["length"]), warm_up: text(&settings["warm_up"]), observations: settings["observations"].as_u64().map_or(0, |count| count as u32) }
+    }
+
+    /// In words, such as "a day after a 2 h warm-up, 1 observation".
+    pub fn words(&self) -> String {
+        let observations = if self.observations == 1 { "1 observation".to_string() } else { format!("{} observations", self.observations) };
+        let warm_up = crabsim::time::parse_time(&self.warm_up).filter(|warm_up| warm_up.as_millis() > 0);
+        match warm_up {
+            Some(warm_up) => format!("{} after a {} warm-up, {observations}", length_words(&self.length), duration_words(warm_up.as_millis(), true)),
+            None => format!("{}, {observations}", length_words(&self.length)),
+        }
+    }
+}
+
+/// A length of time as `CheckSettings::words` says it, such as "a day" or "8 h".
+fn length_words(length: &str) -> String {
+    crabsim::time::parse_time(length).map_or_else(|| length.to_string(), |length| duration_words(length.as_millis(), false))
+}
+
+/// `millis` in words: whole days as "a day" or "7 days", then hours, minutes and seconds with
+/// their units, such as "1 day 2 h" or "90 s". `short` writes a day as "1 day" rather than "a
+/// day", for "a 1 day warm-up".
+fn duration_words(millis: u64, short: bool) -> String {
+    const DAY: u64 = 86_400_000;
+    if millis == DAY && !short {
+        return "a day".to_string();
+    }
+    let mut parts = Vec::new();
+    let mut rest = millis;
+    for (unit, size) in [("day", DAY), ("h", 3_600_000), ("min", 60_000)] {
+        let count = rest / size;
+        rest %= size;
+        match (unit, count) {
+            (_, 0) => {}
+            ("day", 1) => parts.push("1 day".to_string()),
+            ("day", days) => parts.push(format!("{days} days")),
+            (unit, count) => parts.push(format!("{count} {unit}")),
+        }
+    }
+    if rest > 0 || parts.is_empty() {
+        let seconds = rest as f64 / 1000.0;
+        parts.push(if seconds.fract() == 0.0 { format!("{seconds:.0} s") } else { format!("{seconds} s") });
+    }
+    parts.join(" ")
+}
 
 /// A stage's latest check.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -16,6 +77,12 @@ pub struct StageCheck {
     pub running: Vec<String>,
     /// Such as "met by run-4, not checked since change 12".
     pub summary: String,
+    /// The runs of the latest finished check.
+    pub runs: Vec<String>,
+    /// When the latest check ended, UTC.
+    pub checked_at: Option<String>,
+    /// How the stage's checks run, where a line doesn't say otherwise.
+    pub settings: CheckSettings,
 }
 
 /// An answer or a note in a request's thread.
@@ -30,7 +97,7 @@ pub struct SaidLine {
 }
 
 impl SaidLine {
-    /// As the tab words it, such as "user asked for changes: 160/h".
+    /// As the window words it, such as "user asked for changes: 160/h".
     pub fn text(&self) -> String {
         let said = match self.answer.as_deref() {
             Some("accept") => "accepted",
@@ -46,7 +113,7 @@ impl SaidLine {
     }
 }
 
-/// A request as the tab shows it.
+/// A request as the window shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RequestLine {
     pub id: String,
@@ -70,18 +137,26 @@ pub struct RequestLine {
     pub thread: Vec<SaidLine>,
 }
 
+/// How long a request's words are on its one line in a list, in characters.
+const SHORT_WORDS: usize = 60;
+
 impl RequestLine {
     /// It waits for the user's answer.
     pub fn awaits_user(&self) -> bool {
         self.waiting_for.as_deref() == Some("user")
     }
 
-    /// Declined or superseded: the tab folds those away.
+    /// Declined or superseded: the window lists those apart, folded away.
     pub fn folded(&self) -> bool {
         matches!(self.state.as_str(), "declined" | "superseded")
     }
 
-    /// Where it stands, as the tab words it, such as "waiting for your answer".
+    /// Accepted, and not superseded: met, broken or not met yet.
+    pub fn stands(&self) -> bool {
+        matches!(self.state.as_str(), "met" | "broken" | "not_met_yet")
+    }
+
+    /// Where it stands, as the window words it, such as "waiting for your answer".
     pub fn state_text(&self) -> String {
         match (self.state.as_str(), self.waiting_for.as_deref()) {
             ("waiting", Some("user")) => "waiting for your answer".to_string(),
@@ -101,9 +176,59 @@ impl RequestLine {
             (None, None) => String::new(),
         }
     }
+
+    /// Its words or reason cut short for its one line in a list.
+    pub fn short(&self) -> String {
+        let whole = match (&self.words, &self.reason) {
+            (Some(words), _) => format!("\"{words}\""),
+            (None, Some(reason)) => reason.clone(),
+            (None, None) => String::new(),
+        };
+        if whole.chars().count() <= SHORT_WORDS {
+            return whole;
+        }
+        let cut: String = whole.chars().take(SHORT_WORDS - 1).collect();
+        format!("{}…", cut.trim_end())
+    }
+
+    /// The lines it gave, by id: its agreed lines once accepted, else its drafts, and what it removes.
+    pub fn gave(&self) -> String {
+        let mut gave: Vec<String> = if self.stands() { self.lines.clone() } else { self.drafts.iter().map(|draft| draft.id.clone()).collect() };
+        gave.extend(self.removes.iter().map(|out| format!("removes {out}")));
+        gave.join(", ")
+    }
 }
 
-/// An agreed expectation or a draft line, as the tab shows it.
+/// Where a limit was first broken.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Violation {
+    pub observation: u64,
+    pub time: String,
+    pub object: String,
+    pub mu: u64,
+    pub value: Option<String>,
+    pub class: Option<String>,
+    pub step: Option<String>,
+}
+
+impl Violation {
+    /// In words, such as "first broken at 00:00:08 in observation 1, at Out, by MU 1, at 00:00:08".
+    pub fn text(&self) -> String {
+        let mut text = format!("first broken at {} in observation {}, at {}, by MU {}", self.time, self.observation, self.object, self.mu);
+        if let Some(value) = &self.value {
+            text += &format!(", reaching {value}");
+        }
+        if let Some(class) = &self.class {
+            text += &format!(", of class {class}");
+        }
+        if let Some(step) = &self.step {
+            text += &format!(", its step {step}");
+        }
+        text
+    }
+}
+
+/// An agreed expectation or a draft line, as the window shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExpectationLine {
     pub id: String,
@@ -120,14 +245,31 @@ pub struct ExpectationLine {
     pub cannot_be_met: Option<String>,
     /// Where it comes from; for a reference figure, where it was measured.
     pub source: Option<String>,
+    pub assumptions: Option<String>,
+    /// Its own check settings, where they differ from its stage's.
+    pub settings: Option<CheckSettings>,
+    /// The run that judged it.
+    pub run: Option<String>,
+    pub ci95: Option<[String; 2]>,
+    pub band: Option<[String; 2]>,
+    pub violation: Option<Violation>,
     /// An agreed line's request, none for the user's own.
     pub request: Option<String>,
     /// A draft's agreed line it replaces.
     pub replaces: Option<String>,
 }
 
+/// Where a line stands among its stage's, the order the window lists them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    NotMet,
+    Undecided,
+    NotChecked,
+    Met,
+}
+
 impl ExpectationLine {
-    /// Its verdict as the tab words it.
+    /// Its verdict as the window words it.
     pub fn verdict_text(&self) -> String {
         match (&self.verdict, self.current) {
             (None, _) => "unchecked".to_string(),
@@ -136,7 +278,60 @@ impl ExpectationLine {
         }
     }
 
+    /// Not met first, then undecided, not checked as the model is now, met.
+    pub fn rank(&self) -> Rank {
+        match (self.verdict.as_deref(), self.current) {
+            (_, false) | (None, _) => Rank::NotChecked,
+            (Some("met"), true) => Rank::Met,
+            (Some("undecided"), true) => Rank::Undecided,
+            _ => Rank::NotMet,
+        }
+    }
+
+    /// What a click on its row unfolds, one line each: its check settings, source and
+    /// assumptions, the run that judged it and when, an interval against its tolerance band, where
+    /// a limit was first broken, why it can't be met, and what to do. `stage` gives the settings
+    /// its stage checks it with, and `checked_at` when that check ended.
+    pub fn details(&self, stage: &CheckSettings, checked_at: Option<&str>) -> Vec<String> {
+        let mut details = Vec::new();
+        match &self.settings {
+            Some(own) => details.push(format!("Checked over {}, its own settings", own.words())),
+            None => details.push(format!("Checked over {}, as its stage is", stage.words())),
+        }
+        if let Some(source) = &self.source {
+            details.push(format!("Source: {source}"));
+        }
+        if let Some(assumptions) = &self.assumptions {
+            details.push(format!("Assumes: {assumptions}"));
+        }
+        if let Some(run) = &self.run {
+            let when = checked_at.map(|at| format!(", ended {}", at.replace('T', " ").trim_end_matches('Z'))).unwrap_or_default();
+            details.push(format!("Judged by {run}{when}: {}", self.verdict_text()));
+        }
+        match (&self.ci95, &self.band) {
+            (Some([low, high]), Some([from, to])) => details.push(format!("95% interval {low} to {high}, against the band {from} to {to}")),
+            (Some([low, high]), None) => details.push(format!("95% interval {low} to {high}")),
+            (None, Some([from, to])) => details.push(format!("Met between {from} and {to}")),
+            (None, None) => {}
+        }
+        if let Some(violation) = &self.violation {
+            details.push(capitalised(&violation.text()));
+        }
+        if let Some(why) = &self.cannot_be_met {
+            details.push(format!("Can't be met: {}", why.strip_prefix("it can't be met: ").unwrap_or(why)));
+        }
+        if let Some(note) = &self.note {
+            details.push(capitalised(note));
+        }
+        details
+    }
+
     fn from_json(line: &Value) -> ExpectationLine {
+        let pair = |value: &Value| match value.as_array().map(Vec::as_slice) {
+            Some([low, high]) => Some([text(low), text(high)]),
+            _ => None,
+        };
+        let violation = &line["violation"];
         ExpectationLine {
             id: text(&line["id"]),
             text: text(&line["text"]),
@@ -147,8 +342,64 @@ impl ExpectationLine {
             note: optional(&line["note"]),
             cannot_be_met: optional(&line["cannot_be_met"]),
             source: optional(&line["source"]),
+            assumptions: optional(&line["assumptions"]),
+            settings: line.get("settings").filter(|settings| settings.is_object()).map(CheckSettings::from_json),
+            run: optional(&line["run"]),
+            ci95: pair(&line["ci95"]),
+            band: pair(&line["band"]),
+            violation: violation.is_object().then(|| Violation {
+                observation: violation["observation"].as_u64().unwrap_or_default(),
+                time: text(&violation["time"]),
+                object: text(&violation["object"]),
+                mu: violation["mu"].as_u64().unwrap_or_default(),
+                value: optional(&violation["value"]),
+                class: optional(&violation["class"]),
+                step: optional(&violation["step"]),
+            }),
             request: optional(&line["request"]),
             replaces: optional(&line["replaces"]),
+        }
+    }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str())
+}
+
+/// The next step as `get_status` gives it as data: its kind, whose move it is and what it is about.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NextStep {
+    pub kind: String,
+    /// user, agent, anyone, crabsim or nobody.
+    pub whose: String,
+    pub agent: Option<String>,
+    pub requests: Vec<String>,
+    pub lines: Vec<String>,
+    pub stage: Option<String>,
+}
+
+/// The button the next step's box offers when the move is the user's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextButton {
+    /// Scrolls to the request's card.
+    Answer(String),
+    Verify,
+    Validate,
+    /// Opens Validate's list of the model's problems.
+    ShowProblems,
+    /// Puts the cursor in the field for a line of the user's own.
+    AddLine,
+}
+
+impl NextButton {
+    pub fn label(&self) -> String {
+        match self {
+            NextButton::Answer(request) => format!("Answer {request}"),
+            NextButton::Verify => "Verify".to_string(),
+            NextButton::Validate => "Validate".to_string(),
+            NextButton::ShowProblems => "Show problems".to_string(),
+            NextButton::AddLine => "Add a line".to_string(),
         }
     }
 }
@@ -158,12 +409,16 @@ impl ExpectationLine {
 pub struct Status {
     /// draft, verified or validated.
     pub stage: String,
+    /// How many problems the model has, which stop it running.
+    pub problems: usize,
     pub verification: StageCheck,
     pub validation: StageCheck,
     pub requests: Vec<RequestLine>,
     /// The agreed expectations.
     pub expectations: Vec<ExpectationLine>,
+    /// The next step in crabsim's sentence, which names operations.
     pub next: String,
+    pub next_step: NextStep,
 }
 
 fn text(value: &Value) -> String {
@@ -178,12 +433,40 @@ fn optional(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
+/// `ids` as the window writes them in a sentence, each as code: "`a`", "`a` and `b`", "`a`, `b` and `c`".
+fn listed(ids: &[String]) -> String {
+    let quoted: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A row of a stage's agreed lines.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row<'s> {
+    Line(&'s ExpectationLine),
+    /// More of a request's lines, all met, folded into one row.
+    More { request: String, more: usize },
+}
+
 impl Status {
     /// From `get_status`'s output.
     pub fn from_json(status: &Value) -> Status {
-        let check = |check: &Value| StageCheck { passed: check["passed"] == true, current: check["current"] == true, running: texts(&check["running"]), summary: text(&check["summary"]) };
+        let check = |check: &Value| StageCheck {
+            passed: check["passed"] == true,
+            current: check["current"] == true,
+            running: texts(&check["running"]),
+            summary: text(&check["summary"]),
+            runs: texts(&check["runs"]),
+            checked_at: optional(&check["checked_at"]),
+            settings: CheckSettings::from_json(&check["settings"]),
+        };
+        let step = &status["next_step"];
         Status {
             stage: text(&status["stage"]),
+            problems: status["problems"].as_u64().unwrap_or_default() as usize,
             verification: check(&status["verification"]),
             validation: check(&status["validation"]),
             requests: status["requests"]
@@ -212,10 +495,18 @@ impl Status {
                 .collect(),
             expectations: status["expectations"].as_array().into_iter().flatten().map(ExpectationLine::from_json).collect(),
             next: text(&status["next"]),
+            next_step: NextStep {
+                kind: text(&step["kind"]),
+                whose: text(&step["whose"]),
+                agent: optional(&step["agent"]),
+                requests: texts(&step["requests"]),
+                lines: texts(&step["lines"]),
+                stage: optional(&step["stage"]),
+            },
         }
     }
 
-    /// A check is going, so the tab reads the status again until it ends.
+    /// A check is going, so the window reads the status again until it ends.
     pub fn checking(&self) -> bool {
         !self.verification.running.is_empty() || !self.validation.running.is_empty()
     }
@@ -225,7 +516,11 @@ impl Status {
         self.requests.iter().filter(|request| request.awaits_user()).map(|request| request.id.clone()).collect()
     }
 
-    /// The agreed expectations that came from a request, as the tab shows them under it.
+    pub fn request(&self, id: &str) -> Option<&RequestLine> {
+        self.requests.iter().find(|request| request.id == id)
+    }
+
+    /// The agreed expectations that came from a request.
     pub fn expectations_of(&self, request: &RequestLine) -> Vec<&ExpectationLine> {
         self.expectations.iter().filter(|expectation| expectation.request.as_deref() == Some(request.id.as_str())).collect()
     }
@@ -240,5 +535,476 @@ impl Status {
     pub fn has_stage(&self, stage: &str) -> bool {
         self.expectations.iter().any(|expectation| expectation.stage == stage)
             || self.requests.iter().filter(|request| request.state == "waiting").flat_map(|request| &request.drafts).any(|draft| draft.stage == stage)
+    }
+
+    /// The stage's latest check.
+    pub fn check_of(&self, stage: &str) -> &StageCheck {
+        if stage == "validation" { &self.validation } else { &self.verification }
+    }
+
+    /// The waiting requests, shown as cards: those waiting for the user's answer first.
+    pub fn cards(&self) -> Vec<&RequestLine> {
+        let waiting = self.requests.iter().filter(|request| request.state == "waiting");
+        waiting.clone().filter(|request| request.awaits_user()).chain(waiting.filter(|request| !request.awaits_user())).collect()
+    }
+
+    /// The requests that stand: accepted, and not superseded.
+    pub fn standing(&self) -> Vec<&RequestLine> {
+        self.requests.iter().filter(|request| request.stands()).collect()
+    }
+
+    /// The requests declined or superseded.
+    pub fn set_aside(&self) -> Vec<&RequestLine> {
+        self.requests.iter().filter(|request| request.folded()).collect()
+    }
+
+    /// The agreed lines of `stage` as rows: not met first, then undecided, not checked as the model
+    /// is now, met, each in the model's order. A request's met lines, all of its lines at the stage
+    /// being met, show its first line and fold the rest into one row, unless `unfolded` holds the
+    /// request's id.
+    pub fn stage_rows(&self, stage: &str, unfolded: &HashSet<String>) -> Vec<Row<'_>> {
+        let lines: Vec<&ExpectationLine> = self.expectations.iter().filter(|line| line.stage == stage).collect();
+        let mut rows = Vec::new();
+        for rank in [Rank::NotMet, Rank::Undecided, Rank::NotChecked] {
+            rows.extend(lines.iter().filter(|line| line.rank() == rank).map(|line| Row::Line(line)));
+        }
+        let met: Vec<&ExpectationLine> = lines.iter().copied().filter(|line| line.rank() == Rank::Met).collect();
+        // Each request's met lines together, in the order its first comes, the user's own last.
+        let mut order: Vec<Option<&str>> = Vec::new();
+        for line in &met {
+            if !order.contains(&line.request.as_deref()) {
+                order.push(line.request.as_deref());
+            }
+        }
+        order.sort_by_key(|request| request.is_none());
+        for request in order {
+            let of: Vec<&ExpectationLine> = met.iter().copied().filter(|line| line.request.as_deref() == request).collect();
+            let all_met = request.is_some_and(|request| lines.iter().filter(|line| line.request.as_deref() == Some(request)).all(|line| line.rank() == Rank::Met));
+            match request {
+                Some(request) if all_met && of.len() > 1 && !unfolded.contains(request) => {
+                    rows.push(Row::Line(of[0]));
+                    rows.push(Row::More { request: request.to_string(), more: of.len() - 1 });
+                }
+                _ => rows.extend(of.into_iter().map(Row::Line)),
+            }
+        }
+        rows
+    }
+
+    /// The next step worded for the user, backticks marking what is drawn as code.
+    pub fn next_words(&self) -> String {
+        let step = &self.next_step;
+        let requests = step.requests.join(" and ");
+        let agent = step.agent.as_deref().unwrap_or("its agent");
+        let stage = step.stage.as_deref().unwrap_or("verification");
+        let (is, it) = if step.lines.len() == 1 { ("is", "it") } else { ("are", "them") };
+        match step.kind.as_str() {
+            "fix_problems" => format!("Fix the model's {} {}: they stop it running.", self.problems, if self.problems == 1 { "problem" } else { "problems" }),
+            "agree" => "Agree what the model must do: add a line of your own, or tell an agent what you want and answer the request it proposes.".to_string(),
+            "drafts_cannot_be_met" if step.whose == "user" => {
+                format!("crabsim works out that {} in {requests} can't be met as the model is: ask for changes, decline it, or change the model.", listed(&step.lines))
+            }
+            "drafts_cannot_be_met" => format!("Waiting for {agent} to revise {requests}: crabsim works out that {} can't be met as the model is.", listed(&step.lines)),
+            "cannot_be_met" => format!("crabsim works out that {} can't be met as the model is: change the model, or change {it}.", listed(&step.lines)),
+            "revise" => format!("Waiting for {agent} to revise {requests}."),
+            "answer" => format!("Answer {requests}: accept if it says what you want, ask for changes, or decline it, saying why."),
+            "wait_for_check" => format!("crabsim is checking the {stage} stage."),
+            "check" if stage == "validation" => "Validate the model: it changed since its last validation, or its lines did.".to_string(),
+            "check" => "Verify the model: it changed since its last verification, or its lines did.".to_string(),
+            "observe_more" => format!("{} {is} undecided: give the {stage} stage more observations with its pencil.", listed(&step.lines)),
+            "change_model" => format!("Change the model until {} {is} met, or change {it} if {} can't be.", listed(&step.lines), if step.lines.len() == 1 { "it" } else { "they" }),
+            "add_validation" => {
+                "Verified. To validate it, add randomness, such as failures, and reference figures from the real line: lines at the validation stage with a tolerance and their source, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`.".to_string()
+            }
+            "done" => "Nothing: every agreed line is met, and the model is validated.".to_string(),
+            // A kind this window doesn't know yet: crabsim's own sentence.
+            _ => capitalised(&self.next),
+        }
+    }
+
+    /// The button the next step's box offers, when the move is the user's.
+    pub fn next_button(&self) -> Option<NextButton> {
+        let step = &self.next_step;
+        match step.kind.as_str() {
+            "fix_problems" => Some(NextButton::ShowProblems),
+            "agree" => Some(NextButton::AddLine),
+            "answer" | "drafts_cannot_be_met" if step.whose == "user" => step.requests.first().cloned().map(NextButton::Answer),
+            "check" if step.stage.as_deref() == Some("validation") => Some(NextButton::Validate),
+            "check" => Some(NextButton::Verify),
+            _ => None,
+        }
+    }
+}
+
+/// The pieces of a line's text, each with the object it names if it is one, so a name is a link
+/// that selects it on the canvas. Names match whole, at word boundaries, the longest first.
+pub fn line_parts(text: &str, names: &[String]) -> Vec<(String, Option<String>)> {
+    let mut sorted: Vec<&String> = names.iter().filter(|name| !name.is_empty()).collect();
+    sorted.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let boundary = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    let mut parts: Vec<(String, Option<String>)> = Vec::new();
+    let mut plain = String::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let before = text[..at].chars().next_back();
+        let found = boundary(before).then(|| sorted.iter().find(|name| rest.starts_with(name.as_str()) && boundary(rest[name.len()..].chars().next()))).flatten();
+        match found {
+            Some(name) => {
+                if !plain.is_empty() {
+                    parts.push((std::mem::take(&mut plain), None));
+                }
+                parts.push((name.to_string(), Some(name.to_string())));
+                at += name.len();
+            }
+            None => {
+                let c = rest.chars().next().expect("not at the end");
+                plain.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    if !plain.is_empty() {
+        parts.push((plain, None));
+    }
+    parts
+}
+
+/// Whether `text` is a line crabsim can judge in `model`, checked as it is typed by crabsim's own
+/// reader: why not, saying at which character it fails, or what in the model it doesn't fit.
+pub fn check_line(text: &str, model: &crabsim_model::Model) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Type a line, such as `Press.working_share since start >= 60%`".to_string());
+    }
+    crabsim_model::expect::Check::parse(text).map_err(|error| format!("At character {}: {}", error.at, error.message))?;
+    // Against the model: its names, figures and states, as a line of it.
+    let mut trial = model.clone();
+    let id = "line-being-typed";
+    trial.expectations.push(crabsim_model::Expectation::new(id, text));
+    let pointer = format!("/expectations/{}", trial.expectations.len() - 1);
+    match crabsim_model::load(&trial.save()) {
+        Ok(_) => Ok(()),
+        Err(problems) => match problems.iter().find(|problem| problem.pointer.starts_with(&pointer)) {
+            Some(problem) => Err(capitalised(&problem.message)),
+            None => Ok(()),
+        },
+    }
+}
+
+/// A line being written or changed in the window: the user's own, new or agreed, or a draft.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineEdit {
+    pub text: String,
+    /// verification or validation.
+    pub stage: String,
+    pub source: String,
+    pub assumptions: String,
+    /// Its own check settings, empty for its stage's.
+    pub length: String,
+    pub warm_up: String,
+    pub observations: String,
+}
+
+impl LineEdit {
+    /// A new line, at verification.
+    pub fn new() -> LineEdit {
+        LineEdit { stage: "verification".to_string(), ..LineEdit::default() }
+    }
+
+    /// An agreed line as it is, to change: its own check settings only where they differ from
+    /// `stage`'s, the settings its stage checks it with.
+    pub fn of(line: &ExpectationLine, stage: &CheckSettings) -> LineEdit {
+        let own = line.settings.clone().unwrap_or_else(|| stage.clone());
+        let differing = |own: &str, stage: &str| if own == stage { String::new() } else { own.to_string() };
+        LineEdit {
+            text: line.text.clone(),
+            stage: line.stage.clone(),
+            source: line.source.clone().unwrap_or_default(),
+            assumptions: line.assumptions.clone().unwrap_or_default(),
+            length: differing(&own.length, &stage.length),
+            warm_up: differing(&own.warm_up, &stage.warm_up),
+            observations: differing(&own.observations.to_string(), &stage.observations.to_string()),
+        }
+    }
+
+    /// Its observations as a number: none when empty, an error when not a whole number from 1.
+    pub fn observations(&self) -> Result<Option<u32>, String> {
+        let typed = self.observations.trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        typed.parse::<u32>().ok().filter(|count| *count >= 1).map(Some).ok_or_else(|| format!("Observations are a whole number from 1, not `{typed}`"))
+    }
+}
+
+/// A stage's check settings being changed with its pencil.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SettingsEdit {
+    pub length: String,
+    pub warm_up: String,
+    pub observations: String,
+}
+
+impl SettingsEdit {
+    pub fn of(settings: &CheckSettings) -> SettingsEdit {
+        SettingsEdit { length: settings.length.clone(), warm_up: settings.warm_up.clone(), observations: settings.observations.to_string() }
+    }
+
+    /// What is typed, checked: a length and a warm-up crabsim reads as times, and observations
+    /// from 1 to 10,000.
+    pub fn checked(&self) -> Result<(String, String, u32), String> {
+        let time = |what: &str, typed: &str| crabsim::time::parse_time(typed).map(|_| typed.trim().to_string()).ok_or_else(|| format!("The {what} is a time, such as `8h` or `1d`, not `{typed}`"));
+        let length = time("length", &self.length)?;
+        let warm_up = if self.warm_up.trim().is_empty() { "0s".to_string() } else { time("warm-up", &self.warm_up)? };
+        let observations = self.observations.trim().parse::<u32>().ok().filter(|count| (1..=10_000).contains(count)).ok_or_else(|| format!("Observations are from 1 to 10,000, not `{}`", self.observations.trim()))?;
+        Ok((length, warm_up, observations))
+    }
+}
+
+/// The form of a kind of line, with examples, as the `syntax` operation gives it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Syntax {
+    /// What it is.
+    pub what: String,
+    /// Its form, `<…>` for what is filled in and `[…]` for what may be left out.
+    pub form: String,
+    /// Each example's text and what it means.
+    pub examples: Vec<(String, String)>,
+}
+
+impl Syntax {
+    /// From the `syntax` operation's output.
+    pub fn from_json(syntax: &Value) -> Syntax {
+        Syntax {
+            what: text(&syntax["what"]),
+            form: text(&syntax["form"]),
+            examples: syntax["examples"].as_array().into_iter().flatten().map(|example| (text(&example["text"]), text(&example["means"]))).collect(),
+        }
+    }
+}
+
+/// A draft being changed in place on its card.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DraftEdit {
+    /// Its text as the window read it when the pencil was pressed.
+    pub was: String,
+    pub text: String,
+    /// The agent's text, once Save found the agent had revised it since.
+    pub revised: Option<String>,
+}
+
+/// What the user does in the Status window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatusAction {
+    /// Answers a waiting request: `accept`, `ask_for_changes` or `decline`, with the comment typed
+    /// on its card.
+    Answer { request: String, answer: &'static str, comment: Option<String> },
+    /// Checks a stage: verification or validation.
+    Check(&'static str),
+    ChangeDraft { request: String, id: String, was: String, text: String },
+    RemoveDraft { request: String, id: String, was: String },
+    AddLine(LineEdit),
+    ChangeLine { id: String, edit: LineEdit },
+    RemoveLine(String),
+    StageSettings { stage: String, edit: SettingsEdit },
+    RemoveRequests(Vec<String>),
+    /// Opens Validate's list of the model's problems, in the main window.
+    ShowProblems,
+    /// Selects the object on the canvas.
+    Select(String),
+    /// Shows the examples of lines `syntax` gives.
+    Syntax,
+}
+
+impl StatusAction {
+    /// Whether the user is asked first, whoever holds the model: removing requests.
+    pub fn asks_first(&self) -> bool {
+        matches!(self, StatusAction::RemoveRequests(_) | StatusAction::RemoveLine(_))
+    }
+
+    /// Whether it changes the model file as an ordinary change of the user's, which asks "Change
+    /// anyway" while an agent holds the model. An answer and a change to a draft pass the agent's
+    /// claim, being part of answering.
+    pub fn takes_over(&self) -> bool {
+        matches!(self, StatusAction::AddLine(_) | StatusAction::ChangeLine { .. } | StatusAction::RemoveLine(_) | StatusAction::StageSettings { .. } | StatusAction::RemoveRequests(_))
+    }
+}
+
+/// A question the Status window asks before it acts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub text: String,
+    /// The button's label, such as "Remove" or "Change anyway".
+    pub yes: String,
+    pub action: StatusAction,
+    pub take_over: bool,
+}
+
+/// The Status window (spec issue 172, PR 4): a window of its own on the system, as the chat
+/// popped out is, where it was last and its size remembered, and what is typed and unfolded in
+/// it. No egui or Bevy types.
+#[derive(Debug, Clone, Default)]
+pub struct StatusWindow {
+    shown: bool,
+    /// Where it was last, kept for the next time it opens.
+    place: Option<WindowPlace>,
+    /// It is to come to the front, once.
+    to_front: bool,
+    /// Its first control is to take the keyboard, once.
+    keyboard_wanted: bool,
+    /// The request whose card to scroll to, once.
+    scroll_to: Option<String>,
+    /// The field for a line of the user's own is to take the keyboard, once.
+    line_wanted: bool,
+    /// One of its controls had the keyboard on the last frame.
+    pub had_keyboard: bool,
+    /// What is typed on each waiting request's card, by its id.
+    pub comments: HashMap<String, String>,
+    /// The drafts being changed, by request and draft id.
+    pub drafts: HashMap<(String, String), DraftEdit>,
+    /// The user's own lines being changed, by id.
+    pub lines: HashMap<String, LineEdit>,
+    /// The line of the user's own being written at the foot of the list.
+    pub new_line: LineEdit,
+    /// A stage's settings being changed: the stage and what is typed.
+    pub settings: Option<(String, SettingsEdit)>,
+    /// Rows, groups and requests unfolded, by key.
+    pub unfolded: HashSet<String>,
+    /// What the last action did, or why it was refused.
+    pub note: Option<String>,
+    /// A question waiting for the user's answer.
+    pub asking: Option<Question>,
+    /// The forms of lines and their examples, once `?` asked for them.
+    pub syntax: Option<Result<Vec<Syntax>, String>>,
+}
+
+impl StatusWindow {
+    /// The window as crabsim remembered it, its place, closed.
+    pub fn with_place(place: Option<WindowPlace>) -> StatusWindow {
+        StatusWindow { place, new_line: LineEdit::new(), ..StatusWindow::default() }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// `t5` or the top bar's Status button: opens it, or brings it to the front, with the
+    /// keyboard in its first control.
+    pub fn open(&mut self) {
+        self.shown = true;
+        self.to_front = true;
+        self.keyboard_wanted = true;
+    }
+
+    /// Closing its window only closes it.
+    pub fn close(&mut self) {
+        self.shown = false;
+        self.had_keyboard = false;
+    }
+
+    /// Opens it at a request's card: the next step's Answer, or the chat card's Open in Status.
+    pub fn open_at(&mut self, request: &str) {
+        self.open();
+        self.keyboard_wanted = false;
+        self.scroll_to = Some(request.to_string());
+    }
+
+    /// Puts the cursor in the field for a line of the user's own: the next step's Add a line.
+    pub fn want_line(&mut self) {
+        self.line_wanted = true;
+    }
+
+    pub fn place(&self) -> Option<&WindowPlace> {
+        self.place.as_ref()
+    }
+
+    /// Its window is now at `place`.
+    pub fn moved_to(&mut self, place: WindowPlace) {
+        self.place = Some(place);
+    }
+
+    /// Whether its window is to come to the front, once.
+    pub fn take_to_front(&mut self) -> bool {
+        std::mem::take(&mut self.to_front)
+    }
+
+    /// Whether its first control is to take the keyboard, once.
+    pub fn take_keyboard_wish(&mut self) -> bool {
+        std::mem::take(&mut self.keyboard_wanted)
+    }
+
+    /// The request whose card to scroll to, once.
+    pub fn take_scroll(&mut self) -> Option<String> {
+        self.scroll_to.take()
+    }
+
+    /// Whether the field for a line of the user's own is to take the keyboard, once.
+    pub fn take_line_wish(&mut self) -> bool {
+        std::mem::take(&mut self.line_wanted)
+    }
+
+    /// Flips whether a row, group or request is unfolded.
+    pub fn toggle(&mut self, key: &str) {
+        if !self.unfolded.remove(key) {
+            self.unfolded.insert(key.to_string());
+        }
+    }
+
+    pub fn is_unfolded(&self, key: &str) -> bool {
+        self.unfolded.contains(key)
+    }
+
+    /// The pencil on a draft: a field with its text.
+    pub fn edit_draft(&mut self, request: &str, draft: &ExpectationLine) {
+        self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), revised: None });
+    }
+
+    /// The pencil on a line of the user's own: its fields, `stage` being the settings its stage
+    /// checks it with.
+    pub fn edit_line(&mut self, line: &ExpectationLine, stage: &CheckSettings) {
+        self.lines.insert(line.id.clone(), LineEdit::of(line, stage));
+    }
+
+    /// The pencil on a stage's settings.
+    pub fn edit_settings(&mut self, stage: &str, settings: &CheckSettings) {
+        self.settings = Some((stage.to_string(), SettingsEdit::of(settings)));
+    }
+
+    /// What is left of the window's fields once an action went through: a change saved, the field
+    /// it came from closes.
+    pub fn done(&mut self, action: &StatusAction) {
+        match action {
+            StatusAction::Answer { request, .. } => {
+                self.comments.remove(request);
+            }
+            StatusAction::ChangeDraft { request, id, .. } | StatusAction::RemoveDraft { request, id, .. } => {
+                self.drafts.remove(&(request.clone(), id.clone()));
+            }
+            StatusAction::AddLine(_) => {
+                let stage = std::mem::take(&mut self.new_line.stage);
+                self.new_line = LineEdit { stage, ..LineEdit::default() };
+            }
+            StatusAction::ChangeLine { id, .. } => {
+                self.lines.remove(id);
+            }
+            StatusAction::StageSettings { .. } => self.settings = None,
+            _ => {}
+        }
+    }
+
+    /// Another model opened: what was typed and unfolded for the last one goes, the window staying
+    /// open where it is.
+    pub fn another_model(&mut self) {
+        let place = self.place.take();
+        *self = StatusWindow { shown: self.shown, place, ..StatusWindow::with_place(None) };
+    }
+
+    /// Save on a draft refused, its agent having revised it since: the agent's new text shows above
+    /// the field, which keeps what the user typed, now from the new text.
+    pub fn revised(&mut self, request: &str, id: &str, now: String) {
+        if let Some(edit) = self.drafts.get_mut(&(request.to_string(), id.to_string())) {
+            edit.was = now.clone();
+            edit.revised = Some(now);
+        }
     }
 }

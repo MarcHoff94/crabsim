@@ -294,36 +294,66 @@ impl Remembered {
     /// What `file` remembers, read leniently: anything missing or unreadable is as if nothing was
     /// remembered, so the chat opens docked.
     pub fn read(file: &std::path::Path) -> Remembered {
-        let Some(chat) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).map(|value| value["chat"].clone()) else {
-            return Remembered::default();
-        };
-        let whole = |key: &str| chat[key].as_i64().and_then(|value| i32::try_from(value).ok());
-        let size = |key: &str| chat[key].as_f64().filter(|value| value.is_finite() && *value > 0.0).map(|value| value as f32);
-        let place = match (whole("x"), whole("y"), size("width"), size("height")) {
-            (Some(x), Some(y), Some(width), Some(height)) => Some(WindowPlace { screen: chat["screen"].as_str().map(str::to_string), x, y, width, height }),
-            _ => None,
-        };
-        Remembered { out: chat["out"].as_bool().unwrap_or(false), place }
+        let whole = read_whole(file);
+        Remembered { out: whole["chat"]["out"].as_bool().unwrap_or(false), place: place_in(&whole["chat"]) }
     }
 
     /// Writes it into `file` as its `chat`, keeping whatever else the file holds.
     pub fn write(&self, file: &std::path::Path) -> Result<(), String> {
-        let mut whole = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}));
+        let mut whole = read_whole(file);
         let mut chat = serde_json::json!({ "out": self.out });
         if let Some(place) = &self.place {
-            chat["screen"] = place.screen.clone().map_or(serde_json::Value::Null, serde_json::Value::String);
-            chat["x"] = place.x.into();
-            chat["y"] = place.y.into();
-            chat["width"] = place.width.into();
-            chat["height"] = place.height.into();
+            put_place(&mut chat, place);
         }
         whole["chat"] = chat;
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder).map_err(|error| format!("crabsim couldn't make {}: {error}", folder.display()))?;
-        }
-        let text = serde_json::to_string_pretty(&whole).expect("JSON values always serialise");
-        std::fs::write(file, text).map_err(|error| format!("crabsim couldn't write {}: {error}", file.display()))
+        write_whole(file, &whole)
     }
+}
+
+/// The file `REMEMBERED_FILE` as an object, read leniently: anything unreadable is an empty one.
+fn read_whole(file: &std::path::Path) -> serde_json::Value {
+    std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn write_whole(file: &std::path::Path, whole: &serde_json::Value) -> Result<(), String> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| format!("crabsim couldn't make {}: {error}", folder.display()))?;
+    }
+    let text = serde_json::to_string_pretty(whole).expect("JSON values always serialise");
+    std::fs::write(file, text).map_err(|error| format!("crabsim couldn't write {}: {error}", file.display()))
+}
+
+/// A window's place as an object of `REMEMBERED_FILE` holds it, none without all its numbers.
+fn place_in(object: &serde_json::Value) -> Option<WindowPlace> {
+    let whole = |key: &str| object[key].as_i64().and_then(|value| i32::try_from(value).ok());
+    let size = |key: &str| object[key].as_f64().filter(|value| value.is_finite() && *value > 0.0).map(|value| value as f32);
+    match (whole("x"), whole("y"), size("width"), size("height")) {
+        (Some(x), Some(y), Some(width), Some(height)) => Some(WindowPlace { screen: object["screen"].as_str().map(str::to_string), x, y, width, height }),
+        _ => None,
+    }
+}
+
+fn put_place(object: &mut serde_json::Value, place: &WindowPlace) {
+    object["screen"] = place.screen.clone().map_or(serde_json::Value::Null, serde_json::Value::String);
+    object["x"] = place.x.into();
+    object["y"] = place.y.into();
+    object["width"] = place.width.into();
+    object["height"] = place.height.into();
+}
+
+/// Where crabsim's own window called `key` in `file` was, such as the Status window's, `status`
+/// (spec issue 172, PR 4), read leniently.
+pub fn read_place(file: &std::path::Path, key: &str) -> Option<WindowPlace> {
+    place_in(&read_whole(file)[key])
+}
+
+/// Writes where crabsim's own window called `key` is into `file`, keeping whatever else it holds.
+pub fn write_place(file: &std::path::Path, key: &str, place: &WindowPlace) -> Result<(), String> {
+    let mut whole = read_whole(file);
+    let mut object = serde_json::json!({});
+    put_place(&mut object, place);
+    whole[key] = object;
+    write_whole(file, &whole)
 }
 
 /// Where the chat's own window was: its screen, by the name the system gives it, its outer
@@ -382,6 +412,12 @@ const BEYOND_EDGE: i32 = 16;
 /// other than the main window's, for the second screen the chat pops out for; with one screen,
 /// where the system puts it.
 pub fn placement(place: Option<&WindowPlace>, screens: &[Screen], main: Option<usize>) -> Placement {
+    placement_or(place, screens, main, Placement::Automatic)
+}
+
+/// As `placement`, but with `alone` where no screen but the main window's is there to open on,
+/// such as centred over the main window for the Status window (spec issue 172, PR 4).
+pub fn placement_or(place: Option<&WindowPlace>, screens: &[Screen], main: Option<usize>, alone: Placement) -> Placement {
     let its_screen = place.and_then(|place| screens.iter().find(|screen| place.screen.is_some() && screen.name == place.screen).map(|screen| (place, screen)));
     if let Some((place, screen)) = its_screen {
         let x = place.x.clamp(-BEYOND_EDGE, (screen.width as i32 - REACHABLE.0).max(-BEYOND_EDGE));
@@ -389,7 +425,15 @@ pub fn placement(place: Option<&WindowPlace>, screens: &[Screen], main: Option<u
         return Placement::At { x: screen.x + x, y: screen.y + y };
     }
     match main {
-        Some(main) => (0..screens.len()).find(|&other| other != main).map_or(Placement::Automatic, Placement::CentredOn),
-        None => Placement::Automatic,
+        Some(main) => (0..screens.len()).find(|&other| other != main).map_or(alone, Placement::CentredOn),
+        None => alone,
     }
+}
+
+/// Where a window `size` large opens centred over the main window, whose outer top-left corner is
+/// at `at` and which is `main` large, all in physical pixels.
+pub fn centred_over(at: (i32, i32), main: (u32, u32), size: (u32, u32)) -> Placement {
+    let x = at.0 + (main.0 as i32 - size.0 as i32) / 2;
+    let y = at.1 + (main.1 as i32 - size.1 as i32) / 2;
+    Placement::At { x, y }
 }

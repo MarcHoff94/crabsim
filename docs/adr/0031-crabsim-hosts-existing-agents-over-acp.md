@@ -71,3 +71,22 @@ The owner installed GitHub Copilot 1.0.117 through the picker and found no model
 - **A login offered the older way is run too:** an `authMethods` entry with no `type` and a program of its own in `_meta["terminal-auth"]` (`command`, `args`, `env`), as Copilot offers `copilot login`, is a terminal login running that program rather than the agent's command, with the agent's environment, and is never asked of the agent through `authenticate`. ACP's `type: "terminal"` comes first where an agent gives both, as Claude's adapter does. crabsim also says `clientCapabilities._meta["terminal-auth"]: true`, the flag Claude's adapter reads for the older form, so agents that know only it offer their logins.
 - **A message starting with `/` goes to the agent alone,** as its own command: Copilot, sent `/model` after crabsim's note, answered it as a message, since an agent reads its commands only at the very start of what it is sent. crabsim's note waits for the first message that isn't a command, and the chips go only with other messages, so none show while the field holds a command.
 - **`/` completes the agent's commands,** as designed but not built in PR 1: typed at the start of the field, it offers those whose names begin with or hold what follows, at most twelve (Copilot offered 60, the owner's own skills among them), each with its description and what it takes on hover; Tab writes the first and a click the one clicked. crabsim doesn't pick a model through `/model` for an agent that offers no model setting: the user types it.
+
+## Amended while building PR 4 (2026-12-01)
+
+Spec issue 174's fourth PR, the chat popped out into a window of its own, decided these while building:
+
+- **Pop out and dock:** Pop out in the chat's header moves the chat into a window of its own, "crabsim: chat", for a second screen, and the docked panel goes, giving the canvas its width back. Dock in that window's header, or closing the window, docks the chat back beside the tabs, still shown, with the conversation going on. The main window then comes to the front. Popped out, the chat is the same drawing in that window's own egui context, so the picker, logins, request cards, chips, `@`, `/`, links selecting on the main window's canvas, Stop and steering all work as docked. The window is bevy_egui's second window, with a 2D camera that draws none of the model's meshes.
+- **Keys:**
+  - `t6` in the main window shows the chat wherever it was, docked or out, and brings its own window to the front with the cursor in its field.
+  - `C`, Hide and the top bar's Chat hide or show the chat wherever it is. While it's out, hiding closes its window, and showing opens it again where it was, still out. Closing the window by hand is what docks it.
+  - In the chat's own window the keys are the chat's: Enter sends, Shift+Enter starts a new line, and Esc stops the agent while it works, with the cursor staying. Otherwise Esc brings the main window to the front, so the keys are the canvas's again.
+  - The canvas's keys aren't read in the chat's window, and no key of its own pops the chat out or docks it: the buttons do.
+- **What crabsim remembers, and where:** whether the chat was out, and its window's screen (by the name the system gives it), its place on that screen and its size.
+  - These are kept in `window.json` in crabsim's own folder for the user, beside `agents.json`, under `chat`, so per user rather than per models folder, as the agent chosen is.
+  - It is written when the chat pops out or docks, when its window closes and when crabsim ends, not on every step of a move.
+  - A chat that was out opens out once the user opens it. It doesn't open at start, since its agent starts only when the chat is first opened.
+  - An unreadable file leaves the chat docked.
+- **Where its window opens:** where it was on its screen, found by name wherever that screen is now, pulled back only as far as its title bar needs to stay reachable. The first time, or with its screen gone, it opens centred on a screen other than the main window's, the second screen it pops out for; with one screen, it goes where the system puts a new window.
+- **crabsim ends with its main window,** taking the chat's window with it, rather than running on while any window is open, as Bevy does by default.
+- **Not tried:** screens with different scale factors as the window moves between them, and macOS and Linux.

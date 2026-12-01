@@ -14,13 +14,15 @@
 //! left drag on an object moves it, saved to the model file when let go.
 
 use bevy::{
+    camera::RenderTarget,
+    ecs::schedule::ScheduleLabel,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     log::LogPlugin,
     prelude::*,
-    window::PrimaryWindow,
+    window::{ExitCondition, ExitSystems, Monitor, MonitorSelection, OnMonitor, PrimaryWindow, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution},
     winit::{EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
 };
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui, input::egui_wants_any_pointer_input};
+use bevy_egui::{EguiContext, EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiSchedule, egui, input::egui_wants_any_pointer_input};
 use clap::Parser;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
@@ -39,7 +41,7 @@ use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
 use crabsim_ui::history::{Entry, History, Jump};
 use crabsim_ui::status::{ExpectationLine, Status};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
-use crabsim_ui::chat::{ChatPanel, Escape};
+use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -134,9 +136,14 @@ fn main() {
     workspace.set_chat_log(opts.chat_log);
     // The agents the user installs and the one they chose are theirs, not a models folder's
     // (spec issue 174, PR 3). Without a folder for them, the chat starts Claude through npx.
-    if let Some(home) = opts.agents.or_else(|| dirs::data_local_dir().map(|data| data.join("crabsim"))) {
-        workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(crabsim_ui::fetch::Https::default()));
+    let home = opts.agents.or_else(|| dirs::data_local_dir().map(|data| data.join("crabsim")));
+    if let Some(home) = &home {
+        workspace.set_agents(crabsim_chat::install::Home::new(home), Arc::new(crabsim_ui::fetch::Https::default()));
     }
+    // Whether the chat was out in a window of its own, and where that window was, kept beside the
+    // agents (spec issue 174, PR 4).
+    let remembered_file = home.map(|home| home.join(crabsim_ui::chat::REMEMBERED_FILE));
+    let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     if let Some(registry) = opts.registry {
         workspace.chat_agent_mut().set_registry_url(registry);
     }
@@ -166,11 +173,15 @@ fn main() {
                         },
                         ..default()
                     }),
+                    // crabsim ends with its main window, the chat's own window with it.
+                    exit_condition: ExitCondition::OnPrimaryClosed,
                     ..default()
                 })
-                // The engine logs every event at info level, which Bevy's logger would print, and
-                // the graphics driver's Vulkan loader warns about duplicate layers on every start.
-                .set(LogPlugin { filter: "warn,crabsim=warn,wgpu_hal=error".into(), ..default() }),
+                // The engine logs every event at info level, which Bevy's logger would print, the
+                // graphics driver's Vulkan loader warns about duplicate layers on every start, and
+                // Bevy warns of the events winit still sends a window it has closed, as the chat's
+                // own window, every time it closes.
+                .set(LogPlugin { filter: "warn,crabsim=warn,wgpu_hal=error,bevy_winit::state=error".into(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())
         .insert_resource(WinitSettings::desktop_app())
@@ -249,13 +260,16 @@ fn main() {
             confirm_undo: None,
             select_names: None,
             grouping: false,
-            chat: ChatPanel::default(),
+            chat,
             markdown: egui_commonmark::CommonMarkCache::default(),
             waker: None,
             lit_clock: std::time::Instant::now(),
+            main_wanted: false,
+            remembered_file,
         })
         .insert_resource(Session(Mutex::new(session)))
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
+        .init_resource::<ChatWindow>()
         .add_systems(Startup, (setup, watch_the_open_file))
         .add_systems(
             Update,
@@ -272,9 +286,167 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(Update, chat_window)
         .add_systems(EguiPrimaryContextPass, panels)
-        .add_systems(Last, pace_frames)
+        .add_systems(ChatWindowPass, chat_window_pass)
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems)))
         .run();
+}
+
+/// The schedule the chat's own window's egui context runs in, as bevy_egui's `two_windows` example
+/// runs a second window's (spec issue 174, PR 4).
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct ChatWindowPass;
+
+/// The chat's own window and the camera its egui context is on, while it is open.
+#[derive(Resource, Default)]
+struct ChatWindow(Option<(Entity, Entity)>);
+
+/// The chat's own window's size the first time it pops out, in logical points.
+const CHAT_WINDOW_SIZE: (f32, f32) = (480.0, 800.0);
+
+/// The least height the chat's own window may be made, enough for its header and field.
+const CHAT_WINDOW_LOWEST: f32 = 320.0;
+
+/// Opens and closes the chat's own window as the chat pops out, hides and docks, docks it back when
+/// the user closes that window, keeps where it is, and brings it or the main window to the front.
+/// The window has a 2D camera, which draws none of the model's 3D meshes, carrying the egui context
+/// `chat_window_pass` draws the chat in.
+fn chat_window(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    mut own: ResMut<ChatWindow>,
+    mut closing: MessageReader<WindowCloseRequested>,
+    mut windows: Query<(Entity, &mut Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
+    monitors: Query<(Entity, &Monitor)>,
+) {
+    let ui = &mut *ui;
+    // Closing its window docks the chat back, the conversation going on. Bevy closes the window
+    // itself; its camera goes with it.
+    for request in closing.read() {
+        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
+            commands.entity(camera).despawn();
+            own.0 = None;
+            if ui.chat.window_open() {
+                ui.chat.dock();
+                ui.chat.want_keyboard();
+            }
+        }
+    }
+    let screens: Vec<(Entity, Screen)> = monitors
+        .iter()
+        .map(|(entity, monitor)| {
+            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
+            (entity, screen)
+        })
+        .collect();
+    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
+    // Where its window is now, on which screen, kept for the next time it opens.
+    if let Some((window, _)) = own.0
+        && let Ok((_, window, on, _)) = windows.get(window)
+        && let WindowPosition::At(at) = window.position
+        && let Some(screen) = screen_of(on)
+    {
+        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
+        if ui.chat.place() != Some(&place) {
+            ui.chat.moved_to(place);
+        }
+    }
+    match (ui.chat.window_open(), own.0) {
+        (true, None) => {
+            let main = windows.iter().find(|(.., primary)| *primary).and_then(|(_, _, on, _)| screen_of(on));
+            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
+            let position = match crabsim_ui::chat::placement(ui.chat.place(), &listed, main) {
+                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
+                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
+                Placement::Automatic => WindowPosition::Automatic,
+            };
+            let (width, height) = ui.chat.place().map_or(CHAT_WINDOW_SIZE, |place| (place.width, place.height));
+            let window = commands
+                .spawn(Window {
+                    title: "crabsim: chat".into(),
+                    position,
+                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
+                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: CHAT_NARROWEST, min_height: CHAT_WINDOW_LOWEST, ..default() },
+                    // Brought to the front once it is there, below, as `t6` brings it later: Bevy
+                    // takes a new window as focused already, so it would never ask to focus it.
+                    focused: false,
+                    ..default()
+                })
+                .id();
+            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(ChatWindowPass))).id();
+            own.0 = Some((window, camera));
+        }
+        // Hidden, or docked with Dock.
+        (false, Some((window, camera))) => {
+            commands.entity(camera).despawn();
+            commands.entity(window).despawn();
+            own.0 = None;
+        }
+        _ => {}
+    }
+    // t6, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
+    // soon as there is one, a window opened this frame being there the next. Esc in its own window
+    // gives the keys back to the canvas, in the main window.
+    let primary = windows.iter().find(|(.., primary)| *primary).map(|(entity, ..)| entity);
+    let chat_in = if ui.chat.window_open() { own.0.map(|(window, _)| window) } else { primary.filter(|_| ui.chat.docked()) };
+    let mut to_front = None;
+    match chat_in {
+        Some(window) if windows.contains(window) => to_front = ui.chat.take_to_front().then_some(window),
+        Some(_) => {}
+        // Hidden, it has no window to come to the front.
+        None => {
+            ui.chat.take_to_front();
+        }
+    }
+    if std::mem::take(&mut ui.main_wanted) {
+        to_front = primary;
+    }
+    if let Some(entity) = to_front
+        && let Ok((_, mut window, _, _)) = windows.get_mut(entity)
+        && !window.focused
+    {
+        window.focused = true;
+    }
+}
+
+/// Draws the chat in its own window's egui context, when it is out.
+fn chat_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<ChatWindow>, mut ui: ResMut<Ui>) -> Result {
+    let Some((_, camera)) = own.0 else { return Ok(()) };
+    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
+    let ctx = context.get_mut().clone();
+    let ui = &mut *ui;
+    let mut root = egui::Ui::new(ctx.clone(), "chat window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
+    let asked = {
+        let selected = selected_names(&ui.view);
+        let Ui { workspace, chat, markdown, .. } = &mut *ui;
+        chat_in_window(&mut root, workspace, &selected, chat, markdown)
+    };
+    if let Some(asked) = asked {
+        chat_asked(&ctx, ui, asked);
+    }
+    Ok(())
+}
+
+/// Writes what crabsim remembers of the chat into crabsim's own folder for the user: as it pops out
+/// or docks, once its own window has closed, and as crabsim ends with it open, so moving that window
+/// isn't written on every step of the move.
+fn remember_the_chat(ui: Res<Ui>, mut saved: Local<Option<Remembered>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
+    let Some(file) = &ui.remembered_file else { return };
+    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
+    let now = ui.chat.remembered();
+    let saved = saved.get_or_insert_with(|| now.clone());
+    if *saved != now && (ending || saved.out != now.out || !ui.chat.window_open()) {
+        if let Err(why) = now.write(file) {
+            warn!("{why}");
+        }
+        *saved = now;
+    }
+}
+
+/// The names of the objects selected on the canvas, which go with a message to the chat's agent.
+fn selected_names(view: &ViewState) -> Vec<String> {
+    view.selection().iter().map(|&id| view.objects()[id as usize].name.clone()).collect()
 }
 
 /// What the window knows beyond the session: the view state, and where the canvas is.
@@ -446,8 +618,8 @@ struct Ui {
     select_names: Option<Vec<String>>,
     /// The lines of a macro going one a frame are one step of undo, until the last has gone.
     grouping: bool,
-    /// The chat panel (ADR 0031): shown or hidden, and what is typed. Its conversation is the
-    /// workspace's.
+    /// The chat panel (ADR 0031): shown or hidden, docked or out in a window of its own, and what
+    /// is typed. Its conversation is the workspace's.
     chat: ChatPanel,
     /// What the agent's markdown needs between frames.
     markdown: egui_commonmark::CommonMarkCache,
@@ -456,6 +628,10 @@ struct Ui {
     /// The clock objects an agent changed are lit by: Bevy's real time is the last frame's for the
     /// first frames after an idle spell.
     lit_clock: std::time::Instant,
+    /// Esc in the popped-out chat's field: the main window comes to the front, the keys the canvas's.
+    main_wanted: bool,
+    /// Where crabsim remembers the chat between windows, in its own folder for the user, if it has one.
+    remembered_file: Option<PathBuf>,
 }
 
 /// An undo or redo the user is asked about first.
@@ -1434,12 +1610,13 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // the field, so the canvas mustn't read that Esc as unselecting too.
     let left_a_field = ui.field_had_keyboard && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     // Esc in the chat stops the agent while it works, the cursor staying in the chat, and
-    // otherwise gives the keys back to the canvas, as in any field.
-    if ui.chat.had_keyboard && !dialog_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    // otherwise gives the keys back to the canvas, as in any field. Out in its own window, that
+    // window's keys are its own (`chat_in_window`).
+    if ui.chat.docked() && ui.chat.had_keyboard && !dialog_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
         let working = ui.workspace.chat().is_some_and(|chat| chat.conversation().working());
         if ChatPanel::escape(working) == Escape::Stop {
             stop_the_agent(ui);
-            want_focus(&ctx, "chat");
+            ui.chat.want_keyboard();
         }
     }
     let keyboard_free = !dialog_open && !left_a_field && ctx.memory(|memory| memory.focused().is_none());
@@ -1533,7 +1710,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     });
     if chat_toggled && ui.chat.toggle() {
         open_the_chat(ui);
-        want_focus(&ctx, "chat");
+        ui.chat.want_keyboard();
     }
     let mut bottom_of_bars = top.response.rect.bottom();
     // An agent's claim on the open model, whichever tab is open.
@@ -1624,18 +1801,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if selected.is_some() {
         ui.class_selected = None;
     }
-    // The chat, docked at the window's right edge beside the tabs.
-    if ui.chat.shown() {
-        let asked = {
-            let selected: Vec<String> = ui.view.selection().iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
-            let Ui { workspace, chat, markdown, .. } = &mut *ui;
-            chat_side_panel(&mut root, workspace, &selected, chat, markdown)
-        };
-        if let Some(asked) = asked {
-            chat_asked(&ctx, ui, asked);
-        }
-    } else {
-        ui.chat.had_keyboard = false;
+    // The chat, docked at the window's right edge beside the tabs, unless it is out in a window of
+    // its own (`chat_window_pass`).
+    let asked = {
+        let selected = selected_names(&ui.view);
+        let Ui { workspace, chat, markdown, .. } = &mut *ui;
+        docked_chat(&mut root, workspace, &selected, chat, markdown)
+    };
+    if let Some(asked) = asked {
+        chat_asked(&ctx, ui, asked);
     }
     let inspector_left = inspector_panel(&mut root, |panel| {
         panel.horizontal(|row| {
@@ -5767,7 +5941,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         Command::ToggleChat => {
             if ui.chat.toggle() {
                 open_the_chat(ui);
-                want_focus(ctx, "chat");
+                ui.chat.want_keyboard();
             }
         }
         Command::Tab(place) => {
@@ -5780,10 +5954,11 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
+                // Out in its own window, that window comes to the front with the cursor in it.
                 6 => {
                     ui.chat.open();
                     open_the_chat(ui);
-                    want_focus(ctx, "chat");
+                    ui.chat.want_keyboard();
                 }
                 _ => {
                     ui.tab = Tab::Status;
@@ -6649,6 +6824,12 @@ enum ChatAsk {
     Mode(String),
     Setting(String, String),
     Hide,
+    /// Pops the chat out into a window of its own (spec issue 174, PR 4).
+    PopOut,
+    /// Docks the popped-out chat back beside the tabs, as closing its window does.
+    Dock,
+    /// Esc in the popped-out chat's field: the keys go back to the canvas, in the main window.
+    GiveBack,
     Restart,
     /// Runs the login on the card at a place, by the login's id.
     LogIn(usize, String),
@@ -6691,12 +6872,21 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::Hide => {
             ui.chat.toggle();
         }
+        ChatAsk::PopOut => {
+            ui.chat.pop_out();
+            ui.chat.want_keyboard();
+        }
+        ChatAsk::Dock => {
+            ui.chat.dock();
+            ui.chat.want_keyboard();
+        }
+        ChatAsk::GiveBack => ui.main_wanted = true,
         ChatAsk::Restart => {
             if let Some(waker) = ui.waker.clone() {
                 ui.workspace.restart_chat(waker);
             }
             ui.chat.comments.clear();
-            want_focus(ctx, "chat");
+            ui.chat.want_keyboard();
         }
         ChatAsk::Select(name) => {
             if let Some(id) = ui.view.objects().iter().find(|object| object.name == name).map(|object| object.id) {
@@ -6733,14 +6923,14 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 ui.chat.command.clear();
                 ui.chat.command_refused = None;
                 ui.chat.comments.clear();
-                want_focus(ctx, "chat");
+                ui.chat.want_keyboard();
             }
             Err(why) => ui.chat.command_refused = Some(why),
         },
         ChatAsk::UseAgent(id) => {
             if ui.workspace.use_agent(&id).is_ok() {
                 ui.chat.comments.clear();
-                want_focus(ctx, "chat");
+                ui.chat.want_keyboard();
             }
         }
         ChatAsk::ChangeAgent => {
@@ -6765,6 +6955,53 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         }
     }
     ctx.request_repaint();
+}
+
+/// The chat in the main window: docked at its right edge while it shows and isn't out in a window
+/// of its own, and otherwise nothing, so the canvas has the chat's width (spec issue 174, PR 4).
+fn docked_chat(root: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+    if state.docked() {
+        return chat_side_panel(root, workspace, selected, state, markdown);
+    }
+    // Out, the chat's own window keeps track of its field.
+    if !state.window_open() {
+        state.had_keyboard = false;
+    }
+    None
+}
+
+/// The chat popped out, filling a window of its own: drawn as docked, with Dock for Pop out. Esc in
+/// its field stops the agent while it works, the cursor staying, and otherwise gives the keys back
+/// to the canvas, in the main window.
+fn chat_in_window(root: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
+    let mut escaped = None;
+    if state.had_keyboard && root.input(|input| input.key_pressed(egui::Key::Escape)) {
+        let working = workspace.chat().is_some_and(|chat| chat.conversation().working());
+        escaped = Some(match ChatPanel::escape(working) {
+            Escape::Stop => {
+                state.want_keyboard();
+                ChatAsk::Stop
+            }
+            Escape::GiveBack => ChatAsk::GiveBack,
+        });
+    }
+    let drawn = egui::CentralPanel::default().show(root, |panel| within_width(panel, |inside| chat_panel(inside, workspace, selected, state, markdown))).inner;
+    drawn.or(escaped)
+}
+
+/// The chat's header's buttons for where it shows, right to left: Hide, then Pop out while docked
+/// or Dock while out.
+fn where_the_chat_shows(row: &mut egui::Ui, state: &ChatPanel, asked: &mut Option<ChatAsk>) {
+    if row.button("Hide").on_hover_text("Hides the chat, the conversation going on (C)").clicked() {
+        *asked = Some(ChatAsk::Hide);
+    }
+    if state.out() {
+        if row.button("Dock").on_hover_text("Docks the chat back beside the tabs, as closing this window does").clicked() {
+            *asked = Some(ChatAsk::Dock);
+        }
+    } else if row.button("Pop out").on_hover_text("Moves the chat into a window of its own, for a second screen; closing that window docks it back").clicked() {
+        *asked = Some(ChatAsk::PopOut);
+    }
 }
 
 /// The chat docked at the window's right edge, resizable, added before the tabs and the models
@@ -6796,6 +7033,10 @@ fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 /// field to write in, at the foot.
 fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let mut asked = None;
+    // `t6`, a Stop or a new agent, in whichever window draws the chat.
+    if state.take_keyboard_wish() {
+        want_focus(panel.ctx(), "chat");
+    }
     let agent = workspace.chat_agent();
     if agent.choosing().is_some() || agent.installing().is_some() {
         state.had_keyboard = false;
@@ -6805,9 +7046,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         state.had_keyboard = false;
         panel.horizontal(|row| {
             row.strong("Chat");
-            if row.button("Hide").on_hover_text("Hides the chat (C)").clicked() {
-                asked = Some(ChatAsk::Hide);
-            }
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| where_the_chat_shows(row, state, &mut asked));
         });
         panel.label("The chat needs a models folder for its agent to work in.");
         return asked;
@@ -6821,9 +7060,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         let name = header.agent.clone().unwrap_or_else(|| "Starting the agent".to_string());
         row.strong(name).on_hover_text(format!("Started with: {}", workspace.agent_line()));
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-            if row.button("Hide").on_hover_text("Hides the chat, the conversation going on (C)").clicked() {
-                asked = Some(ChatAsk::Hide);
-            }
+            where_the_chat_shows(row, state, &mut asked);
             if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
                 asked = Some(ChatAsk::ChangeAgent);
             }
@@ -7340,11 +7577,7 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
     panel.add_space(4.0);
     panel.horizontal(|row| {
         row.strong("The chat's agent");
-        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-            if row.button("Hide").on_hover_text("Hides the chat (C)").clicked() {
-                asked = Some(ChatAsk::Hide);
-            }
-        });
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| where_the_chat_shows(row, state, &mut asked));
     });
     if let Some((plan, progress)) = agent.installing() {
         panel.label(format!("Installing {} {}", plan.name, plan.version));
@@ -7923,6 +8156,145 @@ mod tests {
         }
         problems.dedup();
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Everything drawn in one frame's output, its texts joined.
+    fn drawn_text(output: &egui::FullOutput) -> String {
+        output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        }).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The chat popped out (spec issue 174, PR 4): drawn in its own window's egui context, as the
+    /// Claude-like session's reply, it can be read there, and the main window, drawn as `panels`
+    /// draws it, gives the canvas the chat's width back and shows none of the conversation; docked
+    /// back, the chat takes its width again.
+    #[test]
+    fn popped_out_the_chat_can_be_read_in_its_own_window_and_the_canvas_gets_its_width_back() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+            Box::new(|setup, waker| {
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::parse(CLAUDE_LIKE).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        poll_until(&mut workspace, |phase| *phase == Phase::Ready);
+        workspace.chat_mut().unwrap().send("Use conveyors");
+        poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
+        let main = egui::Context::default();
+        let own = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut main_markdown = egui_commonmark::CommonMarkCache::default();
+        // The main window as `panels` lays it out: the chat if docked, the tabs, the models list.
+        let mut main_frame = |panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+            let mut canvas = 0.0;
+            let output = main.run_ui(input, |root| {
+                docked_chat(root, &workspace, &[], panel, &mut main_markdown);
+                inspector_panel(root, |panel| panel.label("Status"));
+                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+                canvas = root.available_rect_before_wrap().width();
+            });
+            (canvas, drawn_text(&output))
+        };
+        let reply = "Before I change the layout";
+        let without_the_chat = 1300.0 - INSPECTOR_WIDTH - MODELS_WIDTH;
+        panel.open();
+        for _ in 0..3 {
+            let (canvas, text) = main_frame(&mut panel);
+            assert_eq!(canvas, without_the_chat - CHAT_WIDTH, "docked, the chat takes its width");
+            assert!(text.contains(reply), "docked, the main window shows the conversation");
+        }
+        panel.pop_out();
+        for _ in 0..3 {
+            let (canvas, text) = main_frame(&mut panel);
+            assert_eq!(canvas, without_the_chat, "out, the canvas gets the chat's width back");
+            assert!(!text.contains(reply), "out, the main window shows none of the conversation");
+        }
+        // Its own window, a size a second screen might give it.
+        let mut problems = Vec::new();
+        for size in [egui::vec2(480.0, 800.0), egui::vec2(900.0, 1000.0)] {
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let output = own.run_ui(input, |root| {
+                    chat_in_window(root, &workspace, &[], &mut panel, &mut markdown);
+                });
+                let text = drawn_text(&output);
+                assert!(text.contains(reply), "its own window shows the conversation: {text}");
+                assert!(text.contains("Auto"), "and the agent's header");
+                problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        // Its window closed, it docks back, taking its width again.
+        panel.dock();
+        let (canvas, text) = main_frame(&mut panel);
+        assert_eq!(canvas, without_the_chat - CHAT_WIDTH);
+        assert!(text.contains(reply));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The chat's keys popped out: `t6` puts the cursor in its own window's field, Enter sends with
+    /// the chips, Esc stops the agent while it works, the cursor staying, and otherwise gives the
+    /// keys back to the canvas in the main window, and Dock and Hide are there as when docked.
+    #[test]
+    fn popped_out_t6_puts_the_cursor_in_its_window_enter_sends_and_esc_stops_or_gives_the_keys_back() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-out-keys-{}", std::process::id()));
+        let mut workspace = chatting(&folder);
+        let own = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let selected = ["Press A".to_string()];
+        let mut frame = |workspace: &Workspace, events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 800.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = own.run_ui(input, |root| asked = chat_in_window(root, workspace, &selected, panel, &mut markdown));
+            asked
+        };
+        panel.open();
+        panel.pop_out();
+        // t6 in the main window.
+        panel.want_keyboard();
+        frame(&workspace, Vec::new(), &mut panel);
+        frame(&workspace, Vec::new(), &mut panel);
+        assert!(panel.had_keyboard, "t6 puts the cursor in the chat's own window");
+        assert!(!panel.take_keyboard_wish(), "taken by the window that drew it");
+        frame(&workspace, vec![egui::Event::Text("Which station is the bottleneck?".into())], &mut panel);
+        let asked = frame(&workspace, vec![key(egui::Key::Enter)], &mut panel);
+        let Some(ChatAsk::Send(text, attached)) = asked else { panic!("Enter sends") };
+        assert_eq!(text, "Which station is the bottleneck?");
+        assert_eq!(attached.objects, selected, "the selection goes with it, as docked");
+        // While the agent works, Esc stops its turn, the cursor staying in the chat.
+        workspace.chat_mut().unwrap().send(&text);
+        assert!(workspace.chat().unwrap().conversation().working());
+        let asked = frame(&workspace, vec![key(egui::Key::Escape)], &mut panel);
+        assert!(matches!(asked, Some(ChatAsk::Stop)), "Esc stops the agent");
+        frame(&workspace, Vec::new(), &mut panel);
+        frame(&workspace, Vec::new(), &mut panel);
+        assert!(panel.had_keyboard, "the cursor stays in the chat");
+        // Once it ended its turn, Esc gives the keys back to the canvas, in the main window.
+        poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
+        let asked = frame(&workspace, vec![key(egui::Key::Escape)], &mut panel);
+        assert!(matches!(asked, Some(ChatAsk::GiveBack)), "Esc gives the keys back to the main window");
+        assert!(!panel.had_keyboard);
+        // Its header docks it back or hides it.
+        let text = {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 800.0))), ..Default::default() };
+            drawn_text(&own.run_ui(input, |root| {
+                chat_in_window(root, &workspace, &selected, &mut panel, &mut markdown);
+            }))
+        };
+        assert!(text.contains("Dock") && text.contains("Hide") && !text.contains("Pop out"), "{text}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

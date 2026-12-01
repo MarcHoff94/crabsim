@@ -1,12 +1,22 @@
-//! The chat panel's state (ADR 0031, spec issue 174): whether it shows, what is typed in it, and
-//! what its keys do, with no egui types, so it is tested without a window. The conversation itself
+//! The chat panel's state (ADR 0031, spec issue 174): whether it shows, docked or out in a window
+//! of its own and where that window was, what is typed in it, and what its keys do, with no egui
+//! or Bevy types, so it is tested without a window. The conversation itself
 //! is `crabsim_chat`'s, kept by the workspace, which starts the agent when the chat is first
 //! opened.
 
-/// The chat panel docked at the window's right edge, beside the tabs.
+/// The chat panel docked at the window's right edge, beside the tabs, or popped out into a window
+/// of its own (spec issue 174, PR 4).
 #[derive(Debug, Clone, Default)]
 pub struct ChatPanel {
     shown: bool,
+    /// It shows in a window of its own, the docked panel gone, rather than docked.
+    out: bool,
+    /// Where its own window was last, kept for the next time it pops out.
+    place: Option<WindowPlace>,
+    /// Whichever draws the chat next gives its field the keyboard: `t6`, or after a Stop.
+    keyboard_wanted: bool,
+    /// The window the chat is in is to come to the front, once.
+    to_front: bool,
     /// What the user is typing.
     pub draft: String,
     /// The chat's field had the keyboard on the last frame, so an Esc is the chat's.
@@ -103,11 +113,77 @@ impl ChatPanel {
         self.shown = true;
     }
 
-    /// `C`, or Hide: shows or hides the chat, the conversation going on either way. Whether it
-    /// shows now.
+    /// `C`, or Hide: shows or hides the chat, the conversation going on either way, docked or out
+    /// in its own window, wherever it was. Whether it shows now.
     pub fn toggle(&mut self) -> bool {
         self.shown = !self.shown;
         self.shown
+    }
+
+    /// Whether the chat is out in a window of its own, rather than docked, whether or not it shows.
+    pub fn out(&self) -> bool {
+        self.out
+    }
+
+    /// Whether the main window draws the chat docked beside the tabs.
+    pub fn docked(&self) -> bool {
+        self.shown && !self.out
+    }
+
+    /// Whether the chat's own window is open.
+    pub fn window_open(&self) -> bool {
+        self.shown && self.out
+    }
+
+    /// Pop out, in the shown chat's header: the chat shows in a window of its own, for a second
+    /// screen, and the docked panel goes, giving the canvas its width back.
+    pub fn pop_out(&mut self) {
+        self.out = true;
+    }
+
+    /// Closing the chat's own window, or Dock in its header, docks it back, still shown, the
+    /// conversation going on.
+    pub fn dock(&mut self) {
+        self.out = false;
+    }
+
+    /// Where its own window was last.
+    pub fn place(&self) -> Option<&WindowPlace> {
+        self.place.as_ref()
+    }
+
+    /// Its own window is now at `place`.
+    pub fn moved_to(&mut self, place: WindowPlace) {
+        self.place = Some(place);
+    }
+
+    /// The chat as crabsim remembered it from the last window: out or docked, and where its own
+    /// window was. Not shown before it is opened, since its agent starts only then.
+    pub fn with_remembered(remembered: Remembered) -> ChatPanel {
+        ChatPanel { out: remembered.out, place: remembered.place, ..ChatPanel::default() }
+    }
+
+    /// What crabsim remembers of the chat for the next window.
+    pub fn remembered(&self) -> Remembered {
+        Remembered { out: self.out, place: self.place.clone() }
+    }
+
+    /// Asks whichever draws the chat next, docked or in its own window, to give its field the
+    /// keyboard, the window it is in coming to the front.
+    pub fn want_keyboard(&mut self) {
+        self.keyboard_wanted = true;
+        self.to_front = true;
+    }
+
+    /// Whether the chat's field is to take the keyboard, once.
+    pub fn take_keyboard_wish(&mut self) -> bool {
+        std::mem::take(&mut self.keyboard_wanted)
+    }
+
+    /// Whether the window the chat is in is to come to the front, once: its own window when it is
+    /// out, which `t6` in the main window brings up, or the main window when it docked back.
+    pub fn take_to_front(&mut self) -> bool {
+        std::mem::take(&mut self.to_front)
     }
 
     /// What Esc in the chat's field does: while the agent works it stops its turn, as in Claude
@@ -197,5 +273,123 @@ impl ChatPanel {
             return;
         }
         self.draft = if self.draft.trim().is_empty() { back } else { format!("{back}\n\n{}", self.draft) };
+    }
+}
+
+/// The file in crabsim's own folder for the user (`crabsim_chat::install::Home`, beside
+/// `agents.json`) where the window keeps what it remembers between windows: whether the chat was
+/// out and where its own window was. Per user, not per models folder, as the agent chosen is.
+pub const REMEMBERED_FILE: &str = "window.json";
+
+/// What crabsim remembers of the chat between windows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Remembered {
+    /// The chat was out in a window of its own, so it opens out.
+    pub out: bool,
+    /// Where its own window was last.
+    pub place: Option<WindowPlace>,
+}
+
+impl Remembered {
+    /// What `file` remembers, read leniently: anything missing or unreadable is as if nothing was
+    /// remembered, so the chat opens docked.
+    pub fn read(file: &std::path::Path) -> Remembered {
+        let Some(chat) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).map(|value| value["chat"].clone()) else {
+            return Remembered::default();
+        };
+        let whole = |key: &str| chat[key].as_i64().and_then(|value| i32::try_from(value).ok());
+        let size = |key: &str| chat[key].as_f64().filter(|value| value.is_finite() && *value > 0.0).map(|value| value as f32);
+        let place = match (whole("x"), whole("y"), size("width"), size("height")) {
+            (Some(x), Some(y), Some(width), Some(height)) => Some(WindowPlace { screen: chat["screen"].as_str().map(str::to_string), x, y, width, height }),
+            _ => None,
+        };
+        Remembered { out: chat["out"].as_bool().unwrap_or(false), place }
+    }
+
+    /// Writes it into `file` as its `chat`, keeping whatever else the file holds.
+    pub fn write(&self, file: &std::path::Path) -> Result<(), String> {
+        let mut whole = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}));
+        let mut chat = serde_json::json!({ "out": self.out });
+        if let Some(place) = &self.place {
+            chat["screen"] = place.screen.clone().map_or(serde_json::Value::Null, serde_json::Value::String);
+            chat["x"] = place.x.into();
+            chat["y"] = place.y.into();
+            chat["width"] = place.width.into();
+            chat["height"] = place.height.into();
+        }
+        whole["chat"] = chat;
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| format!("crabsim couldn't make {}: {error}", folder.display()))?;
+        }
+        let text = serde_json::to_string_pretty(&whole).expect("JSON values always serialise");
+        std::fs::write(file, text).map_err(|error| format!("crabsim couldn't write {}: {error}", file.display()))
+    }
+}
+
+/// Where the chat's own window was: its screen, by the name the system gives it, its outer
+/// top-left corner from that screen's, in physical pixels, and its size in logical points. Kept
+/// relative to its screen, so it opens there again wherever that screen is now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowPlace {
+    pub screen: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl WindowPlace {
+    /// The place of a window `width` by `height` whose outer top-left corner is at `x`, `y` on the
+    /// whole desktop, on `screen`, its size in whole points.
+    pub fn on(screen: &Screen, x: i32, y: i32, width: f32, height: f32) -> WindowPlace {
+        WindowPlace { screen: screen.name.clone(), x: x - screen.x, y: y - screen.y, width: width.round(), height: height.round() }
+    }
+}
+
+/// A screen, as the system gives it: its name, and where it is on the whole desktop and how large,
+/// in physical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub name: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where the chat's own window opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Its outer top-left corner here, on the whole desktop, in physical pixels.
+    At { x: i32, y: i32 },
+    /// Centred on the screen at this place in the list.
+    CentredOn(usize),
+    /// Wherever the system puts a new window.
+    Automatic,
+}
+
+/// How much of the chat's window stays on its screen when it opens, from its outer top-left
+/// corner, in physical pixels, so its title bar can be reached however the screen changed.
+pub const REACHABLE: (i32, i32) = (120, 60);
+
+/// How far beyond its screen's left or top edge the window's outer corner may be: Windows puts it
+/// a few pixels beyond for a window snapped to the edge, its frame's invisible border.
+const BEYOND_EDGE: i32 = 16;
+
+/// Where the chat's own window opens, given where it was last, the screens there are now and
+/// which of them the main window is on: where it was on its screen, found by its name, pulled
+/// back only as far as its title bar needs; with no place or its screen gone, centred on a screen
+/// other than the main window's, for the second screen the chat pops out for; with one screen,
+/// where the system puts it.
+pub fn placement(place: Option<&WindowPlace>, screens: &[Screen], main: Option<usize>) -> Placement {
+    let its_screen = place.and_then(|place| screens.iter().find(|screen| place.screen.is_some() && screen.name == place.screen).map(|screen| (place, screen)));
+    if let Some((place, screen)) = its_screen {
+        let x = place.x.clamp(-BEYOND_EDGE, (screen.width as i32 - REACHABLE.0).max(-BEYOND_EDGE));
+        let y = place.y.clamp(-BEYOND_EDGE, (screen.height as i32 - REACHABLE.1).max(-BEYOND_EDGE));
+        return Placement::At { x: screen.x + x, y: screen.y + y };
+    }
+    match main {
+        Some(main) => (0..screens.len()).find(|&other| other != main).map_or(Placement::Automatic, Placement::CentredOn),
+        None => Placement::Automatic,
     }
 }

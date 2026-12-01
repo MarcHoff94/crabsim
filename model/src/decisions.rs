@@ -190,7 +190,7 @@ fn scope_words(scope: RuleScope) -> String {
 
 fn with_unit(time: SimTime) -> String {
     let millis = time.as_millis();
-    match crabsim::time::TIME_UNITS.iter().rev().find(|(_, unit)| millis > 0 && millis % unit == 0) {
+    match crabsim::time::TIME_UNITS.iter().rev().find(|(_, unit)| millis > 0 && millis.is_multiple_of(*unit)) {
         Some((name, unit)) => format!("{}{name}", millis / unit),
         None => format!("{}s", millis as f64 / 1000.0),
     }

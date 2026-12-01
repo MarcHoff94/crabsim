@@ -46,7 +46,7 @@ A `ScheduledEvent` is 32 bytes (time, seq, object id, event type), because it is
 | `set_process_time` | Changes a Station's process time from the next MU on, scheduling nothing |
 | `keep_changes_as_default` | Makes changed process times the default state, so Reset keeps them |
 | `clear_statistics` | Starts every object's statistics afresh, such as after a warm-up, and changes nothing else |
-| `set_recording` | Which occurrence kinds to keep from now on: `Recording::NOTHING` (the default), `ALL` or `only(&[...])` |
+| `set_recording` | Which occurrence kinds to keep from now on: `Recording::NOTHING` (the default), `ALL` (every occurrence of the material flow) or `only(&[...])`, and `with` one kind more, such as `Recording::ALL.with(OccurrenceType::Decided)` for the decision record, which `ALL` leaves out |
 
 Advancing before Init, or Init twice, returns an error rather than panicking. Splitting an advance up gives exactly the same result as advancing at once.
 
@@ -66,6 +66,7 @@ An event for an id not in the model returns `RunError::UnknownObject`, and an er
 ## Results
 
 - **Occurrences** come back from each advance, only for the kinds being recorded. Objects record them through `EventContext::record`, which costs one predictable check when nothing is recorded.
+- **Decisions** (ADR 0030's decision record, `src/decisions.rs`), kept only when the recording names them: each decision by rules, a Station's process-time lines or code's distribution hook leaves a small `Decided` occurrence, and the run keeps the decision itself beside the occurrences, in the same order (`take_decisions`), with the MU, what it read with the values it found, the line that held and the answer, so no occurrence owns anything on the heap. Where the MU went is its next `MuMoved` out of the deciding object (`decisions::moved`, `made`). They are made on rules' and code's cold path, so a model without either pays nothing.
 - **State** comes from `state()` at any time, including after an error: each object's `ObjectState`, with contents, process state, stop and every active interruption, remaining time, waiting predecessors, successors, capacity, process times and fixed-size `ObjectStatistics`.
 
 A headless run records nothing, so its memory stays flat however long it runs.

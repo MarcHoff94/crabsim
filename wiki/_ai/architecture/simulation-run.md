@@ -9,7 +9,7 @@ section: architecture
 - `init`: t=0, per-object seed, each object's `init` in id order, first events queued but not processed (even at t=0); only from the default state
 - `step`, `advance_to(t)` (includes t, clock left at t), `advance_bounded(t, n)`, `advance_events(n)`; splitting an advance changes nothing
 - `reset`: every object to its default state; `state()`: full typed `RunState` incl. `ObjectStatistics`, also after an error
-- `schedule_event`, `set_process_time` (from the next MU, schedules nothing), `keep_changes_as_default`, `clear_statistics`, `set_recording` (`NOTHING` default, `ALL`, `only(&[...])`)
+- `schedule_event`, `set_process_time` (from the next MU, schedules nothing), `keep_changes_as_default`, `clear_statistics`, `set_recording` (`NOTHING` default, `ALL`, `only(&[...])`, `with`; `ALL` leaves out the decision record's `Decided`, which `with(OccurrenceType::Decided)` adds)
 - Failure → `AdvanceFailure { error, occurrences }`; errors: `NotInitialised`, `AlreadyInitialised`, `EventInThePast`, `UnknownObject`, `NotAStation`, `ObjectFailed`, `ZeroTimeLoop`
 - Stale exits: `MUExit(ExitTicket { mu_id, stop_count })`; a stop bumps `stop_count`, so the old exit is ignored
 

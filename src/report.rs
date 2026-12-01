@@ -98,7 +98,7 @@ impl Recording {
     pub const NOTHING: Recording = Recording(0);
     /// Every occurrence of the material flow: all but the decision record's, which a run keeps
     /// only when asked for them by name (`with`).
-    pub const ALL: Recording = Recording(u16::MAX & !(1 << OccurrenceType::Decided as u16));
+    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u16));
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
         Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u16))

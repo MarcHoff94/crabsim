@@ -510,6 +510,10 @@ Checking that the model behaves like the real line, in runs with randomness, aga
 A decision written as when/then lines that crabsim reads in order, such as "when the MU's class is Frame, to the one of Line A and Line B holding fewest MUs", for where an MU goes or how long a Station works on it. Between the built-in strategies and user code: readable and checkable as the built-in ones are, without a program.
 _Avoid_: Script, code, policy
 
+**Decision record**:
+What a run asked for it records of each decision by a rule or by user code: the MU, what the decision read with the values it found, and its answer, such as "line 2 held: Line A was busy 62% of the last 30 minutes, Line B 48%, so to Line B". Off unless asked for: the window keeps it while a run is animated, and an agent reads it for a stored run, which crabsim runs again to get it.
+_Avoid_: Trace, log
+
 ### Working with agents
 
 **Agent**:

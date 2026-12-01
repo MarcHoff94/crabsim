@@ -434,14 +434,36 @@ impl SimulationRun {
                 CallKind::Lifecycle(Lifecycle::BeforeInit | Lifecycle::AfterReset) => Access::NotStarted,
                 _ => Access::Running,
             };
-            let answer = hooks.call(&call, &mut HookRun { run: self, access });
+            // A distribution's decision is recorded with what the code read, if the run keeps them.
+            let noted = (matches!(call.kind, CallKind::Distribution { .. }) && self.context.records_decisions()).then(Vec::new);
+            let mut hook_run = HookRun { run: self, access, noted };
+            let answer = hooks.call(&call, &mut hook_run);
+            let noted = hook_run.noted.take();
             self.hooks = Some(hooks);
             let decision = answer.map_err(|HookError(message)| RunError::hook(&call, self.time, message))?;
             if let CallKind::Distribution { object, mu } = &call.kind {
-                self.deliver(*object, mu.id, decision.unwrap_or(Decision::Default), &call)?;
+                let decision = decision.unwrap_or(Decision::Default);
+                if let Some(read) = noted {
+                    self.record_code_decision(*object, mu, read, decision);
+                }
+                self.deliver(*object, mu.id, decision, &call)?;
             }
         }
         Ok(())
+    }
+
+    /// Records a distribution hook's answer for the MU, with what the code read (the decision
+    /// record, ADR 0030).
+    fn record_code_decision(&mut self, object: u32, mu: &crate::flows::MoveableUnit, read: Vec<crate::decisions::Read>, decision: Decision) {
+        use crate::decisions::{Answer, DecidedBy, RecordedDecision};
+        let answer = match decision {
+            Decision::Successor(to) => Answer::Successor(to),
+            Decision::Hold => Answer::Hold,
+            Decision::Default => Answer::OwnStrategy,
+        };
+        let step = self.routing.next_destination(mu);
+        let decision = RecordedDecision { object, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::Code, line: None, read, answer };
+        self.context.record_decision(decision);
     }
 
     /// Counts one more thing happening at this time, refusing once too many have.
@@ -494,6 +516,13 @@ impl SimulationRun {
             self.push_event(self.time + new_event.exec_time, new_event.eventtype, new_event.object_id);
         }
         self.context.return_scheduled(scheduled);
+    }
+
+    /// The decision record's decisions since they were last taken (ADR 0030), in the order of the
+    /// `Decided` occurrences that stand for them: each holds what it read and its answer. A run
+    /// keeps them only while its recording names `OccurrenceType::Decided`.
+    pub fn take_decisions(&mut self) -> Vec<crate::decisions::RecordedDecision> {
+        self.context.take_decisions()
     }
 
     /// The object holding the MU, if it is in the run: where it was made, moved last, or held from
@@ -768,6 +797,8 @@ enum Access {
 pub struct HookRun<'a> {
     run: &'a mut SimulationRun,
     access: Access,
+    /// What a distribution's code read, while the run keeps the decision record: `None` otherwise.
+    noted: Option<Vec<crate::decisions::Read>>,
 }
 
 impl HookRun<'_> {
@@ -797,6 +828,20 @@ impl HookRun<'_> {
     /// The object's whole state now, as `SimulationRun::state` gives it.
     pub fn state(&self, id: u32) -> Option<ObjectState> {
         self.object(id).map(|object| object.report(self.run.time))
+    }
+
+    /// Whether what the code reads goes into the decision record: during a distribution's call
+    /// while the run keeps the record (ADR 0030). The code's host notes each figure it reads then.
+    pub fn notes_reads(&self) -> bool {
+        self.noted.is_some()
+    }
+
+    /// Notes something the code read, with what it found, for the decision record of the
+    /// distribution being asked. Does nothing unless `notes_reads`.
+    pub fn note_read(&mut self, what: crate::decisions::Readout) {
+        if let Some(noted) = &mut self.noted {
+            noted.push(crate::decisions::Read { line: None, what });
+        }
     }
 
     fn allow(&self, needs_running: bool) -> Result<(), Refusal> {

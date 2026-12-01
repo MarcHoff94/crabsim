@@ -133,7 +133,7 @@ fn time_of_day(typed: &str) -> Option<SimTime> {
     (minutes < 60 && seconds < 60 && total <= 86_400_000).then(|| SimTime::from_millis(total))
 }
 
-fn time_of_day_text(time: SimTime) -> String {
+pub(crate) fn time_of_day_text(time: SimTime) -> String {
     let seconds = time.as_millis() / 1000;
     if seconds % 60 == 0 {
         format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60)

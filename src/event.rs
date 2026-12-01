@@ -58,13 +58,17 @@ pub struct EventContext {
     expectations: Option<Box<Extras>>,
 }
 
-/// What only runs judging expectations or with Stations' time rules carry in their context.
+/// What only runs judging expectations, with Stations' time rules or keeping the decision record
+/// carry in their context.
 #[derive(Clone, Default)]
 struct Extras {
     /// Which MUs the watched objects take, and what each watch has seen.
     watches: Option<crate::watch::Watching>,
     /// Every Station's time rules.
     times: Option<crate::rules::TimeTable>,
+    /// The decisions recorded since they were last taken, in the order of their `Decided`
+    /// occurrences (ADR 0030).
+    decisions: Vec<crate::decisions::RecordedDecision>,
 }
 
 impl EventContext {
@@ -109,7 +113,7 @@ impl EventContext {
 
     /// Drops the extras if they hold nothing, so a run without them checks one pointer.
     fn tidy_extras(&mut self) {
-        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none()) {
+        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty()) {
             self.expectations = None;
         }
     }
@@ -390,6 +394,29 @@ impl EventContext {
     pub fn set_recording(&mut self, recording: Recording) {
         self.recording = recording;
         self.watching = self.is_watching();
+    }
+
+    /// Whether the run keeps the decision record (ADR 0030): one check per decision by rules or
+    /// code, which only objects with them make.
+    #[inline]
+    pub(crate) fn records_decisions(&self) -> bool {
+        self.recording.keeps(crate::report::OccurrenceType::Decided)
+    }
+
+    /// Records a decision: its `Decided` occurrence, and the decision itself beside the
+    /// occurrences, in the same order. Only called while the run keeps the decision record.
+    pub(crate) fn record_decision(&mut self, decision: crate::decisions::RecordedDecision) {
+        self.record(OccurrenceKind::Decided { mu_id: decision.mu, at: decision.object });
+        self.extras().decisions.push(decision);
+    }
+
+    /// The decisions recorded since they were last taken, in the order of their `Decided`
+    /// occurrences.
+    pub(crate) fn take_decisions(&mut self) -> Vec<crate::decisions::RecordedDecision> {
+        let Some(extras) = self.expectations.as_mut() else { return Vec::new() };
+        let taken = std::mem::take(&mut extras.decisions);
+        self.tidy_extras();
+        taken
     }
 
     /// Keeps this occurrence if the run is recording its kind.

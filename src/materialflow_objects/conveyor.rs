@@ -1027,7 +1027,7 @@ impl Conveyor {
 			}
 			let (mu, from) = (mu.clone(), self.base.object_id);
 			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] };
-			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, &offer, context.time) {
+			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, &offer, context) {
 				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
 				return;
 			}

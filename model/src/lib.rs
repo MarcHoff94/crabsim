@@ -14,6 +14,8 @@ mod build;
 mod check;
 mod code;
 pub use code::CODE_FOLDER;
+pub mod decisions;
+pub use decisions::{DecisionNames, DecisionWords};
 pub mod agree;
 pub use agree::{Answer, Draft, Line, LinePlace, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
 pub mod expect;

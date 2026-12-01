@@ -208,6 +208,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "Conditions are a distribution rule's (kind `distribution_rules`) but for `destination`: `class`, `step`, `time of day`, another object's `state now` and figures, read as the MU is handed over.",
                 "A work plan step's own time wins for an MU on plan at the Station; the lines decide for MUs off plan, without a plan, or on a step without a time. Starting MUs take the Station's own time.",
                 "Problems point at the line, `/attributes/process_time/rules/<n>`.",
+                "In the command language (run_commands, the window's `:` line) the lines go between `|`, with `default <time>` for the Station's own time, kept as it is when left out: `set Mill.process_time when class = Frame then 30s | otherwise default | default 20s`.",
+                "get_decisions says, MU by MU, which line gave its time and what the line read.",
             ]),
         ),
         SyntaxKind::Failures => (

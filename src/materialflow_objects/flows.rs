@@ -1203,7 +1203,11 @@ fn move_by_rules(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mu
 	let Distributing::Rules(ruled) = &mut distribution else {
 		unreachable!("only an object with rules is moved by them")
 	};
-	let decided = ruled.decide(&mu, destination, obj.successors(), others, context.time);
+	let decided = if context.records_decisions() {
+		ruled.decide_recorded(&mu, destination, obj.successors(), others, context, *obj.get_object_id())
+	} else {
+		ruled.decide(&mu, destination, obj.successors(), others, context.time)
+	};
 	let result = match decided {
 		crate::rules::Decided::Listed => match index {
 			Some(index) if ruled.order.contains(&index) => try_to_move_to_successor_with_strategy(obj, context, others, &mut ByRules(OnlySuccessor(index, &mut Listed(&ruled.order)))),
@@ -1239,7 +1243,11 @@ fn reserve_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, context
 	let Distributing::Rules(ruled) = &mut distribution else {
 		unreachable!("only an object with rules is moved by them")
 	};
-	let decided = ruled.decide(&mu, destination, obj.successors(), others, context.time);
+	let decided = if context.records_decisions() {
+		ruled.decide_recorded(&mu, destination, obj.successors(), others, context, *obj.get_object_id())
+	} else {
+		ruled.decide(&mu, destination, obj.successors(), others, context.time)
+	};
 	let reserved = match decided {
 		crate::rules::Decided::Listed => match index {
 			Some(index) if ruled.order.contains(&index) => reserve_with_strategy(obj, context, others, mu_id, &mut ByRules(OnlySuccessor(index, &mut Listed(&ruled.order)))),
@@ -1276,13 +1284,18 @@ pub enum RuleExit {
 /// its own strategy, by its exits' destinations.
 #[cold]
 #[inline(never)]
-pub fn choose_exit_by_rules<T: SuccessorContainer>(obj: &mut T, others: &OtherObjects<'_>, mu: &MoveableUnit, destination: DestinationId, offer: &dyn Fn(usize) -> Offer, now: SimTime) -> RuleExit {
+pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, others: &OtherObjects<'_>, mu: &MoveableUnit, destination: DestinationId, offer: &dyn Fn(usize) -> Offer, context: &mut EventContext) -> RuleExit {
+	let now = context.time;
 	let mut distribution = std::mem::take(obj.distribution_mut());
 	let Distributing::Rules(ruled) = &mut distribution else {
 		*obj.distribution_mut() = distribution;
 		return RuleExit::Builtin;
 	};
-	let decided = ruled.decide(mu, destination, obj.successors(), others, now);
+	let decided = if context.records_decisions() {
+		ruled.decide_recorded(mu, destination, obj.successors(), others, context, *obj.get_object_id())
+	} else {
+		ruled.decide(mu, destination, obj.successors(), others, now)
+	};
 	let mut pointer = obj.succ_pointer();
 	let successors = obj.successors();
 	let exit = match decided {

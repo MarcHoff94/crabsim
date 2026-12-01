@@ -345,8 +345,33 @@ impl MaterialFlow for ModelObject {
 #[cold]
 #[inline(never)]
 pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: MoveableUnit, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
-    let decided = context.time_rules(to).and_then(|times| times.decide(&mu, context.routing.next_destination(&mu), &crate::rules::Peers { others, giver }, context.time));
+    let decided = if context.records_decisions() {
+        decide_time_recorded(others, to, giver, &mu, context)
+    } else {
+        context.time_rules(to).and_then(|times| times.decide(&mu, context.routing.next_destination(&mu), &crate::rules::Peers { others, giver }, context.time))
+    };
     others.get_mut(to).enter_timed(mu, decided, context)
+}
+
+/// Decides the MU's time at `to` as `enter_deciding_time` does, and records the decision with what
+/// its lines read (the decision record, ADR 0030): the time a line gives, the Station's own, or its
+/// work plan step's own time, which wins over the lines.
+#[cold]
+#[inline(never)]
+fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: &MoveableUnit, context: &mut EventContext) -> Option<SimTime> {
+    use crate::decisions::{Answer, DecidedBy, Noting, RecordedDecision};
+    let step = context.routing.next_destination(mu);
+    let mut noting = Noting::default();
+    let (line, decided) = context.time_rules(to)?.decide_noting(mu, step, &crate::rules::Peers { others, giver }, context.time, &mut noting);
+    let mut arriving = mu.clone();
+    let answer = match (context.routing.arrive(&mut arriving, to), decided) {
+        (Arrival::OnPlan(Some(time)), _) => Answer::PlanStep(time),
+        (_, Some(time)) => Answer::Time(time),
+        (_, None) => Answer::OwnTime(others.get(to).process_time().unwrap_or(SimTime::ZERO)),
+    };
+    let decision = RecordedDecision { object: to, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::ProcessTime, line, read: noting.read, answer };
+    context.record_decision(decision);
+    decided
 }
 
 /// Every object in the model except the one handling the current event, by id. The run splits

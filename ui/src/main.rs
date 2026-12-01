@@ -4085,6 +4085,11 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let object = &view.objects()[id as usize];
         inspector.read(workspace, &object.name, help::built_in(object.kind));
         let inspection = view.inspection_of(id);
+        // The decisions of the MU clicked in its list, while it holds the MU.
+        let decisions = inspection
+            .as_ref()
+            .and_then(|inspection| inspector.mu_shown_in(&inspection.contents))
+            .map(|mu| (mu, crabsim_ui::decisions::shown(view.picture().decisions_of(mu), workspace.decision_names())));
         let mut open = true;
         let mut window = egui::Window::new(egui::RichText::new(&object.name).strong())
             .id(window_id(stream))
@@ -4108,7 +4113,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             .resizable(true)
             .vscroll(true)
             .show(ctx, |window| {
-                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), editable, running) {
+                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -4159,6 +4164,7 @@ fn object_window_contents(
     stream: u64,
     inspector: &mut Inspector,
     inspection: Option<&Inspection>,
+    decisions: Option<&(u32, Vec<crabsim_ui::decisions::Shown>)>,
     editable: bool,
     running: bool,
 ) -> Vec<WindowAsk> {
@@ -4218,10 +4224,32 @@ fn object_window_contents(
     }
 
     let open = inspector.is_open(Section::Now, running);
+    let mut clicked_mu = None;
     if section_header(window, Section::Now, open, |section| {
         egui::Grid::new("now").num_columns(2).spacing([12.0, 4.0]).show(section, |grid| {
             grid.label("Holds");
-            grid.add(egui::Label::new(holds(&inspection.contents)).wrap());
+            let (count, listed, more) = held(&inspection.contents);
+            if listed.is_empty() {
+                grid.label("nothing");
+            } else {
+                grid.horizontal_wrapped(|row| {
+                    if let Some(count) = count {
+                        row.label(count);
+                    }
+                    for &mu in listed {
+                        let chosen = decisions.is_some_and(|(shown, _)| *shown == mu);
+                        let link = row
+                            .selectable_label(chosen, format!("MU {mu}"))
+                            .on_hover_text("What decided where this MU went and its process times: rules, process-time lines and code");
+                        if link.clicked() {
+                            clicked_mu = Some(mu);
+                        }
+                    }
+                    if let Some(more) = more {
+                        row.label(more);
+                    }
+                });
+            }
             grid.end_row();
             if let Some(remaining) = inspection.remaining {
                 grid.label("Work left");
@@ -4244,8 +4272,14 @@ fn object_window_contents(
                 section.label(interruption);
             }
         }
+        if let Some((mu, shown)) = decisions {
+            mu_decisions(section, *mu, shown);
+        }
     }) {
         inspector.set_open(Section::Now, !open);
+    }
+    if let Some(mu) = clicked_mu {
+        inspector.toggle_mu(mu);
     }
 
     // Every object can be paused and stopped, and a Station's process time changed too.
@@ -4385,19 +4419,36 @@ fn inspector_panel<R>(root: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::
 /// How many MUs an object holds have their numbers in the inspector, the rest counted.
 const HOLDS_LISTED: usize = 50;
 
-/// What the inspector says an object holds: the MUs, with how many when more than one, listing at
-/// most `HOLDS_LISTED` so the text stays short for a Buffer holding thousands.
-fn holds(contents: &[u32]) -> String {
-    match contents {
-        [] => "nothing".to_string(),
-        [mu] => format!("MU {mu}"),
-        mus => {
-            let listed = mus.iter().take(HOLDS_LISTED).map(|mu| format!("MU {mu}")).collect::<Vec<_>>().join(", ");
-            match mus.len().saturating_sub(HOLDS_LISTED) {
-                0 => format!("{} MUs: {listed}", mus.len()),
-                more => format!("{} MUs: {listed} and {more} more", mus.len()),
-            }
+/// What an object window lists of the MUs an object holds: how many when more than one, the MUs
+/// listed, at most `HOLDS_LISTED` so the list stays short for a Buffer holding thousands, each a
+/// link to its decisions, and how many more there are.
+fn held(contents: &[u32]) -> (Option<String>, &[u32], Option<String>) {
+    let listed = &contents[..contents.len().min(HOLDS_LISTED)];
+    let count = (contents.len() > 1).then(|| format!("{} MUs:", contents.len()));
+    let more = (contents.len() > listed.len()).then(|| format!("and {} more", contents.len() - listed.len()));
+    (count, listed, more)
+}
+
+/// Draws the decisions of the MU an object window shows (ADR 0030's decision record), the latest
+/// first, or why there are none.
+fn mu_decisions(section: &mut egui::Ui, mu: u32, shown: &[crabsim_ui::decisions::Shown]) {
+    section.add_space(4.0);
+    section.label(egui::RichText::new(format!("What decided for MU {mu}")).strong())
+        .on_hover_text("Each decision by rules, a Station's process-time lines or code, the latest first: the line that held, what it read and its answer");
+    if shown.is_empty() {
+        section.label(egui::RichText::new(crabsim_ui::decisions::none(mu)).weak().small());
+    }
+    for decision in shown {
+        section.label(egui::RichText::new(&decision.heading).small().strong());
+        if let Some(line) = &decision.line {
+            // Monospace without `code`'s background, which hides underscores of a wrapped row.
+            section.add(egui::Label::new(egui::RichText::new(line).monospace().small()).wrap());
         }
+        for read in &decision.read {
+            section.add(egui::Label::new(egui::RichText::new(format!("read {read}")).small()).wrap());
+        }
+        section.add(egui::Label::new(egui::RichText::new(format!("answer: {}", decision.answer)).small()).wrap());
+        section.add_space(2.0);
     }
 }
 
@@ -9218,13 +9269,12 @@ mod tests {
 
     #[test]
     fn the_holds_line_counts_the_mus_and_lists_at_most_fifty() {
-        assert_eq!(holds(&[]), "nothing");
-        assert_eq!(holds(&[7]), "MU 7");
-        assert_eq!(holds(&[126, 127, 128]), "3 MUs: MU 126, MU 127, MU 128");
+        assert_eq!(held(&[]), (None, &[][..], None));
+        assert_eq!(held(&[7]), (None, &[7][..], None));
+        assert_eq!(held(&[126, 127, 128]), (Some("3 MUs:".to_string()), &[126, 127, 128][..], None));
         let many: Vec<u32> = (0..53).collect();
-        let text = holds(&many);
-        assert!(text.starts_with("53 MUs: MU 0, MU 1,"), "{text}");
-        assert!(text.ends_with("MU 49 and 3 more"), "{text}");
+        let (count, listed, more) = held(&many);
+        assert_eq!((count.as_deref(), listed.len(), more.as_deref()), (Some("53 MUs:"), 50, Some("and 3 more")));
     }
 
     /// A status as `get_status` gives it: a model changed since its check, a request waiting for

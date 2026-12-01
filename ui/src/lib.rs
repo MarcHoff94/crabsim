@@ -5,6 +5,7 @@ pub mod agents;
 pub mod attributes;
 pub mod camera;
 pub mod chat;
+pub mod decisions;
 pub mod editing;
 pub mod fetch;
 pub mod help;

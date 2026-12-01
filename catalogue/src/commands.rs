@@ -226,6 +226,57 @@ fn value(attribute: Attribute, typed: &str, names: &Names) -> Result<Value, Stri
     Ok(serde_json::from_str(typed).unwrap_or_else(|_| json!(typed)))
 }
 
+/// A Station's process time as typed after `set …process_time` (ADR 0030): a time; its lines
+/// between `|`, each `when … then <time or default>` or `otherwise …`, with `default <time>` for
+/// the Station's own time, which stays what the target has now when left out; or JSON. Each line is
+/// read here, so one that doesn't read is named by its place; the model's own check reads the rest
+/// against the model.
+fn process_time(typed: &str, target: &Value, model: &Model) -> Result<Value, String> {
+    let typed = typed.trim();
+    if let Ok(json) = serde_json::from_str::<Value>(typed)
+        && json.is_object()
+    {
+        return Ok(json);
+    }
+    let pieces: Vec<&str> = typed.split('|').map(str::trim).collect();
+    let is_line = |piece: &str| piece.starts_with("when ") || piece.starts_with("otherwise");
+    if !pieces.iter().any(|piece| is_line(piece) || piece.starts_with("default")) {
+        return Ok(json!(typed));
+    }
+    let (mut lines, mut default) = (Vec::new(), None);
+    for piece in pieces {
+        if let Some(time) = piece.strip_prefix("default").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
+            let time = time.trim();
+            if time.is_empty() {
+                return Err("give `default` the Station's own time, such as default 20s".to_string());
+            }
+            if default.is_some() {
+                return Err("a process time has one `default`, the Station's own time".to_string());
+            }
+            parse_time(time).ok_or_else(|| format!("`default {time}`: `{time}` isn't a time, such as 20s, 1:30 or 2min"))?;
+            default = Some(time.to_string());
+        } else {
+            crabsim_model::rules::TimeLine::parse(piece).map_err(|why| format!("line {} (`{piece}`): {why}", lines.len() + 1))?;
+            lines.push(piece.to_string());
+        }
+    }
+    if lines.is_empty() {
+        return Err("write a line before `default`, such as when class = Frame then 30s | default 20s".to_string());
+    }
+    let default = match default {
+        Some(default) => default,
+        None => {
+            let resolved = match (target["instance"].as_str(), target["class"].as_str()) {
+                (Some(name), _) => model.instances.iter().position(|instance| instance.name == name).and_then(|index| model.resolve(index)),
+                (None, Some(class)) => model.resolve_class(class),
+                (None, None) => None,
+            };
+            crabsim::time::format_time_exact(resolved.and_then(|resolved| resolved.attributes.process_time).unwrap_or(SimTime::ZERO))
+        }
+    };
+    Ok(json!({ "rules": lines, "default": default }))
+}
+
 /// A work plan from its short form: steps by comma, each a place in the model with its process
 /// time last if it has one, such as `Saw 0:40, Mill 1:30, Shipping`. A whole step that names a
 /// place is a name without a time, so `Station 3` stays a name.
@@ -591,7 +642,8 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
                 if typed.trim().is_empty() {
                     return Err(format!("set it to what? Write it as set {}.{} 0:45", target_name(&target), attribute.name()));
                 }
-                json!({ "change": "set_attribute", "target": target, "attribute": attribute.name(), "value": value(attribute, &typed, names)? })
+                let value = if attribute == Attribute::ProcessTime { process_time(&typed, &target, model)? } else { value(attribute, &typed, names)? };
+                json!({ "change": "set_attribute", "target": target, "attribute": attribute.name(), "value": value })
             } else {
                 json!({ "change": "restore_inheritance", "target": target, "attribute": attribute.name() })
             };
@@ -1035,6 +1087,11 @@ pub fn complete(line: &str, model: &Model, macros: &[String]) -> Vec<String> {
     if let Some((attribute, typed)) = value_typed
         && *verb == "set"
     {
+        // A word of a process time's lines.
+        if attribute == "process_time" {
+            let kept = &partial[..partial.len() - typed.len()];
+            return line_completions(typed, model, &names).into_iter().map(|completed| format!("{lead}{before}{kept}{completed}")).collect();
+        }
         // A work plan step's or a detour's name, completed whole after the last comma.
         if matches!(attribute, "work_plan" | "detour") {
             let piece_at = if attribute == "work_plan" { typed.rfind(',').map_or(0, |at| at + 1) } else { 0 };
@@ -1087,6 +1144,97 @@ pub fn complete(line: &str, model: &Model, macros: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The ways the value typed after `set …process_time` can go on, each the whole value: the first
+/// word of a line, `when`, `otherwise` or `default`, after `|`; and in a line a condition's words,
+/// the names it takes, figures, scopes and states, `and`, `or` and `then`, and `default` after
+/// `then` or `otherwise`.
+fn line_completions(typed: &str, model: &Model, names: &Names) -> Vec<String> {
+    let piece_at = typed.rfind('|').map_or(0, |at| at + 1);
+    let piece = typed[piece_at..].trim_start();
+    // A new line begins after `| `.
+    let lead = if piece_at > 0 && !typed[piece_at..].starts_with(' ') { format!("{} ", &typed[..piece_at]) } else { typed[..typed.len() - piece.len()].to_string() };
+    let starts = |offered: &str, typed: &str| offered.to_lowercase().starts_with(&typed.to_lowercase()) && offered != typed;
+    if !piece.contains(' ') {
+        return ["when", "otherwise", "default"].iter().filter(|word| starts(word, piece)).map(|word| format!("{lead}{word} ")).collect();
+    }
+    // What is typed after the line's last keyword.
+    let spaced = format!(" {piece}");
+    let Some((keyword, at)) = [" when ", " and ", " or ", " then ", " otherwise "]
+        .iter()
+        .filter_map(|keyword| spaced.rfind(keyword).map(|at| (keyword.trim(), at + keyword.len() - 1)))
+        .max_by_key(|&(_, at)| at)
+    else {
+        return Vec::new();
+    };
+    let (done, clause) = piece.split_at(at.min(piece.len()));
+    let lead = format!("{lead}{done}");
+    let offer = |choices: Vec<String>, kept: &str, typed: &str| -> Vec<String> { choices.into_iter().filter(|choice| starts(choice, typed)).map(|choice| format!("{lead}{kept}{choice}")).collect() };
+    if matches!(keyword, "then" | "otherwise") {
+        return offer(vec!["default ".to_string()], "", clause);
+    }
+    // `and`, `or` or `then` once a condition is written.
+    let word_at = clause.rfind(' ').map_or(0, |at| at + 1);
+    let (written, word) = clause.split_at(word_at);
+    let ends_a_value = !written.trim().is_empty() && !["=", "!=", ",", "<", ">", "now", "start", "last", "of", "day"].iter().any(|end| written.trim_end().ends_with(end));
+    let mut offered = Vec::new();
+    if ends_a_value && !word.is_empty() {
+        offered.extend(offer(vec!["and ".to_string(), "or ".to_string(), "then ".to_string()], written, word));
+    }
+    let instances: Vec<&str> = names.instances.iter().map(|placed| placed.name.as_str()).collect();
+    // A list's last name, after its last comma.
+    let listed = |rest: &str| -> (String, String) {
+        let name = rest[rest.rfind(',').map_or(0, |at| at + 1)..].trim_start();
+        let kept = &rest[..rest.len() - name.len()];
+        let space = if kept.ends_with(',') { " " } else { "" };
+        (format!("{kept}{space}"), name.to_string())
+    };
+    for (operator, step) in [("class != ", false), ("class = ", false), ("step != ", true), ("step = ", true)] {
+        if let Some(rest) = clause.strip_prefix(operator) {
+            let (kept, name) = listed(rest);
+            let pool: Vec<String> = if step {
+                instances.iter().map(|name| name.to_string()).chain(names.classes.iter().filter(|class| !model.is_mu_class(class)).cloned()).collect()
+            } else {
+                names.classes.iter().filter(|class| model.is_mu_class(class)).cloned().collect()
+            };
+            offered.extend(pool.into_iter().filter(|class| starts(class, &name)).map(|class| format!("{lead}{operator}{kept}{class} ")));
+            return offered;
+        }
+    }
+    // A figure or the state of an instance, by the longest instance name before a dot.
+    if let Some(instance) = instances.iter().filter(|name| clause.starts_with(&format!("{name}."))).max_by_key(|name| name.len()) {
+        let after = &clause[instance.len() + 1..];
+        let kept = format!("{instance}.");
+        for state in ["state now = ", "state now != "] {
+            if let Some(typed) = after.strip_prefix(state) {
+                let states = ["busy", "blocked", "idle", "receiving", "failed", "paused"].iter().map(|state| format!("{state} ")).collect();
+                return offer(states, &format!("{kept}{state}"), typed);
+            }
+        }
+        return match after.split_once(' ') {
+            None => {
+                let kind = model.instances.iter().position(|placed| placed.name == *instance).and_then(|index| model.resolve(index)).and_then(|resolved| crabsim_model::expect::kind_of(resolved.built_in));
+                let mut choices: Vec<String> = crabsim::figures::Figure::ALL
+                    .into_iter()
+                    .filter(|figure| crabsim::rules::readable(*figure) && *figure != crabsim::figures::Figure::State && kind.is_none_or(|kind| figure.applies_to(kind)))
+                    .map(|figure| format!("{} ", figure.name()))
+                    .collect();
+                choices.push("state now = ".to_string());
+                offer(choices, &kept, after)
+            }
+            Some((figure, scope)) if crabsim::figures::Figure::named(figure).is_some() && (!scope.contains(' ') || scope == "since ") => {
+                offer(vec!["now ".to_string(), "since start ".to_string(), "last ".to_string()], &format!("{kept}{figure} "), scope)
+            }
+            Some(_) => offered,
+        };
+    }
+    if !ends_a_value || word.len() == clause.len() {
+        let mut choices: Vec<String> = ["class = ", "class != ", "step = ", "step != ", "time of day "].iter().map(|start| start.to_string()).collect();
+        choices.extend(instances.iter().map(|name| format!("{name}.")));
+        offered.extend(offer(choices, "", clause));
+    }
+    offered
+}
+
 // --- run_commands ---
 
 pub struct RunCommands;
@@ -1128,7 +1276,7 @@ pub struct RunCommandsOutput {
 
 impl Operation for RunCommands {
     const NAME: &'static str = "run_commands";
-    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one edit_model batch, all or nothing. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [on working time] (a constant repair time, on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for edit_model.";
+    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one edit_model batch, all or nothing. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [on working time] (a constant repair time, on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for edit_model.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = RunCommandsInput;

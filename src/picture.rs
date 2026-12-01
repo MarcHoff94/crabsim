@@ -21,7 +21,18 @@ pub struct Picture {
     /// The MU kind of each MU in the model now, so a view draws it at its own size wherever it is
     /// (ADR 0021). An MU it doesn't know is of the built-in MU's kind, 0.
     kinds: std::collections::HashMap<u32, crate::flows::MuKindId>,
+    /// The decisions made for each MU in the run, the latest `DECISIONS_KEPT` of each, with where
+    /// it went, while the session records them (ADR 0030's decision record). An MU's go once it
+    /// leaves the run, so memory stays flat.
+    decisions: std::collections::HashMap<u32, Vec<crate::decisions::Made>>,
+    /// The decisions the session sent just before the occurrences that stand for them, each taken
+    /// by its `Decided` occurrence in turn.
+    pending: std::collections::VecDeque<crate::decisions::RecordedDecision>,
 }
+
+/// How many of an MU's latest decisions the picture keeps: an MU waiting at an object with rules
+/// is decided for again on every retry.
+pub const DECISIONS_KEPT: usize = 20;
 
 /// What the picture knows about one material-flow object.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,15 +91,17 @@ impl Picture {
     pub fn observe(&mut self, output: &SessionOutput) {
         match output {
             SessionOutput::State(state) => self.take_state(state),
+            SessionOutput::Decisions(decisions) => self.pending.extend(decisions.iter().cloned()),
             SessionOutput::Occurrences(occurrences) if self.has_state => {
                 for occurrence in occurrences {
                     self.apply(&occurrence.kind, occurrence.time);
                     self.shown = self.shown.max(occurrence.time);
                 }
+                self.pending.clear();
             }
             SessionOutput::ShownTime(time) => self.shown = *time,
-            SessionOutput::Occurrences(_)
-            | SessionOutput::Status(_)
+            SessionOutput::Occurrences(_) => self.pending.clear(),
+            SessionOutput::Status(_)
             | SessionOutput::Error(_)
             | SessionOutput::StepBackTarget { .. } => {}
         }
@@ -118,6 +131,12 @@ impl Picture {
         self.kinds.get(&mu_id).copied().unwrap_or(0)
     }
 
+    /// The latest decisions made for the MU while it is in the run, oldest first, each with where
+    /// it went: empty unless the session records the decision record, as a live session does.
+    pub fn decisions_of(&self, mu_id: u32) -> &[crate::decisions::Made] {
+        self.decisions.get(&mu_id).map_or(&[], Vec::as_slice)
+    }
+
     fn take_state(&mut self, state: &RunState) {
         self.shown = state.time;
         self.has_state = true;
@@ -127,9 +146,44 @@ impl Picture {
             .iter()
             .flat_map(|object| object.contents.iter().copied().zip(object.content_kinds.iter().copied()))
             .collect();
+        // A state asked for keeps what was decided so far; going back or Reset drops what came
+        // after it and the MUs no longer in the run.
+        if !self.decisions.is_empty() {
+            let held: std::collections::HashSet<u32> = state.objects.iter().flat_map(|object| object.contents.iter().copied()).collect();
+            self.decisions.retain(|mu, made| {
+                made.retain(|made| made.time <= state.time);
+                held.contains(mu) && !made.is_empty()
+            });
+        }
+    }
+
+    /// Keeps the decision record's decisions by MU, and where each MU went.
+    fn follow_decisions(&mut self, kind: &OccurrenceKind, now: SimTime) {
+        match kind {
+            OccurrenceKind::Decided { .. } => {
+                let Some(decision) = self.pending.pop_front() else { return };
+                let made = self.decisions.entry(decision.mu).or_default();
+                if made.len() == DECISIONS_KEPT {
+                    made.remove(0);
+                }
+                made.push(crate::decisions::Made { time: now, decision, went_to: None });
+            }
+            OccurrenceKind::MuMoved { mu_id, from, to } => {
+                if let Some(made) = self.decisions.get_mut(mu_id) {
+                    crate::decisions::moved(made, *mu_id, *from, *to);
+                }
+            }
+            OccurrenceKind::MuLeft { mu_id, .. } => {
+                self.decisions.remove(mu_id);
+            }
+            _ => {}
+        }
     }
 
     fn apply(&mut self, kind: &OccurrenceKind, now: SimTime) {
+        if !self.decisions.is_empty() || matches!(kind, OccurrenceKind::Decided { .. }) {
+            self.follow_decisions(kind, now);
+        }
         let objects = &mut self.objects;
         match *kind {
             OccurrenceKind::RunInitialised => {}
@@ -194,6 +248,8 @@ impl Picture {
                 object.follow_belt();
             }
             OccurrenceKind::WorkFinished { mu_id, at } => objects[at as usize].work.retain(|&(id, _)| id != mu_id),
+            // The decision record changes nothing an object shows.
+            OccurrenceKind::Decided { .. } => {}
             OccurrenceKind::Blocked { object_id } => {
                 // Work outranks blocking, so nothing is in work.
                 let object = &mut objects[object_id as usize];

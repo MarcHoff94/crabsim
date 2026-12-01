@@ -18,6 +18,13 @@ fn every_operation_an_agent_is_offered_has_crabsims_own_words() {
 }
 
 #[test]
+fn reading_the_decision_record_says_whose_decisions() {
+    assert_eq!(words::line("get_decisions", &json!({ "run": "run-3", "mu": 329 }), Some(true)), "Read MU 329's decisions in run-3");
+    assert_eq!(words::line("get_decisions", &json!({ "run": "run-3", "object": "Split" }), None), "Read Split's decisions in run-3");
+    assert_eq!(words::line("get_decisions", &json!({ "run": "run-3" }), None), "Read the decisions in run-3");
+}
+
+#[test]
 fn waiting_for_the_users_answer_says_it_waits_while_it_runs() {
     let input = json!({ "path": "line.json", "wait_s": 120 });
     assert_eq!(words::line("wait_for_answer", &input, None), "Wait for your answer to the requests in line.json");

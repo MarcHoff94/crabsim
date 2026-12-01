@@ -330,6 +330,25 @@ fn edit_needs_a_file_adopted_then_applies_changes_from_a_file_or_stdin() {
     assert!(stderr(&bad).contains("changes/0"), "{}", stderr(&bad));
 }
 
+/// Windows PowerShell 5.1 puts a byte order mark before what it pipes to a program, and its
+/// `Set-Content -Encoding utf8` before what it writes to a file.
+#[test]
+fn edit_and_call_read_json_that_begins_with_a_byte_order_mark() {
+    let models = Models::new("byte-order-mark");
+    ok(&["adopt", "--models", models.arg(), "demo.json"]);
+    let changes = models.0.join("slower.changes");
+    std::fs::write(&changes, format!("\u{feff}{SLOWER}\r\n")).unwrap();
+    let from_file = crabsim(&["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+    assert!(from_file.status.success(), "{}", stderr(&from_file));
+
+    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], "\u{feff}[{ \"change\": \"move_instance\", \"name\": \"Drain\", \"position\": { \"x\": 40, \"y\": 0 } }]\r\n");
+    assert!(from_stdin.status.success(), "{}", stderr(&from_stdin));
+
+    let called = crabsim_with_stdin(&["call", "--models", models.arg(), "get_status", "-"], "\u{feff}{\"path\": \"demo.json\"}\r\n");
+    assert!(called.status.success(), "{}", stdout(&called));
+    assert!(stdout(&called).contains("\"stage\""), "{}", stdout(&called));
+}
+
 #[test]
 fn attributes_prints_each_value_and_where_it_comes_from() {
     let models = Models::new("attributes");

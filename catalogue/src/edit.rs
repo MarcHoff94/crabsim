@@ -7,7 +7,7 @@
 //! states, values are written and checked exactly as in a file, and a problem's pointer points
 //! into the file the batch would have produced.
 
-use crate::error::OperationError;
+use crate::error::{ErrorKind, OperationError};
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Attribute, Origin, BUILT_IN_CLASSES};
@@ -261,7 +261,9 @@ pub enum Change {
     /// for a removal by the line it removes: its text, stage, assumptions, source, check settings
     /// or the agreed line it `replaces`, `""` removing any but the text. Only the agent that wrote
     /// the request, or the user, changes it. The user's change is noted in the request's thread,
-    /// so the agent learns of it.
+    /// so the agent learns of it, and a batch of only the user's changes to drafts goes through
+    /// the claim of the agent holding the file, as an answer does, without refusing the agent's
+    /// next change.
     SetDraft {
         request: String,
         id: String,
@@ -274,10 +276,13 @@ pub enum Change {
         /// `0` removes it.
         observations: Option<u32>,
         replaces: Option<String>,
+        /// The draft's text as you read it: the batch is refused as a conflict if it reads
+        /// otherwise now, such as when its agent revised it since.
+        was: Option<String>,
     },
     /// Removes a draft of the waiting request `request`, known by its `id`, or for a removal by
-    /// the line it removes.
-    RemoveDraft { request: String, id: String },
+    /// the line it removes. `was` is as for set_draft.
+    RemoveDraft { request: String, id: String, was: Option<String> },
     /// Sets how a stage's checks run: `stage` is `verification` or `validation`, and each of
     /// `length`, `warm_up` and `observations` given replaces the stage's, `""` or `0` going back
     /// to the default (a day, no warm-up, 1 observation for verification and 10 for validation).
@@ -399,7 +404,7 @@ impl Change {
             },
             Change::SetDraft { request, id, text: Some(text), .. } => format!("set the draft {id} of {request}: {text}"),
             Change::SetDraft { request, id, .. } => format!("set the draft {id} of {request}"),
-            Change::RemoveDraft { request, id } => format!("remove the draft {id} of {request}"),
+            Change::RemoveDraft { request, id, .. } => format!("remove the draft {id} of {request}"),
             Change::SetStageSettings { stage, .. } => format!("set the {stage} settings"),
         }
     }
@@ -1207,7 +1212,7 @@ impl Draft {
                 let draft = self.draft_json(DraftInput { id, text, stage, assumptions, source, length, warm_up, observations, replaces, removes })?;
                 self.drafts(index).push(draft);
             }
-            Change::SetDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces } => {
+            Change::SetDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces, was: _ } => {
                 let index = self.revisable(&request)?;
                 let at = self.draft_at(index, &id)?;
                 let draft = self.drafts(index)[at].as_object_mut().expect("a draft is an object");
@@ -1225,7 +1230,7 @@ impl Draft {
                     None => {}
                 }
             }
-            Change::RemoveDraft { request, id } => {
+            Change::RemoveDraft { request, id, was: _ } => {
                 let index = self.revisable(&request)?;
                 let at = self.draft_at(index, &id)?;
                 self.drafts(index).remove(at);
@@ -1344,13 +1349,19 @@ impl Operation for EditModel {
 /// it came from, or else its changes in the command language.
 pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
     let wording = wording.unwrap_or_else(|| worded(&input.changes));
-    let mut editing = crate::editing::before_change(catalogue, &input.path, input.expected_hash.as_deref())?;
+    // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
+    // claim of the agent waiting for the answer, which keeps it, as an answer does.
+    let drafts_only = catalogue.source().is_user() && !input.changes.is_empty() && input.changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. }));
+    let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), drafts_only)?;
     let (file, text) = read_file(catalogue, &input.path)?;
     let model = crabsim_model::load(&text).map_err(|problems| {
         let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
         error.message = format!("{}, so edit_model can't change it: fix it with write_model first", error.message);
         error
     })?;
+    for change in &input.changes {
+        revised_since(&model, change)?;
+    }
     let mut draft = Draft {
         model: serde_json::from_str(&model.save()).expect("a saved model is JSON"),
         also: AlsoRemoved::default(),
@@ -1382,6 +1393,9 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
     crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited))?;
     std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
     editing.record(&edited);
+    if drafts_only {
+        editing.carry_claim(&hash(&text), &hash(&edited));
+    }
     let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
     crate::history::keep(catalogue, &editing, &input.path, change);
     Ok(EditModelOutput {
@@ -1391,6 +1405,24 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
         changes: count,
         also_removed: draft.also,
     })
+}
+
+/// Refuses `change` as a conflict when it is to a draft whose text it gives as `was`, and the draft
+/// reads otherwise in `model` now, as when its agent revised it since the user read it. A draft
+/// that is gone is left to the change itself to refuse.
+fn revised_since(model: &crabsim_model::Model, change: &Change) -> Result<(), OperationError> {
+    let (Change::SetDraft { request, id, was: Some(was), .. } | Change::RemoveDraft { request, id, was: Some(was) }) = change else { return Ok(()) };
+    let Some(now) = model.request(request).and_then(|found| found.drafts.iter().find(|draft| draft.id() == Some(id.as_str()))).and_then(|draft| draft.line.as_ref()) else {
+        return Ok(());
+    };
+    let canonical = |text: &str| crabsim_model::expect::Check::parse(text).map_or_else(|_| text.trim().to_string(), |check| check.text());
+    if canonical(&now.text) == canonical(was) {
+        return Ok(());
+    }
+    Err(OperationError::new(
+        ErrorKind::Conflict,
+        format!("the draft `{id}` of {request} reads `{}` now, not `{was}` as you read it: it was revised since. Read it again and decide on your change from that", now.text),
+    ))
 }
 
 // --- get_attributes ---

@@ -113,6 +113,10 @@ _Avoid_: Popup, detail view
 A window with a run's results at shown time: each Drain's throughput and lead time, the likely bottleneck, and every Station's and Buffer's figures.
 _Avoid_: Results tab (what it was before it got a window of its own), dashboard
 
+**Status window**:
+A window of its own on the system, which can go on a second screen, saying where the open model stands: its stage and how each stage is checked, the next step and whose move it is, the requests waiting for the user's answer, what the model must do (the agreed lines by stage, with their verdicts), the user's own lines, and the requests that stand or were set aside.
+_Avoid_: Status tab (what it was before it got a window of its own), dashboard
+
 **Layout image**:
 An image of the real site, placed under the model at a known scale, so objects can be positioned on it. It has no effect on results.
 _Avoid_: Picture (what the user knows about a run)

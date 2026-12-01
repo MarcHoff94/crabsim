@@ -370,3 +370,44 @@ fn a_file_of_the_older_version_is_answered_as_requests_and_saved_in_the_new_form
     let model = crabsim_model::load(&folder.read("line.json")).unwrap();
     assert_eq!(model.expectations.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["mine", "busy"]);
 }
+
+/// The user changes or removes a draft in the window while the agent holds the model (spec issue
+/// 172, PR 4): as part of answering, it passes the agent's claim as an answer does and never
+/// refuses the agent's next change, and it is refused if the agent revised the draft since the
+/// user read it, naming the agent's new text.
+#[test]
+fn the_user_changes_a_draft_past_the_agents_claim_unless_the_agent_revised_it_since() {
+    let both = Both::new("agreeing-draft-past-claim");
+    both.propose();
+    both.agent_edits(json!([{ "change": "add_draft", "request": "r1", "id": "busy", "text": "Press A.blocked_share since start <= 5%" }]));
+    let edit = |changes: Value| Both::edit(&both.user, changes);
+    // No take-over: the agent waits for the user's answer, which this is part of.
+    edit(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 340/h", "was": "model.throughput_per_hour since start >= 300/h" }])).unwrap();
+    edit(json!([{ "change": "remove_draft", "request": "r1", "id": "busy", "was": "Press A.blocked_share since start <= 5%" }])).unwrap();
+    assert_eq!(both.model().requests[0].drafts.len(), 2);
+    assert_eq!(both.model().requests[0].thread.len(), 2, "each noted, so the agent learns of it");
+    // The agent carries on without reading the model again, and still holds it.
+    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 9, "y": 0 } }]));
+    let editors = both.user.call("get_editors", json!({})).unwrap();
+    assert_eq!(editors["files"][0]["claim"]["client"], "test-harness", "{editors:#}");
+    // The agent revises the draft meanwhile: the user's change from the old text is refused.
+    both.agent_edits(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }]));
+    let before = both.folder.read("line.json");
+    let refused = edit(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 350/h", "was": "model.throughput_per_hour since start >= 340/h" }])).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Conflict, "{refused}");
+    assert!(refused.message.contains("`model.throughput_per_hour since start >= 320/h`"), "names the agent's new text: {refused}");
+    let removal = edit(json!([{ "change": "remove_draft", "request": "r1", "id": "out", "was": "model.throughput_per_hour since start >= 340/h" }])).unwrap_err();
+    assert_eq!(removal.kind, ErrorKind::Conflict, "{removal}");
+    assert_eq!(both.folder.read("line.json"), before, "nothing changed");
+    // Any other change of the user's still asks for a take-over while the agent holds the model.
+    let mixed = edit(json!([
+        { "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 350/h" },
+        { "change": "move_instance", "name": "Out", "position": { "x": 3, "y": 0 } }
+    ]))
+    .unwrap_err();
+    assert_eq!(mixed.kind, ErrorKind::NotEditor, "{mixed}");
+    assert_eq!(edit(json!([{ "change": "remove_request", "id": "r1" }])).unwrap_err().kind, ErrorKind::NotEditor);
+    // Without `was`, as an agent's own revision is, nothing is compared.
+    edit(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 350/h" }])).unwrap();
+    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 10, "y": 0 } }]));
+}

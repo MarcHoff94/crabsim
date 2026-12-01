@@ -282,3 +282,83 @@ fn a_store_of_the_eighth_version_gains_the_columns_of_stages_checks() {
     let checked = user.call("check_stage", json!({ "path": "line.json", "wait": 60 })).unwrap();
     assert_eq!(checked["status"]["stage"], "verified");
 }
+
+/// The next step's kind and whose move it is (spec issue 172, PR 4), beside its sentence, so the
+/// window words it for the user and offers a button only when the move is the user's.
+#[test]
+fn the_next_step_says_what_kind_it_is_and_whose_move() {
+    let folder = Folder::new("stages-next-kind", json!([]));
+    let agent = folder.agent();
+    let step = |catalogue: &Catalogue| folder.status(catalogue)["next_step"].clone();
+    assert_eq!(step(&folder.user), json!({ "kind": "agree", "whose": "anyone" }));
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
+    agent
+        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] }))
+        .unwrap();
+    assert_eq!(step(&folder.user), json!({ "kind": "answer", "whose": "user", "requests": ["r1"] }));
+    assert_eq!(step(&agent), json!({ "kind": "answer", "whose": "user", "requests": ["r1"] }), "the same for the agent, whose sentence differs");
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "ask_for_changes", "comment": "75%" })).unwrap();
+    assert_eq!(step(&folder.user), json!({ "kind": "revise", "whose": "agent", "agent": "test-harness", "requests": ["r1"] }));
+    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "busy", "text": "Press A.working_share since start >= 75%" }] })).unwrap();
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    folder.settle(&agent);
+    assert_eq!(step(&folder.user), json!({ "kind": "add_validation", "whose": "anyone" }), "verified, with nothing to validate");
+    // The model changed since its check.
+    folder.edit(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 9, "y": 0 } }]));
+    assert_eq!(step(&folder.user), json!({ "kind": "check", "whose": "anyone", "stage": "verification" }));
+    folder.edit(json!([{ "change": "add_expectation", "id": "low", "text": "Out.mean_lead_time_s since start >= 20s" }]));
+    folder.check("verification");
+    assert_eq!(step(&folder.user), json!({ "kind": "change_model", "whose": "anyone", "stage": "verification", "lines": ["low"] }));
+    // crabsim works out a line can't be met before anything runs.
+    folder.edit(json!([{ "change": "add_expectation", "id": "fast", "text": "Out.throughput_per_hour since start >= 400/h" }]));
+    assert_eq!(step(&folder.user), json!({ "kind": "cannot_be_met", "whose": "anyone", "lines": ["fast"] }));
+    folder.edit(json!([
+        { "change": "remove_expectation", "id": "fast" },
+        { "change": "remove_expectation", "id": "low" },
+        { "change": "add_expectation", "id": "rate", "text": "Out.throughput_per_hour since start = 360/h ± 5%", "stage": "validation", "source": "the plan" }
+    ]));
+    assert_eq!(step(&folder.user), json!({ "kind": "check", "whose": "anyone", "stage": "validation" }));
+    folder.check("validation");
+    assert_eq!(step(&folder.user), json!({ "kind": "done", "whose": "nobody" }));
+    // A model with problems can't be checked.
+    let mut broken: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    broken["instances"][1]["class"] = json!("Nothing");
+    folder.user.call("write_model", json!({ "path": "line.json", "text": broken.to_string(), "overwrite": true })).unwrap();
+    assert_eq!(step(&folder.user), json!({ "kind": "fix_problems", "whose": "anyone" }));
+}
+
+/// What each line's verdict rests on, for the window to unfold (spec issue 172, PR 4): its
+/// assumptions, its own check settings, the run that judged it, a reference figure's interval and
+/// band, and where a limit was first broken.
+#[test]
+fn each_line_says_what_judged_it_and_how() {
+    let folder = Folder::new(
+        "stages-line-details",
+        json!([
+            { "id": "busy", "text": "Press A.working_share since start >= 70%", "assumptions": "one shift", "source": "the plan" },
+            { "id": "quick", "text": "Out.entering_mu.lead_time_s <= 5s" },
+            { "id": "week", "text": "Out.mus_in since start >= 2000", "length": "7d" },
+            { "id": "rate", "text": "Out.throughput_per_hour since start = 360/h ± 5%", "stage": "validation", "source": "the MES" }
+        ]),
+    );
+    let verified = folder.check("verification");
+    folder.check("validation");
+    let status = folder.status(&folder.user);
+    let runs = verified["runs"].as_array().unwrap();
+    let busy = expectation(&status, "busy");
+    assert_eq!((busy["assumptions"].clone(), busy["source"].clone()), (json!("one shift"), json!("the plan")));
+    assert!(busy.get("settings").is_none(), "checked as its stage is: {busy:#}");
+    let week = expectation(&status, "week");
+    assert_eq!(week["settings"], json!({ "length": "7d 00:00:00", "warm_up": "00:00:00", "observations": 1 }), "{week:#}");
+    assert!(runs.contains(&week["run"]) && runs.contains(&busy["run"]) && week["run"] != busy["run"], "each by the run that judged it: {status:#}");
+    let quick = expectation(&status, "quick");
+    assert_eq!(quick["verdict"], "not_met");
+    let first = &quick["violation"];
+    assert_eq!((first["object"].clone(), first["mu"].clone(), first["value"].clone()), (json!("Out"), json!(1), json!("00:00:08")), "{quick:#}");
+    let rate = expectation(&status, "rate");
+    assert_eq!(rate["band"], json!(["342/h", "378/h"]), "{rate:#}");
+    assert!(rate["ci95"].is_array(), "{rate:#}");
+    assert_eq!(rate["run"], status["validation"]["runs"][0]);
+    assert!(status["validation"]["checked_at"].as_str().is_some_and(|at| at.ends_with('Z')), "{status:#}");
+}

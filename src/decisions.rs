@@ -31,6 +31,19 @@ pub struct Made {
     pub went_to: Option<u32>,
 }
 
+/// Every decision among these occurrences, in order, each with where its MU went (`moved`).
+pub fn made(occurrences: &[crate::report::Occurrence]) -> Vec<Made> {
+    let mut made = Vec::new();
+    for occurrence in occurrences {
+        match &occurrence.kind {
+            crate::report::OccurrenceKind::Decided(decision) => made.push(Made { time: occurrence.time, decision: (**decision).clone(), went_to: None }),
+            crate::report::OccurrenceKind::MuMoved { mu_id, from, to } => moved(&mut made, *mu_id, *from, *to),
+            _ => {}
+        }
+    }
+    made
+}
+
 /// Gives a move of the MU from `from` into `to` to the decision it followed: the latest of `made`
 /// for the MU at `from` by a distribution, if it has no move yet. `made` is in time order.
 pub fn moved(made: &mut [Made], mu: u32, from: u32, to: u32) {

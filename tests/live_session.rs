@@ -65,6 +65,8 @@ struct Watched {
 #[derive(Default)]
 struct Seen {
     occurrences: Vec<Occurrence>,
+    /// The decision record's decisions, sent beside the occurrences that stand for them.
+    decisions: Vec<crabsim::RecordedDecision>,
     states: usize,
     shown_times: usize,
     statuses: Vec<SessionStatus>,
@@ -122,6 +124,7 @@ impl Watched {
             }
             match output {
                 SessionOutput::Occurrences(new) => self.unread.occurrences.extend(new),
+                SessionOutput::Decisions(new) => self.unread.decisions.extend(new),
                 SessionOutput::ShownTime(shown) => {
                     self.unread.shown_times += 1;
                     self.shown = shown;

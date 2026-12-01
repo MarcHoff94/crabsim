@@ -48,7 +48,7 @@ fn worded(until: u64) -> Vec<DecisionWords> {
     let mut occurrences = run.init().unwrap();
     occurrences.extend(run.advance_to(SimTime::from_secs(until)).unwrap());
     let names = model.decision_names();
-    made(&occurrences).iter().map(|made| names.words(made)).collect()
+    made(&occurrences, &run.take_decisions()).iter().map(|made| names.words(made)).collect()
 }
 
 #[test]

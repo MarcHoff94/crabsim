@@ -68,7 +68,7 @@ fn independently_as(model: &str, k: u32, until: SimTime, deterministic: bool) ->
     run.clear_statistics();
     occurrences.extend(run.advance_to(until).unwrap());
     let names = model.decision_names();
-    made(&occurrences).iter().map(|made| names.words(made)).collect()
+    made(&occurrences, &run.take_decisions()).iter().map(|made| names.words(made)).collect()
 }
 
 fn time(text: &str) -> SimTime {

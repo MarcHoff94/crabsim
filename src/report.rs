@@ -42,10 +42,12 @@ pub enum OccurrenceKind {
     /// `profile` is the failure profile's index in the object's list, for a random failure.
     InterruptionBegan { object_id: u32, cause: Interruption, profile: Option<ProfileIndex> },
     InterruptionEnded { object_id: u32, cause: Interruption, profile: Option<ProfileIndex> },
-    /// A rule or user code decided for an MU (ADR 0030's decision record): what it read and what
-    /// it answered. Recorded only when asked for by name, never by `Recording::ALL`. Boxed, so the
-    /// other occurrences stay as small as they were.
-    Decided(Box<crate::decisions::RecordedDecision>),
+    /// A rule or user code decided for the MU at the object `at` (ADR 0030's decision record):
+    /// the next of the run's decisions, which `SimulationRun::take_decisions` gives in the same
+    /// order, holds what it read and what it answered. Recorded only when asked for by name, never
+    /// by `Recording::ALL`. The decision itself is kept apart, so an occurrence owns nothing on the
+    /// heap: one that did made every recording run about 14% slower, dropping occurrences included.
+    Decided { mu_id: u32, at: u32 },
 }
 
 /// The kinds of occurrence, for choosing which to record.
@@ -82,7 +84,7 @@ impl OccurrenceKind {
             OccurrenceKind::InterruptionEnded { .. } => OccurrenceType::InterruptionEnded,
             OccurrenceKind::Reserved { .. } => OccurrenceType::Reserved,
             OccurrenceKind::MotionPlanned { .. } => OccurrenceType::MotionPlanned,
-            OccurrenceKind::Decided(_) => OccurrenceType::Decided,
+            OccurrenceKind::Decided { .. } => OccurrenceType::Decided,
         }
     }
 }

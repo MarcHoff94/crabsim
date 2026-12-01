@@ -5,6 +5,11 @@
 //! unless asked. Every decision is made on a path only objects with rules or code take, so a model
 //! without them pays nothing, and one with them pays one check per decision while nobody asks.
 //!
+//! A decision is recorded as a small `Decided` occurrence naming the MU and the object, which keeps
+//! its place among the other occurrences, and the `RecordedDecision` itself in a list beside them
+//! (`SimulationRun::take_decisions`), in the same order: an occurrence owning anything on the heap
+//! made every recording run slower, those recording no decision included.
+//!
 //! What a decision is:
 //! - A distribution's rules, each time an object reads them to pass an MU on (again on every
 //!   retry while the MU waits), a conveyor's as its front MU reaches its end, a cross conveyor's as
@@ -31,13 +36,19 @@ pub struct Made {
     pub went_to: Option<u32>,
 }
 
-/// Every decision among these occurrences, in order, each with where its MU went (`moved`).
-pub fn made(occurrences: &[crate::report::Occurrence]) -> Vec<Made> {
+/// Every decision among these occurrences, in order, each with where its MU went (`moved`): its
+/// `Decided` occurrences paired, in order, with `decisions`, the run's decisions taken with them.
+pub fn made(occurrences: &[crate::report::Occurrence], decisions: &[RecordedDecision]) -> Vec<Made> {
     let mut made = Vec::new();
+    let mut decisions = decisions.iter();
     for occurrence in occurrences {
-        match &occurrence.kind {
-            crate::report::OccurrenceKind::Decided(decision) => made.push(Made { time: occurrence.time, decision: (**decision).clone(), went_to: None }),
-            crate::report::OccurrenceKind::MuMoved { mu_id, from, to } => moved(&mut made, *mu_id, *from, *to),
+        match occurrence.kind {
+            crate::report::OccurrenceKind::Decided { .. } => {
+                if let Some(decision) = decisions.next() {
+                    made.push(Made { time: occurrence.time, decision: decision.clone(), went_to: None });
+                }
+            }
+            crate::report::OccurrenceKind::MuMoved { mu_id, from, to } => moved(&mut made, mu_id, from, to),
             _ => {}
         }
     }

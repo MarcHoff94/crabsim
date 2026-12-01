@@ -392,7 +392,7 @@ impl Ruled {
             Decided::Default => crate::decisions::Answer::OwnStrategy,
         };
         let decision = crate::decisions::RecordedDecision { object, mu: mu.id, kind: mu.kind(), step: destination, by: crate::decisions::DecidedBy::Rules, line, read: noting.read, answer };
-        context.record(crate::report::OccurrenceKind::Decided(Box::new(decision)));
+        context.record_decision(decision);
         decided
     }
 

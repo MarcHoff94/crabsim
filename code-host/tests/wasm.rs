@@ -186,7 +186,7 @@ fn a_distributions_decision_records_what_its_code_read() {
         run.set_recording(Recording::only(&[OccurrenceType::Decided]));
         run.init().unwrap();
         let occurrences = run.advance_to(secs(30)).unwrap();
-        (fork, crabsim::decisions::made(&occurrences))
+        (fork, crabsim::decisions::made(&occurrences, &run.take_decisions()))
     };
     let (fork, made) = decided(library_with("routing", common::routing()));
     // At 15 s the first MU finds both empty; at 25 s Left, working 20 s, holds it.

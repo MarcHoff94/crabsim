@@ -1349,6 +1349,8 @@ impl ViewState {
                 self.locating = false;
             }
             SessionOutput::Occurrences(occurrences) => self.marks.saw_occurrences(occurrences),
+            // The picture keeps them by MU.
+            SessionOutput::Decisions(_) => {}
             SessionOutput::ShownTime(_) => {}
             SessionOutput::StepBackTarget { shown, to } => self.marks.saw_step_back_target(*shown, *to),
         }

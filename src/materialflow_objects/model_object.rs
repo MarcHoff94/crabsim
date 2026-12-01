@@ -370,7 +370,7 @@ fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules:
         (_, None) => Answer::OwnTime(others.get(to).process_time().unwrap_or(SimTime::ZERO)),
     };
     let decision = RecordedDecision { object: to, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::ProcessTime, line, read: noting.read, answer };
-    context.record(crate::report::OccurrenceKind::Decided(Box::new(decision)));
+    context.record_decision(decision);
     decided
 }
 

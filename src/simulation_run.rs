@@ -463,7 +463,7 @@ impl SimulationRun {
         };
         let step = self.routing.next_destination(mu);
         let decision = RecordedDecision { object, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::Code, line: None, read, answer };
-        self.context.record(OccurrenceKind::Decided(Box::new(decision)));
+        self.context.record_decision(decision);
     }
 
     /// Counts one more thing happening at this time, refusing once too many have.
@@ -516,6 +516,13 @@ impl SimulationRun {
             self.push_event(self.time + new_event.exec_time, new_event.eventtype, new_event.object_id);
         }
         self.context.return_scheduled(scheduled);
+    }
+
+    /// The decision record's decisions since they were last taken (ADR 0030), in the order of the
+    /// `Decided` occurrences that stand for them: each holds what it read and its answer. A run
+    /// keeps them only while its recording names `OccurrenceType::Decided`.
+    pub fn take_decisions(&mut self) -> Vec<crate::decisions::RecordedDecision> {
+        self.context.take_decisions()
     }
 
     /// The object holding the MU, if it is in the run: where it was made, moved last, or held from

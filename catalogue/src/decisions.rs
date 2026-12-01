@@ -226,10 +226,14 @@ struct Kept {
 }
 
 impl Kept {
-    fn take(&mut self, occurrences: Vec<crabsim::Occurrence>) {
+    /// Keeps what is asked for of these occurrences and the decisions their `Decided` occurrences
+    /// stand for, in order.
+    fn take(&mut self, occurrences: Vec<crabsim::Occurrence>, decisions: Vec<crabsim::RecordedDecision>) {
+        let mut decisions = decisions.into_iter();
         for occurrence in occurrences {
             match occurrence.kind {
-                OccurrenceKind::Decided(decision) => {
+                OccurrenceKind::Decided { .. } => {
+                    let Some(decision) = decisions.next() else { continue };
                     let wanted = &self.wanted;
                     if wanted.mu.is_some_and(|mu| mu == decision.mu) {
                         self.seen_mu = true;
@@ -241,7 +245,7 @@ impl Kept {
                         self.made.pop_front();
                         self.earlier += 1;
                     }
-                    self.made.push_back(Made { time: occurrence.time, decision: *decision, went_to: None });
+                    self.made.push_back(Made { time: occurrence.time, decision, went_to: None });
                 }
                 OccurrenceKind::MuMoved { mu_id, from, to } => {
                     if self.wanted.mu == Some(mu_id) {
@@ -267,18 +271,21 @@ enum Stop {
 /// warm-up as then, since rules read them, keeping what is asked for as it goes.
 fn again(run: &mut SimulationRun, kept: &mut Kept, warm_up: SimTime, until: SimTime) -> Result<Stop, (String, SimTime)> {
     let occurrences = run.init().map_err(|error| (error.to_string(), SimTime::ZERO))?;
-    kept.take(occurrences);
+    kept.take(occurrences, run.take_decisions());
     if let Some(mu) = kept.wanted.mu {
         kept.seen_mu |= run.location_of(mu).is_some();
     }
     let mut cleared = warm_up == SimTime::ZERO;
     loop {
         let stop = if cleared { until } else { warm_up.min(until) };
-        let advanced = run.advance_bounded(stop, CHUNK_EVENTS).map_err(|failure| {
-            kept.take(failure.occurrences);
-            (failure.error.to_string(), run.time())
-        })?;
-        kept.take(advanced.occurrences);
+        let advanced = match run.advance_bounded(stop, CHUNK_EVENTS) {
+            Ok(advanced) => advanced,
+            Err(failure) => {
+                kept.take(failure.occurrences, run.take_decisions());
+                return Err((failure.error.to_string(), run.time()));
+            }
+        };
+        kept.take(advanced.occurrences, run.take_decisions());
         if let Some(mu) = kept.wanted.mu {
             kept.seen_mu |= run.location_of(mu).is_some();
             if kept.seen_mu && run.location_of(mu).is_none() {

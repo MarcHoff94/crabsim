@@ -136,6 +136,9 @@ impl Default for SessionSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionOutput {
     Occurrences(Vec<Occurrence>),
+    /// The decision record's decisions (ADR 0030) that the `Decided` occurrences of the next
+    /// `Occurrences` stand for, in their order: sent just before it, only when rules or code decided.
+    Decisions(Vec<crate::decisions::RecordedDecision>),
     /// Long stretches can pass with no occurrences, and shown time still moves.
     ShownTime(SimTime),
     State(RunState),
@@ -536,6 +539,9 @@ impl Outbox {
 struct BufferedInstant {
     time: SimTime,
     occurrences: Vec<Occurrence>,
+    /// The decisions its `Decided` occurrences stand for, in order: empty, allocating nothing,
+    /// where nothing decided.
+    decisions: Vec<crate::decisions::RecordedDecision>,
 }
 
 /// How computing ended. Nothing is computed after this, and it waits for shown time to reach it.
@@ -826,7 +832,8 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if !self.run.is_initialised() {
             match self.run.init() {
                 Ok(occurrences) => {
-                    self.observe(SessionOutput::Occurrences(occurrences));
+                    let decisions = self.run.take_decisions();
+                    self.observe_occurrences(occurrences, decisions);
                     self.observe(SessionOutput::State(self.run.state()));
                 }
                 Err(error) => {
@@ -1342,11 +1349,20 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
     }
 
+    /// Buffers occurrences by instant, each instant with the decisions its `Decided` occurrences
+    /// stand for, which the run gives beside them.
     fn buffer_occurrences(&mut self, occurrences: Vec<Occurrence>) {
+        let mut decisions = self.run.take_decisions().into_iter();
         for occurrence in occurrences {
+            let decided = matches!(occurrence.kind, crate::report::OccurrenceKind::Decided { .. });
+            let time = occurrence.time;
             match self.buffer.back_mut() {
-                Some(last) if last.time == occurrence.time => last.occurrences.push(occurrence),
-                _ => self.buffer.push_back(BufferedInstant { time: occurrence.time, occurrences: vec![occurrence] }),
+                Some(last) if last.time == time => last.occurrences.push(occurrence),
+                _ => self.buffer.push_back(BufferedInstant { time, occurrences: vec![occurrence], decisions: Vec::new() }),
+            }
+            if decided {
+                let instant = self.buffer.back_mut().expect("just pushed to");
+                instant.decisions.extend(decisions.next());
             }
         }
     }
@@ -1435,11 +1451,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         let limit = self.within_end(self.target_at(now).unwrap_or(self.shown));
 
         let mut released = Vec::new();
+        let mut decided = Vec::new();
         let mut instants = 0;
         while instants < INSTANTS_PER_RELEASE && instants < complete && self.buffer.front().is_some_and(|i| i.time <= limit) {
             let instant = self.buffer.pop_front().expect("checked above");
             self.shown = self.shown.max(instant.time);
             released.extend(instant.occurrences);
+            decided.extend(instant.decisions);
             instants += 1;
         }
         if self.pace.is_some() && instants < INSTANTS_PER_RELEASE {
@@ -1453,7 +1471,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             }
         }
         if !released.is_empty() {
-            self.observe(SessionOutput::Occurrences(released));
+            self.observe_occurrences(released, decided);
         }
         self.report_shown_time();
         let stop_is_due = self.stopped.as_ref().and_then(Stopped::due_at).is_some_and(|at| at <= limit);
@@ -1502,7 +1520,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 self.steps_wanted -= 1;
                 let instant = self.buffer.pop_front().expect("checked above");
                 self.shown = instant.time;
-                self.observe(SessionOutput::Occurrences(instant.occurrences));
+                self.observe_occurrences(instant.occurrences, instant.decisions);
                 self.report_shown_time();
             } else if self.stopped.is_some() {
                 self.steps_wanted = 0;
@@ -1559,6 +1577,14 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             self.status = status;
             self.observe(SessionOutput::Status(status));
         }
+    }
+
+    /// Sends occurrences, and first the decisions their `Decided` occurrences stand for, if any.
+    fn observe_occurrences(&mut self, occurrences: Vec<Occurrence>, decisions: Vec<crate::decisions::RecordedDecision>) {
+        if !decisions.is_empty() {
+            self.observe(SessionOutput::Decisions(decisions));
+        }
+        self.observe(SessionOutput::Occurrences(occurrences));
     }
 
     fn observe(&mut self, output: SessionOutput) {

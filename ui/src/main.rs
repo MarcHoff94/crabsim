@@ -59,10 +59,20 @@ struct Opts {
     #[arg(long)]
     models: Option<PathBuf>,
     /// The agent the chat hosts over the Agent Client Protocol, as a command started in the models
-    /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, the default, which
-    /// needs Node.js and the agent's own login. Nothing starts until the chat is opened (t6).
+    /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
+    /// and the agent's own login, instead of the one you chose in the chat. Left out, the chat
+    /// starts the agent you chose from the ACP registry, and offers the registry's agents until
+    /// you have. Nothing starts until the chat is opened (t6).
     #[arg(long)]
     agent: Option<String>,
+    /// The folder crabsim installs agents into and keeps the one you chose in, when not crabsim's
+    /// own folder for you (`crabsim` in your local application data), such as to try the picker.
+    #[arg(long, hide = true)]
+    agents: Option<PathBuf>,
+    /// Where the chat reads the agents it offers from, when not the ACP registry, such as a
+    /// `file://` address of a registry of one's own, to try the picker.
+    #[arg(long, hide = true)]
+    registry: Option<String>,
     /// The `crabsim-mcp` the chat's agent starts on the models folder, when not the one built
     /// beside the window (`cargo build --release -p crabsim-mcp`).
     #[arg(long)]
@@ -101,12 +111,12 @@ const SHADES: [Shade; 9] =
 fn main() {
     let opts = Opts::parse();
     let agent = match opts.agent.as_deref().map(AgentCommand::parse) {
-        Some(Ok(command)) => command,
+        Some(Ok(command)) => Some(command),
         Some(Err(why)) => {
             eprintln!("The agent's command can't be read: {why}");
             std::process::exit(2);
         }
-        None => AgentCommand::claude(),
+        None => None,
     };
     let mut workspace = match opts.models {
         Some(models) => Workspace::open(&models),
@@ -118,7 +128,18 @@ fn main() {
             }
         },
     };
-    workspace.set_agent(agent, opts.chat_log);
+    if let Some(agent) = agent {
+        workspace.set_agent(agent, None);
+    }
+    workspace.set_chat_log(opts.chat_log);
+    // The agents the user installs and the one they chose are theirs, not a models folder's
+    // (spec issue 174, PR 3). Without a folder for them, the chat starts Claude through npx.
+    if let Some(home) = opts.agents.or_else(|| dirs::data_local_dir().map(|data| data.join("crabsim"))) {
+        workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(crabsim_ui::fetch::Https::default()));
+    }
+    if let Some(registry) = opts.registry {
+        workspace.chat_agent_mut().set_registry_url(registry);
+    }
     if let Some(mcp) = opts.mcp {
         workspace.set_mcp(mcp);
     }
@@ -6629,6 +6650,24 @@ enum ChatAsk {
     Setting(String, String),
     Hide,
     Restart,
+    /// Runs the login on the card at a place, by the login's id.
+    LogIn(usize, String),
+    /// The user ran the login the card showed in a terminal of their own.
+    LoggedIn,
+    /// Asks the user to agree to installing the registry's agent, by its id.
+    Consent(String),
+    /// Asks the user to agree to the update the registry offers.
+    Update,
+    CancelConsent,
+    Install(Box<crabsim_chat::install::Plan>),
+    CancelInstall,
+    /// Starts an agent given as a command line.
+    RunCommand(String),
+    /// Starts the registry's agent installed already, by its id, as it is installed.
+    UseAgent(String),
+    /// Ends the conversation and shows the agents to choose from.
+    ChangeAgent,
+    ReadRegistry,
 }
 
 /// Opens the chat: the first time, its agent starts (ADR 0031).
@@ -6674,6 +6713,42 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 ui.chat.comments.remove(&at);
             }
         }
+        // Agents from the registry and their logins (spec issue 174, PR 3).
+        ChatAsk::LogIn(at, id) => {
+            // Refused only for a card or login the conversation no longer has.
+            let _ = ui.workspace.log_in(at, &id);
+        }
+        ChatAsk::LoggedIn => ui.workspace.logged_in(),
+        ChatAsk::Consent(id) => ui.chat.consent = ui.workspace.chat_agent().plan(&id).ok(),
+        ChatAsk::Update => ui.chat.consent = ui.workspace.chat_agent().update().cloned(),
+        ChatAsk::CancelConsent => ui.chat.consent = None,
+        ChatAsk::Install(plan) => {
+            ui.chat.consent = None;
+            ui.chat.comments.clear();
+            ui.workspace.install_agent(*plan);
+        }
+        ChatAsk::CancelInstall => ui.workspace.chat_agent_mut().cancel_install(),
+        ChatAsk::RunCommand(line) => match ui.workspace.run_agent_command(&line) {
+            Ok(()) => {
+                ui.chat.command.clear();
+                ui.chat.command_refused = None;
+                ui.chat.comments.clear();
+                want_focus(ctx, "chat");
+            }
+            Err(why) => ui.chat.command_refused = Some(why),
+        },
+        ChatAsk::UseAgent(id) => {
+            if ui.workspace.use_agent(&id).is_ok() {
+                ui.chat.comments.clear();
+                want_focus(ctx, "chat");
+            }
+        }
+        ChatAsk::ChangeAgent => {
+            ui.workspace.change_agent();
+            ui.chat.comments.clear();
+            ui.chat.consent = None;
+        }
+        ChatAsk::ReadRegistry => ui.workspace.chat_agent_mut().read_registry(true),
         asked => {
             let Some(chat) = ui.workspace.chat_mut() else { return };
             match asked {
@@ -6721,6 +6796,11 @@ fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 /// field to write in, at the foot.
 fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let mut asked = None;
+    let agent = workspace.chat_agent();
+    if agent.choosing().is_some() || agent.installing().is_some() {
+        state.had_keyboard = false;
+        return agent_picker(panel, agent, state);
+    }
     let Some(chat) = workspace.chat() else {
         state.had_keyboard = false;
         panel.horizontal(|row| {
@@ -6744,10 +6824,27 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             if row.button("Hide").on_hover_text("Hides the chat, the conversation going on (C)").clicked() {
                 asked = Some(ChatAsk::Hide);
             }
+            if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
+                asked = Some(ChatAsk::ChangeAgent);
+            }
         });
     });
     if let Some(title) = &header.title {
         panel.weak(title);
+    }
+    // An update is offered, never installed without the user (spec issue 174, PR 3).
+    if let Some(update) = agent.update().filter(|_| state.consent.is_none()) {
+        panel.horizontal_wrapped(|row| {
+            row.weak(format!("{} {} is in the ACP registry.", update.name, update.version));
+            if row.button("Update").on_hover_text("Asks before installing it; the conversation then starts again with it").clicked() {
+                asked = Some(ChatAsk::Update);
+            }
+        });
+    }
+    if let Some(plan) = &state.consent
+        && let Some(consent) = consent_card(panel, plan, true)
+    {
+        return Some(consent);
     }
     panel.horizontal_wrapped(|row| {
         if !header.modes.is_empty() {
@@ -7151,7 +7248,215 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
         ChatEntry::Info(text) => {
             list.weak(egui::RichText::new(text).italics());
         }
+        ChatEntry::Login(card) => login_card(list, at, card, asked),
     }
+}
+
+/// The agent's logins as a card (spec issue 174, PR 3), offered when it refused a session or a
+/// message for want of one: a button for each, run through the agent's own login, a terminal one
+/// in a console window of its own, so crabsim never sees a credential.
+fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, asked: &mut Option<ChatAsk>) {
+    use crabsim_chat::{LoginKind, LoginState};
+    let refused = egui::Color32::from_rgb(230, 120, 110);
+    list.add_space(4.0);
+    egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(list, |inside| {
+        inside.set_width(inside.available_width());
+        inside.strong("The agent needs you to log in");
+        inside.add(egui::Label::new(egui::RichText::new(&card.why).weak()).wrap());
+        match &card.state {
+            LoginState::Running(name) => {
+                inside.horizontal_wrapped(|row| {
+                    row.spinner();
+                    row.label(format!("Log in with {name} in the window that opened. The chat goes on once it closes."));
+                });
+            }
+            LoginState::ToRun { line, why } => {
+                inside.add(egui::Label::new(format!("crabsim can't open a window for it: {why}. Run this in a terminal, in the models folder, then press Done:")).wrap());
+                let mut shown = line.clone();
+                inside.add(egui::TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(f32::INFINITY));
+                inside.horizontal(|row| {
+                    if row.button("Copy").clicked() {
+                        row.ctx().copy_text(line.clone());
+                    }
+                    if row.button("Done").on_hover_text("You logged in: the agent opens its session again").clicked() {
+                        *asked = Some(ChatAsk::LoggedIn);
+                    }
+                });
+            }
+            LoginState::Done => {
+                inside.weak("Logged in.");
+            }
+            LoginState::Waiting | LoginState::Failed(_) => {
+                if let LoginState::Failed(why) = &card.state {
+                    inside.add(egui::Label::new(egui::RichText::new(why).color(refused)).wrap());
+                }
+                inside.horizontal_wrapped(|row| {
+                    for method in &card.methods {
+                        let runs = !matches!(method.kind, LoginKind::Unknown(_));
+                        let hover = match &method.kind {
+                            LoginKind::Terminal { .. } => format!("{} Runs the agent's own login in a console window of its own.", method.description),
+                            LoginKind::Agent => format!("{} The agent runs it itself.", method.description),
+                            LoginKind::Unknown(kind) => format!("crabsim can't run a login of the kind {kind}."),
+                        };
+                        if row.add_enabled(runs, egui::Button::new(&method.name)).on_hover_text(hover.trim()).on_disabled_hover_text(hover.trim()).clicked() {
+                            *asked = Some(ChatAsk::LogIn(at, method.id.clone()));
+                        }
+                    }
+                });
+            }
+        }
+        inside.weak("You log in through the agent's own login: crabsim never sees your credentials.");
+    });
+    list.add_space(4.0);
+}
+
+/// The agents to choose from (spec issue 174, PR 3), shown in the chat while none is chosen or the
+/// user changes it: the ACP registry's, Claude first, each installed only once the user agreed to
+/// what it fetches, and an agent the registry doesn't list given as a command. While one
+/// installs, how far it is.
+fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
+    use crabsim_ui::agents::RegistryShown;
+    let refused = egui::Color32::from_rgb(230, 120, 110);
+    let mut asked = None;
+    panel.add_space(4.0);
+    panel.horizontal(|row| {
+        row.strong("The chat's agent");
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            if row.button("Hide").on_hover_text("Hides the chat (C)").clicked() {
+                asked = Some(ChatAsk::Hide);
+            }
+        });
+    });
+    if let Some((plan, progress)) = agent.installing() {
+        panel.label(format!("Installing {} {}", plan.name, plan.version));
+        match progress {
+            Some(progress) => {
+                if let Some(total) = progress.total.filter(|total| *total > 0) {
+                    panel.add(egui::ProgressBar::new(progress.done as f32 / total as f32));
+                }
+                panel.horizontal_wrapped(|row| {
+                    row.spinner();
+                    row.add(egui::Label::new(egui::RichText::new(progress.line()).weak()).wrap());
+                });
+            }
+            None => {
+                panel.spinner();
+            }
+        }
+        if panel.button("Cancel").on_hover_text("Stops the install, leaving nothing of it").clicked() {
+            asked = Some(ChatAsk::CancelInstall);
+        }
+        return asked;
+    }
+    if let Some(plan) = &state.consent {
+        return consent_card(panel, plan, false).or(asked);
+    }
+    if let Some(choosing) = agent.choosing() {
+        for why in choosing.why.iter().chain(&choosing.failed) {
+            panel.add(egui::Label::new(egui::RichText::new(why).color(refused)).wrap());
+        }
+    }
+    let home = agent.home().map(|home| home.root().display().to_string()).unwrap_or_default();
+    panel.add(egui::Label::new(format!("Choose the agent the chat hosts. crabsim installs it into its own folder, {home}, once you agree to what it downloads, and you log in through the agent's own login: crabsim never sees your credentials.")).wrap());
+    panel.add_space(4.0);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |list| {
+        match agent.registry() {
+            RegistryShown::Reading => {
+                list.horizontal(|row| {
+                    row.spinner();
+                    row.weak("Reading the ACP registry");
+                });
+            }
+            RegistryShown::Failed(why) => {
+                list.add(egui::Label::new(egui::RichText::new(format!("The ACP registry can't be read: {why}")).color(refused)).wrap());
+                if list.button("Try again").clicked() {
+                    asked = Some(ChatAsk::ReadRegistry);
+                }
+            }
+            RegistryShown::Read(registry) => {
+                for listed in registry.in_order() {
+                    egui::Frame::group(list.style()).show(list, |card| {
+                        card.set_width(card.available_width());
+                        card.horizontal_wrapped(|row| {
+                            row.strong(&listed.name);
+                            row.weak(&listed.version);
+                            if listed.suggested() {
+                                row.label(egui::RichText::new("Suggested").color(egui::Color32::from_rgb(120, 200, 150)));
+                            }
+                        });
+                        if !listed.description.is_empty() {
+                            card.add(egui::Label::new(&listed.description).wrap());
+                        }
+                        let by = if listed.authors.is_empty() { String::new() } else { format!(", by {}", listed.authors.join(", ")) };
+                        card.add(egui::Label::new(egui::RichText::new(format!("License: {}{by}", listed.license)).weak().small()).wrap());
+                        if let Some(website) = &listed.website {
+                            card.hyperlink_to(egui::RichText::new(website).small(), website);
+                        }
+                        let installed = agent.installed().iter().find(|installed| installed.id == listed.id);
+                        if let Some(installed) = installed {
+                            card.horizontal_wrapped(|row| {
+                                row.weak(format!("Installed: {}", installed.version));
+                                if row.button("Use it").on_hover_text("Starts the version installed, downloading nothing").clicked() {
+                                    asked = Some(ChatAsk::UseAgent(listed.id.clone()));
+                                }
+                            });
+                        }
+                        match agent.plan(&listed.id) {
+                            Ok(_) if installed.is_some_and(|installed| installed.version == listed.version) => {}
+                            Ok(_) => {
+                                let label = if installed.is_some() { format!("Install {}", listed.version) } else { "Install".to_string() };
+                                if card.button(label).on_hover_text("Shows what it downloads, and asks").clicked() {
+                                    asked = Some(ChatAsk::Consent(listed.id.clone()));
+                                }
+                            }
+                            Err(why) => {
+                                card.add(egui::Label::new(egui::RichText::new(why).weak().italics()).wrap());
+                            }
+                        }
+                    });
+                    list.add_space(2.0);
+                }
+            }
+        }
+        list.add_space(6.0);
+        list.add(egui::Label::new("Or an agent the registry doesn't list, as the command that starts it:").wrap());
+        let field = list.add(egui::TextEdit::singleline(&mut state.command).hint_text("npx -y @scope/agent@1.0.0").desired_width(f32::INFINITY));
+        let entered = field.lost_focus() && list.input(|input| input.key_pressed(egui::Key::Enter));
+        if let Some(why) = &state.command_refused {
+            list.add(egui::Label::new(egui::RichText::new(why).color(refused)).wrap());
+        }
+        if (list.add_enabled(!state.command.trim().is_empty(), egui::Button::new("Start")).on_hover_text("Starts it in the models folder, and keeps it as your choice").clicked() || entered) && !state.command.trim().is_empty() {
+            asked = Some(ChatAsk::RunCommand(state.command.clone()));
+        }
+    });
+    asked
+}
+
+/// What installing an agent downloads, from where and into which folder, with Install and
+/// Cancel: nothing is fetched until the user agrees.
+fn consent_card(panel: &mut egui::Ui, plan: &crabsim_chat::install::Plan, update: bool) -> Option<ChatAsk> {
+    let mut asked = None;
+    egui::Frame::group(panel.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(panel, |card| {
+        card.set_width(card.available_width());
+        card.strong(format!("Install {} {}?", plan.name, plan.version));
+        card.label("crabsim downloads:");
+        for fetch in &plan.fetches {
+            card.add(egui::Label::new(format!("• {fetch}")).wrap());
+        }
+        card.add(egui::Label::new(format!("into {}. Its license: {}.", plan.into.display(), plan.license)).wrap());
+        if update {
+            card.add(egui::Label::new("This conversation ends, and a new one starts with it once it is installed.").wrap());
+        }
+        card.horizontal(|row| {
+            if row.button("Install").clicked() {
+                asked = Some(ChatAsk::Install(Box::new(plan.clone())));
+            }
+            if row.button("Cancel").clicked() {
+                asked = Some(ChatAsk::CancelConsent);
+            }
+        });
+    });
+    asked
 }
 
 /// A request of the agent's as a card (spec issue 174, PR 2): where it comes from, its
@@ -7561,6 +7866,92 @@ mod tests {
         problems.dedup();
         assert!(problems.is_empty(), "{}", problems.join("\n"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Serves the same bytes at every address: the registry's copy in `crabsim-chat`'s tests.
+    struct Serving(&'static [u8]);
+
+    impl crabsim_chat::install::Fetch for Serving {
+        fn fetch(&self, _url: &str, into: &mut dyn std::io::Write, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<(), String> {
+            into.write_all(self.0).map_err(|error| error.to_string())
+        }
+    }
+
+    /// Draws the chat docked in a window 1,300 points wide, three frames, giving what can't be read.
+    fn unreadable_frames(workspace: &Workspace, panel: &mut ChatPanel, label: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut problems = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+            let mut chat_left = f32::INFINITY;
+            let output = ctx.run_ui(input, |root| {
+                chat_side_panel(root, workspace, &[], panel, &mut markdown);
+                chat_left = root.available_rect_before_wrap().right();
+                inspector_panel(root, |panel| panel.label("Status"));
+                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+            });
+            problems.extend(unreadable_in_the_chat(&output, chat_left).into_iter().map(|problem| format!("{label}: {problem}")));
+        }
+        problems.dedup();
+        problems
+    }
+
+    #[test]
+    fn the_agents_to_choose_from_what_an_install_downloads_and_a_login_card_can_be_read() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-picker-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("crabsim-ui-chat-picker-home-{}", std::process::id()));
+        for made in [&folder, &home] {
+            let _ = std::fs::remove_dir_all(made);
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(Serving(include_bytes!("../../chat/tests/registry/registry.json"))));
+        workspace.chat_agent_mut().set_platform(Some("windows-x86_64"));
+        assert!(!workspace.open_chat(Arc::new(|| {})));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !matches!(workspace.chat_agent().registry(), crabsim_ui::agents::RegistryShown::Read(_)) {
+            assert!(std::time::Instant::now() < deadline, "the registry was never read");
+            workspace.poll_chat();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut panel = ChatPanel::default();
+        let mut problems = unreadable_frames(&workspace, &mut panel, "the agents to choose from");
+        // Claude on Windows: Node.js, then its package through npm, with their long addresses.
+        panel.consent = Some(workspace.chat_agent().plan("claude-acp").unwrap());
+        problems.extend(unreadable_frames(&workspace, &mut panel, "what installing Claude downloads"));
+
+        // A login card, and the command shown when no window can be opened for it.
+        struct NoWindow;
+        impl crabsim_chat::login::Terminal for NoWindow {
+            fn open(&self, _: &AgentCommand, _: &std::path::Path, _: Waker) -> Result<Box<dyn crabsim_chat::login::LoginWindow>, String> {
+                Err("crabsim can't open a terminal window on this platform yet".to_string())
+            }
+        }
+        // The window before holds the folder until it ends.
+        drop(workspace);
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/login.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                let agent = AgentCommand::parse(r"C:\Users\someone\AppData\Local\crabsim\node\26.13.1\node.exe C:\Users\someone\AppData\Local\crabsim\agents\claude-acp\0.113.0\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js").unwrap();
+                crabsim_chat::Chat::on(link, setup).with_agent(agent)
+            }),
+        );
+        workspace.set_terminal(Box::new(NoWindow));
+        workspace.open_chat(Arc::new(|| {}));
+        poll_until(&mut workspace, |phase| *phase == Phase::LoggingIn);
+        let mut panel = ChatPanel::default();
+        problems.extend(unreadable_frames(&workspace, &mut panel, "the logins"));
+        let at = workspace.chat().unwrap().conversation().entries().iter().position(|entry| matches!(entry, ChatEntry::Login(_))).unwrap();
+        workspace.log_in(at, "claude-ai-login").unwrap();
+        problems.extend(unreadable_frames(&workspace, &mut panel, "the login to run"));
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        for made in [&folder, &home] {
+            let _ = std::fs::remove_dir_all(made);
+        }
     }
 
     #[test]

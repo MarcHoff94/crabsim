@@ -21,3 +21,10 @@ dirs = "6"
 # loading images.
 crabsim-chat = { path = "../chat" }
 egui_commonmark = { version = "=0.25.0", default-features = false, features = ["pulldown_cmark"] }
+# Fetching the ACP registry and agents' downloads for the chat (spec issue 174, PR 3), over HTTPS
+# with Rust's own TLS and the Mozilla roots built in.
+ureq = "3"
+
+[dev-dependencies]
+# The checksums of downloads the chat's agent tests serve.
+sha2 = "0.11"

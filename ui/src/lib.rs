@@ -1,10 +1,12 @@
 //! crabsim's UI logic, in plain Rust with no Bevy types, so it can be tested without a window.
 //! The binary in `main.rs` draws what this works out, with Bevy and egui.
 
+pub mod agents;
 pub mod attributes;
 pub mod camera;
 pub mod chat;
 pub mod editing;
+pub mod fetch;
 pub mod help;
 pub mod history;
 pub mod inspector;

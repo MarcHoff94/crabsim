@@ -18,6 +18,12 @@ pub struct ChatPanel {
     taken_off: std::collections::HashSet<String>,
     /// The agent's messages with the open model's objects linked.
     pub links: Links,
+    /// The install the user is asked to agree to: an agent from the picker, or an update.
+    pub consent: Option<crabsim_chat::install::Plan>,
+    /// An agent the registry doesn't list, typed as a command line in the picker, and why the last
+    /// one typed couldn't start.
+    pub command: String,
+    pub command_refused: Option<String>,
 }
 
 /// The most objects `@` offers at once.

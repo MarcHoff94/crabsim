@@ -14,3 +14,10 @@ path = "src/bin/crabsim-fake-agent.rs"
 # Which of crabsim's operations only read, and an edit_model change in crabsim's words.
 crabsim-catalogue = { path = "../catalogue" }
 serde_json = "1"
+# Installing agents from the ACP registry (spec issue 174, PR 3): checking a download's SHA-256 and
+# unpacking it, all in Rust. Fetching is the window's, so this crate needs no network or TLS.
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"

@@ -47,7 +47,7 @@ fn a_command_line_is_read_as_people_write_it() {
 #[test]
 fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_recorded() {
     let models = folder("process");
-    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()], env: Vec::new() };
     let woken = Arc::new(AtomicUsize::new(0));
     let counted = woken.clone();
     let log = models.join("session.acp");
@@ -82,7 +82,7 @@ fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_rec
 #[test]
 fn an_agent_whose_recording_crabsim_breaks_says_why() {
     let models = folder("mismatch");
-    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()], env: Vec::new() };
     let mut chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
     until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
     chat.send("Something else");
@@ -106,7 +106,7 @@ fn an_agent_that_cant_start_ends_the_conversation_saying_so() {
 fn dropping_the_chat_ends_the_agent() {
     let models = folder("drop");
     // The fake agent waits for crabsim's prompt for good, as an agent waits for the user.
-    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()] };
+    let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()], env: Vec::new() };
     let mut chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
     until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
     let started = Instant::now();

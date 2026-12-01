@@ -16,6 +16,9 @@ use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use crate::agents::ChatAgent;
+use crabsim_chat::install::{Fetch, Home, Plan};
+use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
 use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
 use serde_json::{json, Value};
@@ -254,29 +257,11 @@ pub struct Workspace {
     measuring_period: SimTime,
     /// The chat's conversation with the agent (ADR 0031), started when the chat is first opened.
     chat: Option<Chat>,
-    /// How the agent starts.
-    agent: Agent,
+    /// How the agent starts, and the agent chosen and installed (spec issue 174, PR 3).
+    agent: ChatAgent,
 }
 
-/// Starts a chat on a conversation's setup, waking the window with the waker given: the agent's
-/// command by default, a fake agent in tests.
-pub type Starter = Box<dyn Fn(Setup, Waker) -> Chat + Send + Sync>;
-
-/// How the chat's agent starts.
-struct Agent {
-    starter: Starter,
-    /// What it runs, for showing.
-    line: String,
-    /// The `crabsim-mcp` the agent starts.
-    mcp: PathBuf,
-}
-
-impl Agent {
-    fn command(command: AgentCommand, log: Option<PathBuf>) -> Agent {
-        let line = command.line();
-        Agent { starter: Box::new(move |setup, waker| Chat::start(&command, setup, waker, log.as_deref())), line, mcp: crabsim_chat::find_mcp() }
-    }
-}
+pub use crate::agents::Starter;
 
 impl Workspace {
     /// The workspace on `models`, a models folder, with no model open yet. A folder another window
@@ -295,7 +280,7 @@ impl Workspace {
             seed: 0,
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
-            agent: Agent::command(AgentCommand::claude(), None),
+            agent: ChatAgent::default(),
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
             Ok(catalogue) => {
@@ -1453,17 +1438,21 @@ fn columns(model: &ModelDescription) -> Vec<usize> {
 /// the models folder with `crabsim-mcp` on it under its own identity, and ends with the window, so
 /// a window without a chat runs nothing more.
 impl Workspace {
-    /// The agent the chat starts: its command, and a file the session is recorded to if given.
+    /// The agent the chat starts, given as a command, and a file each session is recorded to if
+    /// given. Without one, the chat starts the agent the user chose (spec issue 174, PR 3).
     pub fn set_agent(&mut self, command: AgentCommand, log: Option<PathBuf>) {
-        let mcp = self.agent.mcp.clone();
-        self.agent = Agent::command(command, log);
-        self.agent.mcp = mcp;
+        self.agent.give(command);
+        self.agent.record_to(log);
+    }
+
+    /// Records each session of the chat's agent to `log`.
+    pub fn set_chat_log(&mut self, log: Option<PathBuf>) {
+        self.agent.record_to(log);
     }
 
     /// The chat starts with `starter` instead of a command, such as a fake agent in tests.
     pub fn set_agent_starter(&mut self, line: &str, starter: Starter) {
-        self.agent.starter = starter;
-        self.agent.line = line.to_string();
+        self.agent.set_starter(line, starter);
     }
 
     /// The `crabsim-mcp` the agent starts, when not the one beside crabsim.
@@ -1471,28 +1460,94 @@ impl Workspace {
         self.agent.mcp = mcp;
     }
 
-    /// What the chat's agent runs, for showing.
-    pub fn agent_line(&self) -> &str {
-        &self.agent.line
+    /// crabsim's own folder for the user's agents, and how the ACP registry and installs are
+    /// fetched: the user chooses the chat's agent from the registry.
+    pub fn set_agents(&mut self, home: Home, fetch: std::sync::Arc<dyn Fetch>) {
+        self.agent.set_home(home, fetch);
     }
 
-    /// Opens the chat: the first time, the agent starts. Whether it started now. With no models
-    /// folder, nothing starts.
+    /// How a terminal login opens its window: a console window of its own, a fake one in tests.
+    pub fn set_terminal(&mut self, terminal: Box<dyn Terminal + Send + Sync>) {
+        self.agent.set_terminal(terminal);
+    }
+
+    /// The chat's agent: how it starts, the picker, installs and updates.
+    pub fn chat_agent(&self) -> &ChatAgent {
+        &self.agent
+    }
+
+    pub fn chat_agent_mut(&mut self) -> &mut ChatAgent {
+        &mut self.agent
+    }
+
+    /// What the chat's agent runs, for showing.
+    pub fn agent_line(&self) -> &str {
+        self.agent.line()
+    }
+
+    /// Opens the chat: the first time, the agent starts, or the picker shows when none is chosen.
+    /// Whether an agent started now. With no models folder, nothing starts.
     pub fn open_chat(&mut self, waker: Waker) -> bool {
-        if self.chat.is_some() {
+        if self.chat.is_some() || self.agent.choosing().is_some() {
             return false;
         }
         let Some(catalogue) = self.catalogue.as_ref() else { return false };
         let models = crabsim_chat::link::plain(catalogue.folder().root());
         let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim() };
-        self.chat = Some((self.agent.starter)(setup, waker));
-        true
+        self.chat = self.agent.start(setup, waker);
+        self.chat.is_some()
     }
 
     /// Ends the agent and starts it again, on a new conversation.
     pub fn restart_chat(&mut self, waker: Waker) -> bool {
         self.chat = None;
         self.open_chat(waker)
+    }
+
+    /// Ends the conversation and shows the picker, to choose another agent.
+    pub fn change_agent(&mut self) {
+        self.chat = None;
+        self.agent.change();
+    }
+
+    /// Installs the agent the user agreed to, ending the conversation, as for an update; the
+    /// agent starts once installed.
+    pub fn install_agent(&mut self, plan: Plan) {
+        self.chat = None;
+        self.agent.install(plan);
+    }
+
+    /// Chooses the agent installed from the registry as `id`, and starts it as it is installed.
+    pub fn use_agent(&mut self, id: &str) -> Result<(), String> {
+        self.agent.use_installed(id)?;
+        self.chat = None;
+        if let Some(waker) = self.agent.waker() {
+            self.open_chat(waker);
+        }
+        Ok(())
+    }
+
+    /// Chooses an agent given as a command line, which the registry doesn't list, and starts it.
+    pub fn run_agent_command(&mut self, line: &str) -> Result<(), String> {
+        self.agent.choose_command(line)?;
+        self.chat = None;
+        if let Some(waker) = self.agent.waker() {
+            self.open_chat(waker);
+        }
+        Ok(())
+    }
+
+    /// Starts the login `id` on the card at `at`: a terminal login in a window of its own.
+    pub fn log_in(&mut self, at: usize, id: &str) -> Result<(), String> {
+        let chat = self.chat.as_mut().ok_or("The chat has no agent.")?;
+        chat.log_in(at, id, self.agent.terminal())
+    }
+
+    /// The user ran the login the card showed in a terminal of their own.
+    pub fn logged_in(&mut self) {
+        if let Some(chat) = self.chat.as_mut() {
+            chat.logged_in();
+        }
     }
 
     pub fn chat(&self) -> Option<&Chat> {
@@ -1503,9 +1558,17 @@ impl Workspace {
         self.chat.as_mut()
     }
 
-    /// Takes in what came from the agent. Whether anything changed, so the window draws again.
+    /// Takes in what came from the agent, the registry and an install, an agent installed
+    /// starting. Whether anything changed, so the window draws again.
     pub fn poll_chat(&mut self) -> bool {
-        self.chat.as_mut().is_some_and(Chat::poll)
+        let (mut changed, installed) = self.agent.poll();
+        if installed.is_some() {
+            self.chat = None;
+            if let Some(waker) = self.agent.waker() {
+                changed |= self.open_chat(waker);
+            }
+        }
+        changed | self.chat.as_mut().is_some_and(Chat::poll)
     }
 
     /// Keeps the chat's request cards and the agent's answers in step with the models folder

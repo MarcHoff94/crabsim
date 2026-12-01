@@ -1,0 +1,14 @@
+# Claude's adapter 0.113.0, for a client that can run a terminal (clientCapabilities.auth.terminal),
+# offers its logins as commands the client runs in a terminal of its own, worded as the adapter
+# words them, and refuses a session until the user has logged in. crabsim shows them on a card;
+# once a login's window closes with success it asks for the session again, and the message kept
+# for the session goes.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":true}}}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"description":"Use Claude subscription ","name":"Claude Subscription","id":"claude-ai-login","type":"terminal","args":["--cli","auth","login","--claudeai"]},{"description":"Use Anthropic Console (API usage billing)","name":"Anthropic Console","id":"console-login","type":"terminal","args":["--cli","auth","login","--console"]}],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.113.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":3,"result":{"sessionId":"s-login","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s-login","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-login","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Logged in and ready."}}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

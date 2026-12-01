@@ -42,6 +42,10 @@ pub enum OccurrenceKind {
     /// `profile` is the failure profile's index in the object's list, for a random failure.
     InterruptionBegan { object_id: u32, cause: Interruption, profile: Option<ProfileIndex> },
     InterruptionEnded { object_id: u32, cause: Interruption, profile: Option<ProfileIndex> },
+    /// A rule or user code decided for an MU (ADR 0030's decision record): what it read and what
+    /// it answered. Recorded only when asked for by name, never by `Recording::ALL`. Boxed, so the
+    /// other occurrences stay as small as they were.
+    Decided(Box<crate::decisions::RecordedDecision>),
 }
 
 /// The kinds of occurrence, for choosing which to record.
@@ -59,6 +63,8 @@ pub enum OccurrenceType {
     InterruptionEnded,
     Reserved,
     MotionPlanned,
+    /// A decision of the decision record, which `Recording::ALL` leaves out.
+    Decided,
 }
 
 impl OccurrenceKind {
@@ -76,6 +82,7 @@ impl OccurrenceKind {
             OccurrenceKind::InterruptionEnded { .. } => OccurrenceType::InterruptionEnded,
             OccurrenceKind::Reserved { .. } => OccurrenceType::Reserved,
             OccurrenceKind::MotionPlanned { .. } => OccurrenceType::MotionPlanned,
+            OccurrenceKind::Decided(_) => OccurrenceType::Decided,
         }
     }
 }
@@ -87,10 +94,23 @@ pub struct Recording(u16);
 
 impl Recording {
     pub const NOTHING: Recording = Recording(0);
-    pub const ALL: Recording = Recording(u16::MAX);
+    /// Every occurrence of the material flow: all but the decision record's, which a run keeps
+    /// only when asked for them by name (`with`).
+    pub const ALL: Recording = Recording(u16::MAX & !(1 << OccurrenceType::Decided as u16));
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
         Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u16))
+    }
+
+    /// The same, keeping this kind too.
+    pub const fn with(self, occurrence_type: OccurrenceType) -> Recording {
+        Recording(self.0 | 1 << occurrence_type as u16)
+    }
+
+    /// Whether it keeps this kind.
+    #[inline]
+    pub fn keeps(self, occurrence_type: OccurrenceType) -> bool {
+        self.0 & (1 << occurrence_type as u16) != 0
     }
 
     /// Costs one predictable check on the per-event path when nothing is recorded.

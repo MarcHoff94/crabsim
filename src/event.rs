@@ -392,6 +392,13 @@ impl EventContext {
         self.watching = self.is_watching();
     }
 
+    /// Whether the run keeps the decision record (ADR 0030): one check per decision by rules or
+    /// code, which only objects with them make.
+    #[inline]
+    pub(crate) fn records_decisions(&self) -> bool {
+        self.recording.keeps(crate::report::OccurrenceType::Decided)
+    }
+
     /// Keeps this occurrence if the run is recording its kind.
     #[inline]
     pub fn record(&mut self, kind: OccurrenceKind) {

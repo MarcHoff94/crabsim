@@ -2713,3 +2713,56 @@ fn the_picture_of_a_cross_conveyor_is_busy_while_it_holds_an_mu_switching_or_mov
     assert!(switching > 0, "an MU was seen switching");
     assert!(blocked > 0, "a cross conveyor was seen blocked");
 }
+
+/// A Source every 10 s, a Split sending an MU to B while A, working 25 s, holds one, else to A.
+fn split_by_rules() -> (ModelDescription, u32, u32) {
+    use crabsim::figures::Figure;
+    use crabsim::rules::{Action, Compare, Condition, Operand, Reading, RuleLine, RuleScope, Rules};
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(10));
+    let split = model.add_station(SimTime::ZERO, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+    let a = model.add_station(secs(25), FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+    let b = model.add_station(secs(1), FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+    let drain = model.add_drain();
+    model.connect(source, split);
+    model.connect(split, a);
+    model.connect(split, b);
+    model.connect(a, drain);
+    model.connect(b, drain);
+    let a_busy = Condition::Compare { left: Reading { object: a, figure: Figure::Mus, scope: RuleScope::Now }, compare: Compare::AtLeast, right: Operand::Number(1.0) };
+    model.set_rules(split, Rules { lines: vec![RuleLine { when: vec![vec![a_busy]], then: Action::To(1) }, RuleLine { when: Vec::new(), then: Action::To(0) }] });
+    (model, split, a)
+}
+
+#[test]
+fn the_picture_keeps_each_mus_decisions_while_it_is_in_the_run() {
+    let (model, split, a) = split_by_rules();
+    let mut watched = Watched::new(move || model.build(0));
+    watched.session.start().unwrap();
+    watched.at(15);
+    watched.look();
+    let first = watched.picture.object(a).unwrap().contents()[0];
+    let made = watched.picture.decisions_of(first);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!((made[0].time, made[0].decision.object, &made[0].decision.answer, made[0].went_to), (secs(10), split, &crabsim::Answer::Offered(vec![a]), Some(a)));
+
+    // A state asked for keeps them, and so does going back to a time after them.
+    watched.session.request_state().unwrap();
+    watched.look();
+    assert_eq!(watched.picture.decisions_of(first).len(), 1);
+    watched.session.go_back(secs(12)).unwrap();
+    watched.look();
+    assert_eq!(watched.picture.decisions_of(first).len(), 1);
+
+    // Gone once the MU has left the run, at 35 s: shown time is 43 s now.
+    watched.session.start().unwrap();
+    watched.at(46);
+    watched.look();
+    assert!(watched.picture.decisions_of(first).is_empty());
+    let later = watched.picture.object(a).unwrap().contents().to_vec();
+    assert!(!later.is_empty(), "the MU of 40 s");
+    assert!(later.iter().all(|&mu| !watched.picture.decisions_of(mu).is_empty()), "the MUs A holds now");
+    watched.session.reset().unwrap();
+    watched.look();
+    assert!(later.iter().all(|&mu| watched.picture.decisions_of(mu).is_empty()), "Reset drops every one");
+}

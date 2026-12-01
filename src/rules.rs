@@ -17,6 +17,7 @@
 //! Both read an MU's current step (`step = …`): its next destination, matched against every
 //! destination standing for a listed class or instance.
 
+use crate::decisions::Note;
 use crate::figures::{Figure, Unit};
 use crate::materialflow_objects::flows::{DestinationId, MoveableUnit, MuKindId};
 use crate::materialflow_objects::{ModelObject, OtherObjects};
@@ -370,10 +371,48 @@ pub(crate) enum Decided {
 impl Ruled {
     /// Decides where the MU goes: reads the lines in order, the first that holds deciding, at
     /// `now`, reading the objects in `others` and the deciding object's successors.
+    #[inline]
     pub(crate) fn decide(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
-        let Some(at) = self.rules.lines.iter().position(|line| line_holds(&line.when, mu, destination, others, now, &self.stretches)) else {
-            return Decided::Default;
+        self.decide_noting(mu, destination, successors, others, now, &mut ()).1
+    }
+
+    /// Decides as `decide` does, and records the decision for the MU `object` passes on, with what
+    /// it read and its answer (the decision record, ADR 0030).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
+        let mut noting = crate::decisions::Noting::default();
+        let (line, decided) = self.decide_noting(mu, destination, successors, others, context.time, &mut noting);
+        let allowed = |mask: &[bool]| successors.iter().enumerate().filter(|&(exit, _)| mask.get(exit).copied().unwrap_or(false)).map(|(_, &successor)| successor).collect();
+        let answer = match decided {
+            Decided::Listed => crate::decisions::Answer::Offered(self.order.iter().filter_map(|&exit| successors.get(exit).copied()).collect()),
+            Decided::RoundRobin(at) => crate::decisions::Answer::RoundRobin(allowed(&self.masks[at])),
+            Decided::Weighted(at) => crate::decisions::Answer::Weighted(allowed(&self.masks[at])),
+            Decided::Default => crate::decisions::Answer::OwnStrategy,
         };
+        let decision = crate::decisions::RecordedDecision { object, mu: mu.id, kind: mu.kind(), step: destination, by: crate::decisions::DecidedBy::Rules, line, read: noting.read, answer };
+        context.record(crate::report::OccurrenceKind::Decided(Box::new(decision)));
+        decided
+    }
+
+    /// Decides, noting what it reads in `note`, and gives the line that held, if one did.
+    fn decide_noting(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
+        let mut held = None;
+        for (at, line) in self.rules.lines.iter().enumerate() {
+            note.line(at);
+            if line_holds(&line.when, mu, destination, others, now, &self.stretches, note) {
+                held = Some(at);
+                break;
+            }
+        }
+        let Some(at) = held else {
+            return (None, Decided::Default);
+        };
+        (Some(at), self.act(at, successors, others, now, note))
+    }
+
+    /// What the line at `at`, which held, does with the MU.
+    fn act(&mut self, at: usize, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> Decided {
         match &self.rules.lines[at].then {
             Action::To(exit) => {
                 self.order.clear();
@@ -391,6 +430,9 @@ impl Ruled {
                 let value = |exit: usize| read(others, successors[exit], *figure, *scope, now, &self.stretches);
                 self.values.clear();
                 self.values.extend(self.order.iter().map(|&exit| (exit, value(exit))));
+                for &(exit, value) in &self.values {
+                    note.note(|| crate::decisions::Readout::Figure { object: successors[exit], figure: *figure, scope: *scope, value });
+                }
                 self.values.sort_by(|(a, x), (b, y)| match (x, y) {
                     (Some(x), Some(y)) => {
                         let by = if *largest { y.total_cmp(x) } else { x.total_cmp(y) };
@@ -449,28 +491,51 @@ impl Reads for Peers<'_> {
 }
 
 /// Whether a line's conditions hold for the MU at `now`: one group of them all holding, or none
-/// at all, as for `otherwise`.
-fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch]) -> bool {
-    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, destination, reads, now, stretches)))
+/// at all, as for `otherwise`. Notes what each condition it reads finds, in the order read.
+fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, destination, reads, now, stretches, note)))
 }
 
 /// Whether one condition holds for the MU, whose next destination is `destination`, at `now`.
-fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch]) -> bool {
-    let reading = |reading: &Reading| read(reads, reading.object, reading.figure, reading.scope, now, stretches);
+fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+    use crate::decisions::Readout;
+    let mut reading = |reading: &Reading| {
+        let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
+        note.note(|| Readout::Figure { object: reading.object, figure: reading.figure, scope: reading.scope, value });
+        value
+    };
     match condition {
-        Condition::Class { kinds, equal } => kinds.contains(&mu.kind()) == *equal,
-        Condition::Destination { destination: wanted, equal } => (destination == *wanted) == *equal,
+        Condition::Class { kinds, equal } => {
+            note.note(|| Readout::Class(mu.kind()));
+            kinds.contains(&mu.kind()) == *equal
+        }
+        Condition::Destination { destination: wanted, equal } => {
+            note.note(|| Readout::Destination(destination));
+            (destination == *wanted) == *equal
+        }
         // `NO_DESTINATION`, an MU without a step, is in no list.
-        Condition::Step { destinations, equal } => destinations.contains(&destination) == *equal,
-        Condition::TimeOfDay { compare, time } => compare.holds((now.as_millis() % DAY) as f64, time.as_millis() as f64),
+        Condition::Step { destinations, equal } => {
+            note.note(|| Readout::Step(destination));
+            destinations.contains(&destination) == *equal
+        }
+        Condition::TimeOfDay { compare, time } => {
+            let of_day = now.as_millis() % DAY;
+            note.note(|| Readout::TimeOfDay(SimTime::from_millis(of_day)));
+            compare.holds(of_day as f64, time.as_millis() as f64)
+        }
         Condition::Compare { left, compare, right } => {
+            let left = reading(left);
             let right = match right {
                 Operand::Number(value) => Some(*value),
                 Operand::Figure(right) => reading(right),
             };
-            matches!((reading(left), right), (Some(left), Some(right)) if compare.holds(left, right))
+            matches!((left, right), (Some(left), Some(right)) if compare.holds(left, right))
         }
-        Condition::State { object, state, equal } => (StateName::of(reads.object(*object).0.state()) == *state) == *equal,
+        Condition::State { object, state, equal } => {
+            let now_in = StateName::of(reads.object(*object).0.state());
+            note.note(|| Readout::State { object: *object, state: now_in });
+            (now_in == *state) == *equal
+        }
     }
 }
 
@@ -531,8 +596,21 @@ impl Timed {
 
     /// The time the first line that holds gives the MU, whose current step is `step`, at `now`:
     /// `None` for the Station's own, by `default` or with no line holding.
+    #[inline]
     pub(crate) fn decide(&self, mu: &MoveableUnit, step: DestinationId, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
-        self.rules.lines.iter().find(|line| line_holds(&line.when, mu, step, reads, now, &self.stretches)).and_then(|line| line.then)
+        self.decide_noting(mu, step, reads, now, &mut ()).1
+    }
+
+    /// Decides as `decide` does, noting what it reads in `note`, and gives the line that held, if
+    /// one did.
+    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, step: DestinationId, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
+        for (at, line) in self.rules.lines.iter().enumerate() {
+            note.line(at);
+            if line_holds(&line.when, mu, step, reads, now, &self.stretches, note) {
+                return (Some(at), line.then);
+            }
+        }
+        (None, None)
     }
 
     /// Keeps every stretch's buckets up to `now`, giving when the next boundary is.

@@ -26,6 +26,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// What a session records while it computes: every occurrence, and the decision record (ADR 0030),
+/// so a view shows what rules and code decided for an MU.
+const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided);
+
 /// How long a running session waits for a command before it looks at the clock again.
 const TICK: Duration = Duration::from_millis(16);
 
@@ -641,7 +645,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         outbox: &'a mut Outbox,
         settings: SessionSettings,
     ) -> Self {
-        run.set_recording(Recording::ALL);
+        run.set_recording(SHOWN);
         SessionThread {
             shown: run.time(),
             shown_reported: run.time(),
@@ -727,7 +731,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     /// How a run records: everything, except while racing.
     fn recording(&self) -> Recording {
-        if self.racing() { Recording::NOTHING } else { Recording::ALL }
+        if self.racing() { Recording::NOTHING } else { SHOWN }
     }
 
     fn do_some_work(&mut self) {
@@ -868,7 +872,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             }
         }
         self.run.reset();
-        self.run.set_recording(Recording::ALL);
+        self.run.set_recording(SHOWN);
         self.goal = None;
         if self.settings.reset_keeps_changes {
             for (id, time) in kept {
@@ -1009,7 +1013,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     /// Ends a race where the run is: it records again, and the full state there goes out.
     fn end_race(&mut self) {
-        self.run.set_recording(Recording::ALL);
+        self.run.set_recording(SHOWN);
         self.report_shown_time();
         self.observe(SessionOutput::State(self.run.state()));
     }
@@ -1118,7 +1122,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         let shown = self.shown;
         for checkpoint in self.checkpoints.iter().rev().filter(|c| c.run.time() <= shown) {
             let mut run = checkpoint.run.clone();
-            run.set_recording(Recording::ALL);
+            run.set_recording(SHOWN);
             let mut actions = self.log[checkpoint.log_len..].iter().filter(|(at, _)| *at <= shown).peekable();
             // Init's checkpoint is the start, and t=0 the earliest instant.
             let mut last = (run.events_processed() == 0).then_some(SimTime::ZERO);
@@ -1270,7 +1274,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             self.observe(SessionOutput::State(run.state()));
             return;
         }
-        run.set_recording(Recording::ALL);
+        run.set_recording(SHOWN);
         self.run = run;
         self.shown = target;
         self.shown_reported = target;

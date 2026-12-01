@@ -1,0 +1,197 @@
+//! The decision record in words (ADR 0030, spec issue 162's PR 6): a decision a run recorded, with
+//! names for what the run knows by id, the line that held as the model writes it, and every value
+//! in its figure's own unit, for the operation that reads the record and for the window.
+
+use crate::rules::{Line, TimeLine};
+use crate::{DistributionStrategy, Model};
+use crabsim::decisions::{Answer, DecidedBy, Made, Readout};
+use crabsim::rules::{RuleScope, StateName};
+use crabsim::{NO_DESTINATION, SimTime};
+
+/// One decision in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionWords {
+    /// When it was made, in simulated time since Init.
+    pub time: SimTime,
+    /// The object deciding: the one passing the MU on, or the Station whose process time it is.
+    pub object: String,
+    pub mu: u32,
+    /// The MU's class.
+    pub class: String,
+    /// The MU's current step, where it was going next, if it had one.
+    pub step: Option<String>,
+    /// What decided: `rules`, `process_time` or `code`.
+    pub by: &'static str,
+    /// The line that held, numbered from 1, as the model writes it: `None` when none did, and for
+    /// code.
+    pub line: Option<(usize, String)>,
+    /// What it read, in the order it read it, each line's reading begun with its number, such as
+    /// `line 2: Line A.working_share last 30min = 62.5%`.
+    pub read: Vec<String>,
+    /// What it answered, such as `to Line B`.
+    pub answer: String,
+    /// Where the MU went from the deciding object after it, if it moved before the next decision
+    /// there.
+    pub went_to: Option<String>,
+}
+
+/// What words a model's decisions take: the names of its instances, MU classes and destinations,
+/// and the lines each object decides by. Worked out once per model.
+#[derive(Debug, Clone)]
+pub struct DecisionNames {
+    instances: Vec<String>,
+    mu_classes: Vec<String>,
+    destinations: Vec<String>,
+    /// Each instance's distribution rules, canonical, if it has any.
+    rules: Vec<Vec<String>>,
+    /// Each instance's process-time lines, canonical, if it has any.
+    times: Vec<Vec<String>>,
+}
+
+impl Model {
+    /// The names its decisions are worded with, as the run built from it knows them by id.
+    pub fn decision_names(&self) -> DecisionNames {
+        let ids = crate::build::ids(self);
+        let canonical = |text: &String, read: &dyn Fn(&str) -> Option<String>| read(text).unwrap_or_else(|| text.clone());
+        let (mut rules, mut times) = (Vec::new(), Vec::new());
+        for index in 0..self.instances.len() {
+            let resolved = self.resolve(index);
+            let attributes = resolved.as_ref().map(|resolved| &resolved.attributes);
+            rules.push(match attributes.and_then(|attributes| attributes.distribution.as_ref()) {
+                Some(DistributionStrategy::Rules(distribution)) => distribution.lines.iter().map(|text| canonical(text, &|text| Line::parse(text).ok().map(|line| line.text()))).collect(),
+                _ => Vec::new(),
+            });
+            times.push(match attributes.and_then(|attributes| attributes.process_time_rules.as_ref()) {
+                Some(lines) => lines.iter().map(|text| canonical(text, &|text| TimeLine::parse(text).ok().map(|line| line.text()))).collect(),
+                None => Vec::new(),
+            });
+        }
+        DecisionNames {
+            instances: self.instances.iter().map(|instance| instance.name.clone()).collect(),
+            mu_classes: ids.mu_classes.clone(),
+            destinations: ids.destination_names(),
+            rules,
+            times,
+        }
+    }
+}
+
+impl DecisionNames {
+    /// The instance's name, by its id in a run.
+    pub fn object(&self, id: u32) -> String {
+        self.instances.get(id as usize).cloned().unwrap_or_else(|| format!("object {id}"))
+    }
+
+    fn class(&self, kind: crabsim::MuKindId) -> String {
+        self.mu_classes.get(usize::from(kind)).filter(|class| !class.is_empty()).cloned().unwrap_or_else(|| format!("MU kind {kind}"))
+    }
+
+    fn destination(&self, destination: crabsim::DestinationId) -> Option<String> {
+        (destination != NO_DESTINATION).then(|| self.destinations.get(usize::from(destination)).cloned().unwrap_or_else(|| format!("destination {destination}")))
+    }
+
+    fn objects(&self, ids: &[u32]) -> String {
+        ids.iter().map(|&id| self.object(id)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The decision in words.
+    pub fn words(&self, made: &Made) -> DecisionWords {
+        let decision = &made.decision;
+        let lines = match decision.by {
+            DecidedBy::Rules => self.rules.get(decision.object as usize),
+            DecidedBy::ProcessTime => self.times.get(decision.object as usize),
+            DecidedBy::Code => None,
+        };
+        let line = decision.line.map(|at| (at + 1, lines.and_then(|lines| lines.get(at)).cloned().unwrap_or_default()));
+        let read = decision
+            .read
+            .iter()
+            .map(|read| {
+                let what = self.readout(&read.what);
+                match read.line {
+                    Some(at) => format!("line {}: {what}", at + 1),
+                    None => what,
+                }
+            })
+            .collect();
+        DecisionWords {
+            time: made.time,
+            object: self.object(decision.object),
+            mu: decision.mu,
+            class: self.class(decision.kind),
+            step: self.destination(decision.step),
+            by: match decision.by {
+                DecidedBy::Rules => "rules",
+                DecidedBy::ProcessTime => "process_time",
+                DecidedBy::Code => "code",
+            },
+            line,
+            read,
+            answer: self.answer(&decision.answer),
+            went_to: made.went_to.map(|id| self.object(id)),
+        }
+    }
+
+    fn readout(&self, what: &Readout) -> String {
+        let none = || "none".to_string();
+        match what {
+            Readout::Class(kind) => format!("class = {}", self.class(*kind)),
+            Readout::Destination(destination) => format!("destination = {}", self.destination(*destination).unwrap_or_else(none)),
+            Readout::Step(step) => format!("step = {}", self.destination(*step).unwrap_or_else(none)),
+            Readout::TimeOfDay(time) => format!("time of day = {}", crate::rules::time_of_day_text(*time)),
+            Readout::State { object, state } => format!("{}.state now = {}", self.object(*object), state_word(*state)),
+            Readout::Figure { object, figure, scope, value } => {
+                let value = value.map_or_else(none, |value| crate::expect::written(figure.unit(), value));
+                format!("{}.{} {} = {value}", self.object(*object), figure.name(), scope_words(*scope))
+            }
+            Readout::ProcessTime { object, time } => format!("{}.process_time = {}", self.object(*object), time.map_or_else(none, crabsim::time::format_time_exact)),
+        }
+    }
+
+    fn answer(&self, answer: &Answer) -> String {
+        match answer {
+            Answer::Offered(successors) => match successors.as_slice() {
+                [] => "to none of its successors".to_string(),
+                [only] => format!("to {}", self.object(*only)),
+                several => format!("to the first that takes it of {}", self.objects(several)),
+            },
+            Answer::RoundRobin(among) => format!("round robin among {}", self.objects(among)),
+            Answer::Weighted(among) => format!("weighted among {}", self.objects(among)),
+            Answer::OwnStrategy => "its own strategy".to_string(),
+            Answer::Time(time) => format!("a process time of {}", crabsim::time::format_time_exact(*time)),
+            Answer::OwnTime(time) => format!("its own process time, {}", crabsim::time::format_time_exact(*time)),
+            Answer::PlanStep(time) => format!("its work plan step's own time, {}, which wins over the lines", crabsim::time::format_time_exact(*time)),
+            Answer::Successor(to) => format!("to {}", self.object(*to)),
+            Answer::Hold => "hold it".to_string(),
+        }
+    }
+}
+
+/// A state as lines write it.
+fn state_word(state: StateName) -> &'static str {
+    match state {
+        StateName::Busy => "busy",
+        StateName::Blocked => "blocked",
+        StateName::Idle => "idle",
+        StateName::Receiving => "receiving",
+        StateName::Failed => "failed",
+        StateName::Paused => "paused",
+    }
+}
+
+/// A scope as lines write it, a stretch with the largest unit that divides it.
+fn scope_words(scope: RuleScope) -> String {
+    match scope {
+        RuleScope::Now => "now".to_string(),
+        RuleScope::SinceStart => "since start".to_string(),
+        RuleScope::Last(length) => format!("last {}", with_unit(length)),
+    }
+}
+
+fn with_unit(time: SimTime) -> String {
+    let millis = time.as_millis();
+    match crabsim::time::TIME_UNITS.iter().rev().find(|(_, unit)| millis > 0 && millis % unit == 0) {
+        Some((name, unit)) => format!("{}{name}", millis / unit),
+        None => format!("{}s", millis as f64 / 1000.0),
+    }
+}

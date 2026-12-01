@@ -66,6 +66,8 @@ pub struct ChatAgent {
     /// The update the registry offers for the agent chosen from it, worked out as the registry is
     /// read rather than each frame.
     offer: Option<Plan>,
+    /// The agents installed from the registry, as last read from crabsim's folder for them.
+    installed: Vec<Installed>,
     /// What the agent last started runs, for showing.
     line: String,
     /// The `crabsim-mcp` the agent starts.
@@ -89,6 +91,7 @@ impl Default for ChatAgent {
             installing: None,
             waker: None,
             offer: None,
+            installed: Vec::new(),
             line: String::new(),
             mcp: crabsim_chat::find_mcp(),
         }
@@ -164,11 +167,14 @@ impl ChatAgent {
             (None, None) => AgentCommand::claude(),
             (None, Some(home)) => {
                 let agents = home.agents();
+                self.installed = agents.installed.clone();
                 match agents.command() {
                     Some(Ok(command)) => {
                         if matches!(agents.chosen, Some(Chosen::Registry(_))) {
                             self.read_registry(false);
                         }
+                        // Read already, the registry's update is worked out now; else as it is read.
+                        self.offer = self.find_update();
                         command
                     }
                     chosen => {
@@ -212,6 +218,7 @@ impl ChatAgent {
 
     /// Shows the picker, to choose another agent.
     pub fn change(&mut self) {
+        self.installed = self.home.as_ref().map(|home| home.agents().installed).unwrap_or_default();
         self.choosing = Some(Choosing::default());
         self.read_registry(false);
     }
@@ -241,6 +248,24 @@ impl ChatAgent {
         if let Some((_, job)) = &self.installing {
             job.cancel();
         }
+    }
+
+    /// The agents installed from the registry, which the picker offers to use as they are.
+    pub fn installed(&self) -> &[Installed] {
+        &self.installed
+    }
+
+    /// Chooses the agent installed from the registry as `id`, as it is installed.
+    pub fn use_installed(&mut self, id: &str) -> Result<(), String> {
+        let home = self.home.as_ref().ok_or("crabsim has no folder of agents.")?;
+        if home.agents().installed(id).is_none() {
+            return Err(format!("{id} isn't installed."));
+        }
+        home.choose(Chosen::Registry(id.to_string()))?;
+        self.given = None;
+        self.choosing = None;
+        self.offer = None;
+        Ok(())
     }
 
     /// Chooses an agent given as a command line, which the registry doesn't list.

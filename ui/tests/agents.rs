@@ -284,6 +284,26 @@ fn changing_the_agent_ends_the_conversation_and_shows_the_picker() {
     assert!(!workspace.open_chat(no_waker()));
 }
 
+#[test]
+fn the_picker_offers_an_agent_installed_already_as_it_is_without_downloading_it_again() {
+    let (models, home, fetch) = (Folder::new("use"), Folder::new("use-home"), Arc::new(FakeFetch::default()));
+    list_fake(&fetch, "1.0.0", None);
+    let (mut workspace, launched) = workspace(&models, &home, &fetch, "first-turn.acp");
+    workspace.open_chat(no_waker());
+    install_fake(&mut workspace);
+    workspace.change_agent();
+    let installed: Vec<(String, String)> = workspace.chat_agent().installed().iter().map(|installed| (installed.id.clone(), installed.version.clone())).collect();
+    assert_eq!(installed, [("fake".to_string(), "1.0.0".to_string())]);
+    let fetched = fetch.asked.lock().unwrap().len();
+    assert!(workspace.use_agent("claude-acp").is_err(), "only an agent installed");
+    workspace.use_agent("fake").unwrap();
+    until(&mut workspace, ready);
+    assert_eq!(fetch.asked.lock().unwrap().len(), fetched, "nothing is downloaded again");
+    let launched = launched.lock().unwrap();
+    assert_eq!(launched.commands.len(), 2);
+    assert_eq!(launched.commands[0], launched.commands[1]);
+}
+
 /// A terminal keeping the command it was asked to run, whose window closes with success at once.
 #[derive(Clone, Default)]
 struct FakeTerminal(Arc<Mutex<Vec<AgentCommand>>>);

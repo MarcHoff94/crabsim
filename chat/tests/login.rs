@@ -159,3 +159,11 @@ fn without_a_window_for_logins_the_card_shows_the_command_to_run_and_the_user_sa
     chat.logged_in();
     until(&mut chat, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text == "Logged in and ready.")));
 }
+
+#[test]
+fn a_login_window_runs_the_command_through_cmd_c_with_every_word_quoted_or_shows_it_instead() {
+    let command = AgentCommand { program: r"C:\Users\some one\npx.cmd".to_string(), args: vec!["-y".to_string(), "@scope/agent@1.0.0".to_string(), "--cli".to_string()], env: Vec::new() };
+    assert_eq!(crabsim_chat::login::console_line(&command).unwrap(), r#"cmd /c ""C:\Users\some one\npx.cmd" "-y" "@scope/agent@1.0.0" "--cli"""#);
+    let reads_itself = AgentCommand { program: r"C:\R&D\agent.exe".to_string(), args: Vec::new(), env: Vec::new() };
+    assert!(crabsim_chat::login::console_line(&reads_itself).is_err(), "cmd would read the & itself");
+}

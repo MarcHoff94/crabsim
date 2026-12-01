@@ -86,12 +86,7 @@ impl Terminal for ConsoleWindow {
     #[cfg(windows)]
     fn open(&self, command: &AgentCommand, cwd: &Path, waker: Waker) -> Result<Box<dyn LoginWindow>, String> {
         use std::os::windows::process::CommandExt;
-        // cmd reads quotes and percent signs itself, so a word holding either can't be passed on.
-        let words: Vec<&String> = std::iter::once(&command.program).chain(&command.args).collect();
-        if words.iter().any(|word| word.contains('"') || word.contains('%')) {
-            return Err("its command holds a quote or a percent sign, which a console window can't be given".to_string());
-        }
-        let line = words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" ");
+        let line = console_line(command)?;
         let mut process = std::process::Command::new("cmd.exe");
         process
             // `cmd /c start` alone ends with 0 whatever the login ended with; the `exit` after it
@@ -123,6 +118,21 @@ impl Terminal for ConsoleWindow {
     fn open(&self, _command: &AgentCommand, _cwd: &Path, _waker: Waker) -> Result<Box<dyn LoginWindow>, String> {
         Err("crabsim can't open a terminal window on this platform yet".to_string())
     }
+}
+
+/// What `start` runs for the login: `cmd /c` with the command's every word quoted and the whole
+/// quoted again, which `cmd /c` takes off. A batch program given straight to `start`, such as
+/// `npx.cmd`, would run under `cmd /K`, which mangles a line of quoted words and keeps its window
+/// open, as trying it in the window found on 2026-12-01; `cmd /c` also ends with the login's own
+/// exit code. cmd reads quotes, percent signs and `& | < > ^` itself, so a word holding any of them
+/// can't be passed on, and the card shows the command to run instead.
+pub fn console_line(command: &AgentCommand) -> Result<String, String> {
+    let words: Vec<&String> = std::iter::once(&command.program).chain(&command.args).collect();
+    if words.iter().any(|word| word.contains(['"', '%', '&', '|', '<', '>', '^'])) {
+        return Err("its command holds a character cmd reads itself, such as a quote, a percent sign or &, which a console window can't be given".to_string());
+    }
+    let quoted = words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" ");
+    Ok(format!("cmd /c \"{quoted}\""))
 }
 
 #[cfg(windows)]

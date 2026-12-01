@@ -6663,6 +6663,8 @@ enum ChatAsk {
     CancelInstall,
     /// Starts an agent given as a command line.
     RunCommand(String),
+    /// Starts the registry's agent installed already, by its id, as it is installed.
+    UseAgent(String),
     /// Ends the conversation and shows the agents to choose from.
     ChangeAgent,
     ReadRegistry,
@@ -6735,6 +6737,12 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             }
             Err(why) => ui.chat.command_refused = Some(why),
         },
+        ChatAsk::UseAgent(id) => {
+            if ui.workspace.use_agent(&id).is_ok() {
+                ui.chat.comments.clear();
+                want_focus(ctx, "chat");
+            }
+        }
         ChatAsk::ChangeAgent => {
             ui.workspace.change_agent();
             ui.chat.comments.clear();
@@ -7384,9 +7392,20 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
                         if let Some(website) = &listed.website {
                             card.hyperlink_to(egui::RichText::new(website).small(), website);
                         }
+                        let installed = agent.installed().iter().find(|installed| installed.id == listed.id);
+                        if let Some(installed) = installed {
+                            card.horizontal_wrapped(|row| {
+                                row.weak(format!("Installed: {}", installed.version));
+                                if row.button("Use it").on_hover_text("Starts the version installed, downloading nothing").clicked() {
+                                    asked = Some(ChatAsk::UseAgent(listed.id.clone()));
+                                }
+                            });
+                        }
                         match agent.plan(&listed.id) {
+                            Ok(_) if installed.is_some_and(|installed| installed.version == listed.version) => {}
                             Ok(_) => {
-                                if card.button("Install").on_hover_text("Shows what it downloads, and asks").clicked() {
+                                let label = if installed.is_some() { format!("Install {}", listed.version) } else { "Install".to_string() };
+                                if card.button(label).on_hover_text("Shows what it downloads, and asks").clicked() {
                                     asked = Some(ChatAsk::Consent(listed.id.clone()));
                                 }
                             }

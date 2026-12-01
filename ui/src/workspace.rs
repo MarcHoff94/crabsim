@@ -1517,6 +1517,16 @@ impl Workspace {
         self.agent.install(plan);
     }
 
+    /// Chooses the agent installed from the registry as `id`, and starts it as it is installed.
+    pub fn use_agent(&mut self, id: &str) -> Result<(), String> {
+        self.agent.use_installed(id)?;
+        self.chat = None;
+        if let Some(waker) = self.agent.waker() {
+            self.open_chat(waker);
+        }
+        Ok(())
+    }
+
     /// Chooses an agent given as a command line, which the registry doesn't list, and starts it.
     pub fn run_agent_command(&mut self, line: &str) -> Result<(), String> {
         self.agent.choose_command(line)?;

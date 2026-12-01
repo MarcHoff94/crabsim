@@ -11,4 +11,6 @@ These first ones were written by hand for spec issue 174's PR 1, following ACP v
 `@agentclientprotocol/claude-agent-acp` 0.113.0. Sessions recorded with Claude Code in the window
 (`crabsim-ui --chat-log <file>`) should replace or join them. `requests.acp`, `answer-turn.acp`,
 `release-turn.acp` (the owner's trial of 2026-11-30) and `attached.acp`, for PR 2, were written by hand
-the same way.
+the same way. `login.acp`, for PR 3, has Claude's adapter's logins as 0.113.0 words them for a client
+that can run a terminal, read from its source in npm's cache; `no-login.acp` now asks for its login
+through `authenticate`.

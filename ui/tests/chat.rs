@@ -4,7 +4,7 @@
 //! replaying `crabsim-chat`'s recorded sessions. The panel's own state and keys, with no window.
 
 use crabsim_chat::{Answer, Chat, Entry, FakeAgent, Phase, Recording, Sent, Setup};
-use crabsim_ui::chat::{ChatPanel, Escape};
+use crabsim_ui::chat::{self, ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::workspace::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -161,6 +161,103 @@ fn the_panel_opens_with_t6_hides_with_one_key_and_esc_stops_or_gives_the_keys_ba
     assert_eq!(panel.draft, "Make it hold 5\n\nand run it");
     panel.give_back(String::new());
     assert_eq!(panel.draft, "Make it hold 5\n\nand run it");
+}
+
+#[test]
+fn the_chat_pops_out_into_a_window_of_its_own_and_docks_back_when_that_window_closes() {
+    let mut panel = ChatPanel::default();
+    panel.open();
+    assert!(panel.docked() && !panel.window_open(), "docked to start with");
+    panel.pop_out();
+    assert!(panel.shown() && panel.out(), "out, still shown");
+    assert!(panel.window_open() && !panel.docked(), "the docked panel goes while it's out");
+    // C hides it wherever it is, and shows it there again.
+    assert!(!panel.toggle());
+    assert!(!panel.window_open() && !panel.docked() && panel.out(), "hidden, its window closes, and it stays out");
+    assert!(panel.toggle());
+    assert!(panel.window_open(), "shown again in its own window");
+    panel.toggle();
+    panel.open();
+    assert!(panel.window_open(), "t6 shows it out too");
+    // Closing its window docks it back, shown, the conversation going on.
+    panel.dock();
+    assert!(panel.docked() && panel.shown() && !panel.out());
+    // Whichever draws the chat gives its field the keyboard, once.
+    assert!(!panel.take_keyboard_wish());
+    panel.want_keyboard();
+    assert!(panel.take_keyboard_wish());
+    assert!(!panel.take_keyboard_wish());
+    // And the window it is in comes to the front, once, whichever takes the keyboard first.
+    assert!(panel.take_to_front());
+    assert!(!panel.take_to_front());
+}
+
+fn screen(name: &str, x: i32, y: i32, width: u32, height: u32) -> Screen {
+    Screen { name: Some(name.to_string()), x, y, width, height }
+}
+
+#[test]
+fn the_chats_window_opens_where_it_was_or_on_a_screen_other_than_the_main_windows() {
+    let main = screen(r"\\.\DISPLAY1", 0, 0, 2560, 1440);
+    let second = screen(r"\\.\DISPLAY2", 2560, 0, 1920, 1080);
+    let both = [main.clone(), second.clone()];
+    // Popped out for the first time, onto the screen the main window isn't on.
+    assert_eq!(chat::placement(None, &both, Some(0)), Placement::CentredOn(1));
+    assert_eq!(chat::placement(None, &both, Some(1)), Placement::CentredOn(0));
+    assert_eq!(chat::placement(None, &both[..1], Some(0)), Placement::Automatic, "with one screen, where the system puts it");
+    assert_eq!(chat::placement(None, &both, None), Placement::Automatic, "nor when it isn't known where the main window is");
+    // Where it was on its screen, found by its name wherever that screen now is.
+    let place = WindowPlace { screen: Some(r"\\.\DISPLAY2".to_string()), x: 100, y: 50, width: 480.0, height: 800.0 };
+    assert_eq!(chat::placement(Some(&place), &both, Some(0)), Placement::At { x: 2660, y: 50 });
+    let left_of_main = [main.clone(), screen(r"\\.\DISPLAY2", -1920, 200, 1920, 1080)];
+    assert_eq!(chat::placement(Some(&place), &left_of_main, Some(0)), Placement::At { x: -1820, y: 250 }, "the screen moved, the window with it");
+    // Snapped to its screen's edge, Windows puts the outer corner a few pixels beyond it.
+    let snapped = WindowPlace { x: -7, y: 0, ..place.clone() };
+    assert_eq!(chat::placement(Some(&snapped), &both, Some(0)), Placement::At { x: 2553, y: 0 });
+    // Beyond its screen, which got smaller, pulled back so its title bar can be reached.
+    let beyond = WindowPlace { x: 3000, y: 2000, ..place.clone() };
+    assert_eq!(chat::placement(Some(&beyond), &both, Some(0)), Placement::At { x: 2560 + 1920 - chat::REACHABLE.0, y: 1080 - chat::REACHABLE.1 });
+    // Its screen gone, as if popped out for the first time.
+    let without = [main.clone(), screen(r"\\.\DISPLAY3", 2560, 0, 1920, 1080)];
+    assert_eq!(chat::placement(Some(&place), &without, Some(0)), Placement::CentredOn(1));
+    assert_eq!(chat::placement(Some(&place), std::slice::from_ref(&main), Some(0)), Placement::Automatic);
+    // Where a window is, on the screen it is on, its size in whole points.
+    assert_eq!(WindowPlace::on(&second, 2660, 50, 480.0, 800.0), place);
+    assert_eq!(WindowPlace::on(&second, 2660, 50, 479.71, 800.28), place);
+}
+
+#[test]
+fn crabsim_remembers_whether_the_chat_was_out_and_where_its_window_was() {
+    let folder = Folder::new("remembered");
+    let file = folder.0.join(chat::REMEMBERED_FILE);
+    assert_eq!(Remembered::read(&file), Remembered::default(), "nothing remembered yet: docked");
+    let mut panel = ChatPanel::with_remembered(Remembered::read(&file));
+    assert!(!panel.out() && panel.place().is_none() && !panel.shown());
+    panel.open();
+    panel.pop_out();
+    let place = WindowPlace { screen: Some(r"\\.\DISPLAY2".to_string()), x: 40, y: 30, width: 520.0, height: 900.0 };
+    panel.moved_to(place.clone());
+    assert_eq!(panel.place(), Some(&place));
+    panel.remembered().write(&file).unwrap();
+    let again = ChatPanel::with_remembered(Remembered::read(&file));
+    assert!(again.out(), "out the next time it's opened");
+    assert!(!again.shown(), "but not shown before it is, since its agent starts only then");
+    assert_eq!(again.place(), Some(&place));
+    // Docked back, it says so, and keeps its window's place for when it pops out again.
+    panel.dock();
+    panel.remembered().write(&file).unwrap();
+    assert_eq!(Remembered::read(&file), Remembered { out: false, place: Some(place.clone()) });
+    // The file keeps what else is in it.
+    std::fs::write(&file, r#"{"main":{"x":1},"chat":{"out":true}}"#).unwrap();
+    panel.remembered().write(&file).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["main"]["x"], 1);
+    assert_eq!(written["chat"]["out"], false);
+    // A file crabsim can't read leaves the chat docked.
+    std::fs::write(&file, "not JSON").unwrap();
+    assert_eq!(Remembered::read(&file), Remembered::default());
+    std::fs::write(&file, r#"{"chat":{"out":"yes","screen":7,"x":"far"}}"#).unwrap();
+    assert_eq!(Remembered::read(&file), Remembered::default(), "nor a place without its numbers");
 }
 
 /// Source every 10 s, Press A 8 s, then a Drain.

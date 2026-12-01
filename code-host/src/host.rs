@@ -5,7 +5,9 @@
 use crate::{Binding, LogLine, Shared, Value};
 use crabsim::hooks::{CallKind, HookCall};
 use crabsim::statistics::MachineState;
-use crabsim::{HookRun, ObjectKind, ObjectState, SimTime, TriggerPoint};
+use crabsim::{HookRun, ObjectKind, ObjectState, Readout, SimTime, TriggerPoint};
+use crabsim::figures::Figure;
+use crabsim::rules::{RuleScope, StateName};
 
 /// A call in progress: the run, the bound function and the call, and what the code has been
 /// refused last.
@@ -98,8 +100,12 @@ impl<'h, 'r> Host<'h, 'r> {
     }
 
     /// A Station's process time now, in milliseconds.
-    pub fn process_time(&self, object: u32) -> Option<i64> {
-        self.run.object(object)?.process_time().map(|time| time.as_millis() as i64)
+    pub fn process_time(&mut self, object: u32) -> Option<i64> {
+        let time = self.run.object(object)?.process_time();
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::ProcessTime { object, time });
+        }
+        time.map(|time| time.as_millis() as i64)
     }
 
     fn state(&mut self, object: u32) -> Option<&ObjectState> {
@@ -111,12 +117,20 @@ impl<'h, 'r> Host<'h, 'r> {
 
     /// What it is doing (`state_code`), or -1 if there is no such object.
     pub fn object_state(&mut self, object: u32) -> i32 {
-        self.state(object).map_or(-1, |state| state_code(MachineState::of(state.interrupted, &state.process)))
+        let Some(state) = self.state(object).map(|state| MachineState::of(state.interrupted, &state.process)) else { return -1 };
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::State { object, state: StateName::of(state) });
+        }
+        state_code(state)
     }
 
     /// How many MUs it holds.
     pub fn mus_held(&mut self, object: u32) -> u32 {
-        self.state(object).map_or(0, |state| state.contents.len() as u32)
+        let held = self.state(object).map_or(0, |state| state.contents.len() as u32);
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::Figure { object, figure: Figure::Mus, scope: RuleScope::Now, value: Some(f64::from(held)) });
+        }
+        held
     }
 
     /// The MU it holds at this place, for a Buffer in the order they came in, for a conveyor front
@@ -135,18 +149,23 @@ impl<'h, 'r> Host<'h, 'r> {
             let measured = figures.measured_time();
             if measured == SimTime::ZERO { f64::NAN } else { time.as_millis() as f64 / measured.as_millis() as f64 }
         };
-        match which {
-            statistic::BUSY_SHARE => share(figures.time_busy),
-            statistic::BLOCKED_SHARE => share(figures.time_blocked),
-            statistic::IDLE_SHARE => share(figures.time_idle),
-            statistic::FAILED_SHARE => share(figures.time_failed),
-            statistic::PAUSED_SHARE => share(figures.time_paused),
-            statistic::MUS_IN => figures.mus_in as f64,
-            statistic::MUS_OUT => figures.mus_out as f64,
-            statistic::MEAN_CONTENTS => figures.average_contents().unwrap_or(f64::NAN),
-            statistic::MUS_PER_HOUR => figures.mus_per_hour().unwrap_or(f64::NAN),
-            _ => f64::NAN,
+        let (value, figure) = match which {
+            statistic::BUSY_SHARE => (share(figures.time_busy), Figure::WorkingShare),
+            statistic::BLOCKED_SHARE => (share(figures.time_blocked), Figure::BlockedShare),
+            statistic::IDLE_SHARE => (share(figures.time_idle), Figure::IdleShare),
+            statistic::FAILED_SHARE => (share(figures.time_failed), Figure::FailedShare),
+            statistic::PAUSED_SHARE => (share(figures.time_paused), Figure::PausedShare),
+            statistic::MUS_IN => (figures.mus_in as f64, Figure::MusIn),
+            statistic::MUS_OUT => (figures.mus_out as f64, Figure::MusOut),
+            statistic::MEAN_CONTENTS => (figures.average_contents().unwrap_or(f64::NAN), Figure::MeanMus),
+            statistic::MUS_PER_HOUR => (figures.mus_per_hour().unwrap_or(f64::NAN), Figure::ThroughputPerHour),
+            _ => return f64::NAN,
+        };
+        // What the code read goes into the decision record of the distribution it is answering.
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::Figure { object, figure, scope: RuleScope::SinceStart, value: (!value.is_nan()).then_some(value) });
         }
+        value
     }
 
     /// The MU this call is about, if it is this one: a copy, so it is there even where the MU is

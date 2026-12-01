@@ -171,6 +171,40 @@ fn shortest_queue_reads_the_successors_contents() {
     assert!(mus_in(&run, fork.left) > 0);
 }
 
+/// The decision record (ADR 0030) of a distribution in code: what the code read through crabsim,
+/// each MU held of the successors it compared, and its answer, the same natively.
+#[test]
+fn a_distributions_decision_records_what_its_code_read() {
+    use crabsim::figures::Figure;
+    use crabsim::rules::RuleScope;
+    use crabsim::{Answer, DecidedBy, OccurrenceType, Readout};
+    let decided = |library: Library| {
+        let mut fork = fork_model();
+        give_code(&mut fork.model, library, &[("routing.shortest_queue", json!({}))], Options::default());
+        fork.model.set_object_hooks(fork.fork, ObjectHooks { distribution: Some(0), ..ObjectHooks::default() });
+        let mut run = fork.model.build(0);
+        run.set_recording(Recording::only(&[OccurrenceType::Decided]));
+        run.init().unwrap();
+        let occurrences = run.advance_to(secs(30)).unwrap();
+        (fork, crabsim::decisions::made(&occurrences))
+    };
+    let (fork, made) = decided(library_with("routing", common::routing()));
+    // At 15 s the first MU finds both empty; at 25 s Left, working 20 s, holds it.
+    let read = |left: f64| {
+        vec![
+            crabsim::Read { line: None, what: Readout::Figure { object: fork.left, figure: Figure::Mus, scope: RuleScope::Now, value: Some(left) } },
+            crabsim::Read { line: None, what: Readout::Figure { object: fork.right, figure: Figure::Mus, scope: RuleScope::Now, value: Some(0.0) } },
+        ]
+    };
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert_eq!((made[0].decision.by, &made[0].decision.read, &made[0].decision.answer), (DecidedBy::Code, &read(0.0), &Answer::Successor(fork.left)));
+    assert_eq!((&made[1].decision.read, &made[1].decision.answer), (&read(1.0), &Answer::Successor(fork.right)));
+
+    let mut native = Library::new();
+    native.add_native(crabsim_guest::native_module!("routing", [routing::every_nth, routing::shortest_queue, routing::random_exit, routing::report, routing::pass, routing::cycle])).unwrap();
+    assert_eq!(decided(native).1, made, "natively the same");
+}
+
 #[test]
 fn random_numbers_from_code_follow_the_seed() {
     let run_with = |seed: u64| {

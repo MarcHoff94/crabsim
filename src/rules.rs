@@ -89,7 +89,8 @@ pub enum StateName {
 }
 
 impl StateName {
-    fn of(state: MachineState) -> StateName {
+    /// The state a rule reads for what the statistics keep an object doing.
+    pub fn of(state: MachineState) -> StateName {
         match state {
             MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => StateName::Busy,
             MachineState::Blocked => StateName::Blocked,

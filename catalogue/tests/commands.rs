@@ -449,3 +449,100 @@ fn add_failure_can_name_its_time_basis() {
     assert!(drain["problems"][0]["message"].as_str().unwrap().contains("no processing time"), "{drain}");
     assert!(refused("add failure X to Mill 1 availability 90% repair 1:00 on calendar time").contains("isn't a time basis"));
 }
+
+/// The line with MU classes Frame and Tote, for process-time lines.
+fn with_frames() -> crabsim_model::Model {
+    let mut text: Value = serde_json::from_str(LINE).unwrap();
+    let classes = text["classes"].as_array_mut().unwrap();
+    classes.push(json!({ "name": "Frame", "parent": "MU", "attributes": { "length": 1.2 } }));
+    classes.push(json!({ "name": "Tote", "parent": "MU" }));
+    crabsim_model::load(&text.to_string()).unwrap()
+}
+
+fn changes_in(line: &str, model: &crabsim_model::Model) -> Vec<Value> {
+    match parse(line, model, &Context::default()) {
+        Ok(Parsed::Changes(planned)) => planned.into_iter().flat_map(|command| command.changes).collect(),
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn set_process_time(target: Value, value: Value) -> Vec<Value> {
+    vec![json!({ "change": "set_attribute", "target": target, "attribute": "process_time", "value": value })]
+}
+
+#[test]
+fn process_time_lines_are_written_in_the_command_language() {
+    let model = with_frames();
+    // Lines between `|`, the target's own time now their default unless `default` gives one.
+    assert_eq!(
+        changes_in("set Mill 1.process_time when class = Frame then 30s | otherwise default", &model),
+        set_process_time(json!({ "instance": "Mill 1" }), json!({ "rules": ["when class = Frame then 30s", "otherwise default"], "default": "00:00:45" })),
+        "Mill 1's own time, inherited from Mill"
+    );
+    assert_eq!(
+        changes_in("set Mill 1.proc when class = Frame, Tote then 1:00 | default 20s", &model),
+        set_process_time(json!({ "instance": "Mill 1" }), json!({ "rules": ["when class = Frame, Tote then 1:00"], "default": "20s" }))
+    );
+    assert_eq!(
+        changes_in("set Mill.process_time when step = Mill 2 then 50s", &model),
+        set_process_time(json!({ "class": "Mill" }), json!({ "rules": ["when step = Mill 2 then 50s"], "default": "00:00:45" })),
+        "on a class"
+    );
+    // A time alone stays a time, and JSON is read as JSON.
+    assert_eq!(changes_in("set Mill 1.process_time 20s", &model), set_process_time(json!({ "instance": "Mill 1" }), json!("20s")));
+    let json = json!({ "rules": ["otherwise 10s"], "default": "5s" });
+    assert_eq!(changes_in(&format!("set Mill 1.process_time {json}"), &model), set_process_time(json!({ "instance": "Mill 1" }), json));
+
+    // What doesn't read is refused, naming the line by its place.
+    let refused = |line: &str| parse(line, &model, &Context::default()).expect_err(line);
+    let soon = refused("set Mill 1.process_time when class = Frame then 30s | when class = Tote then soon");
+    assert!(soon.contains("line 2 (`when class = Tote then soon`)") && soon.contains("isn't a time"), "{soon}");
+    assert!(refused("set Mill 1.process_time when class = Frame then 30s | default 1s | default 2s").contains("one `default`"));
+    assert!(refused("set Mill 1.process_time when class = Frame then 30s | default").contains("default 20s"));
+    assert!(refused("set Mill 1.process_time default 20s").contains("write a line"));
+}
+
+#[test]
+fn run_commands_saves_process_time_lines_keeping_the_stations_own_time() {
+    let setup = Setup::new("process-time-lines");
+    let model = with_frames();
+    setup.ok("write_model", json!({ "path": "line.json", "text": model.save() }));
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Mill 1.process_time when class = Frame then 30s | default 20s" }));
+    // New lines keep the own time the Station has now, its lines' default.
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Mill 1.process_time when class = Tote then 10s | otherwise default" }));
+    let saved = crabsim_model::load(&setup.folder.read("line.json")).unwrap();
+    let mill = saved.resolve(saved.instances.iter().position(|instance| instance.name == "Mill 1").unwrap()).unwrap();
+    assert_eq!(mill.attributes.process_time_rules, Some(vec!["when class = Tote then 10s".to_string(), "otherwise default".to_string()]));
+    assert_eq!(mill.attributes.process_time, Some(crabsim::SimTime::from_secs(20)));
+    let refused = setup.err("run_commands", json!({ "path": "line.json", "commands": "set Mill 1.process_time when class = Nothing then 10s" }));
+    assert!(refused["problems"].to_string().contains("`Nothing` isn't an MU class"), "the model's own check: {refused}");
+}
+
+#[test]
+fn completion_offers_the_words_of_process_time_lines() {
+    let model = with_frames();
+    let offered = |typed: &str| complete(typed, &model, &[]);
+    let offers = |typed: &str, wanted: &str| {
+        let offered = offered(typed);
+        assert!(offered.contains(&wanted.to_string()), "{typed:?} should offer {wanted:?}: {offered:?}");
+    };
+    offers("set Mill 1.process_time ", "set Mill 1.process_time when ");
+    offers("set Mill 1.process_time w", "set Mill 1.process_time when ");
+    offers("set Mill 1.process_time o", "set Mill 1.process_time otherwise ");
+    offers("set Mill 1.process_time when cl", "set Mill 1.process_time when class = ");
+    offers("set Mill 1.process_time when class = F", "set Mill 1.process_time when class = Frame ");
+    offers("set Mill 1.process_time when class = Frame, T", "set Mill 1.process_time when class = Frame, Tote ");
+    offers("set Mill 1.process_time when step = Mill", "set Mill 1.process_time when step = Mill 2 ");
+    assert!(!offered("set Mill 1.process_time when step = ").iter().any(|line| line.ends_with("Frame ")), "a step names no MU class");
+    offers("set Mill 1.process_time when Mi", "set Mill 1.process_time when Mill 2.");
+    offers("set Mill 1.process_time when Mill 2.wor", "set Mill 1.process_time when Mill 2.working_share ");
+    offers("set Mill 1.process_time when Mill 2.st", "set Mill 1.process_time when Mill 2.state now = ");
+    offers("set Mill 1.process_time when Mill 2.state now = b", "set Mill 1.process_time when Mill 2.state now = busy ");
+    offers("set Mill 1.process_time when Mill 2.working_share ", "set Mill 1.process_time when Mill 2.working_share since start ");
+    offers("set Mill 1.process_time when Mill 2.working_share l", "set Mill 1.process_time when Mill 2.working_share last ");
+    offers("set Mill 1.process_time when class = Frame t", "set Mill 1.process_time when class = Frame then ");
+    offers("set Mill 1.process_time when class = Frame a", "set Mill 1.process_time when class = Frame and ");
+    offers("set Mill 1.process_time when class = Frame then d", "set Mill 1.process_time when class = Frame then default ");
+    offers("set Mill 1.process_time when class = Frame then 30s | ", "set Mill 1.process_time when class = Frame then 30s | default ");
+    offers("set Mill 1.process_time when class = Frame then 30s | o", "set Mill 1.process_time when class = Frame then 30s | otherwise ");
+}

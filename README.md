@@ -70,7 +70,7 @@ The same with a seed and a simulated length, written as any time in crabsim, suc
 cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 365d
 ```
 
-Run the benchmark, which takes about a minute and reports events per second, simulated time per wall second and peak memory:
+Run the benchmark, which takes about five minutes and reports events per second, simulated time per wall second and peak memory:
 
 ```powershell
 cargo bench --bench reference

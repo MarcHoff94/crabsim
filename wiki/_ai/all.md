@@ -256,7 +256,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - MCP server: `cargo build --release -p crabsim-mcp`, run as `crabsim-mcp --models <folder>` over stdio
 - UI: `cargo run -p crabsim-ui --profile ui` (first build several minutes)
 - In code: `demo::model().build(seed)`, `init`, `advance_to`, `state`; `set_recording(Recording::ALL)` for occurrences
-- Benchmark: `cargo bench --bench reference` (about a minute; demo and 6,006 objects)
+- Benchmark: `cargo bench --bench reference` (about five minutes; demo and 6,006 objects)
 - `RUST_LOG=info` logs every event (about 42,000 a simulated day for the demo)
 
 #### Pitfalls

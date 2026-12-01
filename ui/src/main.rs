@@ -6907,9 +6907,15 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         // `@` offers the open model's objects by name; Tab or a click writes the first or the one.
         state.links.names(workspace.file_hash(), || workspace.model().instances.iter().map(|instance| instance.name.clone()).collect());
         let offered = state.at_candidates(state.links.cached());
+        // `/` at the start offers the agent's own commands, such as Copilot's `/model`, the same way.
+        let commands = state.slash_candidates(&header.commands);
         let mut completed = false;
-        if state.had_keyboard && !offered.is_empty() && foot.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-            state.complete_at(&offered[0]);
+        if state.had_keyboard && !(offered.is_empty() && commands.is_empty()) && foot.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            match (offered.first(), commands.first()) {
+                (Some(name), _) => state.complete_at(name),
+                (None, Some(command)) => state.complete_slash(&command.name),
+                (None, None) => {}
+            }
             completed = true;
         }
         if state.had_keyboard && foot.input_mut(plain_enter) && !ended {
@@ -6940,6 +6946,19 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
                 for name in &offered {
                     if row.small_button(name).on_hover_text("Writes its name (Tab writes the first)").clicked() {
                         state.complete_at(name);
+                        completed = true;
+                    }
+                }
+            });
+        }
+        if !commands.is_empty() && !completed {
+            foot.horizontal_wrapped(|row| {
+                row.weak("The agent's commands");
+                for command in &commands {
+                    let takes = command.hint.as_ref().map(|hint| format!(" It takes: {hint}.")).unwrap_or_default();
+                    let hover = format!("{}{takes}\n\nWrites it (Tab writes the first). A message starting with / goes to the agent alone, as its own command.", command.description.trim());
+                    if row.small_button(format!("/{}", command.name)).on_hover_text(hover).clicked() {
+                        state.complete_slash(&command.name);
                         completed = true;
                     }
                 }
@@ -7294,7 +7313,7 @@ fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, as
                     for method in &card.methods {
                         let runs = !matches!(method.kind, LoginKind::Unknown(_));
                         let hover = match &method.kind {
-                            LoginKind::Terminal { .. } => format!("{} Runs the agent's own login in a console window of its own.", method.description),
+                            LoginKind::Terminal(_) => format!("{} Runs the agent's own login in a console window of its own.", method.description),
                             LoginKind::Agent => format!("{} The agent runs it itself.", method.description),
                             LoginKind::Unknown(kind) => format!("crabsim can't run a login of the kind {kind}."),
                         };
@@ -7659,6 +7678,45 @@ mod tests {
         let Some(ChatAsk::Send(text, attached)) = asked else { panic!("Enter sends") };
         assert_eq!(text, "Make Press A faster");
         assert_eq!(attached.model.as_deref(), Some("line.json"), "the open model goes with it");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// `/` at the start of the chat's field offers the agent's own commands, Tab writes the first,
+    /// and the message goes with nothing attached, as the agent's command: the chat never showed
+    /// them until the owner tried GitHub Copilot, whose model is chosen with `/model` (2026-12-01).
+    #[test]
+    fn a_slash_in_the_chat_offers_the_agents_commands_and_tab_writes_the_first() {
+        const LINE: &str = r#"{"format_version":3,"instances":[{"name":"In","class":"Source","attributes":{"interval":"10"}},{"name":"Out","class":"Drain"}],
+          "connections":[{"from":"In","to":"Out","exit":1,"entrance":1}]}"#;
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-slash-{}", std::process::id()));
+        let workspace = chatting_on(&folder, Some(("line.json", LINE)));
+        let ctx = egui::Context::default();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut asked = None;
+            let _ = ctx.run_ui(input, |root| {
+                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, &[], panel, &mut markdown)).inner;
+            });
+            asked
+        };
+        want_focus(&ctx, "chat");
+        frame(Vec::new(), &mut panel);
+        frame(Vec::new(), &mut panel);
+        frame(vec![egui::Event::Text("/co".into())], &mut panel);
+        let header = workspace.chat().unwrap().conversation().header().clone();
+        let offered: Vec<String> = panel.slash_candidates(&header.commands).into_iter().map(|command| command.name).collect();
+        assert_eq!(offered, ["context", "compact"], "the agent's own commands");
+        frame(vec![key(egui::Key::Tab)], &mut panel);
+        assert_eq!(panel.draft, "/context ");
+        frame(Vec::new(), &mut panel);
+        frame(vec![egui::Event::Text("now".into())], &mut panel);
+        let asked = frame(vec![key(egui::Key::Enter)], &mut panel);
+        let Some(ChatAsk::Send(text, attached)) = asked else { panic!("Enter sends") };
+        assert_eq!(text, "/context now");
+        assert!(attached.is_empty(), "the agent's command goes alone: {attached:?}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

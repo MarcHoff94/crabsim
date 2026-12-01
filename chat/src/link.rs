@@ -400,12 +400,12 @@ impl Chat {
     }
 
     /// Starts the login `id` on the card at `at` (`Conversation::log_in`): a terminal login runs
-    /// the agent's own command with the login's arguments in a window `terminal` opens, in the
-    /// models folder, and the card shows the command to run instead if it opens none.
+    /// the agent's own command with the login's arguments, or the program the agent names, in a
+    /// window `terminal` opens, in the models folder, and the card shows the command to run
+    /// instead if it opens none.
     pub fn log_in(&mut self, at: usize, id: &str, terminal: &dyn Terminal) -> Result<(), String> {
-        if let Some((args, env)) = self.conversation.log_in(at, id)? {
-            let agent = self.agent.clone().unwrap_or_default();
-            let command = AgentCommand { program: agent.program, args: agent.args.into_iter().chain(args).collect(), env: agent.env.into_iter().chain(env).collect() };
+        if let Some(login) = self.conversation.log_in(at, id)? {
+            let command = login.command(&self.agent.clone().unwrap_or_default());
             let waker = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
             match terminal.open(&command, self.conversation.models(), waker) {
                 Ok(window) => self.login = Some(window),

@@ -29,6 +29,10 @@ pub struct ChatPanel {
 /// The most objects `@` offers at once.
 pub const AT_OFFERED: usize = 8;
 
+/// The most of the agent's commands `/` offers at once: Copilot 1.0.117 offered 60 on the owner's
+/// PC, their own skills among them.
+pub const SLASH_OFFERED: usize = 12;
+
 /// The most selected objects that go with a message, so selecting a whole model doesn't fill
 /// the agent's context.
 pub const ATTACHED_MOST: usize = 20;
@@ -123,8 +127,12 @@ impl ChatPanel {
     }
 
     /// What goes with the next message (spec issue 174, PR 2): the open model and the objects
-    /// selected, but for the chips the user took off.
+    /// selected, but for the chips the user took off, and nothing with the agent's own command,
+    /// which goes alone (`crabsim_chat::is_command`).
     pub fn attached(&self, model: Option<&str>, selected: &[String]) -> crabsim_chat::Attached {
+        if crabsim_chat::is_command(&self.draft) {
+            return crabsim_chat::Attached::default();
+        }
         crabsim_chat::Attached {
             model: model.filter(|model| !self.taken_off.contains(*model)).map(str::to_string),
             objects: selected.iter().filter(|name| !self.taken_off.contains(*name)).take(ATTACHED_MOST).cloned().collect(),
@@ -162,6 +170,24 @@ impl ChatPanel {
             self.draft.truncate(at);
             self.draft.push_str(name);
             self.draft.push(' ');
+        }
+    }
+
+    /// The agent's own commands `/` at the start of the draft offers for what follows it, such as
+    /// Copilot's `/model`: those beginning with it first, then those holding it, each in the
+    /// agent's order, at most `SLASH_OFFERED`. Once something follows the name, no name holds it.
+    pub fn slash_candidates(&self, commands: &[crabsim_chat::SlashCommand]) -> Vec<crabsim_chat::SlashCommand> {
+        let Some(typed) = self.draft.strip_prefix('/') else { return Vec::new() };
+        let typed = typed.to_lowercase();
+        let beginning = commands.iter().filter(|command| command.name.to_lowercase().starts_with(&typed));
+        let holding = commands.iter().filter(|command| !command.name.to_lowercase().starts_with(&typed) && command.name.to_lowercase().contains(&typed));
+        beginning.chain(holding).take(SLASH_OFFERED).cloned().collect()
+    }
+
+    /// Writes the command chosen in place of the one being typed, ready for what it takes.
+    pub fn complete_slash(&mut self, name: &str) {
+        if self.draft.starts_with('/') {
+            self.draft = format!("/{name} ");
         }
     }
 

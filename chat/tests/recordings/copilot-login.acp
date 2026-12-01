@@ -1,0 +1,15 @@
+# GitHub Copilot 1.0.117 (`copilot --acp`, npm's @github/copilot), as it answered crabsim's initialize
+# when run by hand on 2026-12-01: it offers its login the older way, with no type and a program of its
+# own in `_meta["terminal-auth"]`, the platform binary beside its npm loader. How it answers while
+# logged out wasn't seen, since it was logged in then: here it refuses the session, as Claude's adapter
+# does. crabsim runs its login program in a window of its own, never asking it through authenticate,
+# and asks for the session again once that window closes with success.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":true},"_meta":{"terminal-auth":true}}}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":{}},"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"close":{},"list":{}}},"agentInfo":{"name":"Copilot","title":"Copilot","version":"1.0.117"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","description":"Run `copilot login` in the terminal","_meta":{"terminal-auth":{"command":"C:\\Users\\someone\\AppData\\Local\\crabsim\\agents\\github-copilot-cli\\1.0.117\\node_modules\\@github\\copilot-win32-x64\\copilot.exe","args":["login"],"label":"Copilot Login"}}}]}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":3,"result":{"sessionId":"s-copilot","modes":{"currentModeId":"https://agentclientprotocol.com/protocol/session-modes#agent","availableModes":[{"id":"https://agentclientprotocol.com/protocol/session-modes#agent","name":"Agent"}]}}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s-copilot","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-copilot","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Logged in and ready."}}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

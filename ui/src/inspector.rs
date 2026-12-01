@@ -112,6 +112,8 @@ pub struct Inspector {
     chosen: HashMap<Section, bool>,
     /// Whether the window has been given its place since it opened.
     pub placed: bool,
+    /// The MU held whose decisions the Now section shows, clicked in its list (ADR 0030).
+    pub mu_shown: Option<u32>,
 }
 
 impl Inspector {
@@ -125,7 +127,19 @@ impl Inspector {
             refused: None,
             chosen: HashMap::new(),
             placed: false,
+            mu_shown: None,
         }
+    }
+
+    /// Shows the decisions of the MU clicked in the list of those held, or folds them away if
+    /// they were shown.
+    pub fn toggle_mu(&mut self, mu: u32) {
+        self.mu_shown = if self.mu_shown == Some(mu) { None } else { Some(mu) };
+    }
+
+    /// The MU whose decisions to show, while the object still holds it.
+    pub fn mu_shown_in(&self, contents: &[u32]) -> Option<u32> {
+        self.mu_shown.filter(|mu| contents.contains(mu))
     }
 
     /// The instance's stream: what names it.

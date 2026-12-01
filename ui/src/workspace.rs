@@ -264,6 +264,9 @@ pub struct Workspace {
     description: ModelDescription,
     /// The same model as its file has it, with its classes and connections, for building.
     model: Model,
+    /// The names its decisions are worded with (ADR 0030's decision record), worked out the first
+    /// time an MU's decisions are shown.
+    decision_names: std::sync::OnceLock<crabsim_model::DecisionNames>,
     /// Its path, until one is opened none.
     opened: Option<String>,
     /// The open file as last read.
@@ -292,6 +295,7 @@ impl Workspace {
             models: Vec::new(),
             description: ModelDescription::new(),
             model: Model::default(),
+            decision_names: std::sync::OnceLock::new(),
             opened: None,
             read: None,
             pending: None,
@@ -379,6 +383,7 @@ impl Workspace {
             Some((description, model, read)) => {
                 self.description = description;
                 self.model = model;
+                self.decision_names = std::sync::OnceLock::new();
                 self.opened = Some(path.to_string());
                 self.read = Some(read);
                 self.pending = None;
@@ -617,6 +622,7 @@ impl Workspace {
         let touched = crate::history::touched(&self.model, &model);
         self.description = description;
         self.model = model;
+        self.decision_names = std::sync::OnceLock::new();
         touched
     }
 
@@ -881,6 +887,12 @@ impl Workspace {
     /// The open model as its file gives it.
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// The names the open model's decisions are worded with, as the run it builds knows them by
+    /// id.
+    pub fn decision_names(&self) -> &crabsim_model::DecisionNames {
+        self.decision_names.get_or_init(|| self.model.decision_names())
     }
 
     /// Asks `query_model` a question about the open model file, such as `{"kind": "paths", ...}`.

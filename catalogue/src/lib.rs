@@ -50,6 +50,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::results::STATISTICS;
 pub use crate::stages::PROCESS;
+pub use crate::model_files::{write_format_files, FORMAT_DOCUMENT_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
 
 /// The git commit this crabsim was built from, `-dirty` with uncommitted changes, or `unknown`

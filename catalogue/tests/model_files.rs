@@ -51,27 +51,100 @@ fn operations_are_marked_read_only_or_destructive() {
     assert_eq!(effect("copy_model"), "additive");
 }
 
-#[test]
-fn model_file_format_gives_the_model_files_own_schema_and_a_valid_canonical_example() {
-    let setup = Setup::new("format");
-    let format = setup.ok("model_file_format", json!({}));
-    assert_eq!(format["schema"], crabsim_model::schema::schema());
-    let example = format["example"].as_str().unwrap();
-    let model = crabsim_model::load(example).unwrap_or_else(|problems| panic!("the example has problems: {problems:?}"));
-    assert_eq!(model.save(), example, "the example is in canonical form");
-    assert!(!model.classes.is_empty(), "the example shows a derived class");
-    let validator = jsonschema::validator_for(&format["schema"]).unwrap();
-    assert!(validator.is_valid(&serde_json::from_str::<Value>(example).unwrap()), "the example passes the schema");
-    assert!(!format["schema"].to_string().contains("docs/"), "the schema points to nothing an agent can't reach");
+/// The example in the overview's text, the JSON after "A small valid model".
+fn example_in(overview: &str) -> &str {
+    let from = overview.find("A small valid model").expect("the overview has an example");
+    let start = overview[from..].find("```json\n").expect("in a JSON block") + from + "```json\n".len();
+    let end = overview[start..].find("\n```").expect("closed") + start;
+    &overview[start..end]
 }
 
-/// The trial found an agent guessing how objects behave, so the format says it.
 #[test]
-fn model_file_format_explains_how_each_built_in_class_behaves() {
-    let setup = Setup::new("semantics");
-    let semantics = setup.ok("model_file_format", json!({}))["semantics"].as_str().unwrap().to_string();
-    for part in ["MU", "Source", "Station", "Buffer", "Drain", "round-robin", "blocked", "availability", "stream"] {
-        assert!(semantics.contains(part), "the semantics don't mention {part}: {semantics}");
+fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_files() {
+    let setup = Setup::new("format");
+    let format = setup.ok("model_file_format", json!({}));
+    common::assert_fits_its_schema(&setup.catalogue, "model_file_format", &format);
+    assert_eq!(format["topic"], "overview");
+    let overview = format["text"].as_str().unwrap();
+    let example = example_in(overview);
+    let model = crabsim_model::load(example).unwrap_or_else(|problems| panic!("the example has problems: {problems:?}"));
+    assert_eq!(model.save().trim_end(), example, "the example is in canonical form");
+    assert!(!model.classes.is_empty(), "the example shows a derived class");
+    let names: Vec<&str> = format["topics"].as_array().unwrap().iter().map(|topic| topic["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["objects", "classes", "mu_classes", "conveyors", "rules", "expectations", "statistics", "code"]);
+    for name in &names {
+        assert!(overview.contains(&format!("`{name}`")), "the overview lists {name}");
+    }
+    assert!(overview.len() < 8_000, "the overview is short: {} bytes", overview.len());
+
+    // The whole document and the JSON Schema are files in `.crabsim`, the example passing the schema.
+    let crabsim = setup.folder.path.join(".crabsim");
+    assert_eq!(Path::new(format["document"].as_str().unwrap()), crabsim.join("model-file-format.md"));
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(crabsim.join("model-file.schema.json")).unwrap()).unwrap();
+    assert_eq!(schema, crabsim_model::schema::schema());
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&serde_json::from_str::<Value>(example).unwrap()), "the example passes the schema");
+    assert!(!schema.to_string().contains("docs/"), "the schema points to nothing an agent can't reach");
+    let document = std::fs::read_to_string(crabsim.join("model-file-format.md")).unwrap();
+    let mut parts = vec![overview.to_string()];
+    for name in &names {
+        let topic = setup.ok("model_file_format", json!({ "topic": name }));
+        assert_eq!(topic["topic"], *name);
+        let text = topic["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("## "), "{name} is its section: {text}");
+        assert!(!text[3..].contains("\n## "), "{name} is one section");
+        parts.push(text);
+    }
+    assert_eq!(parts.join("\n\n") + "\n", document, "the document is the overview and every topic");
+    let refused = setup.err("model_file_format", json!({ "topic": "belts" }));
+    assert!(refused["message"].as_str().unwrap().contains("objects, classes, mu_classes"), "{refused}");
+}
+
+#[test]
+fn the_format_files_are_written_again_when_they_differ() {
+    let setup = Setup::new("format-files");
+    let document = setup.folder.path.join(".crabsim").join("model-file-format.md");
+    setup.ok("model_file_format", json!({ "topic": "code" }));
+    let written = std::fs::read_to_string(&document).unwrap();
+    std::fs::write(&document, "from another build").unwrap();
+    setup.ok("model_file_format", json!({}));
+    assert_eq!(std::fs::read_to_string(&document).unwrap(), written);
+    let files = crabsim_catalogue::write_format_files(setup.catalogue.folder()).unwrap();
+    assert_eq!(files.0, document);
+}
+
+/// The format took the place of a schema, a text of how objects behave and an example (issue 58):
+/// everything a model file can hold is in it.
+#[test]
+fn the_format_covers_every_attribute_state_and_statistic() {
+    let setup = Setup::new("format-covers");
+    let topic = |name: &str| setup.ok("model_file_format", json!({ "topic": name }))["text"].as_str().unwrap().to_string();
+    let classes = topic("classes");
+    for attribute in crabsim_model::Attribute::ALL {
+        assert!(classes.contains(&format!("`{}`", attribute.name())), "the attributes' table has no {}", attribute.name());
+    }
+    let objects = topic("objects");
+    for part in ["MU", "Source", "Station", "Buffer", "Drain", "round robin", "blocked", "availability", "stream", "time_basis"] {
+        assert!(objects.contains(part), "objects doesn't mention {part}");
+    }
+    let statistics = topic("statistics");
+    for statistic in crabsim_catalogue::STATISTICS {
+        assert!(statistics.contains(&format!("`{statistic}`")), "statistics doesn't name {statistic}");
+    }
+    for state in crabsim_model::State::ALL {
+        assert!(statistics.contains(state.name()), "statistics doesn't name the state {}", state.name());
+    }
+    for (name, parts) in [
+        ("conveyors", &["path", "helix", "accumulating", "booking point", "CrossConveyor", "switch_time", "exits", "from_side"][..]),
+        ("mu_classes", &["booking_point", "mu_values", "work_plan", "detour", "by_destination"][..]),
+        ("rules", &["when", "otherwise", "among those free", "and wait", "process_time", "default"][..]),
+        ("expectations", &["entering_mu", "±", "requests", "drafts", "stages", "validation"][..]),
+        ("code", &["on_entry", "on_exit", "asked_on_entry", "before_init", "booking_point"][..]),
+    ] {
+        let text = topic(name);
+        for part in parts {
+            assert!(text.contains(part), "{name} doesn't mention {part}");
+        }
     }
 }
 

@@ -50,7 +50,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         }
         "validate_model" => same(format!("Validated {}", input["path"].as_str().unwrap_or("a model"))),
         "list_models" => same("Listed the models".to_string()),
-        "model_file_format" => same("Read the model file format".to_string()),
+        "model_file_format" => same(match input["topic"].as_str() {
+            Some(topic) => format!("Read the model file format on {}", topic.replace('_', " ")),
+            None => "Read the model file format".to_string(),
+        }),
         "list_figures" => same("Read the figures crabsim measures".to_string()),
         "syntax" => {
             let what = match input["kind"].as_str().unwrap_or_default() {

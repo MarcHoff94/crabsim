@@ -1,0 +1,372 @@
+# crabsim's model file format
+
+A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: `edit_model` with a batch of typed changes, `run_commands` with crabsim's command language, or `write_model` with a whole new text. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
+
+This document has eight topics after this overview, each a `## ` section, which `model_file_format` also gives one at a time by its name:
+
+{topics}
+
+## The file at the top level
+
+```json
+{
+  "format_version": 3,
+  "description": "A line with two branches",
+  "classes": [ ... ],
+  "instances": [ ... ],
+  "connections": [ ... ],
+  "hooks": { ... },
+  "expectations": [ ... ],
+  "requests": [ ... ],
+  "stages": { ... }
+}
+```
+
+- `format_version` is required, and is 3. Version 2 is read and saved as 3 on its next change; version 1, where each instance listed its `successors`, is refused.
+- `$schema` is optional: where the JSON Schema is, for an editor. crabsim keeps it and otherwise ignores it.
+- `description` is optional, for the model as a whole.
+- `instances` are the placed objects, in Init order (topic `classes`). `classes` are optional (topic `classes`).
+- `connections` are the edges MUs move along, a list of their own whose order means nothing (topic `objects`).
+- `hooks` are user code around Init and Reset (topic `code`).
+- `expectations`, `requests` and `stages` are what the model must achieve, what was proposed, and how it is checked (topic `expectations`).
+
+**Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included. Instances and classes are separate namespaces.
+
+**Times** are strings, read the same wherever a time is entered: a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the window shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. A model file saves a time as the window shows it, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
+
+**Saving** writes one canonical form: crabsim's own order, defaults left out, connections by the instance they leave and then by exit. A model with problems is refused with every problem at once, each with a JSON Pointer into the file, such as `/instances/3/attributes/process_time`, the instance or class it is about, and a message.
+
+**A small valid model**, in canonical form as crabsim saves it:
+
+```json
+{example}
+```
+
+## Objects and flow
+
+**MUs** (moveable units) are the items flowing through a model. Objects pass them along `connections` by push: an object holding a finished MU offers it on to its successors, the objects its connections lead to, and a move takes no simulated time.
+
+**Connections** are a top-level list, each an edge with properties:
+
+```json
+{ "from": "Mill 1", "to": "Station 2", "exit": 1, "entrance": 2, "description": "via the lift" }
+```
+
+- `from` and `to` name instances: `to` is a successor of `from`.
+- `exit` is the connection's place among the connections out of `from`, from 1: the order MUs are offered to successors. `entrance` is its place among those into `to`, from 1; nothing reads it yet, so it changes no result. Both run 1 to n per object with no gaps or repeats. `edit_model`'s `connect`, `disconnect` and `set_connection`, and removing or renaming an instance, number them again, so nobody numbers connections by hand.
+- `description` is optional.
+- `from_side` and `to_side` name the side of a cross conveyor a connection leaves or comes in by, given for an end that is a cross conveyor and only then (topic `conveyors`).
+- A Drain has no successors, a Source no predecessors, and nothing connects to itself.
+
+**Passing MUs on.** The successors are tried round robin in exit order, starting after the one that took the last MU, skipping any that can't take one now. When none can, the object is blocked: it keeps the MU and waits in line at each of them, and when a successor frees up, the predecessor whose MU has been ready to leave longest gets it first, whichever object holds it. An interrupted object waiting to pass an MU on keeps its place in line. Its `distribution` can choose otherwise (below, and topics `mu_classes`, `rules` and `code`).
+
+**Source** creates one MU, which takes its `interval`, then offers it on. It creates the next only once that one has left, so a blocked Source falls behind and loses arrivals rather than piling them up. Its `interval` is 0 by default, which creates the next MU as soon as one leaves, so such a Source must reach every Drain, and every Buffer with no limit, through an object that takes time. Its MUs are of its `mu_class` (topic `mu_classes`).
+
+**Station** is one machine that works on up to its `capacity` of MUs at once, 1 by default and at most 10,000, each for its `process_time` (0 by default), then offers each on, blocked until a successor takes it.
+- `start` `"individual"`, the default, starts each MU on entry; `"batch"` begins work once the Station is full, all finishing together, and takes no MU until it is completely empty again.
+- A finished MU waiting to leave keeps its place, and finished MUs leave earliest finished first. Work outranks blocking: a Station is blocked only when nothing is in work and a finished MU can't leave.
+- A Station with a process time of 0 is a dummy Station that passes MUs straight on; it can still fail.
+- `starting_mus` puts that many MUs in it at the start, at most its capacity: a full starting batch begins work at once, a part of one waits. Starting MUs are of the built-in MU class and have no work plan.
+- `process_time` can also differ by MU, as when/then lines (topic `rules`), and a work plan step can give its own (topic `mu_classes`). `detour` sends every MU it works on somewhere first (topic `mu_classes`).
+
+**Buffer** holds MUs, up to its `capacity`: a whole number from 1, or `"unlimited"`, the default, which takes every MU and grows as far as it is filled (`-1` is read as unlimited).
+- Each MU stays for the `dwelling_time`, 0 by default, counted from its own entry; then the Buffer offers on one MU at a time, chosen by its `exit_strategy` among those whose dwelling time is over: `"first_in_first_out"`, the default, or `"last_in_first_out"`.
+- `starting_mus` puts that many MUs in it at the start, at most its capacity and at most 1,000,000.
+- It is idle when empty, holding while it has MUs, and blocked when an MU that may leave can't; its `working_share` is the time it was holding. A full Buffer takes no MU, so what feeds it is blocked.
+- `histogram_bar_width`, a whole number from 1, sets how many MUs each of its fill histogram's 64 bars covers, the last then taking everything beyond; left out, one MU a bar, doubling whenever more MUs come than the bars reach.
+- `stop_freezes_dwelling`, false by default: while it is interrupted its dwelling time runs on, unless this is true, when the MUs still dwelling become ready later by the interruption's length.
+- A Buffer with no limit that fills faster than it empties grows without end, which `validate_model` warns about.
+
+**Drain** takes every MU it is offered at once, so it is never blocked, and measures throughput and lead time, from leaving the Source to entering the Drain.
+
+**Failures and interruptions.** Any object can be interrupted: failed at random, stopped by hand or paused. While interrupted, a Station's work and a Source's interval freeze, a Drain refuses MUs, and a Buffer takes and releases nothing. `failures` is a list of named failure profiles, independent of each other, overlapping failures making one interruption:
+
+```json
+"failures": [
+  { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
+  { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }
+]
+```
+
+- `availability` is the share of time it isn't failed, strictly between 0 and 1; the time between failures follows from it and the mean repair time.
+- `repair_time` is `{"constant": t}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, its mean above 0.
+- `time_basis` is what counts down to the next failure: `"simulation"`, all time, the default; `"working"`, all time but paused; or `"processing"`, only busy time, which only a Station or Source has.
+- Each name is unique within its object. `stream` is the profile's own within its object, unique there; without one, its place in the list counts as its stream. At most 255 profiles.
+- The list is inherited as a whole, and an empty list says an instance never fails though its class does. A single `failures` object, as older files have it, reads as a list of one named "Failures".
+- A run with `deterministic` true, as every verification is, leaves every failure out.
+
+**Random numbers.** Each instance's random numbers come from the run's seed and its `stream`, which crabsim gives it when it is placed and keeps through every edit, so changing a model changes no other instance's random numbers and variants compare pair by pair. Instances are built in file order.
+
+**Distribution** says which successor receives the MU an object passes on, on a Source, Station, Buffer, Conveyor or cross conveyor, inherited as a whole:
+- `"round_robin"`, the default: each successor in turn, as above.
+- Weighted: `{ "weighted": { "by": "process_time", "order": "smallest", "rank": "route", "drains": ["Out"] } }` ranks the successors and offers the MU to the best one that can take it, those ranking equal taking turns, waiting only when all are blocked. `by` is `process_time`, `interval`, `starting_mus` or `capacity`, resolved through inheritance on each object weighed, 0 without it. `order` is `smallest`, the default, or `largest`. `rank` is `route`, the default, a successor's best route onward to a Drain, itself included, or `successor`, its own weight only. `drains`, optional and not empty, names the Drains a route counts, left out every Drain; a successor with no route to a counted Drain ranks last. `query_model`'s `distribution` gives an object's ranking.
+- By destination (topic `mu_classes`), rules (topic `rules`) and code (topic `code`).
+
+**Visual and descriptive attributes**, which never reach a run, so never change a result:
+- `position` on an instance, in metres: the centre of its footprint, `x` and `y`, and `z` optional. A conveyor's is where its path starts (topic `conveyors`).
+- `dimensions` on any object: `length`, `width`, `height` above 0 and `rotation_degrees`, 0 by default. By type: a Station 2 × 1.5 × 1.5 m, a Buffer 2 × 1 × 1 m, a Source and a Drain 1 m each way.
+- `description`, free text, on any class or instance.
+- `state_notes`, a note per state saying what it means for this class or instance, such as `{ "blocked": "waits for the conveyor to clear", "failed": "the gripper needs changing" }`. The states are `busy`, `holding`, `blocked`, `idle`, `failed`, `stopped` and `paused`, and a note may name only the states its class can be in: a Source busy or blocked, a Station any but holding, a Buffer holding, blocked or idle, a Drain only idle. Inherited as a whole.
+
+## Classes and instances
+
+**An instance** is a placed object:
+
+```json
+{ "name": "Mill 1", "class": "CNC mill", "stream": 7, "position": { "x": 4, "y": 0 }, "attributes": { "process_time": "0:45" } }
+```
+
+- `name` and `class` are required. `stream` is given by crabsim when it is placed (topic `objects`), and an instance a file gives none gets the next unused one in file order when the model is read; two instances with one stream are a problem. `position` is optional (topic `objects`).
+- `attributes` holds only the values set on this instance. Anything not there comes from its class; left out when empty.
+
+**A class** names its `parent`, a built-in class or another class, so chains are allowed:
+
+```json
+{ "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
+```
+
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor` and `CrossConveyor`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `edit_model` makes it when a value is set on the built-in class's name.
+- Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
+
+**Where a value comes from:** an instance's value of an attribute is the first one set along its chain: on the instance, then its class, then that class's parent and so on, then the model's own values for the built-in class, ending at the built-in default. Setting a value cuts inheritance of that attribute only, and removing it restores it. `get_attributes` gives every value of an instance with where it comes from. A class's change reaches every instance that inherits that attribute.
+
+**The attributes,** by the built-in class at the root of the chain; any other is a problem. Each is explained in its topic.
+
+| Attribute | On | Default | Topic |
+|---|---|---|---|
+| `interval` | Source | 0 | objects |
+| `mu_class` | Source | `"MU"` | mu_classes |
+| `mu_values` | Source | none | mu_classes |
+| `process_time` | Station | 0 | objects, rules |
+| `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | objects |
+| `start` | Station | `"individual"` | objects |
+| `starting_mus` | Station, Buffer | 0 | objects |
+| `detour` | Station | none | mu_classes |
+| `dwelling_time` | Buffer | 0 | objects |
+| `exit_strategy` | Buffer | `"first_in_first_out"` | objects |
+| `histogram_bar_width` | Buffer | automatic | objects |
+| `stop_freezes_dwelling` | Buffer | false | objects |
+| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor | `"round_robin"` | objects, mu_classes, rules, code |
+| `failures` | any | none | objects |
+| `on_entry` | any | none | code |
+| `on_exit` | any but Drain | none | code |
+| `path`, `direction`, `min_radius`, `max_incline`, `width`, `speed`, `gap`, `accumulating` | Conveyor | see topic | conveyors |
+| `length`, `width`, `speed`, `switch_time`, `release_time`, `exits` | CrossConveyor | see topic | conveyors |
+| `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 0.5, none | mu_classes |
+| `dimensions`, `description`, `state_notes` | all | by type, none, none | objects |
+
+`failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits` and code hooks are each inherited as a whole: setting one replaces the class's.
+
+**Renaming** an instance or class through `edit_model` renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines and expectations. Removing one something still names is refused until that goes too, or with its dependents.
+
+## MU classes and work plans
+
+**MU classes** derive from the built-in class `MU`, or from another MU class, and say what a Source's MUs are. They are never placed as instances.
+
+```json
+{ "name": "Tote", "parent": "MU", "attributes": { "length": 0.6, "width": 0.4, "booking_point": 0.5 } }
+```
+
+- `length`, along the way it travels, and `width`, across it, are its footprint in metres above 0, 0.6 by 0.4 by default.
+- `booking_point` is a share of its length from its front, 0 at the front to 1 at the rear, 0.5 by default: where it passes from one object to the next.
+- A class named `MU` with no parent is the model's own values for the built-in MU.
+- A Source makes MUs of its `mu_class`, `"MU"` by default. Its `mu_values` change any of `length`, `width`, `booking_point` and `work_plan` for its MUs alone.
+- Only objects whose geometry counts, conveyors and cross conveyors, read an MU's footprint: a Source, Station, Buffer or Drain takes any MU.
+- Rules and expectations tell MUs apart by their class, a class standing for every MU class derived from it.
+
+**Work plans** are a list of steps on an MU class, or in a Source's `mu_values` for its MUs alone:
+
+```json
+"work_plan": [{ "at": "Saw", "process_time": "0:40" }, { "at": "Mill", "process_time": "1:30" }, { "at": "Shipping" }]
+```
+
+- Each `at` is a destination: an instance's name, or a class's, standing for every instance of it or of a class derived from it, a built-in class such as `Station` included, never an MU class. A `process_time` on a step whose name can't be a Station is a problem.
+- An MU's next destination is its detour if it has one, otherwise its plan's current step.
+- Entering a Station its next destination names, it is worked on for the step's time, or the Station's own without one, and moves on to its next step, or clears its detour. Entering any other object its next destination names, such as a Drain, moves it on too.
+- At a Station its next destination doesn't name, it is worked on for the Station's own time, keeps its step and counts as off plan (`mus_off_plan`, topic `statistics`).
+- Starting MUs have no plan. A model may name at most 65,535 destinations, and its MU kinds may have at most 65,535 steps between them.
+
+**A detour** on a Station names a destination every MU it works on goes to first, such as `"Rework"`, before carrying on with its plan: while it has a detour, that is its next destination, and reaching it clears it.
+
+**A work plan only says where an MU should go;** what moves it there is each object's distribution. Routing by destination reads it:
+
+```json
+"distribution": { "by_destination": { "then": "round_robin" } }
+```
+
+- It offers the MU only to the successors from which its next destination can be reached along the connections, choosing among them by `then`, round robin when left out, or weighted, and waits for one of them when they are all blocked.
+- An MU with no destination left, or one none of them reaches, is offered to every successor by `then`. `validate_model` warns where it follows a Source's MUs through plans and detours to an object routing by destination none of whose successors leads where they go next.
+- A Source, Station, Buffer or Conveyor can route by destination; a cross conveyor routes by its `exits` instead (topic `conveyors`). Rules can read the destination and step too (topic `rules`).
+
+## Conveyors and cross conveyors
+
+**A Conveyor** carries MUs along its `path` at its `speed`.
+
+- `path` is a list of segments that starts at the Conveyor's position, heading along its rotation (`dimensions.rotation_degrees`), each starting where the one before ends, `[{"straight": 5}]` by default:
+  - a straight: `{"straight": 4}` or `{"straight": {"length": 4, "rise": 0.5}}`;
+  - an arc: `{"arc": {"radius": 1.5, "angle": 90}}`;
+  - a transition curve, easing from the bend before it to a radius or to straight: `{"transition": {"length": 1, "to_radius": 1.5}}` or `"to_radius": "straight"`;
+  - a helix: `{"helix": {"radius": 1.2, "turns": 2, "rise": 3}}`, its rise never 0.
+
+  Angles and turns are positive to the left. Any segment may have a `rise` in metres, negative falling. Lengths are in plan, and only the path's length in 3D changes results: bends and slopes don't slow MUs. The command language writes a path in a short form, such as `set Belt.path 4, arc 1.5 90, helix 1.2 2 rise 3`.
+- `direction`, `"forward"` by default, or `"backward"`: which end its MUs enter at, backward at the path's last point.
+- `min_radius`, unset by default: the tightest bend its path may have, in metres; a bend tighter than it or than half the width is a problem. `max_incline`, 30 degrees by default: the steepest a segment may climb or fall. A transition that ends at the bend it starts at is a problem too.
+- `width`, 0.6 m: an MU wider than it doesn't fit. `speed`, 0.5 m/s, above 0. `gap`, 0 m: the least space between two MUs on it. `accumulating`, true by default.
+- Its position is where its path starts, and its rotation the way it heads there, so editing segments never moves its start; a view draws it centred on its path's bounds. Its size is its path's length and its width: its `dimensions` give only height and rotation. `get_attributes` gives its path's worked-out `geometry`: where MUs enter and leave, its length in 3D and in plan, bounds, tightest radius and steepest incline, so what comes after it can be placed where it ends. `attach` in the command language moves an object to meet its neighbour.
+- Nothing checks that its ends meet its neighbours: the engine treats every connection as touching.
+
+**How MUs ride it.** It holds as many MUs as fit along it with at least its gap between two, refusing an MU wider than its width or longer than its path. An MU enters with its booking point at the start, so the length from its front to its booking point plus the gap must be free there; a predecessor refused waits as for any object. Entering, an MU takes the conveyor's length over its speed to cross when nothing stops it. MUs close up behind one waiting at the end; with `accumulating` false, every MU stops as a whole when the first can't leave, to start together again.
+
+**Handing over.** When an MU's front reaches the end it is offered to the successors, and one that takes it is receiving, its place taken, until the MU's booking point crosses the end, when the MU moves to it; with the booking point at the front that is at once. A transfer once begun always finishes, even if the successor is interrupted meanwhile. An interrupted Conveyor stops every MU on it and takes and passes on none.
+
+**A Conveyor into a Conveyor:** the second reserves the space under the MU's front from when it touches its start, an MU on both moves at the slower of their speeds, and the MUs behind it close up to its rear. While one is interrupted, an MU on both moves at the speed of the one its booking point is on.
+
+`validate_model` warns about a Source whose MUs are too wide or too long for a conveyor it reaches through objects without geometry, which would refuse them for good, and about MUs whose corners stick out past a conveyor's edge in its tightest bend.
+
+**A CrossConveyor** is a square transfer between conveyors with four sides: `front`, where its own x axis points, `back`, `left`, 90° counter-clockwise from the front, and `right`.
+
+- `length` (back to front) and `width` (right to left), 0.6 m each, so default conveyors meet every side; `speed`, 0.5 m/s.
+- `switch_time`, `"2"`: how long an MU turning there stands at its centre, such as a lift raising it onto cross rollers. `release_time`, `"0"`: how long it takes no MU after one that turned has left.
+- Each connection to or from it names its side, `to_side` or `from_side`, one connection a side, so a side is an entry or an exit, never both, and MUs pass at its middle: `{ "from": "Feed", "to": "Cross", "to_side": "back", "exit": 1, "entrance": 1 }`. In the command language: `connect Feed > Cross.back`.
+- `exits` lists, by side, the destinations each exit side takes, as a work plan's steps name them: `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`, inherited as a whole (`set Cross.exits.left Mill, Rework` in the command language).
+- It carries one MU at a time. An MU whose next destination an exit side's list stands for leaves by that side: it runs to the centre, stands for the switch time and leaves sideways, keeping its orientation, so it lies crosswise on what comes next until another cross conveyor turns it again or an object without geometry takes it. Several sides listing it, straight across included, are chosen among by its `distribution` as the MU is let in: the first in its order whose successor would take it then, otherwise the first, which it then waits for. Every MU no exit side lists goes straight across, without stopping. It takes the next MU once the last one's rear has left, and after a turned MU, once the release time is over.
+- `validate_model` warns about an entry side with no exit straight across where MUs can arrive going somewhere no exit lists, exits at a side no connection leaves by, and MUs that fit no way across. `get_attributes` gives its `sides`, each side's way, neighbour and exits.
+
+## Rules
+
+**Distribution rules** decide by when/then lines, on a Source, Station, Buffer, Conveyor or cross conveyor, inherited as a whole like any distribution:
+
+```json
+"distribution": {
+  "rules": [
+    "when class = Frame then smallest working_share last 30min of Line A, Line B among those free",
+    "when time of day >= 22:00 or time of day < 06:00 then to Night shift",
+    "otherwise default"
+  ],
+  "default": "round_robin"
+}
+```
+
+- The lines are read in order as the object passes an MU on; the first whose conditions hold decides. A line is `when <conditions> then <action>` or `otherwise <action>`, saved in canonical form.
+- **Conditions,** joined by `and`, which binds first, and `or`:
+  - `class = <MU class>` or `!=`, a comma-separated list for any, each standing for the MU classes derived from it;
+  - `destination = <destination>` or `!=`, the MU's next one, an instance or a class of objects;
+  - `step = <class or instance>` or `!=`, a list for any, the MU's current step as an expectation reads it; an MU without one is on none;
+  - `time of day <comparison> <hh:mm>`, counted from the run's start, a day long;
+  - `<instance>.state now = <state>` or `!=`, a state its class can be in, a stop by hand reading as failed;
+  - `<instance>.<figure> <scope> <comparison> <value>`, the value with its unit as in an expectation, or another `<instance>.<figure> <scope>` in the same unit.
+- **What a rule reads:** the figures the statistics keep as the run goes: `mus` `now`, and the shares, `mus_in`, `mus_out`, `failures`, `availability`, `throughput_per_hour`, `mean_lead_time_s` and `mean_mus` `since start` or over `last <time>`, a stretch kept in 60 buckets, so it covers its length and up to one bucket more, and since statistics began while the run is younger than it. A rule names other objects, never the one deciding.
+- **Actions:**
+  - `to <successor>`: the MU waits for it alone;
+  - `smallest` or `largest <figure> <scope>`, each successor's, `of <successors>` or all, `among those free` (the default: offered to them best first, the first free taking it) or `and wait` (only the best, waited for);
+  - `round robin`, among some successors or all;
+  - `weighted among <successors>`, by the object's own weighted ranking, so its `default` must be weighted;
+  - `default`.
+- **`default`** is round robin when left out, or weighted, or by destination, never rules or code: it decides when no line holds and when a line says `default`.
+
+**Process time by MU:** a Station's `process_time` can be when/then lines, each giving a time:
+
+```json
+"process_time": {
+  "rules": ["when class = Frame then 30s", "when step = Deburr, Grind then 1:20", "otherwise default"],
+  "default": "20"
+}
+```
+
+- The lines are read in order as an MU enters the Station; the first that holds gives its time, or `default`. With none holding, the Station's own time.
+- `default` is required: the Station's own time, which an intervention changes and a weighted strategy weighs. The whole value is inherited as one: a plain time set below a class's lines cuts them off.
+- The conditions are a distribution rule's, without `destination`. A line reading another object reads it as the MU is handed over, the giver having already counted the MU out.
+- A work plan step's own time wins for an MU on plan at the Station; the lines decide for the rest. A Station with capacity decides each MU's time as it enters, even in batch mode. Starting MUs take the Station's own time.
+- In the command language: `set Mill.process_time when class = Frame then 30s | otherwise default | default 20s`.
+
+**Problems** point at the line where it is written, such as `/instances/2/attributes/distribution/rules/1`, and say why: a line that doesn't read, or the successor, class, destination, figure or state that is wrong. `syntax` with `distribution_rules` or `process_time_rules` gives every form with examples, and `get_decisions` shows, for a stored run, what each rule read and answered for an MU.
+
+## Expectations, requests and stages
+
+**Expectations** say what a model must achieve, as checks crabsim judges itself after every run:
+
+```json
+"expectations": [
+  { "id": "presses-busy", "text": "every Press.working_share since start >= 60%", "assumptions": "one shift", "source": "the planner", "request": "r1" },
+  { "id": "buffer-limit", "text": "Buffer X.mus always <= 20" },
+  { "id": "measured", "text": "Drain.throughput_per_hour since start = 4100/d ± 3%", "stage": "validation", "source": "the line's MES, October" }
+]
+```
+
+- `id` is required, unique and without spaces. `text` is one line, saved canonical. `stage` is `verification`, the default, or `validation`. `assumptions` and `source` are optional text. `length`, `warm_up` and `observations` are optional settings for its own check. `request` names the request it came from, none for the user's own.
+- **A line** is `[every|mean] <subject>.<figure> <scope> <comparison> <value>`:
+  - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; or `model`, its Drains together;
+  - the figure is one of `list_figures`', one its subject's class has;
+  - the scope is `since start` (after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, a limit at every moment, upper on `mus`;
+  - the comparison is `>=`, `<=`, `>`, `<`, `=` or `!=`, a state only `=` or `!=`;
+  - the value has an explicit unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time with its unit (`90s`, `30min`, `2h`, `1:30`), MUs and counts plainly (`20`), a state by its name (`busy`). A bare number for a share or a time is a problem.
+  - Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h`, `model.mean_lead_time_s last 8h <= 2h`.
+- **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `lead_time_s` takes `<=`, `<`, `>=` or `>`. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
+- **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Validation lines should be reference figures with their `source`.
+- **Verdicts:** met, not met, undecided while an experiment's 95% interval straddles the value (with about how many observations would decide it), or error when it couldn't be judged, such as a figure with no value. One observation, or a deterministic run, decides by its value. `every` takes its worst instance. A limit names where it was first broken.
+- **Bounds:** crabsim works out from the model alone, without a run, where a line can't be met (a share above 100%, more MUs than an object holds, more throughput than a maximum flow lets through, a lead time shorter than the work, a failure at verification) or contradicts another, given as `cannot_be_met` in `get_status` and as warnings in `validate_model`.
+- Renaming an instance or class renames it in the lines. `syntax` with `expectation` or `entering_mu` gives every form with examples.
+
+**Requests** are the only way an agent proposes lines; the top-level `expectations` are exactly what is agreed, the user's own and those of accepted requests:
+
+```json
+"requests": [
+  { "id": "r2", "reason": "Press B is slower than the Source, so the Buffer fills without end", "agent": "claude-code",
+    "restatement": "the Buffer never holds more than 20 MUs in an eight-hour shift",
+    "drafts": [{ "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "length": "8:00:00" }, { "removes": "old-limit" }],
+    "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "for an eight-hour shift" }] }
+]
+```
+
+- A request has an `id` (`r1`, `r2` from `add_request`); the user's own `words`, exactly, or for the agent's own suggestion its `reason`; the `agent` that wrote it; a `restatement`; its `drafts`; its `thread`; and its `state`, `waiting` (the default), `accepted` or `declined`.
+- A draft is a line written as an expectation is, new, naming the agreed line it `replaces`, or a removal, `{"removes": "<id>"}` alone. A waiting request's drafts are checked against the model and judged in checks, but no stage rests on them.
+- The thread holds the user's answers, `accept`, `ask_for_changes` with a comment, or `decline` with a reason, and notes crabsim writes of what changed.
+- Only the user answers (`answer_request`, the Status window, `crabsim answer`): accepting makes the drafts agreed lines with the same ids; asking for changes leaves it waiting for its agent, which alone revises it (`set_request`, `add_draft`, `set_draft`, `remove_draft`); declining keeps it. A request whose lines all went to later requests is superseded.
+- An agent never adds, changes or removes an agreed expectation directly, answers a request, or changes another's: the catalogue refuses it. To change an agreed line, propose a request whose draft replaces or removes it, with a reason.
+
+**Stages** give how each stage's checks run, every part left out taking its default:
+
+```json
+"stages": { "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } }
+```
+
+- Verification runs a day, no warm-up, one deterministic observation (no failures). Validation runs a day, no warm-up, ten observations with randomness.
+- `check_stage` checks one, one run for each set of settings its lines have; `get_status` gives the stage, draft, verified or validated, every request and line with its verdict, and the next step.
+
+## Statistics
+
+What a run measures for each object, named as the results store, `run_results`, `list_figures`, expectations and rules name them. Statistics count from the end of the warm-up.
+
+- **Every object:** `mus_in` and `mus_out`; the shares of time `working_share`, `blocked_share`, `idle_share`, `receiving_share`, `failed_share` and `paused_share`, from 0 to 1 in results and as percentages in lines; `failures`, how many; and `availability`, achieved. A stop by hand counts as failed.
+- **A Station with a capacity above 1, and a Conveyor:** working's three parts, which add up to it: `working_full_share` (every place in work, or a conveyor's start taken), `working_not_full_share` (working with room), `working_partly_blocked_share` (working while a finished MU can't leave).
+- **A Station working MUs with plans or detours:** `mus_on_plan`, those worked on for their step or detour, and `mus_off_plan`, those on their way somewhere else, which shows MUs going the wrong way.
+- **A Drain, and the model's Drains together:** `throughput_per_hour` and `mean_lead_time_s`, lead time being from leaving the Source to entering the Drain; `lead_time_s`, each MU's, for limits.
+- **A Buffer and a Conveyor:** `mean_mus`, `min_mus`, `max_mus` and `median_mus`, and their fill histogram, how long they held each number of MUs, which `run_results` gives for one named in `objects`. A Buffer with a limit also has `full_share`.
+- **A Conveyor:** `mean_length_taken_share` and `max_length_taken_share`, the length its MUs take, and `mean_crossing_time_s` and `max_crossing_time_s`, booking point to booking point.
+- **A cross conveyor:** `switching_share`, part of its working, and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right`.
+- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, and receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor is handing over.
+- **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
+- **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
+
+## User code
+
+A model can run user code: functions in code modules, WebAssembly built from Rust with the `crabsim-guest` crate, kept as `code/<module>.wasm` in the models folder, their sources allowed in `code/<module>/`. A hook names a function with values for its parameters:
+
+```json
+"on_entry": { "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00:00" } }, "at": ["front", "rear"] }
+```
+
+- `function` is `<module>.<function>`. `with` gives each parameter the function declares, by name: a whole number, a number, true or false, a time as text, an instance's name, or text.
+- `on_entry` runs as an MU comes in, on any object; `on_exit` as it leaves, after it has moved on, on any object but a Drain. Each is inherited as a whole.
+- `at` lists the trigger points it runs at, each once: `"front"`, `"booking_point"` (the default alone) and `"rear"`. They differ only where a conveyor is at either end of a move; between two objects without geometry all three are one instant.
+- **A distribution by code** answers one successor, hold, or default, which hands the choice to `default`, round robin when left out:
+
+  ```json
+  "distribution": { "code": { "function": "routing.every_nth", "with": { "n": 3, "left": "Left", "right": "Right" } }, "default": "round_robin", "asked_on_entry": "booking_point" }
+  ```
+
+  `asked_on_entry`, optional, asks at that trigger point as the MU comes in rather than when it wants to leave; a cross conveyor's is always asked as it lets the MU in, so it can't have one.
+- **The model's `hooks`** run around Init and Reset: `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": …, "with": {…}}}`.
+- **What code can do:** read any object, its state, contents, statistics and process time, and an MU's class and place; move an MU into any object that takes it now, connected or not, or place it on a conveyor; set a process time or an MU's own work time; pause or stop an object; and call itself back later. Each object has its own random numbers for code. A call is limited in fuel and memory, and a failing call is a run error.
+- **Checked in two steps:** reading the file checks a hook's shape; building the model with its code checks the module is there and of this interface version, the function exists, and every parameter is given with a value of its type. Each is a problem where it is written. A model with code always runs with it. Its bounds are only range, capacity and contradictions, since code can move MUs and change times.

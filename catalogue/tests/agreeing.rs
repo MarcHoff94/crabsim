@@ -69,7 +69,7 @@ impl Both {
     }
 
     fn status(&self, catalogue: &Catalogue) -> Value {
-        let status = catalogue.call("get_status", json!({ "path": "line.json" })).unwrap();
+        let status = catalogue.call("get_status", json!({ "path": "line.json", "full": true })).unwrap();
         common::assert_fits_its_schema(catalogue, "get_status", &status);
         status
     }

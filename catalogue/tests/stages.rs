@@ -47,14 +47,14 @@ impl Folder {
     }
 
     fn status(&self, catalogue: &Catalogue) -> Value {
-        let status = catalogue.call("get_status", json!({ "path": "line.json" })).unwrap();
+        let status = catalogue.call("get_status", json!({ "path": "line.json", "full": true })).unwrap();
         common::assert_fits_its_schema(catalogue, "get_status", &status);
         status
     }
 
     /// Checks a stage and waits for it.
     fn check(&self, stage: &str) -> Value {
-        let checked = self.user.call("check_stage", json!({ "path": "line.json", "stage": stage, "wait": 60 })).unwrap();
+        let checked = self.user.call("check_stage", json!({ "path": "line.json", "stage": stage, "wait": 60, "full": true })).unwrap();
         common::assert_fits_its_schema(&self.user, "check_stage", &checked);
         checked
     }
@@ -361,4 +361,98 @@ fn each_line_says_what_judged_it_and_how() {
     assert!(rate["ci95"].is_array(), "{rate:#}");
     assert_eq!(rate["run"], status["validation"]["runs"][0]);
     assert!(status["validation"]["checked_at"].as_str().is_some_and(|at| at.ends_with('Z')), "{status:#}");
+}
+
+#[test]
+fn a_status_folds_what_is_finished_and_gives_whole_what_it_is_asked_for() {
+    let folder = Folder::new(
+        "stages-folded",
+        json!([
+            { "id": "busy", "text": "Press A.working_share since start >= 70%" },
+            { "id": "busier", "text": "Press A.working_share since start >= 90%" }
+        ]),
+    );
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "a busy press", "doing": "agreeing" })).unwrap();
+    for (words, id, text) in [
+        ("ship enough", "out", "Out.mus_in since start >= 8000"),
+        ("ship everything", "all", "Out.mus_in since start >= 9000"),
+        ("keep the press idle now and then", "idle", "Press A.idle_share since start >= 10%"),
+    ] {
+        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
+    }
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
+    folder.user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "decline", "comment": "a day has only 8640 s" })).unwrap();
+    folder.check("verification");
+
+    // Only what waits or isn't met comes whole.
+    let status = folder.user.call("get_status", json!({ "path": "line.json" })).unwrap();
+    common::assert_fits_its_schema(&folder.user, "get_status", &status);
+    let ids = |list: &Value| list.as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&status["requests"]), ["r3"], "{status:#}");
+    assert_eq!(status["folded_requests"], json!(["r1: met, lines out", "r2: declined"]));
+    assert_eq!(ids(&status["expectations"]), ["busier"], "{status:#}");
+    assert_eq!(
+        status["folded_expectations"],
+        json!(["busy: Press A.working_share since start >= 70%; met: 79.99%", "out: Out.mus_in since start >= 8000; met: 8639"]),
+        "{status:#}"
+    );
+    // The next step is worked out from everything, folded or not.
+    let full = folder.status(&folder.user);
+    assert_eq!(status["next"], full["next"]);
+    assert_eq!(full.get("folded_requests"), None, "full folds nothing");
+    assert_eq!((ids(&full["requests"]).len(), ids(&full["expectations"]).len()), (3, 3));
+
+    // `show` gives the named ones whole, in their places.
+    let shown = folder.user.call("get_status", json!({ "path": "line.json", "show": ["r2", "busy"] })).unwrap();
+    assert_eq!(ids(&shown["requests"]), ["r2", "r3"]);
+    assert_eq!(shown["folded_requests"], json!(["r1: met, lines out"]));
+    assert_eq!(ids(&shown["expectations"]), ["busy", "busier"]);
+    assert_eq!(shown["requests"][0]["thread"][0]["comment"], "a day has only 8640 s");
+    let refused = folder.user.call("get_status", json!({ "path": "line.json", "show": ["r9", "busy", "idle"] })).unwrap_err();
+    assert_eq!(refused.kind, crabsim_catalogue::ErrorKind::InvalidInput);
+    assert!(refused.message.contains("`show` names r9, idle, which are neither"), "a waiting request's draft isn't an agreed line: {}", refused.message);
+    // A refused `show` gives an agent none of the answers it hadn't been given, so it loses none.
+    assert!(agent.call("get_status", json!({ "path": "line.json", "show": ["r9"] })).is_err());
+    let answers = agent.call("get_status", json!({ "path": "line.json" })).unwrap()["unseen_answers"].clone();
+    assert_eq!(answers.as_array().map(Vec::len), Some(2), "r1's and r2's answers: {answers:#}");
+    assert!(agent.call("check_stage", json!({ "path": "line.json", "show": ["r9"] })).is_err());
+
+    // check_stage's status folds alike.
+    let checked = folder.user.call("check_stage", json!({ "path": "line.json", "wait": 60 })).unwrap();
+    common::assert_fits_its_schema(&folder.user, "check_stage", &checked);
+    assert_eq!((checked["status"]["folded_requests"].clone(), ids(&checked["status"]["requests"])), (status["folded_requests"].clone(), vec!["r3".to_string()]));
+    let full = folder.user.call("check_stage", json!({ "path": "line.json", "full": true })).unwrap();
+    assert_eq!(ids(&full["status"]["requests"]).len(), 3);
+}
+
+/// The bytes of `get_status` with `finished` requests accepted, each with one line met, and one
+/// waiting, folded and full.
+fn status_sizes(finished: usize) -> (usize, usize) {
+    let folder = Folder::new(&format!("stages-size-{finished}"), json!([]));
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "a busy press", "doing": "agreeing" })).unwrap();
+    for n in 1..=finished + 1 {
+        let words = format!("ship at least {n}00 MUs a day, request {n} of a long conversation with the user about what the line must do");
+        let draft = json!({ "id": format!("out{n}"), "text": format!("Out.mus_in since start >= {n}00"), "assumptions": "one shift", "source": "the user's words" });
+        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "restatement": words, "drafts": [draft] }] })).unwrap();
+        if n <= finished {
+            folder.user.call("answer_request", json!({ "path": "line.json", "request": format!("r{n}"), "answer": "accept", "comment": "yes, that is what I meant" })).unwrap();
+        }
+    }
+    folder.check("verification");
+    let size = |input: Value| folder.user.call("get_status", input).unwrap().to_string().len();
+    (size(json!({ "path": "line.json" })), size(json!({ "path": "line.json", "full": true })))
+}
+
+#[test]
+fn what_an_agent_reads_of_a_status_grows_by_a_line_or_two_for_each_finished_request() {
+    let (few, few_full) = status_sizes(2);
+    let (many, many_full) = status_sizes(10);
+    let (folded, full) = ((many - few) / 8, (many_full - few_full) / 8);
+    // Each finished request is its line and its agreed line's, 72 bytes on 2026-12-02, where whole
+    // it is its words, restatement, draft, thread and agreed line, 773 bytes.
+    assert!(folded <= 100, "{folded} bytes a finished request folded, {full} whole");
+    assert!(full >= 6 * folded, "{folded} bytes a finished request folded, {full} whole");
+    assert!(many <= 2_400, "{many} bytes folded with 10 finished requests, {many_full} whole");
 }

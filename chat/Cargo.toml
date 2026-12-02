@@ -10,6 +10,11 @@ description = "The chat inside crabsim's window: an ACP client hosting an existi
 name = "crabsim-fake-agent"
 path = "src/bin/crabsim-fake-agent.rs"
 
+# What crabsim's operations sent the agent in a recording made with `--chat-log` (issue 58).
+[[bin]]
+name = "crabsim-measure"
+path = "src/bin/crabsim-measure.rs"
+
 [dependencies]
 # Which of crabsim's operations only read, and an edit_model change in crabsim's words.
 crabsim-catalogue = { path = "../catalogue" }

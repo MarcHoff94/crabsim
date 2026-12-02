@@ -31,7 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 
 /// How agents and the user work towards a model that does what was asked, as the MCP server's
 /// instructions and the CLI's help describe it.
-pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (syntax gives the form of a line with examples, list_figures the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in crabsim's Status window or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, get_decisions says what its rules or code read and answered. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
+pub const PROCESS: &str = "Work in five steps (ADR 0030). 1. Agree: propose what the model must achieve as a request (edit_model add_request), the only way you propose: the user's own `words`, exactly, or for your own suggestion its `reason`, your restatement in precise terms, and `drafts`, lines crabsim can judge (syntax gives the form of a line with examples, list_figures the figures). Then ask the user to answer it: accept it, ask for changes, which you work into the same request (set_request, add_draft, set_draft, remove_draft) so it waits again, or decline it. Only the user answers, in crabsim's Status window or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale: call wait_for_answer, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat. Skip this when the model already has agreed expectations for the work. get_status's `cannot_be_met` says which lines crabsim works out can't be met, without running anything: revise those before the user answers. 2. Build the model without randomness first, no failures. 3. Verify: check_stage verification runs it deterministically and judges the verification lines, drafts too, though only agreed ones count; crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, get_decisions says what its rules or code read and answered. 4. Add randomness, such as failures. 5. Validate against reference figures from the real line, validation lines with a tolerance and their `source`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`: check_stage validation runs an experiment and judges each by its 95% interval, met once it lies within the tolerance. get_status says at any time where the model stands and what to do next, folding what is finished, a declined or accepted request and a met agreed line, into one line each: give `show` with their ids to read them whole. You can't change what the user agreed: when the model or the data says an agreed line can't be met, propose a request whose draft replaces or removes it, with your reason, and tell your user.";
 
 /// How far a model is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -410,9 +410,19 @@ pub struct GetStatusOutput {
     pub problems: usize,
     pub verification: StageCheck,
     pub validation: StageCheck,
+    /// The requests given whole: those waiting, and those `show` names. Every one with `full`.
     pub requests: Vec<RequestStatus>,
-    /// The agreed expectations, the only ones a stage rests on.
+    /// The agreed expectations, the only ones a stage rests on, given whole: those not met,
+    /// undecided, unchecked or that `cannot_be_met`, and those `show` names. Every one with `full`.
     pub expectations: Vec<ExpectationStatus>,
+    /// The other requests, declined or accepted, one line each, such as `r3: met, lines e4, e5`:
+    /// `show` gives one whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_requests: Vec<String>,
+    /// The other agreed expectations, met, one line each, such as
+    /// `e4: Drain.mus_in since start >= 1440; met: 1440`: `show` gives one whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_expectations: Vec<String>,
     /// For an agent: what the user said in its requests that it hadn't been given, oldest first,
     /// each answer and each change the user made to its drafts. Each is given once, here or by
     /// wait_for_answer. Always empty for the user.
@@ -424,12 +434,31 @@ pub struct GetStatusOutput {
     pub next_step: NextStep,
 }
 
-/// The status of the model file at `path`.
-pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutput, OperationError> {
+/// Refuses `show` naming an id that is neither a request nor an agreed expectation of `model`.
+fn check_show(model: &Model, path: &str, show: &[String]) -> Result<(), OperationError> {
+    let unknown: Vec<&str> = show
+        .iter()
+        .filter(|id| model.request(id).is_none() && !model.expectations.iter().any(|line| &line.id == *id))
+        .map(String::as_str)
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(OperationError::invalid_input(format!(
+        "`show` names {}, which {} neither a request nor an agreed expectation of `{path}`",
+        unknown.join(", "),
+        if unknown.len() == 1 { "is" } else { "are" }
+    )))
+}
+
+/// The status of the model file at `path`, folded unless `full`, with what `show` names whole:
+/// folded before an agent is given the answers it hadn't been, so a refusal of `show` takes none.
+pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: bool) -> Result<GetStatusOutput, OperationError> {
     let (_, text) = read_file(catalogue, path)?;
     crate::editing::note_read(catalogue, path, &text);
     let key = crate::editing::key_of(catalogue, path)?;
     let (model, problems) = crabsim_model::load_what_can_be_read(&text);
+    check_show(&model, path, show)?;
     let hash = crate::edit::model_hash(&text);
     let part = problems.is_empty().then(|| model_part(&model));
     let mut stages = Vec::new();
@@ -546,8 +575,86 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str) -> Result<GetStatusOutpu
         })
         .collect();
     let (next, next_step) = next_step(catalogue, path, &model, problems.len(), &verification, &validation, &requests, &expectations);
-    let unseen_answers = if catalogue.source().is_user() { Vec::new() } else { crate::answers::take_unseen(catalogue, path, &model, &catalogue.client_name())? };
-    Ok(GetStatusOutput { path: path.to_string(), stage, valid: problems.is_empty(), problems: problems.len(), verification, validation, requests, expectations, unseen_answers, next, next_step })
+    let mut status = GetStatusOutput {
+        path: path.to_string(),
+        stage,
+        valid: problems.is_empty(),
+        problems: problems.len(),
+        verification,
+        validation,
+        requests,
+        expectations,
+        folded_requests: Vec::new(),
+        folded_expectations: Vec::new(),
+        unseen_answers: Vec::new(),
+        next,
+        next_step,
+    };
+    if !full {
+        status.fold(show);
+    }
+    if !catalogue.source().is_user() {
+        status.unseen_answers = crate::answers::take_unseen(catalogue, path, &model, &catalogue.client_name())?;
+    }
+    Ok(status)
+}
+
+impl GetStatusOutput {
+    /// Folds what is finished into one line each, so an agent reading the status again and again
+    /// isn't given every answered request and met line whole each time (issue 58): a declined or
+    /// accepted request, and an agreed line met that crabsim doesn't work out can't be met. What
+    /// `show` names stays whole.
+    fn fold(&mut self, show: &[String]) {
+        let shown = |id: &str| show.iter().any(|named| named == id);
+        let (whole, folded): (Vec<RequestStatus>, Vec<RequestStatus>) =
+            std::mem::take(&mut self.requests).into_iter().partition(|request| request.state == Standing::Waiting || shown(&request.id));
+        self.requests = whole;
+        self.folded_requests = folded.iter().map(RequestStatus::one_line).collect();
+        let (whole, folded): (Vec<ExpectationStatus>, Vec<ExpectationStatus>) = std::mem::take(&mut self.expectations)
+            .into_iter()
+            .partition(|line| line.verdict != Some(Verdict::Met) || line.cannot_be_met.is_some() || shown(&line.id));
+        self.expectations = whole;
+        self.folded_expectations = folded.iter().map(ExpectationStatus::one_line).collect();
+    }
+}
+
+impl RequestStatus {
+    /// A request no longer waiting, in one line: `r3: met, lines e4, e5`, `r5: declined` or
+    /// `r2: superseded by r6`.
+    fn one_line(&self) -> String {
+        let state = match self.state {
+            Standing::Waiting => "waiting",
+            Standing::Declined => "declined",
+            Standing::Superseded => "superseded",
+            Standing::Met => "met",
+            Standing::Broken => "broken",
+            Standing::NotMetYet => "not met yet",
+        };
+        let mut line = format!("{}: {state}", self.id);
+        if !self.superseded_by.is_empty() {
+            line += &format!(" by {}", self.superseded_by.join(", "));
+        }
+        if !self.lines.is_empty() {
+            line += &format!(", lines {}", self.lines.join(", "));
+        }
+        line
+    }
+}
+
+impl ExpectationStatus {
+    /// A line in one line: `e4: Drain.mus_in since start >= 1440; met: 1440`, its stage named
+    /// when it is validation.
+    fn one_line(&self) -> String {
+        let mut line = format!("{}: {};", self.id, self.text);
+        if self.stage == CheckStage::Validation {
+            line += " validation,";
+        }
+        line += &format!(" {}", self.verdict.map_or("not checked", Verdict::name));
+        if let Some(found) = &self.found {
+            line += &format!(": {found}");
+        }
+        line
+    }
 }
 
 /// Each line's bound by id, as `Model::expectation_bounds` warns of it, kept for the last few
@@ -810,6 +917,12 @@ pub struct CheckStageInput {
     /// Seconds to wait, from 1 to 60, for the check to end before answering. Left out, the
     /// answer comes at once.
     pub wait: Option<u32>,
+    /// Requests and agreed expectations to give whole in `status`, by id, as get_status's `show`.
+    #[serde(default)]
+    pub show: Vec<String>,
+    /// Gives every request and expectation in `status` whole, as get_status's `full`.
+    #[serde(default)]
+    pub full: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -825,7 +938,7 @@ pub struct CheckStageOutput {
 
 impl Operation for CheckStageOperation {
     const NAME: &'static str = "check_stage";
-    const DESCRIPTION: &'static str = "Checks a model file's stage (ADR 0030): `verification`, the default, runs it deterministically, without failures, and judges its verification lines; `validation` runs an experiment with randomness and judges its validation lines by their 95% intervals. Agreed expectations and the drafts of waiting requests are judged alike, but only agreed ones count for the stage. Each check is one run for each of the stage's settings (set_stage_settings, or a line's own length, warm-up and observations), recorded in the results store, so get_status works out the stage from it: verified when every agreed verification expectation is met, validated when every agreed validation expectation is met too. A check of the model as it is now, its lines' text and settings unchanged, whoever agreed what since, that is already done or going is given rather than started again. crabsim also verifies by itself when an agent releases its claim on the file and before an experiment. Give `wait`, up to 60 seconds, to have the check's end waited for.";
+    const DESCRIPTION: &'static str = "Checks a model file's stage (ADR 0030): `verification`, the default, runs it deterministically, without failures, and judges its verification lines; `validation` runs an experiment with randomness and judges its validation lines by their 95% intervals. Agreed expectations and the drafts of waiting requests are judged alike, but only agreed ones count for the stage. Each check is one run for each of the stage's settings (set_stage_settings, or a line's own length, warm-up and observations), recorded in the results store, so get_status works out the stage from it: verified when every agreed verification expectation is met, validated when every agreed validation expectation is met too. A check of the model as it is now, its lines' text and settings unchanged, whoever agreed what since, that is already done or going is given rather than started again. crabsim also verifies by itself when an agent releases its claim on the file and before an experiment. Give `wait`, up to 60 seconds, to have the check's end waited for. Its `status` is get_status's, folded alike, with `show` and `full` as there.";
     const EFFECT: Effect = Effect::Additive;
     type Input = CheckStageInput;
     type Output = CheckStageOutput;
@@ -837,6 +950,7 @@ impl Operation for CheckStageOperation {
         let stage = input.stage.unwrap_or_default();
         let (_, text) = read_file(catalogue, &input.path)?;
         let prepared = prepare(catalogue, &input.path, &text)?;
+        check_show(&prepared.model, &input.path, &input.show)?;
         let key = crate::editing::key_of(catalogue, &input.path)?;
         let checks = checks(catalogue, &key, stage)?;
         let part = model_part(&prepared.model);
@@ -855,7 +969,7 @@ impl Operation for CheckStageOperation {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        Ok(CheckStageOutput { runs, started, status: status(catalogue, &input.path)? })
+        Ok(CheckStageOutput { runs, started, status: status(catalogue, &input.path, &input.show, input.full)? })
     }
 }
 
@@ -868,16 +982,23 @@ pub struct GetStatus;
 pub struct GetStatusInput {
     /// The model file, in the models folder, such as `line.json`.
     pub path: String,
+    /// Requests and agreed expectations to give whole, by id, such as `["r3", "e7"]`, which are
+    /// otherwise folded into one line each once finished.
+    #[serde(default)]
+    pub show: Vec<String>,
+    /// Gives every request and expectation whole, folding none, as crabsim's window does.
+    #[serde(default)]
+    pub full: bool,
 }
 
 impl Operation for GetStatus {
     const NAME: &'static str = "get_status";
-    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: its stage (draft, verified or validated), each stage's latest check with whether it was of the model as it is now or `not_checked_since` which change, every request with the user's words or the agent's reason, its agent, its state (waiting, for the user or for its agent to revise it; declined; superseded; or once accepted met, broken or not_met_yet), its drafts with their verdicts and its thread of the user's answers, every agreed expectation with its verdict and, for agreed lines and drafts alike, where crabsim works out without running it that one can't be met or contradicts another, `cannot_be_met` with why, and `next`, what to do next. Stages and verdicts come from the checks crabsim keeps, never from the model file, which a check never changes; only agreed expectations count for a stage. Reading the status counts as reading the model again after someone else changed it.";
+    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: its stage (draft, verified or validated), each stage's latest check with whether it was of the model as it is now or `not_checked_since` which change, every request with the user's words or the agent's reason, its agent, its state (waiting, for the user or for its agent to revise it; declined; superseded; or once accepted met, broken or not_met_yet), its drafts with their verdicts and its thread of the user's answers, every agreed expectation with its verdict and, for agreed lines and drafts alike, where crabsim works out without running it that one can't be met or contradicts another, `cannot_be_met` with why, and `next`, what to do next. Stages and verdicts come from the checks crabsim keeps, never from the model file, which a check never changes; only agreed expectations count for a stage. What is finished comes folded, one line each: a declined or accepted request in `folded_requests`, an agreed expectation met in `folded_expectations`; `show` gives the ones it names whole, and `full` every one. Reading the status counts as reading the model again after someone else changed it.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetStatusInput;
     type Output = GetStatusOutput;
 
     fn run(catalogue: &Catalogue, input: GetStatusInput) -> Result<GetStatusOutput, OperationError> {
-        status(catalogue, &input.path)
+        status(catalogue, &input.path, &input.show, input.full)
     }
 }

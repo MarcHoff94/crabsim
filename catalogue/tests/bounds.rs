@@ -33,7 +33,7 @@ fn open(name: &str, model: &Value) -> (TempFolder, Catalogue) {
 }
 
 fn status(catalogue: &Catalogue) -> Value {
-    let status = catalogue.call("get_status", json!({ "path": "line.json" })).unwrap();
+    let status = catalogue.call("get_status", json!({ "path": "line.json", "full": true })).unwrap();
     common::assert_fits_its_schema(catalogue, "get_status", &status);
     status
 }
@@ -101,7 +101,7 @@ fn a_reference_figure_is_met_once_its_interval_lies_within_its_tolerance() {
     // MUs a day rather than 8640.
     model["instances"][1]["attributes"]["failures"] = json!([{ "name": "Wear", "availability": 0.95, "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } }]);
     let (_folder, user) = open("bounds-reference", &model);
-    let checked = user.call("check_stage", json!({ "path": "line.json", "stage": "validation", "wait": 60 })).unwrap();
+    let checked = user.call("check_stage", json!({ "path": "line.json", "stage": "validation", "wait": 60, "full": true })).unwrap();
     assert_eq!(expectation(&checked["status"], "measured")["verdict"], "met", "{checked:#}");
     assert_eq!(expectation(&checked["status"], "measured")["source"], "MES, October");
     assert_eq!(expectation(&checked["status"], "too-tight")["verdict"], "not_met", "{checked:#}");

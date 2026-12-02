@@ -135,6 +135,11 @@ pub fn results(results: &Value) -> String {
         for statistic in crabsim_catalogue::STATISTICS {
             let key = statistic;
             let Some(figure) = object["figures"].get(key) else { continue };
+            // A run of one observation gives each figure's value alone.
+            if figure.is_number() {
+                rows.push(vec![key.to_string(), amount(key, figure), String::new(), amount(key, figure), amount(key, figure)]);
+                continue;
+            }
             let interval = match figure["ci95"].as_array() {
                 Some(bounds) => format!("{} to {}", amount(key, &bounds[0]), amount(key, &bounds[1])),
                 None => String::new(),

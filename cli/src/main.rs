@@ -504,7 +504,7 @@ fn main() -> ExitCode {
         Some(Command::Operations { name, json, agent }) => return operations(name.as_deref(), json, agent.is_some()),
         Some(Command::Call { models, agent, operation, input }) => return call(&models, agent, &operation, input.as_deref()),
         Some(Command::Status { models, path }) => catalogue(&models).and_then(|catalogue| {
-            let status = catalogue.call("get_status", json!({ "path": path }))?;
+            let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
             Ok(true)
         }),
@@ -538,7 +538,7 @@ fn main() -> ExitCode {
             let runs: Vec<&str> = checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             eprintln!("{} {stage} by {}", if checked["started"] == true { "Checking" } else { "Already checked" }, runs.join(", "));
             catalogue.wait_for_runs();
-            let status = catalogue.call("get_status", json!({ "path": path }))?;
+            let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
             Ok(status["stage"] != "draft")
         }),
@@ -567,7 +567,7 @@ fn main() -> ExitCode {
             Ok(true)
         }),
         Some(Command::Results { models, run, objects, classes, values }) => catalogue(&models).and_then(|catalogue| {
-            let mut input = json!({ "run": run, "values": values });
+            let mut input = json!({ "run": run, "values": values, "min_max": true });
             if !objects.is_empty() {
                 input["objects"] = json!(objects);
             }
@@ -883,7 +883,7 @@ fn run(catalogue: &Catalogue, input: Value) -> Result<bool, OperationError> {
         }
         std::thread::sleep(Duration::from_millis(250));
     };
-    let results = catalogue.call("run_results", json!({ "run": id }))?;
+    let results = catalogue.call("run_results", json!({ "run": id, "min_max": true }))?;
     print!("{}", tables::results(&results));
     Ok(status["state"] == "done")
 }

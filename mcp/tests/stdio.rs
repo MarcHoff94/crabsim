@@ -256,3 +256,30 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
     assert!(output.stdout.is_empty(), "nothing on the protocol's channel");
     assert!(!models.0.join(".crabsim").exists());
 }
+
+/// What the tool list costs an agent's context (issue 58), measured as a harness gets it: the
+/// whole `tools/list` response, the part Claude Code shows the model (each tool's name,
+/// description and input schema), the output schemas and the server's instructions.
+/// `cargo test -p crabsim-mcp --test stdio -- --ignored --nocapture the_tool_lists_size`
+#[test]
+#[ignore = "a measurement, printed: run it on demand"]
+fn the_tool_lists_size() {
+    let models = Models::new("size");
+    let mut server = Server::spawn(&models);
+    let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
+    server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let listed = server.request("tools/list", json!({}));
+    let tools = listed["tools"].as_array().unwrap();
+    let size = |value: &Value| value.to_string().len();
+    let shown = |tool: &Value| json!({ "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"] });
+    let mut each: Vec<(usize, &str)> = tools.iter().map(|tool| (size(&shown(tool)), tool["name"].as_str().unwrap())).collect();
+    each.sort_by(|a, b| b.cmp(a));
+    println!("{} tools", tools.len());
+    println!("whole tools/list response: {:.1} KB", size(&listed) as f64 / 1000.0);
+    println!("name, description and input schema: {:.1} KB", tools.iter().map(|tool| size(&shown(tool))).sum::<usize>() as f64 / 1000.0);
+    println!("output schemas: {:.1} KB", tools.iter().map(|tool| size(&tool["outputSchema"])).sum::<usize>() as f64 / 1000.0);
+    println!("instructions: {:.1} KB", initialised["instructions"].as_str().unwrap_or_default().len() as f64 / 1000.0);
+    for (bytes, name) in each.iter().take(10) {
+        println!("  {name}: {:.1} KB", *bytes as f64 / 1000.0);
+    }
+}

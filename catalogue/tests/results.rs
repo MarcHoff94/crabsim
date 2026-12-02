@@ -24,7 +24,7 @@ fn each_figures_mean_interval_minimum_and_maximum_agree_with_the_observations() 
     write_models(&setup.folder);
     let run = setup.start(json!({ "model": "demo.json", "seed": 11, "length": "4:00:00", "observations": 5 }));
     setup.finished(&run);
-    let results = setup.ok("run_results", json!({ "run": run, "objects": ["Drain", "Station 1"], "values": true }));
+    let results = setup.ok("run_results", json!({ "run": run, "objects": ["Drain", "Station 1"], "values": true, "min_max": true }));
 
     for object in results["objects"].as_array().unwrap() {
         let stored = setup.stored(&run, object["name"].as_str().unwrap());
@@ -143,15 +143,29 @@ fn numbers_have_at_most_4_significant_digits_but_keep_their_whole_number() {
 }
 
 #[test]
-fn a_single_observation_has_no_interval() {
+fn a_single_observation_gives_each_figure_alone_and_several_their_mean_and_interval() {
     let setup = Setup::new("one");
     write_models(&setup.folder);
     let run = setup.start(json!({ "model": "small.json", "seed": 1, "length": "1:00:00", "observations": 1 }));
     setup.finished(&run);
-    let results = setup.ok("run_results", json!({ "run": run, "objects": ["Work"] }));
-    let figure = &results["objects"][0]["figures"]["mus_in"];
-    assert_eq!(figure["ci95"], Value::Null);
-    assert_eq!(figure["mean"], figure["min"]);
+    let stored = setup.stored(&run, "Work");
+    for input in [json!({ "run": run, "objects": ["Work"] }), json!({ "run": run, "objects": ["Work"], "min_max": true, "values": true })] {
+        let results = setup.ok("run_results", input);
+        common::assert_fits_its_schema(&setup.catalogue, "run_results", &results);
+        let figure = &results["objects"][0]["figures"]["mus_in"];
+        assert!(figure.is_number(), "its value alone, with nothing to spread: {figure}");
+        assert!(shown_as(number(figure), stored[&1]["mus_in"]), "{figure}");
+    }
+    // Over several, the mean and interval, the fewest and most only when asked for.
+    let several = setup.start(json!({ "model": "small.json", "seed": 1, "length": "1:00:00", "observations": 3 }));
+    setup.finished(&several);
+    let results = setup.ok("run_results", json!({ "run": several, "objects": ["Work"] }));
+    common::assert_fits_its_schema(&setup.catalogue, "run_results", &results);
+    let figure = results["objects"][0]["figures"]["mus_in"].as_object().unwrap();
+    assert_eq!(figure.keys().collect::<Vec<_>>(), ["mean", "ci95"]);
+    let results = setup.ok("run_results", json!({ "run": several, "objects": ["Work"], "min_max": true }));
+    let figure = results["objects"][0]["figures"]["mus_in"].as_object().unwrap();
+    assert_eq!(figure.keys().collect::<Vec<_>>(), ["mean", "ci95", "min", "max"]);
     // A model this small is shown whole.
     let summary = setup.ok("run_results", json!({ "run": run }));
     let names: Vec<&str> = summary["objects"].as_array().unwrap().iter().map(|object| object["name"].as_str().unwrap()).collect();

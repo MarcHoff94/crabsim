@@ -404,7 +404,7 @@ impl Workspace {
     pub fn status(&self) -> Result<crate::status::Status, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let read = catalogue.call("get_status", json!({ "path": path })).map_err(|error| error.to_string())?;
+        let read = catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())?;
         Ok(crate::status::Status::from_json(&read))
     }
 
@@ -1717,7 +1717,7 @@ impl Workspace {
         let mut changed = false;
         if conversation.take_reading() {
             for path in &files {
-                if let Ok(status) = catalogue.call("get_status", json!({ "path": path })) {
+                if let Ok(status) = catalogue.call("get_status", json!({ "path": path, "full": true })) {
                     conversation.read_requests(path, &status);
                 }
             }

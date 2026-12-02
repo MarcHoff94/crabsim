@@ -12,11 +12,13 @@
 //! - `registry`: the agents the ACP registry lists, and how each is installed here.
 //! - `install`: installing them into crabsim's own folder, and which the user chose.
 //! - `login`: the agent's own logins, run in a window of their own.
+//! - `measure`: what crabsim's operations sent the agent in a recorded session (issue 58).
 
 pub mod conversation;
 pub mod install;
 pub mod link;
 pub mod login;
+pub mod measure;
 pub mod permissions;
 pub mod registry;
 pub mod replay;

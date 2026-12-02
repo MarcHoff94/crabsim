@@ -97,15 +97,30 @@ fn mean_and_interval(values: &[f64]) -> (f64, Option<[f64; 2]>) {
     (mean, interval)
 }
 
-/// One figure over a run's observations, to 4 significant digits.
+/// One figure over a run's observations, to 4 significant digits: for a run of one observation
+/// its value alone, and otherwise its mean and interval.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Figure {
+#[serde(untagged)]
+pub enum Figure {
+    /// A run of one observation, such as a deterministic one: its value.
+    One(f64),
+    /// A run of several observations.
+    Over(Spread),
+}
+
+/// A figure over several observations.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Spread {
     /// The mean over the observations that have this figure.
     pub mean: f64,
     /// The 95% confidence interval of the mean (Student's t), with fewer than two values none.
     pub ci95: Option<[f64; 2]>,
-    pub min: f64,
-    pub max: f64,
+    /// The fewest over the observations. Only when asked for with `min_max`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// The most over the observations. Only when asked for with `min_max`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
     /// Each observation's own value, in order from observation 1, null where it has none, such as
     /// a failed observation. Only when asked for with `values`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,18 +128,28 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// The figure from each observation's value, with each one's own value if `each`, or `None`
-    /// if no observation has one, or every one has 0.
-    fn of(values: &[Option<f64>], each: bool) -> Option<Figure> {
+    /// The figure from each observation's value, with each one's own value if `each` and the
+    /// fewest and most if `min_max`, or `None` if no observation has one, or every one has 0. A
+    /// run of one observation gives its value alone.
+    fn of(values: &[Option<f64>], each: bool, min_max: bool) -> Option<Figure> {
         let present: Vec<f64> = values.iter().flatten().copied().collect();
         if present.iter().all(|value| *value == 0.0) {
             return None;
+        }
+        if values.len() == 1 {
+            return Some(Figure::One(shown(present[0])));
         }
         let (mean, interval) = mean_and_interval(&present);
         let min = present.iter().copied().fold(f64::INFINITY, f64::min);
         let max = present.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let values = each.then(|| values.iter().map(|value| value.map(shown)).collect());
-        Some(Figure { mean: shown(mean), ci95: interval.map(|[low, high]| [shown(low), shown(high)]), min: shown(min), max: shown(max), values })
+        Some(Figure::Over(Spread {
+            mean: shown(mean),
+            ci95: interval.map(|[low, high]| [shown(low), shown(high)]),
+            min: min_max.then(|| shown(min)),
+            max: min_max.then(|| shown(max)),
+            values,
+        }))
     }
 }
 
@@ -275,15 +300,18 @@ pub struct RunResultsInput {
     /// classes includes one of them, built-in classes such as Drain too.
     pub classes: Option<Vec<String>>,
     /// Also each observation's own value of every figure, and each observation's seed, events
-    /// and wall time. Left out, only the mean, interval, minimum and maximum, so the results
-    /// stay the same size whatever the number of observations.
+    /// and wall time. Left out, only the mean and interval, so the results stay the same size
+    /// whatever the number of observations.
     #[serde(default)]
     pub values: bool,
+    /// Also each figure's minimum and maximum over the observations.
+    #[serde(default)]
+    pub min_max: bool,
 }
 
 impl Operation for RunResults {
     const NAME: &'static str = "run_results";
-    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure's mean over the observations, 95% confidence interval, minimum and maximum, to 4 significant digits. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default a short summary whatever the model's size or number of observations: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest (highest working share, where a bottleneck is), the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. For full precision, comparing runs, or anything else, use query_results.";
+    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default a short summary whatever the model's size or number of observations: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest (highest working share, where a bottleneck is), the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. For full precision, comparing runs, or anything else, use query_results.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = RunResultsInput;
     type Output = RunResultsOutput;
@@ -388,7 +416,7 @@ impl Operation for RunResults {
             let mut figures = BTreeMap::new();
             for statistic in STATISTICS {
                 let Some(values) = values.get(statistic) else { continue };
-                if let Some(figure) = Figure::of(values, input.values) {
+                if let Some(figure) = Figure::of(values, input.values, input.min_max) {
                     figures.insert(statistic.to_string(), figure);
                 }
             }

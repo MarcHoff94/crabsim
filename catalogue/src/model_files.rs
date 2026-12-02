@@ -458,7 +458,7 @@ pub const FORMAT_SCHEMA_FILE: &str = "model-file.schema.json";
 
 /// The document's topics: the name `model_file_format` takes, the section's heading, and what it
 /// covers, in the document's order.
-pub const FORMAT_TOPICS: [(&str, &str, &str); 8] = [
+pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
     ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
     ("mu_classes", "MU classes and work plans", "MU classes, footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
@@ -467,6 +467,7 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 8] = [
     ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
     ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
     ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, and what code can do"),
+    ("changes", "Changes through edit_model", "every kind of change edit_model makes, with its fields; batches, refusals, expected_hash and streams"),
 ];
 
 /// The whole document, with its list of topics and its example filled in.
@@ -496,17 +497,19 @@ pub fn write_format_files(folder: &ModelsFolder) -> std::io::Result<(PathBuf, Pa
     let directory = folder.crabsim_folder();
     std::fs::create_dir_all(&directory)?;
     let schema = serde_json::to_string_pretty(&crabsim_model::schema::schema()).expect("a schema is JSON") + "\n";
-    let mut written = Vec::new();
-    for (name, text) in [(FORMAT_DOCUMENT_FILE, format_document()), (FORMAT_SCHEMA_FILE, schema)] {
-        let path = directory.join(name);
-        if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-            let temporary = directory.join(format!("{name}.{}.tmp", std::process::id()));
-            std::fs::write(&temporary, &text)?;
-            std::fs::rename(&temporary, &path)?;
-        }
-        written.push(plain(path));
+    Ok((write_if_different(&directory, FORMAT_DOCUMENT_FILE, &format_document())?, write_if_different(&directory, FORMAT_SCHEMA_FILE, &schema)?))
+}
+
+/// Writes `text` as the file `name` in `directory` if it is missing or differs, through a
+/// temporary file and a rename, and gives its path as people write it.
+pub(crate) fn write_if_different(directory: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let path = directory.join(name);
+    if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+        let temporary = directory.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, &path)?;
     }
-    Ok((written.remove(0), written.remove(0)))
+    Ok(plain(path))
 }
 
 /// A path as people and agents write it: on Windows, without the `\\?\` that canonicalising the
@@ -569,7 +572,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and eight topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured) and code (user code). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `document` is the whole document as a file, the topics as `## ` sections, which an agent with file tools can search instead, and `schema` the JSON Schema beside it. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `document` is the whole document as a file, the topics as `## ` sections, which an agent with file tools can search instead, and `schema` the JSON Schema beside it. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;

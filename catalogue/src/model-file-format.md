@@ -2,7 +2,7 @@
 
 A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: `edit_model` with a batch of typed changes, `run_commands` with crabsim's command language, or `write_model` with a whole new text. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
 
-This document has eight topics after this overview, each a `## ` section, which `model_file_format` also gives one at a time by its name:
+This document has nine topics after this overview, each a `## ` section, which `model_file_format` also gives one at a time by its name:
 
 {topics}
 
@@ -370,3 +370,66 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - **The model's `hooks`** run around Init and Reset: `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": …, "with": {…}}}`.
 - **What code can do:** read any object, its state, contents, statistics and process time, and an MU's class and place; move an MU into any object that takes it now, connected or not, or place it on a conveyor; set a process time or an MU's own work time; pause or stop an object; and call itself back later. Each object has its own random numbers for code. A call is limited in fuel and memory, and a failing call is a run error.
 - **Checked in two steps:** reading the file checks a hook's shape; building the model with its code checks the module is there and of this interface version, the function exists, and every parameter is given with a value of its type. Each is a problem where it is written. A model with code always runs with it. Its bounds are only range, capacity and contradictions, since code can move MUs and change times.
+
+## Changes through edit_model
+
+`edit_model` changes a model file by a batch of changes, applied in order, all or nothing, then saves it canonical:
+
+```json
+{ "path": "line.json", "expected_hash": "<file_hash from read_model>", "changes": [
+  { "change": "add_instance", "name": "Mill 2", "class": "Station", "position": { "x": 12, "y": 4 }, "attributes": { "process_time": "0:45" } },
+  { "change": "connect", "from": "Split", "to": "Mill 2" },
+  { "change": "set_attribute", "target": { "class": "Press" }, "attribute": "process_time", "value": "1:10" }
+] }
+```
+
+- **Before the first change,** an agent claims the file (`claim_model`). A file changed outside crabsim is changed only after `adopt_model`, and only a valid file is changed: fix an invalid one with `write_model`.
+- **Names** are instance or class names. **Values** are written exactly as in a model file, such as `"0:45"` for a time. `""` removes an optional text and `0` an optional number where a kind says so.
+- **Only the result is checked,** so a batch may pass through invalid states, such as adding a Source and then setting its interval. A change that can't apply, such as one naming an unknown instance, refuses the batch with `invalid_input`, naming its place (`changes/2`), along with every other that can't and the problems of the model the rest would make, so one round fixes them all. A result with problems refuses it with `invalid_model` and every problem, pointing into the file the batch would have made. Either way the file is unchanged.
+- **`expected_hash`,** the `file_hash` `read_model`, `get_attributes` or the last `edit_model` gave, refuses the batch as a `conflict` if the file changed since, other than by the user answering your requests or changing your drafts.
+- **On success** it gives the file's new `file_hash`, how many changes applied, and what went with them beyond what they named (`also_removed`): the connections of a removed instance, the dependents of a removed class.
+- **Streams:** every instance keeps its stream, which gives its random numbers, whatever else changes, so runs before and after stay paired for every instance they share. New and duplicated instances get a stream of their own and go at the end of the instances.
+- **A `target`** is `{"instance": "Mill 1"}` or `{"class": "CNC mill"}`. A built-in class's name, such as `{"class": "Station"}`, means the model's own values for it, which everything built on it inherits: setting one makes them, and restoring the last removes them, so the built-in's defaults hold again.
+- **A `position`** is `{"x": 12, "y": 4, "z": 0}` in metres, the centre of the object's footprint, `z` 0 if left out.
+
+**Instances and connections:**
+- `add_instance {name, class, position?, successors?, attributes?}`: adds an instance at the end of the instances, so runs stay paired with runs before. `successors` are connected in that order of exits, each as its successor's last entrance; `attributes` are values set on it, as in a model file.
+- `remove_instance {name}`: removes it and every connection to and from it. The instances after it move up, so runs before and after aren't paired any more.
+- `rename_instance {name, to}`: renames it everywhere it is named: connections, rule lines, expectations and waiting drafts.
+- `move_instance {name, position}`: moves it.
+- `set_class {name, class}`: makes it one of another class; the values set on it stay.
+- `duplicate_instance {name, to, position?}`: adds a copy at the end, with its class and the values set on it, at `position` or the original's, with no connections.
+- `connect {from, to, exit?, entrance?, description?, from_side?, to_side?}`: connects `from` to `to`, as `from`'s exit `exit` (1 first, the order it offers MUs on) or its last, and as `to`'s entrance `entrance` or its last, the others at both ends moving up to make room. `description` says what it is, such as "via the lift". `from_side` and `to_side`, `front`, `back`, `left` or `right`, are the side of a cross conveyor it leaves or comes in by, given for a cross conveyor end and only then.
+- `disconnect {from, to}`: removes the connection; the others at both ends close up.
+- `set_connection {from, to, exit?, entrance?, description?, from_side?, to_side?}`: moves the connection to another exit or entrance, the others making room, or sets its description, `""` removing it, or a cross conveyor end's side.
+
+Exits and entrances are numbered again at both ends by `connect`, `disconnect`, `set_connection` and removing an instance, so give a place only to choose one.
+
+**Classes and attributes:**
+- `add_class {name, parent, attributes?}`: a class derived from `parent`, a built-in or another class; `attributes` are the values it changes from its parent.
+- `remove_class {name, delete_dependents?}`: refused while classes derive from it or instances are of it, listing them, unless `delete_dependents` is true, which removes them all with their connections. On a built-in class's name it removes only the model's own values for it.
+- `rename_class {name, to}`: renames it everywhere it is named.
+- `set_parent {name, parent}`: makes it derive from another class.
+- `duplicate_class {name, to}`: a copy with its parent and values under a new name, not linked to it; its derived classes and instances aren't copied.
+- `set_attribute {target, attribute, value}`: sets an attribute on an instance or class, which cuts its inheritance of it.
+- `restore_inheritance {target, attribute}`: removes an attribute set there, so it inherits it again.
+- `set_model_description {description?}`: the model's own description, removed if left out.
+- `set_stream {name, stream}`: for the user only: another stream for an instance, which ends its pairing with every earlier run. Not advised.
+
+**Requests and drafts,** the only way an agent proposes lines (see `expectations`):
+- `add_request {id?, words?, reason?, restatement?, drafts?}`: `words` are what the user wants, exactly as said, or for your own suggestion its `reason` instead; `restatement` is your precise reading of it; `drafts` are its lines, each `{id?, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, removes?}`: a line written as an expectation is, new, replacing an agreed line it names in `replaces`, or a removal, `removes` alone. `id` is left out for the first free of `r1`, `r2` and so on, a draft's for the first free of `e1`, `e2`, unique among the agreed lines and waiting drafts. It waits for the user, who accepts it whole, asks for changes or declines it; accepted, its drafts become agreed lines with the same ids.
+- `set_request {id, words?, reason?, restatement?}`: changes a waiting request; giving `words` drops a `reason` and the other way round, `""` removes the restatement.
+- `remove_request {id}`: an agent removes only a waiting request of its own the user hasn't answered yet; an answered one stays as the record. Agreed lines naming it become the user's own.
+- `add_draft {request, id?, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, removes?}`: adds a draft to a waiting request, as `add_request`'s `drafts` take it.
+- `set_draft {request, id, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, was?}`: changes a draft, known by its `id`, or for a removal by the line it removes; `""` removes any but the text, `observations` 0 removes it. `was` is the draft's text as you read it: the batch is a conflict if it reads otherwise now, such as when its agent revised it since.
+- `remove_draft {request, id, was?}`: removes a draft, `was` as for `set_draft`.
+
+Only the agent that wrote a request, or the user, revises it, and only while it waits. The user's change to a draft is noted in its thread, so the agent learns of it.
+
+**Stages and agreed lines:**
+- `set_stage_settings {stage, length?, warm_up?, observations?}`: how a stage's checks run, `verification` or `validation`, each given replacing the stage's, `""` or `0` going back to the default (a day, no warm-up, 1 observation for verification and 10 for validation). An agent may not change how an accepted line is checked.
+- `add_expectation {id?, text, stage?, assumptions?, source?, length?, warm_up?, observations?}`: for the user only: an agreed line at once. `length`, `warm_up` and `observations` (1 to 10,000) are for a check that must run otherwise than its stage's.
+- `set_expectation {id, text?, stage?, assumptions?, source?, length?, warm_up?, observations?}`: for the user only: changes an agreed line, `""` removing any but the text, `observations` 0 removing it.
+- `remove_expectation {id}`: for the user only.
+
+An agent proposes these as a request instead: a new line, or a draft that `replaces` or `removes` the agreed one.

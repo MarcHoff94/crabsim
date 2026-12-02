@@ -52,6 +52,8 @@ impl Server {
         // The model file format as a file an agent searches without a call (issue 58).
         let document = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("model-file-format.md");
         assert!(document.is_file() && instructions.contains("model-file-format.md"), "the format is a file the instructions name: {instructions}");
+        let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
+        assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }
@@ -260,29 +262,64 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
     assert!(!models.0.join(".crabsim").exists());
 }
 
-/// What the tool list costs an agent's context (issue 58), measured as a harness gets it: the
-/// whole `tools/list` response, the part Claude Code shows the model (each tool's name,
-/// description and input schema), the output schemas and the server's instructions.
-/// `cargo test -p crabsim-mcp --test stdio -- --ignored --nocapture the_tool_lists_size`
-#[test]
-#[ignore = "a measurement, printed: run it on demand"]
-fn the_tool_lists_size() {
-    let models = Models::new("size");
+/// The tools the owner's two chat trials loaded through Claude Code's `ToolSearch` (issue 58):
+/// Claude Code shows an MCP server's tools by name and loads a tool's schema when the model asks.
+const CHAT_2_LOADED: [&str; 10] = ["edit_model", "syntax", "start_run", "query_results", "query_model", "get_status", "get_attributes", "find_bottleneck", "delete_model", "claim_model"];
+const CHAT_3_LOADED: [&str; 12] =
+    ["get_status", "describe_model", "syntax", "list_figures", "edit_model", "find_bottleneck", "run_results", "get_attributes", "claim_model", "release_model", "check_stage", "run_status"];
+
+/// What a model sees of a tool: its name, description and input schema, in bytes. Output schemas
+/// aren't shown to it: the Messages API has no field for them.
+fn shown_size(tool: &Value) -> usize {
+    json!({ "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"] }).to_string().len()
+}
+
+/// The tool list as a harness gets it, with each tool's size as the model sees it, largest first.
+fn tool_list(name: &str) -> (Value, Vec<(usize, String)>) {
+    let models = Models::new(name);
     let mut server = Server::spawn(&models);
     let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let listed = server.request("tools/list", json!({}));
-    let tools = listed["tools"].as_array().unwrap();
-    let size = |value: &Value| value.to_string().len();
-    let shown = |tool: &Value| json!({ "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"] });
-    let mut each: Vec<(usize, &str)> = tools.iter().map(|tool| (size(&shown(tool)), tool["name"].as_str().unwrap())).collect();
+    let mut each: Vec<(usize, String)> = listed["tools"].as_array().unwrap().iter().map(|tool| (shown_size(tool), tool["name"].as_str().unwrap().to_string())).collect();
     each.sort_by(|a, b| b.cmp(a));
+    (json!({ "initialised": initialised, "listed": listed }), each)
+}
+
+/// What the tool list costs a model, measured as issue 58 does, printed:
+/// `cargo test -p crabsim-mcp --test stdio -- --ignored --nocapture the_tool_lists_size`
+#[test]
+#[ignore = "a measurement, printed: run it on demand"]
+fn the_tool_lists_size() {
+    let (both, each) = tool_list("size");
+    let tools = both["listed"]["tools"].as_array().unwrap();
+    let kb = |bytes: usize| bytes as f64 / 1000.0;
+    let size_of = |names: &[&str]| each.iter().filter(|(_, name)| names.contains(&name.as_str())).map(|(bytes, _)| bytes).sum::<usize>();
     println!("{} tools", tools.len());
-    println!("whole tools/list response: {:.1} KB", size(&listed) as f64 / 1000.0);
-    println!("name, description and input schema: {:.1} KB", tools.iter().map(|tool| size(&shown(tool))).sum::<usize>() as f64 / 1000.0);
-    println!("output schemas: {:.1} KB", tools.iter().map(|tool| size(&tool["outputSchema"])).sum::<usize>() as f64 / 1000.0);
-    println!("instructions: {:.1} KB", initialised["instructions"].as_str().unwrap_or_default().len() as f64 / 1000.0);
-    for (bytes, name) in each.iter().take(10) {
-        println!("  {name}: {:.1} KB", *bytes as f64 / 1000.0);
+    println!("whole tools/list response: {:.1} KB", kb(both["listed"].to_string().len()));
+    println!("what the model sees of the whole list (name, description, input schema): {:.1} KB", kb(each.iter().map(|(bytes, _)| bytes).sum()));
+    println!("  descriptions {:.1} KB, input schemas {:.1} KB", kb(tools.iter().map(|tool| tool["description"].as_str().unwrap().len()).sum()), kb(tools.iter().map(|tool| tool["inputSchema"].to_string().len()).sum()));
+    println!("what chat 2 loaded through ToolSearch: {:.1} KB, chat 3: {:.1} KB", kb(size_of(&CHAT_2_LOADED)), kb(size_of(&CHAT_3_LOADED)));
+    println!("output schemas, which the model doesn't see: {:.1} KB", kb(tools.iter().map(|tool| tool["outputSchema"].to_string().len()).sum()));
+    println!("instructions: {:.1} KB", kb(both["initialised"]["instructions"].as_str().unwrap_or_default().len()));
+    for (bytes, name) in &each {
+        println!("  {name}: {:.1} KB", kb(*bytes));
+    }
+}
+
+/// What the whole tool list may cost a model, 10% over what it did after issue 58's PR 4 (58,927
+/// bytes on 2026-12-02), and what any one tool may. Raise them only on purpose, saying why in the
+/// handoff.
+const WHOLE_LIST_BUDGET: usize = 64_800;
+const ONE_TOOL_BUDGET: usize = 10_000;
+
+/// Issue 58: the tool list doesn't grow back unnoticed.
+#[test]
+fn the_tool_list_stays_within_its_budget() {
+    let (_, each) = tool_list("budget");
+    let whole: usize = each.iter().map(|(bytes, _)| bytes).sum();
+    assert!(whole <= WHOLE_LIST_BUDGET, "the tool list costs a model {whole} bytes, over its budget of {WHOLE_LIST_BUDGET}: {each:?}");
+    for (bytes, name) in &each {
+        assert!(*bytes <= ONE_TOOL_BUDGET, "{name} costs a model {bytes} bytes, over the {ONE_TOOL_BUDGET} any one tool may");
     }
 }

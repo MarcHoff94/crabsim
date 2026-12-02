@@ -51,6 +51,7 @@ pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::results::STATISTICS;
 pub use crate::stages::PROCESS;
 pub use crate::model_files::{write_format_files, FORMAT_DOCUMENT_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
+pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
 
 /// The git commit this crabsim was built from, `-dirty` with uncommitted changes, or `unknown`
@@ -79,6 +80,10 @@ pub trait Operation {
     const USER_ONLY: bool = false;
     /// Changes a model file or who may change it, which the CLI is refused while a UI has the folder.
     const CHANGES_MODELS: bool = false;
+    /// Whether agents are given its input's field descriptions. False where its description and
+    /// a document say it all, as for edit_model, whose changes the model file format's `changes`
+    /// topic describes, so the schema an agent loads stays small (issue 58).
+    const FIELD_PROSE: bool = true;
     /// Always a JSON object.
     type Input: DeserializeOwned + JsonSchema;
     /// Always a JSON object.
@@ -116,6 +121,12 @@ pub struct OperationInfo {
     pub user_only: bool,
     /// The JSON Schema of its input, always an object.
     pub input_schema: Value,
+    /// The same as a front-end for agents gives it (issue 58): without the keywords that tell a
+    /// model nothing (`$schema`, `title`, `format`), and without field descriptions unless the
+    /// operation gives them (`Operation::FIELD_PROSE`). Not serialised: the CLI's `operations`
+    /// gives the whole schema.
+    #[serde(skip)]
+    pub agent_input_schema: Value,
     /// The JSON Schema of its output, always an object.
     pub output_schema: Value,
 }
@@ -136,6 +147,7 @@ fn entry<O: Operation>() -> Entry {
             effect: O::EFFECT,
             user_only: O::USER_ONLY,
             input_schema: schema_for::<O::Input>(Nulls::Refuse),
+            agent_input_schema: for_agents(schema_for::<O::Input>(Nulls::Refuse), O::FIELD_PROSE),
             output_schema: schema_for::<O::Output>(Nulls::Allow),
         },
         changes_models: O::CHANGES_MODELS,
@@ -200,6 +212,34 @@ fn tidy(value: &mut Value, nulls: Nulls) {
         }
         Value::Array(items) => items.iter_mut().for_each(|value| tidy(value, nulls)),
         _ => {}
+    }
+}
+
+/// `schema` as an agent is given it: see `OperationInfo::agent_input_schema`.
+fn for_agents(mut schema: Value, prose: bool) -> Value {
+    strip_for_agents(&mut schema, prose);
+    schema
+}
+
+/// Takes the keywords out of a schema and every schema inside it, never a field's name, such as
+/// export_model's `format` or a change's `description`.
+fn strip_for_agents(schema: &mut Value, prose: bool) {
+    let Value::Object(fields) = schema else { return };
+    for keyword in ["$schema", "title", "format"] {
+        fields.remove(keyword);
+    }
+    if !prose {
+        fields.remove("description");
+    }
+    for (keyword, inner) in fields.iter_mut() {
+        match (keyword.as_str(), inner) {
+            // Values, not schemas.
+            ("const" | "enum" | "default" | "examples" | "required", _) => {}
+            // Schemas by name.
+            ("properties" | "$defs" | "patternProperties" | "dependentSchemas", Value::Object(named)) => named.values_mut().for_each(|inner| strip_for_agents(inner, prose)),
+            (_, Value::Array(schemas)) => schemas.iter_mut().for_each(|inner| strip_for_agents(inner, prose)),
+            (_, inner) => strip_for_agents(inner, prose),
+        }
     }
 }
 

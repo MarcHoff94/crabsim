@@ -29,11 +29,22 @@ fn a_new_store_has_the_documented_tables() {
     assert_eq!(columns("failure_profiles"), ["run", "observation", "object", "profile", "failures", "failed_s", "time_basis", "availability"]);
     assert_eq!(columns("expectation_values"), ["run", "observation", "expectation", "object", "value"]);
     assert_eq!(columns("violations"), ["run", "observation", "expectation", "time_s", "object", "mu", "value", "class", "step"]);
+    // Documented for agents in a file of its own (issue 58), every table a section with every
+    // column, and every statistic.
     let query = setup.catalogue.operations().find(|o| o.name == "query_results").unwrap();
-    assert!(query.description.contains("histograms(run, observation, object, from_mus, to_mus"), "documented for agents");
-    assert!(query.description.contains("failure_profiles(run, observation, object, profile"), "documented for agents");
-    assert!(query.description.contains("expectation_values(run, observation, expectation: its id, object"), "documented for agents");
-    assert!(query.description.contains("violations(run, observation, expectation, time_s"), "documented for agents");
+    assert!(query.description.contains(crabsim_catalogue::RESULTS_TABLES_FILE), "{}", query.description);
+    let path = crabsim_catalogue::write_results_tables(setup.catalogue.folder()).unwrap();
+    let tables = std::fs::read_to_string(&path).unwrap();
+    for table in ["runs", "observations", "statistics", "histograms", "failure_profiles", "expectation_values", "violations"] {
+        let section = tables.split(&format!("\n## {table}\n")).nth(1).unwrap_or_else(|| panic!("no section for {table}"));
+        let section = section.split("\n## ").next().unwrap();
+        for column in columns(table) {
+            assert!(section.contains(&format!("`{column}`")), "{table}'s section doesn't describe {column}");
+        }
+    }
+    for statistic in crabsim_catalogue::STATISTICS {
+        assert!(tables.contains(&format!("`{statistic}`")), "{statistic} isn't described");
+    }
 }
 
 #[test]
@@ -116,4 +127,8 @@ fn a_query_that_isnt_sql_says_why() {
     let error = setup.err("query_results", json!({ "sql": "SELECT nothing FROM nowhere" }));
     assert_eq!(error["kind"], "invalid_input");
     assert!(error["message"].as_str().unwrap().contains("nowhere"), "{error}");
+    // It names the file describing every table, which it wrote.
+    let tables = setup.folder.path.join(".crabsim").join(crabsim_catalogue::RESULTS_TABLES_FILE);
+    assert!(error["message"].as_str().unwrap().contains(crabsim_catalogue::RESULTS_TABLES_FILE), "{error}");
+    assert!(tables.is_file());
 }

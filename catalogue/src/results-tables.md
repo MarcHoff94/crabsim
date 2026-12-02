@@ -1,0 +1,110 @@
+# The results store's tables
+
+`query_results` runs one read-only SQL query (SQLite) on the results store, which holds every run's settings and results, by agents and people alike: at most 1,000 rows and 5 seconds. These are its tables, each a `## ` section, then the statistics and the functions. Shares are 0 to 1 and times in seconds.
+
+Example: `SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object HAVING AVG(value) > 0.3`
+
+## runs
+
+One row per run.
+
+- `number`: the run's number, from 1
+- `id` TEXT: `'run-'` and its number, such as `'run-3'`, which the other tables' `run` hold
+- `model_path`
+- `model_text`: the canonical model file the run used
+- `model_hash`: SHA-256 of `model_text`, so equal hashes mean the same model
+- `seed` TEXT
+- `length_s`, `warm_up_s`, `observations`
+- `label`
+- `source`: `'mcp'` or `'cli'`
+- `crabsim_version`
+- `started` and `finished`: UTC ISO 8601
+- `state`: `queued`, `running`, `done`, `failed`, `cancelled` or `interrupted`
+- `process`: the lock id of the crabsim process that ran it
+- `crabsim_build`: the git commit crabsim was built from
+- `agent`: such as `'agent-3 (claude-code)'` or `'the user'`
+- `deterministic`: 1 for a run without randomness, no object failing
+- `stage`: `'verification'` or `'validation'` for a run checking a stage, NULL for an experiment
+- `check_number`: the number of the first run of the check it is part of, one run for each of the stage's settings
+- `checked_change`: the number of the newest change in the model file's history it checked
+- `expectations`: a JSON list of the ids of the expectations it judged, NULL for all
+
+## observations
+
+One row per observation of a run.
+
+- `run`, `number` from 1
+- `seed` TEXT: the observation's own seed
+- `events`, `wall_time_s`
+- `error`, `error_time_s`: simulated seconds
+
+## statistics
+
+One row per figure of an observation that ran to its end.
+
+- `run`, `observation`
+- `object`: the instance's name
+- `class`
+- `built_in_class`: `Source`, `Station`, `Buffer`, `Drain`, `Conveyor` or `CrossConveyor`
+- `statistic`: its name, see "Statistics" below
+- `value` REAL
+
+## expectation_values
+
+One row per expectation and subject of an observation that ran to its end, the model's expectations as `model_text` holds them.
+
+- `run`, `observation`
+- `expectation`: its id
+- `object`: the instance, NULL for the model or a class's mean
+- `value` REAL: in the figure's own unit, a share 0 to 1, times in seconds, a state 1 when in it and 0 otherwise, NULL where it had none
+
+## violations
+
+The first moment each limit with `always` was broken in an observation.
+
+- `run`, `observation`, `expectation`
+- `time_s`: simulated seconds since Init
+- `object`
+- `mu`: the MU's id
+- `value`
+- `class` and `step`: for a limit on which MUs an object takes, the MU's class and its current step as it entered, `'none'` without one, NULL otherwise
+
+## histograms
+
+How long each Buffer or Conveyor held each number of MUs, one row per bar with any time.
+
+- `run`, `observation`, `object`
+- `from_mus`, `to_mus`: NULL for a last bar that takes everything from `from_mus`
+- `time_s`
+
+The bars are 1 MU wide or, with more MUs, a wider power of 2, unless the model sets `histogram_bar_width`.
+
+## failure_profiles
+
+One row per failure profile that can fail, of an observation that ran to its end. The object's own `failed_share` and `failures` count every profile together.
+
+- `run`, `observation`, `object`
+- `profile`: the failure profile's name
+- `failures`: how many began
+- `failed_s`: how long it failed, in seconds
+- `time_basis`: `simulation`, `working` or `processing`, what counts down to its failures
+- `availability`: achieved on its own time basis, 0 to 1, NULL when nothing counted
+
+## Statistics
+
+The names in `statistics.statistic`:
+
+- `mus_in`, `mus_out`
+- `working_share`, `blocked_share`, `idle_share`, `receiving_share` (a place reserved for an MU a conveyor is handing over), `failed_share`, `paused_share`: each 0 to 1 of the time measured after the warm-up
+- for a Station with a capacity above 1 or a Conveyor, `working_full_share`, `working_not_full_share` and `working_partly_blocked_share`: the three parts of `working_share`. For a Conveyor: moving MUs with its start taken so that no MU could enter, moving with room at its start, and moving while the MU at its end waits for a successor
+- `failures`, `availability` (0 to 1)
+- for Drains, `throughput_per_hour` and `mean_lead_time_s`
+- for Buffers and Conveyors, `mean_mus`, `min_mus` (the fewest held for any time), `max_mus` and `median_mus` (weighted by time, the fewest MUs of the histogram bar holding it)
+- for Buffers with a limit, `full_share`
+- for Conveyors, `mean_length_taken_share` and `max_length_taken_share` (the whole lengths of the MUs on it, over its length, from 0 to 1) and `mean_crossing_time_s` and `max_crossing_time_s` (from an MU's booking point crossing its start to crossing its end, the longest including the MU on it longest)
+- for Stations that worked on MUs with a work plan or a detour, `mus_on_plan` (worked on for their plan's step or their detour) and `mus_off_plan` (on their way somewhere else, which shows routing mistakes)
+- for CrossConveyors, `switching_share` (an MU standing at its centre to turn, or the release time after one, part of `working_share`) and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right` (MUs out of each side that had any)
+
+## Functions
+
+Besides SQLite's own functions, such as `avg`, `min`, `max` and `count`, there are `sqrt`, `power`, `ln`, `exp` and `log10`, for example to work out a standard deviation.

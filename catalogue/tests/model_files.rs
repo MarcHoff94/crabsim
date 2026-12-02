@@ -71,7 +71,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
     assert_eq!(model.save().trim_end(), example, "the example is in canonical form");
     assert!(!model.classes.is_empty(), "the example shows a derived class");
     let names: Vec<&str> = format["topics"].as_array().unwrap().iter().map(|topic| topic["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["objects", "classes", "mu_classes", "conveyors", "rules", "expectations", "statistics", "code"]);
+    assert_eq!(names, ["objects", "classes", "mu_classes", "conveyors", "rules", "expectations", "statistics", "code", "changes"]);
     for name in &names {
         assert!(overview.contains(&format!("`{name}`")), "the overview lists {name}");
     }
@@ -115,6 +115,37 @@ fn the_format_files_are_written_again_when_they_differ() {
 
 /// The format took the place of a schema, a text of how objects behave and an example (issue 58):
 /// everything a model file can hold is in it.
+/// A schema's fields as the `changes` topic writes them: `{name, to, position?}`.
+fn fields_of(schema: &Value, leave_out: &str) -> String {
+    let required: Vec<&str> = schema["required"].as_array().map(|names| names.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let fields: Vec<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|name| *name != leave_out)
+        .map(|name| if required.contains(&name.as_str()) { name.clone() } else { format!("{name}?") })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
+}
+
+/// Issue 58: edit_model's schema gives agents no prose, so the `changes` topic must say every kind
+/// of change with exactly its fields.
+#[test]
+fn the_changes_topic_has_every_kind_of_change_with_its_fields() {
+    let setup = Setup::new("format-changes");
+    let changes = setup.ok("model_file_format", json!({ "topic": "changes" }))["text"].as_str().unwrap().to_string();
+    let schema = &setup.catalogue.operations().find(|o| o.name == "edit_model").unwrap().input_schema;
+    let kinds = schema["$defs"]["Change"]["oneOf"].as_array().unwrap();
+    assert!(kinds.len() >= 28, "{} kinds", kinds.len());
+    for kind in kinds {
+        let name = kind["properties"]["change"]["const"].as_str().unwrap();
+        let line = format!("- `{name} {}`:", fields_of(kind, "change"));
+        assert!(changes.contains(&line), "the changes topic has no line `{line}`");
+    }
+    let draft = format!("`{}`", fields_of(&schema["$defs"]["DraftInput"], ""));
+    assert!(changes.contains(&draft), "the changes topic doesn't give a draft as {draft}");
+}
+
 #[test]
 fn the_format_covers_every_attribute_state_and_statistic() {
     let setup = Setup::new("format-covers");
@@ -253,11 +284,51 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);
     }
     for (name, input) in inputs {
-        let schema = &setup.catalogue.operations().find(|o| o.name == name).unwrap().input_schema;
-        let validator = jsonschema::validator_for(schema).unwrap();
-        let errors: Vec<_> = validator.iter_errors(&input).map(|error| error.to_string()).collect();
-        assert!(errors.is_empty(), "{name} accepts {input}, but its schema refuses it: {errors:?}");
+        let operation = setup.catalogue.operations().find(|o| o.name == name).unwrap();
+        for (whose, schema) in [("its", &operation.input_schema), ("an agent's", &operation.agent_input_schema)] {
+            let validator = jsonschema::validator_for(schema).unwrap();
+            let errors: Vec<_> = validator.iter_errors(&input).map(|error| error.to_string()).collect();
+            assert!(errors.is_empty(), "{name} accepts {input}, but {whose} schema refuses it: {errors:?}");
+        }
     }
+}
+
+/// Every field name in a schema, and every keyword used as a keyword, never a field's name.
+fn names_and_keywords(schema: &Value, names: &mut std::collections::BTreeSet<String>, keywords: &mut std::collections::BTreeSet<String>) {
+    let Value::Object(fields) = schema else { return };
+    for (keyword, inner) in fields {
+        keywords.insert(keyword.clone());
+        match (keyword.as_str(), inner) {
+            ("const" | "enum" | "default" | "examples" | "required", _) => {}
+            ("properties", Value::Object(named)) => named.iter().for_each(|(name, inner)| {
+                names.insert(name.clone());
+                names_and_keywords(inner, names, keywords);
+            }),
+            ("$defs", Value::Object(named)) => named.values().for_each(|inner| names_and_keywords(inner, names, keywords)),
+            (_, Value::Array(schemas)) => schemas.iter().for_each(|inner| names_and_keywords(inner, names, keywords)),
+            (_, inner) => names_and_keywords(inner, names, keywords),
+        }
+    }
+}
+
+/// Issue 58: what an agent loads of a tool is its description and this schema.
+#[test]
+fn an_agents_input_schema_has_every_field_without_what_tells_a_model_nothing() {
+    let setup = Setup::new("agent-schemas");
+    for operation in setup.catalogue.operations() {
+        let (mut names, mut keywords) = Default::default();
+        names_and_keywords(&operation.input_schema, &mut names, &mut keywords);
+        let (mut agents_names, mut agents_keywords) = Default::default();
+        names_and_keywords(&operation.agent_input_schema, &mut agents_names, &mut agents_keywords);
+        assert_eq!(agents_names, names, "{}", operation.name);
+        for keyword in ["$schema", "title", "format"] {
+            assert!(!agents_keywords.contains(keyword), "{}'s schema for agents has {keyword}", operation.name);
+        }
+        let prose = agents_keywords.contains("description");
+        assert_eq!(prose, !["edit_model", "query_model"].contains(&operation.name) && keywords.contains("description"), "{}", operation.name);
+    }
+    let export = setup.catalogue.operations().find(|o| o.name == "export_model").unwrap();
+    assert!(export.agent_input_schema["properties"]["format"].is_object(), "a field called format stays");
 }
 
 #[test]

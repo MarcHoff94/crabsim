@@ -6,7 +6,8 @@ use crate::error::{ErrorKind, ModelProblem, OperationError};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use crate::folder::ModelsFolder;
+use std::path::{Path, PathBuf};
 
 pub(crate) fn entries() -> Vec<Entry> {
     let mut entries = vec![
@@ -446,46 +447,145 @@ const EXAMPLE: &str = r#"{
   ]
 }"#;
 
+/// The model file format for agents (issue 58), one document of an overview and topics, which an
+/// agent reads a topic at a time through `model_file_format`, or searches as a file in `.crabsim`.
+const DOCUMENT: &str = include_str!("model-file-format.md");
+
+/// The document's file in the models folder's `.crabsim`, and the JSON Schema's beside it.
+pub const FORMAT_DOCUMENT_FILE: &str = "model-file-format.md";
+pub const FORMAT_SCHEMA_FILE: &str = "model-file.schema.json";
+
+/// The document's topics: the name `model_file_format` takes, the section's heading, and what it
+/// covers, in the document's order.
+pub const FORMAT_TOPICS: [(&str, &str, &str); 8] = [
+    ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
+    ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
+    ("mu_classes", "MU classes and work plans", "MU classes, footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
+    ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride and are handed over; a cross conveyor's sides, exits, switch and release times"),
+    ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
+    ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
+    ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
+    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, and what code can do"),
+];
+
+/// The whole document, with its list of topics and its example filled in.
+pub(crate) fn format_document() -> String {
+    let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}`, {heading}: {about}.")).collect();
+    let example = crabsim_model::load(EXAMPLE).expect("the example is a valid model").save();
+    DOCUMENT.replacen("{topics}", &topics.join("\n"), 1).replacen("{example}", example.trim_end(), 1)
+}
+
+/// The overview, or a topic's section, of the whole document.
+fn format_part(document: &str, topic: Option<&str>) -> String {
+    let start_of = |heading: &str| document.find(&format!("\n## {heading}\n")).map(|at| at + 1).expect("every topic has its section");
+    match topic.and_then(|name| FORMAT_TOPICS.iter().position(|(topic, _, _)| *topic == name)) {
+        None => document[..start_of(FORMAT_TOPICS[0].1)].trim_end().to_string(),
+        Some(index) => {
+            let end = FORMAT_TOPICS.get(index + 1).map_or(document.len(), |(_, heading, _)| start_of(heading));
+            document[start_of(FORMAT_TOPICS[index].1)..end].trim_end().to_string()
+        }
+    }
+}
+
+/// Writes the document and the JSON Schema into the models folder's `.crabsim`, each only when it
+/// is missing or differs, as from another build, and gives their paths, for an agent that searches
+/// files rather than calling an operation. Written to a temporary file first and renamed, so a
+/// reader never sees half of one.
+pub fn write_format_files(folder: &ModelsFolder) -> std::io::Result<(PathBuf, PathBuf)> {
+    let directory = folder.crabsim_folder();
+    std::fs::create_dir_all(&directory)?;
+    let schema = serde_json::to_string_pretty(&crabsim_model::schema::schema()).expect("a schema is JSON") + "\n";
+    let mut written = Vec::new();
+    for (name, text) in [(FORMAT_DOCUMENT_FILE, format_document()), (FORMAT_SCHEMA_FILE, schema)] {
+        let path = directory.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            let temporary = directory.join(format!("{name}.{}.tmp", std::process::id()));
+            std::fs::write(&temporary, &text)?;
+            std::fs::rename(&temporary, &path)?;
+        }
+        written.push(plain(path));
+    }
+    Ok((written.remove(0), written.remove(0)))
+}
+
+/// A path as people and agents write it: on Windows, without the `\\?\` that canonicalising the
+/// models folder puts before it, which other programs' file tools may not read.
+fn plain(path: PathBuf) -> PathBuf {
+    let plain = match path.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(rest) if rest.starts_with(r"UNC\") => Some(format!(r"\\{}", &rest[4..])),
+        Some(rest) => Some(rest.to_string()),
+        None => None,
+    };
+    plain.map_or(path, PathBuf::from)
+}
+
+#[cfg(test)]
+mod plain_paths {
+    use super::*;
+
+    #[test]
+    fn a_windows_path_loses_its_verbatim_prefix() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\marcu\models\.crabsim\model-file-format.md")), PathBuf::from(r"C:\Users\marcu\models\.crabsim\model-file-format.md"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\models")), PathBuf::from(r"\\server\share\models"));
+        assert_eq!(plain(PathBuf::from("/home/user/models")), PathBuf::from("/home/user/models"));
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ModelFileFormatInput {}
+pub struct ModelFileFormatInput {
+    /// One topic of the document to give: objects, classes, mu_classes, conveyors, rules,
+    /// expectations, statistics or code. Left out, the overview.
+    pub topic: Option<String>,
+}
 
-/// How the built-in classes behave, which the schema can't say.
-const SEMANTICS: &str = "An MU (moveable unit) is one item flowing through the model. Objects pass MUs along `connections` by push: an object holding a finished MU offers it on to its successors, the objects its connections lead to, and a move takes no simulated time. \
-Each connection has an `exit`, its place among the connections out of its object, and an `entrance`, its place among those into the object it leads to, each numbered 1 to n per object with no gaps or repeats, so the list's own order means nothing. The successors are tried round-robin in exit order, starting after the one that took the last MU, skipping any that can't take one now. Nothing reads the entrance order yet, so it doesn't change results. When none can, the object is blocked: it keeps the MU and waits in line at each of them, and when a successor frees up, the predecessor whose MU has been ready to leave longest gets it first, whichever object holds it. \
-A Source creates one MU, which takes its `interval`, then offers it on. It creates the next only once that one has left, so a blocked Source falls behind and loses arrivals rather than piling them up. Its interval is 0 by default, which creates the next MU as soon as one leaves, so such a Source must reach every Drain through an object that takes time. \
-A Station is one machine that works on up to its `capacity` of MUs at once, 1 by default and at most 10,000, each for its `process_time`, then offers each on, blocked until a successor takes it. With `start` \"individual\", the default, each MU starts on entry; with \"batch\", work begins once it is full, all finishing together, and it takes no MU until it is completely empty again. A finished MU waiting to leave keeps its place, and finished MUs leave earliest finished first. Work outranks blocking: a Station is blocked only when nothing is in work and a finished MU can't leave. With `failures`, it fails at random: `availability` is the share of time it isn't failed, the time between failures follows from it and the mean repair time, and while it's failed all its work is frozen and it takes and releases nothing. A Station with a process time of 0 is a dummy Station that passes MUs straight on. `starting_mus` puts that many MUs in it at the start, at most its capacity: a full starting batch begins work at once, a part of one waits. \
-A Buffer holds MUs, up to its `capacity`: a whole number from 1, or \"unlimited\", the default, which takes every MU and grows as far as it's filled (-1 is read as unlimited too). Each MU stays for the `dwelling_time`, 0 by default, counted from its own entry, and then the Buffer offers on one MU at a time, chosen by its `exit_strategy` among those whose dwelling time is over: \"first_in_first_out\", the default, or \"last_in_first_out\". `starting_mus` puts that many MUs in it at the start, at most its capacity. Its fill statistics include a histogram of 64 bars of how long it held each number of MUs: `histogram_bar_width` sets how many MUs each bar covers, the last then taking everything beyond, and left out it is automatic, one MU each, doubling as more come. A Buffer is idle when empty, holding while it has MUs, and blocked when an MU that may leave can't: its working_share is the time it was holding. A full Buffer takes no MU, so what feeds it is blocked. A Source with an interval of 0 must not reach a Buffer with no limit through objects that take no time. \
-A Drain takes every MU it's offered at once, so it's never blocked, and measures throughput and lead time, from leaving the Source to entering the Drain. \nAny object can have `failures` and be interrupted: failed at random, stopped by hand or paused. While interrupted, a Station's work and a Source's interval freeze, a Drain refuses MUs, and a Buffer takes and releases nothing, its dwelling time running on unless `stop_freezes_dwelling` is true. An interrupted object waiting to pass an MU on keeps its place in line. \
-MUs have classes too: an MU class derives from the built-in class MU, or from another MU class, and is never placed as an instance. It gives its MUs a footprint, `length` along the way it travels and `width` across it, in metres, 0.6 by 0.4 by default, and a `booking_point`, a share of its length from its front, 0 at the front and 1 at the rear, 0.5 by default, which decides when an MU passes from one object to the next. A Source makes MUs of its `mu_class`, MU by default, and `mu_values` changes any of those values for its MUs alone. Only objects whose geometry counts, such as conveyors, read an MU's values: a Source, Station, Buffer or Drain takes any MU. \
-An MU class can have a `work_plan`, a list of steps such as [{\"at\": \"Saw\", \"process_time\": \"0:40\"}, {\"at\": \"Mill\"}, {\"at\": \"Shipping\"}], which its MUs follow, and a Source's `mu_values` can give its MUs their own. Each step names a destination: an instance, or a class standing for any of its instances or of classes derived from it, never an MU class. An MU's next destination is its plan's current step. Entering a Station its next step names, it is worked on for the step's `process_time`, or the Station's own without one, and moves on to its next step; entering any other object its next step names, such as a Drain, moves it on too. At a Station its next step doesn't name, it is worked on for the Station's own time and keeps its step, counted as off plan. A Station's `detour` names a destination every MU it works on goes to first, such as Rework, before carrying on with its plan: while it has a detour that is its next destination, and reaching it clears it. MUs started in an object have no plan. Only an object whose `distribution` is {\"by_destination\": {\"then\": \"round_robin\"}}, or with a weighted strategy as `then`, reads an MU's destination: it offers the MU only to its successors from which the MU's next destination can be reached along the connections, chosen among by `then`, and waits for one of them when they are all blocked. An MU with no destination left, or one none of them reaches, is offered to every successor. A Source, Station, Buffer or Conveyor can route by destination. \
-Instances are built in file order. Each instance's random numbers come from the run's seed and its `stream`, which crabsim gives it when it's added and keeps through edits, so changing a model changes no other instance's random numbers and variants compare pair by pair. An instance the file gives no stream, as in a file from before streams, gets the next unused one in file order when the model is read, and crabsim writes them in when it saves the file. \
-A Conveyor carries MUs along its `path`, a list of segments that starts at the Conveyor's position, heading along its rotation, each segment starting where the one before ends: a straight, such as {\"straight\": 10}, an arc, such as {\"arc\": {\"radius\": 1.5, \"angle\": 90}}, a transition curve easing from the bend before it to a radius or to straight, such as {\"transition\": {\"length\": 1, \"to_radius\": 1.5}}, and a helix, such as {\"helix\": {\"radius\": 1.2, \"turns\": 2, \"rise\": 3}}, angles and turns positive to the left. Any segment may have a `rise` in metres, negative falling. Lengths are in plan, and only the path's length in 3D changes results: bends and slopes don't slow MUs. A bend may be no tighter than half the Conveyor's width or its `min_radius`, and no segment steeper than its `max_incline`, 30 degrees by default. Its `direction`, \"forward\" by default or \"backward\", says which end MUs enter at: backward they enter at the path's last point. get_attributes gives a Conveyor's worked-out ends, length and bounds, so what comes after it can be placed where it ends. It moves them at its `speed` in metres per second, 0.5 by default, holding as many as fit along it with at least its `gap` between two, 0 by default, and refusing an MU wider than its `width`, 0.6 by default, or longer than its path. An MU enters with its booking point at the start, so the length from its front to its booking point plus the gap must be free there, and a predecessor refused waits as for any object. MUs close up behind one waiting at the end, unless `accumulating` is false, which stops every MU on the Conveyor as a whole when its first can't leave, to start together again. When an MU's front reaches the end it is offered to the successors, and one that takes it is receiving, its place taken, until the MU's booking point crosses the end, when the MU moves to it; with the booking point at the front that is at once. A transfer once begun always finishes, even if the successor is interrupted meanwhile. Entering by its booking point, an MU takes the conveyor's length over its speed to cross it when nothing stops it. An interrupted Conveyor stops every MU on it and takes and passes on none. A Conveyor can lead straight into another Conveyor: the second reserves the space under the MU's front from when it touches its start, an MU on both moves at the slower of their speeds, and the MUs behind it close up to its rear. An MU on two Conveyors, while one is interrupted, moves at the speed of the one its booking point is on. \
-Statistics per object: working_share, blocked_share, idle_share, receiving_share, failed_share and paused_share of the time after the warm-up, MUs in and out, failures, and achieved availability. A Station with a capacity above 1 also has working_share's three parts, which add up to it: working_full_share (every place in work), working_not_full_share (working with free places) and working_partly_blocked_share (working while a finished MU can't leave). A model never has a bottleneck by name: look for the Station busy and full or stopped the most while what comes before it is blocked and what comes after it is idle, as find_bottleneck does. A Buffer also has mean_mus, min_mus, max_mus, median_mus and, with a limit, full_share, and run_results gives its histogram when it is named in objects. A Station that worked on MUs with a work plan or a detour has mus_on_plan, those worked on for their step or detour, and mus_off_plan, those on their way somewhere else, which shows MUs going the wrong way. A model's `expectations` say what it must achieve, each a check crabsim judges on its own after every run (ADR 0030), with an `id`, its `text` as one line, a `stage`, `verification` by default or `validation`, and optional `assumptions` and `source`. A line is `[every|mean] <instance, class or model>.<figure> <scope> <comparison> <value>`: an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; or `model`, its Drains together. The figure is one of list_figures', with the scopes it can be read over: `since start` (after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, a limit at every moment, such as `Buffer X.mus always <= 20`, whose first violation is reported with its time and MU. The comparison is >=, <=, >, <, = or !=, and the value has an explicit unit: a share as a percentage (`60%`), a rate with its unit (`4000/h`, `70/min`, `96000/d`), a time with its unit (`90s`, `30min`, `2h`, `1:30`), MUs plainly (`20`), a state by its name (`busy`). Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h` or `model.mean_lead_time_s last 8h <= 2h`. run_results gives each one's verdict: met, not met, undecided when an experiment's 95% interval straddles its value, with how many observations would decide it, or error when it couldn't be judged. A line about each MU entering an object, with no scope word, `every` allowed: `Weld 1.entering_mu.class = Frame` (its MU class, a listed class standing for those derived from it), `Mill.entering_mu.step in Welding, Deburr` (each MU's current step as it enters: what its detour names while it has one, else its work plan's current step, a listed class standing for the classes derived from it and their instances, an instance for itself alone; an MU without a step breaks it), `=` and `!=` for one name, `in` and `not in` for several, on any object MUs enter, or `Shipping.entering_mu.lead_time_s <= 1h`, each MU's lead time into a Drain, or the model's into any. A limit on classes or steps is a check, not a constraint: its value is the number of MUs that broke it, and not met names the first, with its time, MU, class and step. The older `Mill.class always in Frame` and `Drain.lead_time_s always <= 1h` are still read, and saved in this form. The operation syntax gives each kind of line and value with examples. A run with `deterministic` true has no failures, for verifying the model does what was specified. \
-The model's `expectations` are exactly what is agreed: the user's own, written directly, and those of accepted requests, each naming its `request`. An expectation may give its own `length`, `warm_up` and `observations` for its check. An agent proposes lines only through the model's `requests` (ADR 0030, amended): each has an `id`, the user's own `words`, exactly, or for the agent's own suggestion its `reason`, the `agent` that wrote it, a `restatement`, its `drafts`, each a line written as an expectation is, new, replacing an agreed line it names in `replaces`, or removing one, {\"removes\": \"e1\"} alone, its `thread` of the user's answers and notes of what changed since, and its `state`: `waiting`, the default, `accepted` or `declined`. Drafts are judged in checks but count for no stage. The user answers a whole request with answer_request: accept, when its drafts become agreed expectations with the same ids; ask for changes with a comment, which its agent works into the same request; or decline with a reason, after which it stays. An agent revises only its own waiting requests, and never changes an agreed expectation directly. Files of format version 2, whose expectations each had a `state` and whose requests listed them, are read and saved as version 3. Its `stages` give each stage's `length`, `warm_up` and `observations`: verification a day, no warm-up and one deterministic observation by default, validation a day and ten observations with randomness. check_stage checks a stage and get_status says where the model stands. \
-A Source, Station, Buffer, Conveyor or CrossConveyor can decide by rules (ADR 0030): `distribution` {\"rules\": [\"when class = Frame then smallest working_share last 30min of Line A, Line B among those free\", \"when time of day >= 22:00 or time of day < 06:00 then to Night shift\", \"otherwise default\"], \"default\": \"round_robin\"}. The lines are read in order as an MU is passed on, and the first whose conditions hold decides; when none does, or a line says `default`, the `default` strategy decides, round robin when left out, or weighted, or by destination. A line is `when <conditions> then <action>`, or `otherwise <action>`. Conditions join with `and`, which binds first, and `or`: `class = <MU class>` or `!=`, a comma-separated list for any, a class standing for those derived from it; `destination = <destination>` or `!=`, the MU's next one; `time of day <comparison> <hh:mm>`, counted from the run's start; `<instance>.state now = <state>` or `!=`, a stop by hand counting as failed; or `<instance>.<figure> <now|since start|last <time>> <comparison> <value>`, the value with its unit as in an expectation, or another instance's figure in the same unit. A rule reads figures the statistics keep as the run goes: mus now, and the shares, mus_in, mus_out, failures, availability, throughput_per_hour, mean_lead_time_s and mean_mus since start or over the last stretch, which is kept in 60 buckets, so it covers its length and up to one bucket more, and since statistics began while the run is younger than it. It names other objects, never the one deciding. Actions: `to <successor>`, the MU waiting for it alone; `smallest` or `largest <figure> <scope>`, each successor's, `of` some successors or all, `among those free` (the default: offered to them best first, the first free taking it) or `and wait` (only the best, waited for); `round robin` among some successors or all; `weighted among` some, by the object's own weighted ranking, so its default must be weighted; or `default`. `step = <class or instance>` or `!=`, a comma-separated list for any, is the MU's current step, as an expectation reads it. \
-A Station's `process_time` can be by MU (ADR 0030): {\"rules\": [\"when class = Frame then 30s\", \"when step = Deburr then 50s\", \"otherwise default\"], \"default\": \"20\"}, its lines read as an MU enters, the first that holds giving its time (such as `30s`, `2min` or `1:30`, a bare number being seconds) or `default`; `default`, required, is the Station's own time, for MUs no line gives one, which an intervention changes and a weighted strategy weighs. A line has the conditions a distribution's rules have, without `destination`, and with `step`. A work plan step's own time wins for an MU on plan at the Station. A Station with capacity decides each MU's time as it enters, even in batch mode. Renaming an instance or class renames it in the rules.";
+/// A topic of the model file format.
+#[derive(Serialize, JsonSchema)]
+pub struct FormatTopic {
+    /// What `topic` takes.
+    pub name: String,
+    /// What it covers.
+    pub about: String,
+}
 
 #[derive(Serialize, JsonSchema)]
 pub struct ModelFileFormatOutput {
-    /// The model file's JSON Schema (draft 2020-12), with every field, attribute and rule.
-    pub schema: serde_json::Value,
-    /// How the built-in classes behave: Source, Station, Buffer and Drain, how MUs move, failures
-    /// and what is measured.
-    pub semantics: String,
-    /// A small valid model in canonical form, as crabsim saves it.
-    pub example: String,
+    /// `overview`, or the topic given.
+    pub topic: String,
+    /// The overview or the topic, in Markdown.
+    pub text: String,
+    /// Every topic, with what it covers.
+    pub topics: Vec<FormatTopic>,
+    /// The whole document, the overview and every topic as `## ` sections, as a file in the
+    /// models folder's `.crabsim`, for an agent that searches files. Left out if it couldn't be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    /// The model file's JSON Schema as a file beside it, for checking a file against it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
 }
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files: their JSON Schema, with every field, attribute and rule, how the built-in classes Source, Station, Buffer, Drain and Conveyor behave and how MUs move between them, what MU classes are, and a small valid example in canonical form. Read it before writing or judging a model. Times are text such as \"90\", \"1:30\" or \"2d 06:00:00\", and an instance or class sets only the attributes it changes from its class.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and eight topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured) and code (user code). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `document` is the whole document as a file, the topics as `## ` sections, which an agent with file tools can search instead, and `schema` the JSON Schema beside it. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;
 
-    fn run(_: &Catalogue, _: ModelFileFormatInput) -> Result<ModelFileFormatOutput, OperationError> {
-        let example = crabsim_model::load(EXAMPLE).expect("the example is a valid model").save();
-        Ok(ModelFileFormatOutput { schema: crabsim_model::schema::schema(), semantics: SEMANTICS.to_string(), example })
+    fn run(catalogue: &Catalogue, input: ModelFileFormatInput) -> Result<ModelFileFormatOutput, OperationError> {
+        if let Some(topic) = input.topic.as_deref().filter(|topic| !FORMAT_TOPICS.iter().any(|(name, _, _)| name == topic)) {
+            let names: Vec<&str> = FORMAT_TOPICS.iter().map(|(name, _, _)| *name).collect();
+            return Err(OperationError::invalid_input(format!("there is no topic `{topic}`: the topics are {}", names.join(", "))));
+        }
+        let document = format_document();
+        let files = write_format_files(catalogue.folder()).ok();
+        Ok(ModelFileFormatOutput {
+            topic: input.topic.clone().unwrap_or_else(|| "overview".to_string()),
+            text: format_part(&document, input.topic.as_deref()),
+            topics: FORMAT_TOPICS.iter().map(|(name, _, about)| FormatTopic { name: name.to_string(), about: about.to_string() }).collect(),
+            document: files.as_ref().map(|(document, _)| document.display().to_string()),
+            schema: files.as_ref().map(|(_, schema)| schema.display().to_string()),
+        })
     }
 }

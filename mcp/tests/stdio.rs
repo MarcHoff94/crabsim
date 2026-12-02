@@ -49,6 +49,9 @@ impl Server {
         assert!(initialised["capabilities"]["tools"].is_object(), "{initialised}");
         let instructions = initialised["instructions"].as_str().unwrap_or_default();
         assert!(instructions.contains("get_status") && instructions.contains("Verify"), "the process is described: {instructions}");
+        // The model file format as a file an agent searches without a call (issue 58).
+        let document = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("model-file-format.md");
+        assert!(document.is_file() && instructions.contains("model-file-format.md"), "the format is a file the instructions name: {instructions}");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }

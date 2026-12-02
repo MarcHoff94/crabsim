@@ -254,7 +254,8 @@ pub struct WriteModelInput {
     #[serde(default)]
     pub overwrite: bool,
     /// With `overwrite`, the hash of the file as you read it: refused as a conflict if it has
-    /// changed since.
+    /// changed since, other than by the user's answers to your requests and changes to your
+    /// drafts.
     pub expected_hash: Option<String>,
 }
 

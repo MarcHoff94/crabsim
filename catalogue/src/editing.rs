@@ -44,6 +44,10 @@ pub const EDIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// How many of an agent's activities a claim keeps, newest first.
 pub const TRAIL_LENGTH: usize = 10;
 
+/// How many hashes a claim keeps that the user's answers carried it over from: more answers
+/// in a row than this between an agent's reads and changes are unlikely.
+const CARRIED_KEPT: usize = 16;
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
@@ -135,6 +139,12 @@ struct Claim {
     /// The file's hash after the agent's last change to it, or when it claimed it if it has made
     /// none. A file whose hash differs was changed by someone else since.
     hash: Option<String>,
+    /// The hashes the file had before the user's answers and draft changes that carried the
+    /// claim over to `hash`, oldest first: an `expected_hash` among them is as good as `hash`,
+    /// since those changes aren't changes to the model (issue 58). Cleared whenever the claim
+    /// sees the file otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carried: Vec<String>,
     /// When a sweep last found a request of the agent's waiting for the user's answer in the
     /// file, which keeps the claim as activity would, without the agent seeming active: the
     /// claim lasts while the user reads (spec issue 172's user story 9).
@@ -157,6 +167,14 @@ struct OldEditor {
     last_active: u64,
 }
 
+impl Claim {
+    /// The claim sees the file as `hash`, other than by being carried over an answer.
+    fn sees(&mut self, hash: Option<String>) {
+        self.hash = hash;
+        self.carried.clear();
+    }
+}
+
 impl State {
     /// Turns a state written before claims into one with claims: an agent that held a file keeps
     /// it, its purpose as its goal, and queues and the user's holds are dropped. Gives whether
@@ -169,7 +187,7 @@ impl State {
                 if let Some(process) = old.process {
                     let goal = old.purpose.unwrap_or_default();
                     let hash = self.records.get(path).cloned();
-                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, awaits_user: 0 });
+                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0 });
                 }
             }
         }
@@ -437,12 +455,25 @@ impl Editing {
             return Ok(());
         }
         if let Some(claim) = self.state().files.get_mut(path).and_then(|file| file.claim.as_mut()) {
-            claim.hash = current;
+            claim.sees(current);
         }
         Err(OperationError::new(
             ErrorKind::ModelChanged,
             format!("`{path}` changed since your last change or read, by the user: read it again (read_model, or get_status, get_attributes, describe_model or query_model), then make your change from what it is now"),
         ))
+    }
+
+    /// Whether the asker's claim on `key` saw the file as `expected` and was carried over from it
+    /// to `current` by the user's answers and draft changes alone, so a change made from
+    /// `expected` isn't a conflict.
+    fn carried_from(&self, key: &str, expected: &str, current: Option<&str>) -> bool {
+        let Asker::Agent(me) = &self.asker else { return false };
+        self.held
+            .state
+            .files
+            .get(key)
+            .and_then(|file| file.claim.as_ref())
+            .is_some_and(|claim| claim.process == *me && claim.hash.as_deref() == current && claim.carried.iter().any(|hash| hash == expected))
     }
 
     /// The asker's agent process, if it holds the claim on `path`.
@@ -565,6 +596,7 @@ pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_has
     let current = current.as_deref().map(crate::edit::hash);
     if let Some(expected) = expected_hash
         && current.as_deref() != Some(expected)
+        && !editing.carried_from(&key, expected, current.as_deref())
     {
         let what = current.as_ref().map_or_else(|| "doesn't exist".to_string(), |hash| format!("has the hash {hash} now"));
         // This tells an agent all that read_again would, so it counts as that one refusal.
@@ -596,7 +628,7 @@ pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
     let Ok(mut held) = Held::open(&crabsim_folder) else { return };
     let hash = crate::edit::hash(text);
     if let Some(claim) = held.state.files.get_mut(&key).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == me && claim.hash.as_deref() != Some(&hash)) {
-        claim.hash = Some(hash);
+        claim.sees(Some(hash));
         held.changed = true;
     }
 }
@@ -630,7 +662,7 @@ impl Editing {
         let key = self.key.clone().expect("a change names its file");
         let hash = crate::edit::hash(text);
         if let Some(claim) = self.claim_mut(&key) {
-            claim.hash = Some(hash.clone());
+            claim.sees(Some(hash.clone()));
         }
         self.state().records.insert(key, hash);
     }
@@ -642,6 +674,9 @@ impl Editing {
         let key = self.key.clone().expect("a change names its file");
         let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
         if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
+            claim.carried.push(before.to_string());
+            let over = claim.carried.len().saturating_sub(CARRIED_KEPT);
+            claim.carried.drain(..over);
             claim.hash = Some(after.to_string());
         }
     }
@@ -716,7 +751,7 @@ impl Editing {
     pub(crate) fn forget(&mut self) {
         let key = self.key.clone().expect("a change names its file");
         if let Some(claim) = self.claim_mut(&key) {
-            claim.hash = None;
+            claim.sees(None);
         }
         self.state().records.remove(&key);
     }
@@ -913,7 +948,7 @@ impl Operation for ClaimModel {
             }
             None => {
                 let trail = vec![Activity { doing: doing.clone(), since: now }];
-                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, awaits_user: 0 });
+                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, carried: Vec::new(), awaits_user: 0 });
             }
         }
         let file = editing.view(&path).expect("just claimed");

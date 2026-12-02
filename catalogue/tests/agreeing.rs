@@ -299,6 +299,31 @@ fn an_answer_neither_refuses_the_agents_next_change_nor_makes_the_check_stale() 
 }
 
 #[test]
+fn the_users_answers_since_an_agent_read_the_model_are_no_conflict_for_its_expected_hash() {
+    let both = Both::new("agreeing-answer-expected-hash");
+    both.propose();
+    let edit_from = |hash: &Value, x: u32| {
+        both.agent.call("edit_model", json!({ "path": "line.json", "expected_hash": hash, "changes": [{ "change": "move_instance", "name": "Out", "position": { "x": x, "y": 0 } }] }))
+    };
+    // The agent read the model, then the user accepted its request: what it read is still good.
+    let read = both.agent.call("read_model", json!({ "path": "line.json" })).unwrap()["file_hash"].clone();
+    both.answer("r1", "accept", None).unwrap();
+    let edited = edit_from(&read, 1).unwrap_or_else(|error| panic!("{error}"));
+    // Several in a row, an answer and the user's change to the agent's draft, carry it too.
+    let proposed = both.agent_edits(json!([{ "change": "add_request", "words": "and quicker", "drafts": [{ "id": "quick", "text": "Out.mean_lead_time_s since start <= 1min" }] }]))["file_hash"].clone();
+    both.answer("r2", "ask_for_changes", Some("30 seconds")).unwrap();
+    both.user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r2", "id": "quick", "text": "Out.mean_lead_time_s since start <= 30s" }] })).unwrap();
+    edit_from(&proposed, 2).unwrap_or_else(|error| panic!("{error}"));
+    // A hash from before the agent's own later change is a conflict, as ever.
+    assert_eq!(edit_from(&edited["file_hash"], 3).unwrap_err().kind, ErrorKind::Conflict);
+    // So is one from before the user's change to the model, answered since or not.
+    let mine = both.agent.call("read_model", json!({ "path": "line.json" })).unwrap()["file_hash"].clone();
+    both.user_edits(json!([{ "change": "move_instance", "name": "In", "position": { "x": 5, "y": 0 } }]));
+    both.answer("r2", "decline", Some("not needed")).unwrap();
+    assert_eq!(edit_from(&mine, 4).unwrap_err().kind, ErrorKind::Conflict);
+}
+
+#[test]
 fn reading_the_model_after_someone_elses_change_lets_the_agent_change_it() {
     let both = Both::new("agreeing-read-again");
     both.propose();

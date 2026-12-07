@@ -10,14 +10,33 @@ related:
 
 ## CLI
 
-Parsed by `clap` in `cli/src/main.rs`.
+Parsed by `clap` in `cli/src/main.rs`. Without a subcommand it runs one model file and prints its statistics:
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--model <FILE>` | the built-in demo | A model file to run. An invalid one prints every problem and runs nothing |
+| `--model <FILE>` | required | A model file to run. An invalid one prints every problem and runs nothing |
 | `--seed <N>` | `0` | Seed for the run's random numbers. The same seed gives the same results |
 | `--length <TIME>` | `1d` | Simulated length, as any time crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` (seconds), `1:30`, `8:00:00`, `30d 12:00:00`. Anything else is refused |
+| `--deterministic` | off | Runs without randomness, for verification: no object fails (ADR 0030) |
+| `--code-log <FILE>` | none | Writes the lines the model's code logs to this file |
 
+Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--models <FOLDER>`; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
+
+## MCP server
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--models <FOLDER>` | required | The models folder, the only place its operations touch. It must not hold source code |
+| `--edit-timeout <TIME>` | `10:00` | How long an agent's claim on a model file lasts unused |
+
+## UI
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--models <FOLDER>` | `crabsim-models` in Documents | The models folder, made with the demo in it the first time |
+| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the models folder |
+| `--mcp <FILE>` | the one built beside the window | The `crabsim-mcp` the chat's agent starts |
+| `--chat-log <FILE>` | none | Records the chat's session, which the chat's tests can replay |
 
 ## Environment
 
@@ -51,6 +70,6 @@ A session starts halted at speed 1. The UI sets 60 times real time.
 
 ## Code references
 
-- `Opts` — `cli/src/main.rs`
+- `Opts`, `SingleRun` — `cli/src/main.rs`; `Opts` — `mcp/src/main.rs`, `ui/src/main.rs`
 - `SessionSettings`, `TimeMode` — `src/live_session.rs`
 - Profiles — `Cargo.toml`

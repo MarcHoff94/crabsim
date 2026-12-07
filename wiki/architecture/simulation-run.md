@@ -22,10 +22,17 @@ pub struct SimulationRun {
     counted_time: SimTime,            // for the zero-time loop guard
     events_at_this_time: u64,
     seed: u64,
+    streams: Vec<u64>,                // each object's stream (ADR 0012)
+    rules: Vec<DistributionRule>,     // each object's distribution strategy (ADR 0016)
+    routing: Arc<Routing>,            // work plans and destinations
     initialised: bool,
     recording: Recording,
     statistics_since: SimTime,
+    hooks: Option<Box<dyn Hooks>>,    // user code, or none (ADR 0029)
+    period_end: SimTime,              // measuring periods: one comparison an event
+    stretch_next: SimTime,            // rules' `last` stretches: one comparison an event
     context: EventContext,
+    // and more: the hook table, measuring periods, watches, time rules, MU locations
 }
 ```
 
@@ -46,18 +53,23 @@ A `ScheduledEvent` is 32 bytes (time, seq, object id, event type), because it is
 | `set_process_time` | Changes a Station's process time from the next MU on, scheduling nothing |
 | `keep_changes_as_default` | Makes changed process times the default state, so Reset keeps them |
 | `clear_statistics` | Starts every object's statistics afresh, such as after a warm-up, and changes nothing else |
+| `set_measuring_period` | Measures in periods from when statistics begin, each period's figures one sample, reported in `RunState::periods` |
+| `watch` | Which MUs watched objects may take (ADR 0030), a setting Reset keeps; only runs judging expectations use it |
+| `location_of` | The object holding an MU, from a table every move writes (`src/locations.rs`) |
+| `take_decisions` | The decisions recorded since last taken, when the recording names them |
 | `set_recording` | Which occurrence kinds to keep from now on: `Recording::NOTHING` (the default), `ALL` (every occurrence of the material flow) or `only(&[...])`, and `with` one kind more, such as `Recording::ALL.with(OccurrenceType::Decided)` for the decision record, which `ALL` leaves out |
 
 Advancing before Init, or Init twice, returns an error rather than panicking. Splitting an advance up gives exactly the same result as advancing at once.
 
 ## Processing an event
 
-1. Count events at the next event's time. Past `ZERO_TIME_EVENT_LIMIT` the run returns `RunError::ZeroTimeLoop` and leaves the event queued, so it keeps refusing until Reset.
-2. Pop the event. The clock moves to its time.
-3. Split the objects around the one named, and call its `execute_event` with the `EventContext` and `OtherObjects`.
-4. Queue every returned `EventTemplate` at `now + exec_time`, with the next `seq`.
+1. Close a measuring period if the next event lies beyond it. Count events at the next event's time. Past `ZERO_TIME_EVENT_LIMIT` the run returns `RunError::ZeroTimeLoop` and leaves the event queued, so it keeps refusing until Reset; beyond `flows::TIME_LIMIT` (about 8,900 years) it returns `RunError::BeyondTimeLimit`.
+2. Pop the event. Roll the rules' stretches if it reaches the next boundary. The clock moves to its time.
+3. Split the objects around the one named, and call its `execute_event` with the `EventContext` and `OtherObjects`. The object schedules what follows through `EventContext::schedule`.
+4. Move the events scheduled into the queue at `now + exec_time`, each with the next `seq`. The list is handed back emptied, so scheduling allocates nothing once it has grown.
+5. If the event noted calls of user code, make them now, first noted first, each counting toward `ZERO_TIME_EVENT_LIMIT`.
 
-An event for an id not in the model returns `RunError::UnknownObject`, and an error from an object becomes `RunError::ObjectFailed`. An advance that fails returns `AdvanceFailure`, holding the error and everything recorded before it, so no caller loses occurrences.
+A `Timer` of user code is queued for no object and found by the same check. Any other event for an id not in the model returns `RunError::UnknownObject`, and an error from an object becomes `RunError::ObjectFailed`. An advance that fails returns `AdvanceFailure`, holding the error and everything recorded before it, so no caller loses occurrences.
 
 ## Order at one time
 
@@ -77,7 +89,8 @@ The heap can't cancel events. A Station's `MUExit` carries an `ExitTicket` with 
 
 ## Code references
 
-- `SimulationRun`, `BoundedAdvance`, `ZERO_TIME_EVENT_LIMIT` — `src/simulation_run.rs`
+- `SimulationRun`, `HookRun`, `ZERO_TIME_EVENT_LIMIT` — `src/simulation_run.rs`
+- `MuLocations` — `src/locations.rs`
 - `ScheduledEvent`, `EventContext`, `ExitTicket` — `src/event.rs`
 - `RunState`, `ObjectState`, `Recording` — `src/report.rs`
 - `RunError`, `AdvanceFailure` — `src/error.rs`

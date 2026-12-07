@@ -6,7 +6,7 @@ section: concepts
 
 ## Facts
 - Time jumps from event to event; nothing changes in between, and no time passes inside an event, so a move takes no simulation time
-- `SimulationRun` holds `BinaryHeap<ScheduledEvent>`; processing: pop earliest → clock to its time → object's `execute_event(context, eventtype, others)` → queue returned `EventTemplate`s at `now + exec_time`
+- `SimulationRun` holds `BinaryHeap<ScheduledEvent>`; processing: pop earliest → clock to its time → object's `execute_event(context, eventtype, others)`, which schedules `EventTemplate`s through `context.schedule` → the run queues them at `now + exec_time` → then makes any user-code calls the event noted
 - A run advances only when asked (`step`, `advance_to`, `advance_bounded`, `advance_events`) and has no end time of its own
 - `SimTime` = 64-bit count of whole milliseconds, for points and lengths; sampled times rounded to the nearest ms; wall time stays `std::time::Duration`
 

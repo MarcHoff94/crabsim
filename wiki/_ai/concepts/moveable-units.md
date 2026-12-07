@@ -14,7 +14,7 @@ section: concepts
 - Occurrences along the way: `MuCreated` (with its kind) → `MuMoved` → `WorkStarted` → `WorkFinished` → ... → `MuLeft { lead_time }`; onto and off conveyors also `MotionPlanned` and `Reserved`
 
 ## Invariants
-- Per-MU data exists only through recorded occurrences (ADR 0004); a headless run records nothing, so memory stays flat
+- Per-MU data of MUs that left exists only through recorded occurrences (ADR 0004); for those in the run, `MuLocations` keeps which object holds each, so memory follows the MUs in the model, not the run's length
 - An MU stays 16 bytes: a size test keeps it there
 
 ## Code locations
@@ -23,3 +23,4 @@ section: concepts
 - `Routing`, `PlanStep` — `src/routing.rs`
 - `Source::create_mu` — `src/materialflow_objects/source.rs`
 - `Drain::process_mu_entrance` — `src/materialflow_objects/drain.rs`
+- `MuLocations` — `src/locations.rs`

@@ -18,7 +18,13 @@ Tests go through the engine's seams, never into an object's insides:
 | `model/tests/model_file.rs` | Model files: text in, a model, its problems or a run out. Validation tests feed broken files and check every problem comes back with its location |
 | `cli/tests/cli.rs` | The CLI's binary, end to end |
 | `src/` unit tests | What can't be seen from outside: a failure part way through an event (`RecordsThenFails`), and in `live_session.rs` the buffer limit and thinning |
-| `ui/tests/` | The UI's view state against a real live session on a fake clock, with no window |
+| `tests/*.rs` beside them | One feature each at the run's interface: `buffer`, `station_capacity`, `conveyor`, `cross_conveyor`, `work_plans`, `distribution`, `rules`, `time_rules`, `watches`, `decisions`, `figures`, `measuring_periods`, `hooks` (user code through Rust hooks) |
+| `model/tests/` | Model files beside `model_file.rs`: rules, expectations, requests, bounds, overlaps, code, and `schema.rs`, which keeps the published schema matching the reader |
+| `catalogue/tests/` | Operations called as JSON, the way an agent calls them, on temporary models folders, as the user (`Setup::new`) or as an agent (`Setup::agent`) |
+| `code-host/tests/wasm.rs` | User code's host, with modules from `code-host/tests/modules/` built for WebAssembly |
+| `chat/tests/` | The chat against recorded ACP sessions (`chat/tests/recordings/`) replayed by a fake agent: no Node, login or tokens |
+| `mcp/tests/stdio.rs` | The MCP server's binary, spoken to over JSON-RPC by hand, and its tool list's size |
+| `ui/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary folder, with no window. `ui/src/main.rs` has a few tests of Bevy and egui themselves |
 
 ## A run test
 
@@ -54,6 +60,7 @@ Use the fake clock: move it, then `sync`, which blocks until the session has han
 - **Check the test can fail.** Break the code on purpose and watch the test go red. This keeps finding tests that never exercised the rule they were named after.
 - **Reset tests:** every new field needs one. A same-seed replay can't detect events left over after Reset, because they land on the replay's own event times.
 - **No speed or timing assertions.** The benchmark measures speed. Tests check what can be observed, such as a headless run returning no occurrences.
+- **Re-run only what failed** while fixing it; `cargo test` at the root builds neither the UI nor the MCP server, which have their own commands in `CLAUDE.md`.
 - **Determinism:** the same seed gives identical results. `seq` order is load-bearing, so a refactor of scheduling must keep every occurrence identical; compare hashes of all occurrences and the final state against `master` before trusting it.
 
 ## Behaviours to keep

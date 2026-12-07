@@ -89,7 +89,7 @@ FailureProfile::new(
 )
 ```
 
-An object has a list of named, independent profiles (`set_failure_profiles`), each with its own stream and a time basis: simulation, working or processing time, checked lazily. The mean time between failures is `mttr_mean / (1/availability - 1)`, with the same distribution shape as the repair time. `availability = 1.0` makes the profile inactive. Each object's random numbers come from the run's seed and its stream (ADR 0012), and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL` and `ERLANG`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
+An object has a list of named, independent profiles (`set_failure_profiles`), each with its own stream and a time basis: simulation, working or processing time, checked lazily. The time between failures has a distribution of its own (`TimeBetweenFailures`, ADR 0032): exponential by default, with the mean `mttr_mean / (1/availability - 1)`, a constant or Erlang shape with that mean, or a `Given` distribution from whose mean the availability follows. `availability = 1.0` makes the profile inactive. Each object's random numbers come from the run's seed and its stream (ADR 0012), and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL`, `ERLANG` and `EXPONENTIAL`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
 
 ## Buffer
 
@@ -116,7 +116,7 @@ A conveyor has geometry: its MUs take room along it, and the booking point decid
 ## Code references
 
 - `ModelObject`, `OtherObjects`, `on_the_object!` — `src/materialflow_objects/model_object.rs`
-- Traits, `MoveableUnit`, `FailureProfile`, `ProcessState` — `src/materialflow_objects/flows.rs`
+- Traits, `MoveableUnit`, `FailureProfile`, `TimeBetweenFailures`, `ProcessState` — `src/materialflow_objects/flows.rs`
 - `Interruptions`, `Interruptible` — `src/materialflow_objects/interruptions.rs`
 - `MultiStation` — `src/materialflow_objects/multi_station.rs`
 - `Conveyor`, `Cross` — `src/materialflow_objects/conveyor.rs`, `cross.rs`

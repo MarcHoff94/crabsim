@@ -312,7 +312,10 @@ impl SingleStation {
 		self.update_statistics(context.time);
 		Ok(Some(exit))
 	}
-	/// Tells the statistics what the station ended up doing.
+	/// Tells the statistics what the station ended up doing. Inlined: PR 135's changes made the
+	/// compiler call it, from every event and entry, which cost the demo 1.8% of its instructions
+	/// (issue 204).
+	#[inline(always)]
 	fn update_statistics(&mut self, now: SimTime) {
 		let state = MachineState::of(self.interruptions.most_serious(), &self.state);
 		self.statistics.observe(now, state, self.content.is_some() as u64);

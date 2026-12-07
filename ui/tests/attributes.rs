@@ -7,7 +7,7 @@ use crabsim::{Position, SimTime};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::State;
 use crabsim::Side;
-use crabsim_ui::attributes::{completions, summary, Form, Names, PlanRow, RepairKind};
+use crabsim_ui::attributes::{completions, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
 use crabsim_ui::view::Change;
 use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
@@ -322,6 +322,55 @@ fn a_failure_profiles_fields_go_round_from_a_value_and_back() {
 }
 
 #[test]
+fn a_profiles_time_between_failures_goes_round_from_a_value_and_back() {
+    for value in [
+        json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": "constant" }),
+        json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 3 } } }),
+        json!({ "repair_time": { "exponential": { "mean": "00:01:00" } }, "time_between_failures": { "exponential": { "mean": "08:00:00" } } }),
+        json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "uniform": { "min": "01:00:00", "max": "03:00:00" } } }),
+        json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "normal": { "mean": "02:00:00", "std": "00:10:00" } } }),
+        json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "mean": "02:00:00", "k": 2 } } }),
+        json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "constant": "02:00:00" } }),
+    ] {
+        let form = Form::new("failure", Some(&value));
+        assert_eq!(form.value(), Ok(value.clone()), "{value}");
+    }
+}
+
+#[test]
+fn choosing_a_whole_time_between_failures_hides_the_availability_and_a_shape_shows_it_again() {
+    let mut form = Form::new("failure", Some(&json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } })));
+    assert_eq!(form.between, Some(BetweenKind::Exponential), "exponential when the file gives none");
+    let shown = |form: &Form| form.parts.iter().filter(|part| !part.label.is_empty()).map(|part| part.label).collect::<Vec<_>>();
+    assert_eq!(shown(&form), ["available %", "repair time"]);
+    form.set_between(BetweenKind::Given(RepairKind::Exponential));
+    assert_eq!(shown(&form), ["repair time", "between mean"]);
+    form.parts[3].text = "8h".into();
+    assert_eq!(form.value(), Ok(json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } })));
+    form.set_between(BetweenKind::Erlang);
+    assert_eq!(shown(&form), ["available %", "repair time", "between k"]);
+    form.parts[3].text = "2".into();
+    assert_eq!(form.value(), Ok(json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 2 } } })));
+    form.set_between(BetweenKind::Exponential);
+    assert_eq!(form.value(), Ok(json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } })), "the default, left out");
+}
+
+#[test]
+fn a_repair_time_can_be_exponential_in_the_window() {
+    let value = json!({ "availability": 0.9, "repair_time": { "exponential": { "mean": "00:01:00" } } });
+    let form = Form::new("failure", Some(&value));
+    assert_eq!(form.repair, Some(RepairKind::Exponential));
+    assert_eq!(form.value(), Ok(value));
+    assert!(RepairKind::ALL.contains(&RepairKind::Exponential));
+}
+
+#[test]
+fn an_explicit_exponential_time_between_failures_waits_for_nothing() {
+    let list = json!([{ "name": "Jam", "stream": 0, "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": "exponential" }]);
+    assert!(Form::new("failures", Some(&list)).matches(Some(&list)));
+}
+
+#[test]
 fn failures_are_a_list_of_named_profiles_each_keeping_its_stream() {
     let list = json!([
         { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "constant": "00:01:00" } },
@@ -391,6 +440,23 @@ fn a_value_reads_as_one_short_line_for_a_class_shown_in_the_inspector() {
     assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } })), "90 % available, repair mean 00:05:00 (Erlang, k 2)");
     assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "uniform": { "min": "0:10", "max": "0:20" } } })), "90 % available, repair 0:10 to 0:20");
     assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "normal": { "mean": "1:00", "std": "0:10" } } })), "90 % available, repair mean 1:00 (normal, sd 0:10)");
+    assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "exponential": { "mean": "1:00" } } })), "90 % available, repair mean 1:00 (exponential)");
+    assert_eq!(
+        summary(&json!({ "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": "constant" })),
+        "90 % available, repair 1:00, a constant time between failures"
+    );
+    assert_eq!(
+        summary(&json!({ "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 3 } } })),
+        "90 % available, repair 1:00, an Erlang time between failures, k 3"
+    );
+    assert_eq!(
+        summary(&json!({ "repair_time": { "constant": "1:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } })),
+        "between failures mean 8h (exponential), repair 1:00"
+    );
+    assert_eq!(
+        summary(&json!([{ "name": "Jam", "repair_time": { "constant": "1:00" }, "time_between_failures": { "constant": "8h" } }])),
+        "Jam: between failures 8h, repair 1:00"
+    );
     assert_eq!(summary(&json!({ "blocked": "waits for the crane", "failed": "spindle" })), "notes on blocked, failed");
 }
 

@@ -1,7 +1,7 @@
 //! Model files at their seam: text in, a model, its problems or a run out.
 
 use crabsim::{demo, ModelDescription, OccurrenceKind, Recording, SimTime, SimulationRun};
-use crabsim_model::{load, Attribute, Capacity, Class, ExitStrategy, Instance, Model, Origin, Problem, StartMode, State};
+use crabsim_model::{load, Attribute, Capacity, Class, ExitStrategy, Instance, Model, Origin, Problem, StartMode, State, TimeBetweenFailures, TimeDistribution};
 use serde_json::{json, Value};
 
 fn secs(s: u64) -> SimTime {
@@ -623,7 +623,7 @@ fn values_are_inherited_through_a_chain_of_classes_and_say_where_they_come_from(
     assert_eq!(a.built_in, "Station");
     assert_eq!(a.attributes.process_time, Some(secs(45)));
     assert_eq!(a.origin(Attribute::ProcessTime), &class("CNC mill"));
-    assert_eq!(a.attributes.failures.as_ref().map(|f| f[0].availability), Some(0.95));
+    assert_eq!(a.attributes.failures.as_ref().map(|f| f[0].availability), Some(Some(0.95)));
     assert_eq!(a.origin(Attribute::Failures), &class("Mill"));
     assert_eq!(a.attributes.description.as_deref(), Some("5-axis"));
     assert_eq!(a.attributes.starting_mus, Some(0));
@@ -1287,6 +1287,103 @@ fn profile(name: &str, availability: f64, stream: Option<u64>) -> Value {
         fields["stream"] = json!(stream);
     }
     fields
+}
+
+fn with_between(availability: Option<f64>, between: Value) -> Value {
+    let mut fields = json!({ "name": "Jam", "repair_time": { "constant": "0:20" }, "time_between_failures": between });
+    if let Some(availability) = availability {
+        fields["availability"] = json!(availability);
+    }
+    fields
+}
+
+fn first_profile(text: &str) -> crabsim_model::Failures {
+    load(text).unwrap().instances[1].attributes.failures.clone().unwrap().remove(0)
+}
+
+#[test]
+fn a_profile_without_a_time_between_failures_has_none_and_saves_none() {
+    let text = mill_with(json!([profile("Jam", 0.8, None)]));
+    assert_eq!(first_profile(&text).time_between_failures, None);
+    assert!(!load(&text).unwrap().save().contains("time_between_failures"));
+}
+
+#[test]
+fn a_shape_for_the_time_between_failures_is_read_and_saved() {
+    for (written, read) in [
+        (json!("exponential"), TimeBetweenFailures::Exponential),
+        (json!("constant"), TimeBetweenFailures::Constant),
+        (json!({ "erlang": { "k": 3 } }), TimeBetweenFailures::Erlang { k: 3 }),
+    ] {
+        let text = mill_with(json!([with_between(Some(0.8), written.clone())]));
+        let profile = first_profile(&text);
+        assert_eq!((profile.availability, profile.time_between_failures.clone()), (Some(0.8), Some(read)));
+        let saved = load(&text).unwrap().save();
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap()["instances"][1]["attributes"]["failures"][0]["time_between_failures"], written);
+        assert_eq!(first_profile(&saved), profile);
+    }
+}
+
+#[test]
+fn a_time_between_failures_given_whole_takes_the_place_of_the_availability() {
+    let text = mill_with(json!([with_between(None, json!({ "constant": "0:20" }))]));
+    let profile = first_profile(&text);
+    assert_eq!(profile.availability, None);
+    assert_eq!(profile.time_between_failures, Some(TimeBetweenFailures::Given(TimeDistribution::Constant(secs(20)))));
+    assert_eq!(profile.availability_share(), 0.5);
+    let saved = load(&text).unwrap().save();
+    assert!(!saved.contains("availability"), "{saved}");
+    assert_eq!(first_profile(&saved), profile);
+    // 20 s up and 20 s repairs: the run's profile is half available, and fails every 40 s.
+    let description = built(&text);
+    let mut run = description.build(3);
+    run.init().unwrap();
+    run.advance_to(secs(400)).unwrap();
+    let mill = run.state().objects.into_iter().find(|object| description.name(object.id) == Some("Mill")).unwrap();
+    assert_eq!(mill.failure_profiles[0].availability, 0.5);
+    assert_eq!(mill.failure_profiles[0].failures, 10);
+}
+
+#[test]
+fn every_distribution_can_be_given_whole_and_an_exponential_is_one() {
+    for given in [
+        json!({ "exponential": { "mean": "00:01:00" } }),
+        json!({ "erlang": { "mean": "00:01:00", "k": 2 } }),
+        json!({ "uniform": { "min": "00:00:30", "max": "00:01:30" } }),
+        json!({ "normal": { "mean": "00:01:00", "std": "00:00:10" } }),
+    ] {
+        let text = mill_with(json!([with_between(None, given.clone())]));
+        let profile = first_profile(&text);
+        assert!(matches!(profile.time_between_failures, Some(TimeBetweenFailures::Given(_))), "{given}");
+        assert_eq!(profile.availability_share(), 0.75, "{given}");
+        let saved = load(&text).unwrap().save();
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap()["instances"][1]["attributes"]["failures"][0]["time_between_failures"], given);
+    }
+}
+
+#[test]
+fn a_repair_time_can_be_exponential() {
+    let text = mill_with(json!([{ "name": "Jam", "availability": 0.8, "repair_time": { "exponential": { "mean": "0:20" } } }]));
+    assert_eq!(first_profile(&text).repair_time, TimeDistribution::Exponential(secs(20)));
+    assert_eq!(first_profile(&load(&text).unwrap().save()).repair_time, TimeDistribution::Exponential(secs(20)));
+    assert_found(&mill_with(json!([{ "name": "Jam", "availability": 0.8, "repair_time": { "exponential": { "mean": "0" } } }])), "/instances/1/attributes/failures/0/repair_time/exponential/mean", "has to take some time");
+}
+
+#[test]
+fn the_availability_and_a_whole_time_between_failures_go_one_without_the_other() {
+    let at = "/instances/1/attributes/failures/0";
+    assert_found(&mill_with(json!([with_between(Some(0.8), json!({ "constant": "0:20" }))])), at, "not both");
+    assert_found(&mill_with(json!([with_between(None, json!("exponential"))])), at, "`availability` is missing");
+    assert_found(&mill_with(json!([{ "name": "Jam", "repair_time": { "constant": "0:20" } }])), at, "`availability` is missing");
+}
+
+#[test]
+fn a_time_between_failures_is_checked() {
+    let at = "/instances/1/attributes/failures/0/time_between_failures";
+    assert_found(&mill_with(json!([with_between(Some(0.8), json!("weibull"))])), at, "not a time between failures");
+    assert_found(&mill_with(json!([with_between(Some(0.8), json!({ "erlang": { "k": 0 } }))])), &format!("{at}/erlang/k"), "at least 1");
+    assert_found(&mill_with(json!([with_between(None, json!({ "constant": "0" }))])), &format!("{at}/constant"), "above 0");
+    assert_found(&mill_with(json!([with_between(None, json!({ "uniform": { "min": "2:00", "max": "1:00" } }))])), &format!("{at}/uniform"), "`min` can't be more than `max`");
 }
 
 #[test]

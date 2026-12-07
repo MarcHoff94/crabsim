@@ -54,7 +54,7 @@ pub fn summary(value: &Value) -> String {
     }
     // Failure profiles, each by name.
     if let Value::Array(profiles) = value
-        && profiles.iter().all(|profile| profile.get("availability").is_some())
+        && profiles.iter().all(|profile| profile.get("repair_time").is_some())
     {
         if profiles.is_empty() {
             return "none".to_string();
@@ -62,7 +62,9 @@ pub fn summary(value: &Value) -> String {
         return profiles
             .iter()
             .map(|profile| {
-                let line = summary(&json!({ "availability": profile["availability"], "repair_time": profile["repair_time"] }));
+                let mut fields = profile.as_object().cloned().unwrap_or_default();
+                fields.retain(|key, _| ["availability", "repair_time", "time_between_failures"].contains(&key.as_str()));
+                let line = summary(&Value::Object(fields));
                 match profile["name"].as_str() {
                     Some(name) => format!("{name}: {line}"),
                     None => line,
@@ -81,19 +83,36 @@ pub fn summary(value: &Value) -> String {
         }
         return line;
     }
-    if let (Some(availability), Some(repair)) = (fields.get("availability").and_then(Value::as_f64), fields.get("repair_time")) {
-        let repair = if let Some(time) = repair.get("constant") {
-            format!("repair {}", text(time))
-        } else if let Some(spread) = repair.get("uniform") {
-            format!("repair {} to {}", text(&spread["min"]), text(&spread["max"]))
-        } else if let Some(spread) = repair.get("normal") {
-            format!("repair mean {} (normal, sd {})", text(&spread["mean"]), text(&spread["std"]))
-        } else if let Some(spread) = repair.get("erlang") {
-            format!("repair mean {} (Erlang, k {})", text(&spread["mean"]), number(&spread["k"]))
-        } else {
-            repair.to_string()
+    if let Some(repair) = fields.get("repair_time") {
+        // A distribution of times in words, after what it is the time of.
+        let spread = |noun: &str, value: &Value| {
+            if let Some(time) = value.get("constant") {
+                format!("{noun} {}", text(time))
+            } else if let Some(spread) = value.get("uniform") {
+                format!("{noun} {} to {}", text(&spread["min"]), text(&spread["max"]))
+            } else if let Some(spread) = value.get("normal") {
+                format!("{noun} mean {} (normal, sd {})", text(&spread["mean"]), text(&spread["std"]))
+            } else if let Some(spread) = value.get("erlang") {
+                format!("{noun} mean {} (Erlang, k {})", text(&spread["mean"]), number(&spread["k"]))
+            } else if let Some(spread) = value.get("exponential") {
+                format!("{noun} mean {} (exponential)", text(&spread["mean"]))
+            } else {
+                value.to_string()
+            }
         };
-        return format!("{} % available, {repair}", (availability * 1000.0).round() / 10.0);
+        let repair = spread("repair", repair);
+        let between = fields.get("time_between_failures");
+        if let Some(availability) = fields.get("availability").and_then(Value::as_f64) {
+            let shape = match between {
+                Some(Value::String(shape)) if shape == "constant" => ", a constant time between failures".to_string(),
+                Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", an Erlang time between failures, k {}", number(&shape["erlang"]["k"])),
+                _ => String::new(),
+            };
+            return format!("{} % available, {repair}{shape}", (availability * 1000.0).round() / 10.0);
+        }
+        if let Some(given) = between {
+            return format!("{}, {repair}", spread("between failures", given));
+        }
     }
     // A Source's own MU values.
     if !fields.is_empty() && fields.keys().all(|key| ["length", "width", "booking_point", "work_plan"].contains(&key.as_str())) {
@@ -155,10 +174,11 @@ pub enum RepairKind {
     Uniform,
     Normal,
     Erlang,
+    Exponential,
 }
 
 impl RepairKind {
-    pub const ALL: [RepairKind; 4] = [RepairKind::Constant, RepairKind::Uniform, RepairKind::Normal, RepairKind::Erlang];
+    pub const ALL: [RepairKind; 5] = [RepairKind::Constant, RepairKind::Exponential, RepairKind::Uniform, RepairKind::Normal, RepairKind::Erlang];
 
     /// Its name in a model file.
     pub fn name(self) -> &'static str {
@@ -167,6 +187,7 @@ impl RepairKind {
             RepairKind::Uniform => "uniform",
             RepairKind::Normal => "normal",
             RepairKind::Erlang => "erlang",
+            RepairKind::Exponential => "exponential",
         }
     }
 
@@ -177,6 +198,76 @@ impl RepairKind {
             RepairKind::Uniform => ["repair min", "repair max"],
             RepairKind::Normal => ["repair mean", "repair std"],
             RepairKind::Erlang => ["repair mean", "k"],
+            RepairKind::Exponential => ["repair mean", ""],
+        }
+    }
+
+    /// The labels of its fields as the time between failures given whole.
+    fn between_labels(self) -> [&'static str; 2] {
+        match self {
+            RepairKind::Constant => ["between time", ""],
+            RepairKind::Uniform => ["between min", "between max"],
+            RepairKind::Normal => ["between mean", "between std"],
+            RepairKind::Erlang => ["between mean", "between k"],
+            RepairKind::Exponential => ["between mean", ""],
+        }
+    }
+
+    /// The kind a model file's distribution of times is, with the texts of its two fields.
+    fn read(value: &Value) -> Option<(RepairKind, String, String)> {
+        let (name, spread) = value.as_object()?.iter().next()?;
+        Some(match name.as_str() {
+            "uniform" => (RepairKind::Uniform, text_of(spread.get("min")), text_of(spread.get("max"))),
+            "normal" => (RepairKind::Normal, text_of(spread.get("mean")), text_of(spread.get("std"))),
+            "erlang" => (RepairKind::Erlang, text_of(spread.get("mean")), text_of(spread.get("k"))),
+            "exponential" => (RepairKind::Exponential, text_of(spread.get("mean")), String::new()),
+            _ => (RepairKind::Constant, text_of(Some(spread)), String::new()),
+        })
+    }
+}
+
+/// How a failure profile's time between failures is drawn, as the window offers it: a shape whose
+/// mean follows from the availability, or a distribution given whole in place of the availability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BetweenKind {
+    Exponential,
+    Constant,
+    Erlang,
+    Given(RepairKind),
+}
+
+impl BetweenKind {
+    pub const ALL: [BetweenKind; 8] = [
+        BetweenKind::Exponential,
+        BetweenKind::Constant,
+        BetweenKind::Erlang,
+        BetweenKind::Given(RepairKind::Exponential),
+        BetweenKind::Given(RepairKind::Constant),
+        BetweenKind::Given(RepairKind::Uniform),
+        BetweenKind::Given(RepairKind::Normal),
+        BetweenKind::Given(RepairKind::Erlang),
+    ];
+
+    /// Its name in the window's menu.
+    pub fn label(self) -> &'static str {
+        match self {
+            BetweenKind::Exponential => "exponential",
+            BetweenKind::Constant => "constant",
+            BetweenKind::Erlang => "erlang",
+            BetweenKind::Given(RepairKind::Exponential) => "given: exponential",
+            BetweenKind::Given(RepairKind::Constant) => "given: constant",
+            BetweenKind::Given(RepairKind::Uniform) => "given: uniform",
+            BetweenKind::Given(RepairKind::Normal) => "given: normal",
+            BetweenKind::Given(RepairKind::Erlang) => "given: erlang",
+        }
+    }
+
+    /// The labels of its two fields after the repair time's.
+    fn labels(self) -> [&'static str; 2] {
+        match self {
+            BetweenKind::Exponential | BetweenKind::Constant => ["", ""],
+            BetweenKind::Erlang => ["between k", ""],
+            BetweenKind::Given(kind) => kind.between_labels(),
         }
     }
 }
@@ -195,6 +286,8 @@ pub struct Form {
     pub parts: Vec<Part>,
     /// For failures: how the repair time is spread.
     pub repair: Option<RepairKind>,
+    /// For failures: how the time between failures is drawn.
+    pub between: Option<BetweenKind>,
     /// For a distribution strategy: its choices, which aren't text.
     pub distribution: Option<DistributionChoice>,
     /// For a value that is one of a few: each as a model file writes it, with its label. The
@@ -674,7 +767,7 @@ impl Form {
                 form: Form::new("failure", Some(profile)),
             })
             .collect();
-        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
     }
 
     /// The profiles as a model file writes them, each with its stream. An empty list is none at
@@ -796,21 +889,32 @@ impl Form {
         if attribute == "failures" {
             return Form::failures(value);
         }
+        let mut between = None;
         let (parts, repair) = match attribute {
             "failure" => {
                 let failures = value.cloned().unwrap_or_else(|| json!({ "availability": 1.0, "repair_time": { "constant": "00:01:00" } }));
                 let availability = failures["availability"].as_f64().map_or(String::new(), |a| number(a * 100.0));
-                let (kind, first, second) = match failures["repair_time"].as_object().and_then(|repair| repair.iter().next()) {
-                    Some((name, spread)) => match name.as_str() {
-                        "uniform" => (RepairKind::Uniform, text_of(spread.get("min")), text_of(spread.get("max"))),
-                        "normal" => (RepairKind::Normal, text_of(spread.get("mean")), text_of(spread.get("std"))),
-                        "erlang" => (RepairKind::Erlang, text_of(spread.get("mean")), text_of(spread.get("k"))),
-                        _ => (RepairKind::Constant, text_of(Some(spread)), String::new()),
-                    },
-                    None => (RepairKind::Constant, String::new(), String::new()),
-                };
+                let (kind, first, second) = RepairKind::read(&failures["repair_time"]).unwrap_or((RepairKind::Constant, String::new(), String::new()));
                 let [first_label, second_label] = kind.labels();
-                (vec![part("available %", availability), part(first_label, first), part(second_label, second)], Some(kind))
+                // Its time between failures: a shape, exponential when left out, or given whole.
+                let (shape, third, fourth) = match &failures["time_between_failures"] {
+                    Value::String(shape) if shape == "constant" => (BetweenKind::Constant, String::new(), String::new()),
+                    Value::Object(fields) if fields.get("erlang").is_some_and(|erlang| erlang.get("mean").is_none()) => {
+                        (BetweenKind::Erlang, text_of(fields["erlang"].get("k")), String::new())
+                    }
+                    given @ Value::Object(_) => match RepairKind::read(given) {
+                        Some((kind, third, fourth)) => (BetweenKind::Given(kind), third, fourth),
+                        None => (BetweenKind::Exponential, String::new(), String::new()),
+                    },
+                    _ => (BetweenKind::Exponential, String::new(), String::new()),
+                };
+                between = Some(shape);
+                let [third_label, fourth_label] = shape.labels();
+                let available = if matches!(shape, BetweenKind::Given(_)) { "" } else { "available %" };
+                (
+                    vec![part(available, availability), part(first_label, first), part(second_label, second), part(third_label, third), part(fourth_label, fourth)],
+                    Some(kind),
+                )
             }
             "dimensions" => {
                 let size = value.cloned().unwrap_or(Value::Null);
@@ -857,7 +961,7 @@ impl Form {
             .then(|| value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")))
             .flatten();
         let parts = if time_rules.is_some() { vec![part("", text_of(value.and_then(|value| value.get("default"))))] } else { parts };
-        Form { attribute: attribute.to_string(), parts, repair, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules }
+        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules }
     }
 
     /// The fields for `attribute`, whatever it is: state notes need the `states` the object can be
@@ -905,7 +1009,7 @@ impl Form {
             successor: field("rank") == Some("successor"),
             drains: ticks,
         };
-        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
     }
 
     /// The fields for state notes: one per state the object can be in, labelled with the state and
@@ -915,12 +1019,22 @@ impl Form {
             .iter()
             .map(|state| part(state.label(), value.and_then(|notes| notes.get(state.name())).and_then(Value::as_str).unwrap_or_default()))
             .collect();
-        Form { attribute: "state_notes".into(), parts, repair: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
     }
 
     /// The states a state notes form has a field for.
     fn states(&self) -> Vec<State> {
         self.parts.iter().filter_map(|part| State::ALL.into_iter().find(|state| state.label() == part.label)).collect()
+    }
+
+    /// Chooses how the time between failures is drawn, keeping what was typed. Given whole, it
+    /// takes the place of the availability, whose field goes until a shape is chosen again.
+    pub fn set_between(&mut self, kind: BetweenKind) {
+        self.between = Some(kind);
+        let [third, fourth] = kind.labels();
+        self.parts[0].label = if matches!(kind, BetweenKind::Given(_)) { "" } else { "available %" };
+        self.parts[3].label = third;
+        self.parts[4].label = fourth;
     }
 
     /// Chooses how the repair time is spread, keeping what was typed.
@@ -968,6 +1082,27 @@ impl Form {
             },
             "failures" => Form::failures_value(self.profiles.as_deref().unwrap_or_default()),
             "failure" => {
+                // A distribution of times from two fields, the first at `at`.
+                let spread = |kind: RepairKind, at: usize| -> Result<Value, String> {
+                    let spread = match kind {
+                        RepairKind::Constant => time(at)?,
+                        RepairKind::Uniform => json!({ "min": time(at)?, "max": time(at + 1)? }),
+                        RepairKind::Normal => json!({ "mean": time(at)?, "std": time(at + 1)? }),
+                        RepairKind::Erlang => json!({ "mean": time(at)?, "k": whole(at + 1)? }),
+                        RepairKind::Exponential => json!({ "mean": time(at)? }),
+                    };
+                    let mut value = Map::new();
+                    value.insert(kind.name().into(), spread);
+                    Ok(Value::Object(value))
+                };
+                let repair = spread(self.repair.unwrap_or(RepairKind::Constant), 1)?;
+                let between = match self.between.unwrap_or(BetweenKind::Exponential) {
+                    // Given whole, it takes the place of the availability.
+                    BetweenKind::Given(kind) => return Ok(json!({ "repair_time": repair, "time_between_failures": spread(kind, 3)? })),
+                    BetweenKind::Exponential => None,
+                    BetweenKind::Constant => Some(json!("constant")),
+                    BetweenKind::Erlang => Some(json!({ "erlang": { "k": whole(3)? } })),
+                };
                 let percent = float(0)?;
                 // 100 % available never fails, which a model file says by leaving failures out.
                 if percent == 100.0 {
@@ -976,15 +1111,11 @@ impl Form {
                 if percent <= 0.0 || percent > 100.0 {
                     return Err("available % has to be above 0, and 100 for one that never fails".into());
                 }
-                let spread = match self.repair.unwrap_or(RepairKind::Constant) {
-                    RepairKind::Constant => time(1)?,
-                    RepairKind::Uniform => json!({ "min": time(1)?, "max": time(2)? }),
-                    RepairKind::Normal => json!({ "mean": time(1)?, "std": time(2)? }),
-                    RepairKind::Erlang => json!({ "mean": time(1)?, "k": whole(2)? }),
-                };
-                let mut repair = Map::new();
-                repair.insert(self.repair.unwrap_or(RepairKind::Constant).name().into(), spread);
-                Ok(json!({ "availability": percent / 100.0, "repair_time": repair }))
+                let mut value = json!({ "availability": percent / 100.0, "repair_time": repair });
+                if let Some(between) = between {
+                    value["time_between_failures"] = between;
+                }
+                Ok(value)
             }
             "distribution" => {
                 let by_destination = self.distribution.as_ref().is_some_and(|choice| choice.by_destination);

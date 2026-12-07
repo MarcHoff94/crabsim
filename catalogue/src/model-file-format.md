@@ -84,12 +84,15 @@ This document has nine topics after this overview, each a `## ` section, which `
 ```json
 "failures": [
   { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
-  { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }
+  { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } },
+  { "name": "Service", "stream": 2, "availability": 0.97, "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" },
+  { "name": "Breakdown", "stream": 3, "repair_time": { "exponential": { "mean": "10:00" } }, "time_between_failures": { "exponential": { "mean": "8h" } } }
 ]
 ```
 
-- `availability` is the share of time it isn't failed, strictly between 0 and 1; the time between failures follows from it and the mean repair time.
-- `repair_time` is `{"constant": t}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, its mean above 0.
+- `availability` is the share of time it isn't failed, strictly between 0 and 1. The time between failures is then exponential, its mean following from the availability and the mean repair time, unless `time_between_failures` gives another shape with that mean: `"constant"`, always the mean, or `{"erlang": {"k": n}}`.
+- Or `time_between_failures` is a whole distribution with its mean, as `repair_time` takes, in place of `availability`, which then follows from it: its mean over its mean plus the mean repair time. A profile gives one or the other, not both.
+- `repair_time` is `{"constant": t}`, `{"exponential": {"mean": t}}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, its mean above 0.
 - `time_basis` is what counts down to the next failure: `"simulation"`, all time, the default; `"working"`, all time but paused; or `"processing"`, only busy time, which only a Station or Source has.
 - Each name is unique within its object. `stream` is the profile's own within its object, unique there; without one, its place in the list counts as its stream. At most 255 profiles.
 - The list is inherited as a whole, and an empty list says an instance never fails though its class does. A single `failures` object, as older files have it, reads as a list of one named "Failures".

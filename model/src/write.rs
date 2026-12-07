@@ -2,7 +2,7 @@
 //! need left out, times as `format_time_exact` writes them, two-space indentation and a final
 //! newline. Saving, loading and saving again gives the same bytes.
 
-use crate::{Attributes, Class, Connection, Failures, Instance, Model, RepairTime, FORMAT_VERSION};
+use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, FORMAT_VERSION};
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use serde_json::{json, Map, Value};
@@ -415,13 +415,17 @@ pub(crate) fn code_hook(hook: &crate::CodeHook) -> Value {
     Value::Object(fields)
 }
 
+fn time_distribution(distribution: &TimeDistribution) -> Value {
+    match *distribution {
+        TimeDistribution::Constant(t) => json!({ "constant": time(t) }),
+        TimeDistribution::Uniform { min, max } => json!({ "uniform": { "min": time(min), "max": time(max) } }),
+        TimeDistribution::Normal { mean, std } => json!({ "normal": { "mean": time(mean), "std": time(std) } }),
+        TimeDistribution::Erlang { mean, k } => json!({ "erlang": { "mean": time(mean), "k": k } }),
+        TimeDistribution::Exponential(mean) => json!({ "exponential": { "mean": time(mean) } }),
+    }
+}
+
 fn failures(failures: &Failures) -> Value {
-    let repair_time = match failures.repair_time {
-        RepairTime::Constant(t) => json!({ "constant": time(t) }),
-        RepairTime::Uniform { min, max } => json!({ "uniform": { "min": time(min), "max": time(max) } }),
-        RepairTime::Normal { mean, std } => json!({ "normal": { "mean": time(mean), "std": time(std) } }),
-        RepairTime::Erlang { mean, k } => json!({ "erlang": { "mean": time(mean), "k": k } }),
-    };
     let mut fields = Map::new();
     fields.insert("name".into(), json!(failures.name));
     if let Some(stream) = failures.stream {
@@ -430,7 +434,18 @@ fn failures(failures: &Failures) -> Value {
     if failures.time_basis != crate::TimeBasis::Simulation {
         fields.insert("time_basis".into(), json!(crate::time_basis_name(failures.time_basis)));
     }
-    fields.insert("availability".into(), json!(failures.availability));
-    fields.insert("repair_time".into(), repair_time);
+    if let Some(availability) = failures.availability {
+        fields.insert("availability".into(), json!(availability));
+    }
+    fields.insert("repair_time".into(), time_distribution(&failures.repair_time));
+    if let Some(between) = &failures.time_between_failures {
+        let between = match between {
+            crate::TimeBetweenFailures::Exponential => json!("exponential"),
+            crate::TimeBetweenFailures::Constant => json!("constant"),
+            crate::TimeBetweenFailures::Erlang { k } => json!({ "erlang": { "k": k } }),
+            crate::TimeBetweenFailures::Given(given) => time_distribution(given),
+        };
+        fields.insert("time_between_failures".into(), between);
+    }
     Value::Object(fields)
 }

@@ -35,7 +35,7 @@ use crabsim_ui::view::{
 use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
-use crabsim_ui::attributes::{Form, RepairKind};
+use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
@@ -6088,12 +6088,32 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
             .response
             .on_hover_text("What counts down to its next failure: all time, all time but paused, or only time busy, which only a Station or Source has");
             let kind = profile.form.repair.unwrap_or(RepairKind::Constant);
-            egui::ComboBox::from_id_salt(("repair", salt, place)).selected_text(kind.name()).show_ui(ui, |menu| {
-                for choice in RepairKind::ALL {
-                    if menu.selectable_label(kind == choice, choice.name()).clicked() && kind != choice {
-                        profile.form.set_repair(choice);
+            ui.horizontal(|row| {
+                row.label("Repair");
+                egui::ComboBox::from_id_salt(("repair", salt, place)).selected_text(kind.name()).show_ui(row, |menu| {
+                    for choice in RepairKind::ALL {
+                        if menu.selectable_label(kind == choice, choice.name()).clicked() && kind != choice {
+                            profile.form.set_repair(choice);
+                        }
                     }
-                }
+                })
+                .response
+                .on_hover_text("How a repair's time is spread");
+            });
+            let between = profile.form.between.unwrap_or(BetweenKind::Exponential);
+            ui.horizontal(|row| {
+                row.label("Between failures");
+                egui::ComboBox::from_id_salt(("between", salt, place)).selected_text(between.label()).show_ui(row, |menu| {
+                    for choice in BetweenKind::ALL {
+                        if menu.selectable_label(between == choice, choice.label()).clicked() && between != choice {
+                            profile.form.set_between(choice);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "How the time from a repair to the next failure is spread: exponential, constant or Erlang with the mean the availability gives, or given whole with its mean, setting the availability",
+                );
             });
             egui::Grid::new(("profile", salt, place)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
                 for part in profile.form.parts.iter_mut().filter(|part| !part.label.is_empty()) {

@@ -21,7 +21,7 @@ pub mod time;
 pub mod watch;
 
 pub use crate::materialflow_objects::flows; // keep single module re-export
-pub use crate::materialflow_objects::flows::{BaseObject, DestinationId, FailureProfile, MoveableUnit, MuKindId, ProcessState, TimeBasis, NO_DESTINATION};
+pub use crate::materialflow_objects::flows::{BaseObject, DestinationId, FailureProfile, MoveableUnit, MuKindId, ProcessState, TimeBasis, TimeBetweenFailures, NO_DESTINATION};
 pub use crate::routing::{Arrival, PlanCounts, PlanStep, Routing};
 
 pub use crate::error::{AdvanceFailure, HookFailure, InitError, MaterialflowError, RunError, RunTimeError};

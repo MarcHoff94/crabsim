@@ -338,20 +338,23 @@
           "$ref": "#/$defs/TimeBasisFile"
         },
         "availability": {
-          "description": "The share of time available, above 0 and below 1.",
+          "description": "The share of time available, above 0 and below 1. Left out when `time_between_failures` is given whole, with its mean, which sets it.",
           "type": "number",
           "format": "double",
           "exclusiveMinimum": 0,
           "exclusiveMaximum": 1
         },
         "repair_time": {
-          "$ref": "#/$defs/RepairTimeFile"
+          "$ref": "#/$defs/TimeDistributionFile"
+        },
+        "time_between_failures": {
+          "description": "How the time from a repair to the next failure is drawn: exponential by default.",
+          "$ref": "#/$defs/TimeBetweenFailuresFile"
         }
       },
       "additionalProperties": false,
       "required": [
         "name",
-        "availability",
         "repair_time"
       ]
     },
@@ -375,8 +378,8 @@
         }
       ]
     },
-    "RepairTimeFile": {
-      "description": "How long a repair takes: exactly one of these.",
+    "TimeDistributionFile": {
+      "description": "How long a repair, or the time between failures, takes: exactly one of these.",
       "oneOf": [
         {
           "description": "Always the same time, above 0.",
@@ -470,7 +473,89 @@
             "erlang"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "Exponentially distributed with this mean.",
+          "type": "object",
+          "properties": {
+            "exponential": {
+              "type": "object",
+              "properties": {
+                "mean": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "mean"
+              ]
+            }
+          },
+          "required": [
+            "exponential"
+          ],
+          "additionalProperties": false
         }
+      ]
+    },
+    "TimeBetweenFailuresFile": {
+      "description": "How the time from a repair to the next failure is drawn.",
+      "anyOf": [
+        {
+          "description": "A shape, its mean following from the availability and the mean repair time.",
+          "$ref": "#/$defs/ShapeFile"
+        },
+        {
+          "description": "Erlang with `k` phases, its mean following from the availability and the mean repair time.",
+          "$ref": "#/$defs/ErlangShapeFile"
+        },
+        {
+          "description": "A distribution given whole, with its mean, in place of `availability`.",
+          "$ref": "#/$defs/TimeDistributionFile"
+        }
+      ]
+    },
+    "ShapeFile": {
+      "description": "A shape for the time between failures that takes no value.",
+      "oneOf": [
+        {
+          "description": "Exponential: the default.",
+          "type": "string",
+          "const": "exponential"
+        },
+        {
+          "description": "Always the same time.",
+          "type": "string",
+          "const": "constant"
+        }
+      ]
+    },
+    "ErlangShapeFile": {
+      "description": "Erlang with `k` phases, its mean following from the availability.",
+      "type": "object",
+      "properties": {
+        "erlang": {
+          "$ref": "#/$defs/ErlangKFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "erlang"
+      ]
+    },
+    "ErlangKFile": {
+      "description": "The phases of an Erlang shape.",
+      "type": "object",
+      "properties": {
+        "k": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "k"
       ]
     },
     "FailuresFile": {
@@ -485,7 +570,7 @@
           "exclusiveMaximum": 1
         },
         "repair_time": {
-          "$ref": "#/$defs/RepairTimeFile"
+          "$ref": "#/$defs/TimeDistributionFile"
         }
       },
       "additionalProperties": false,

@@ -405,10 +405,10 @@ fn stepping_back_asks_only_on_the_step_that_drops_an_intervention() {
     assert_eq!(
         decisions,
         vec![
-            ("00:03:43".to_string(), StepBack::Now, false),
+            ("00:02:24".to_string(), StepBack::Now, false),
             // After a step back the view hasn't seen the instant before, so it asks the session.
-            ("00:03:13".to_string(), StepBack::Now, true),
-            ("00:02:10".to_string(), StepBack::Now, true),
+            ("00:02:01".to_string(), StepBack::Now, true),
+            ("00:01:19".to_string(), StepBack::Now, true),
             ("00:00:12".to_string(), StepBack::Confirm(secs(10)), true),
         ]
     );

@@ -2,7 +2,7 @@
 //! stopping at the first. What can't be read is left at its default, and noted in `Broken`, so the
 //! checks that follow don't report it a second time.
 
-use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, RepairTime, State, StateNotes, WorkStep, FORMAT_VERSION, escape};
+use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, escape};
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
 use crabsim::{Dimensions, Position, SimTime};
@@ -1308,7 +1308,8 @@ impl Reader {
     }
 
     fn failures(&mut self, value: &Value, pointer: &str, name: Option<&str>, named: bool) -> Option<Failures> {
-        let known: &[&str] = if named { &["name", "stream", "time_basis", "availability", "repair_time"] } else { &["availability", "repair_time"] };
+        let known: &[&str] =
+            if named { &["name", "stream", "time_basis", "availability", "repair_time", "time_between_failures"] } else { &["availability", "repair_time"] };
         let fields = self.object(value, pointer, name, "failures", known)?;
         let profile_name = if named {
             match fields.get("name") {
@@ -1341,42 +1342,112 @@ impl Reader {
                 }
             },
         };
-        let availability = self.number(fields, "availability", pointer, name);
+        let time_between_failures = match fields.get("time_between_failures") {
+            None => Some(None),
+            Some(value) => self.time_between_failures(value, &format!("{pointer}/time_between_failures"), name).map(Some),
+        };
+        let given_whole = matches!(time_between_failures, Some(Some(crate::TimeBetweenFailures::Given(_))));
+        let availability = match (fields.contains_key("availability"), given_whole) {
+            (true, true) => {
+                self.problem(
+                    pointer.to_owned(),
+                    name,
+                    "give either `availability` or the time between failures whole with its mean, not both: a whole one sets the availability",
+                );
+                None
+            }
+            (false, true) => Some(None),
+            (true, false) => self.number(fields, "availability", pointer, name).map(Some),
+            (false, false) => {
+                if time_between_failures.is_some() {
+                    self.problem(
+                        pointer.to_owned(),
+                        name,
+                        "`availability` is missing: give it, or the time between failures whole with its mean, such as \"time_between_failures\": {\"exponential\": {\"mean\": \"8h\"}}",
+                    );
+                }
+                None
+            }
+        };
         let repair_time = match fields.get("repair_time") {
             None => {
                 self.problem(pointer.to_owned(), name, "`repair_time` is missing");
                 None
             }
-            Some(value) => self.repair_time(value, &format!("{pointer}/repair_time"), name),
+            Some(value) => self.time_distribution(value, &format!("{pointer}/repair_time"), name, "a repair time"),
         };
-        Some(Failures { name: profile_name?, stream: stream?, time_basis: time_basis?, availability: availability?, repair_time: repair_time? })
+        Some(Failures {
+            name: profile_name?,
+            stream: stream?,
+            time_basis: time_basis?,
+            availability: availability?,
+            repair_time: repair_time?,
+            time_between_failures: time_between_failures?,
+        })
     }
 
-    fn repair_time(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<RepairTime> {
-        const KINDS: [&str; 4] = ["constant", "uniform", "normal", "erlang"];
-        let fields = self.object(value, pointer, name, "a repair time", &KINDS)?;
+    /// A shape, whose mean follows from the availability, or a distribution given whole.
+    fn time_between_failures(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::TimeBetweenFailures> {
+        const NOT: &str = "is not a time between failures: write \"exponential\", \"constant\" or {\"erlang\": {\"k\": 2}} for its shape, its mean following from the availability, or a whole distribution with its mean, such as {\"exponential\": {\"mean\": \"8h\"}}, in place of the availability";
+        match value {
+            Value::String(shape) => match shape.as_str() {
+                "exponential" => Some(crate::TimeBetweenFailures::Exponential),
+                "constant" => Some(crate::TimeBetweenFailures::Constant),
+                _ => {
+                    self.problem(pointer.to_owned(), name, format!("{value} {NOT}"));
+                    None
+                }
+            },
+            Value::Object(fields)
+                if fields.len() == 1 && fields.get("erlang").and_then(Value::as_object).is_some_and(|erlang| !erlang.contains_key("mean")) =>
+            {
+                let at = format!("{pointer}/erlang");
+                let erlang = self.object(&fields["erlang"], &at, name, "an Erlang shape", &["k"])?;
+                match erlang.get("k") {
+                    None => {
+                        self.problem(at, name, "`k` is missing");
+                        None
+                    }
+                    Some(k) => self.count(k, &format!("{at}/k"), name).map(|k| crate::TimeBetweenFailures::Erlang { k }),
+                }
+            }
+            Value::Object(_) => self.time_distribution(value, pointer, name, "a time between failures").map(crate::TimeBetweenFailures::Given),
+            _ => {
+                self.problem(pointer.to_owned(), name, format!("{value} {NOT}"));
+                None
+            }
+        }
+    }
+
+    fn time_distribution(&mut self, value: &Value, pointer: &str, name: Option<&str>, what: &str) -> Option<TimeDistribution> {
+        const KINDS: [&str; 5] = ["constant", "uniform", "normal", "erlang", "exponential"];
+        let fields = self.object(value, pointer, name, what, &KINDS)?;
         let mut kinds = fields.iter().filter(|(key, _)| KINDS.contains(&key.as_str()));
         let (Some((kind, value)), None) = (kinds.next(), kinds.next()) else {
-            self.problem(pointer.to_owned(), name, "a repair time should be exactly one of `constant`, `uniform`, `normal` or `erlang`");
+            self.problem(pointer.to_owned(), name, format!("{what} should be exactly one of `constant`, `uniform`, `normal`, `erlang` or `exponential`"));
             return None;
         };
         let at = format!("{pointer}/{kind}");
         match kind.as_str() {
-            "constant" => self.time(value, &at, name).map(RepairTime::Constant),
+            "constant" => self.time(value, &at, name).map(TimeDistribution::Constant),
+            "exponential" => {
+                let fields = self.object(value, &at, name, &format!("an exponential {}", without_article(what)), &["mean"])?;
+                self.time_field(fields, "mean", &at, name).map(TimeDistribution::Exponential)
+            }
             "uniform" => {
-                let fields = self.object(value, &at, name, "a uniform repair time", &["min", "max"])?;
+                let fields = self.object(value, &at, name, &format!("a uniform {}", without_article(what)), &["min", "max"])?;
                 let min = self.time_field(fields, "min", &at, name);
                 let max = self.time_field(fields, "max", &at, name);
-                Some(RepairTime::Uniform { min: min?, max: max? })
+                Some(TimeDistribution::Uniform { min: min?, max: max? })
             }
             "normal" => {
-                let fields = self.object(value, &at, name, "a normal repair time", &["mean", "std"])?;
+                let fields = self.object(value, &at, name, &format!("a normal {}", without_article(what)), &["mean", "std"])?;
                 let mean = self.time_field(fields, "mean", &at, name);
                 let std = self.time_field(fields, "std", &at, name);
-                Some(RepairTime::Normal { mean: mean?, std: std? })
+                Some(TimeDistribution::Normal { mean: mean?, std: std? })
             }
             _ => {
-                let fields = self.object(value, &at, name, "an Erlang repair time", &["mean", "k"])?;
+                let fields = self.object(value, &at, name, &format!("an Erlang {}", without_article(what)), &["mean", "k"])?;
                 let mean = self.time_field(fields, "mean", &at, name);
                 let k = match fields.get("k") {
                     None => {
@@ -1385,7 +1456,7 @@ impl Reader {
                     }
                     Some(value) => self.count(value, &format!("{at}/k"), name),
                 };
-                Some(RepairTime::Erlang { mean: mean?, k: k? })
+                Some(TimeDistribution::Erlang { mean: mean?, k: k? })
             }
         }
     }
@@ -1399,6 +1470,11 @@ impl Reader {
             Some(value) => self.time(value, &format!("{pointer}/{key}"), name),
         }
     }
+}
+
+/// "a repair time" as "repair time", to name a kind of it.
+fn without_article(what: &str) -> &str {
+    what.strip_prefix("a ").unwrap_or(what)
 }
 
 /// What to say about a class named like a built-in class that names a parent.

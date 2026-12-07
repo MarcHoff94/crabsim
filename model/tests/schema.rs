@@ -41,6 +41,13 @@ fn valid_files() -> Vec<Value> {
                 "failures": { "availability": 0.99, "repair_time": { "normal": { "mean": "1:00", "std": "0" } } } } },
             { "name": "Steady mill", "parent": "Mill", "attributes": {
                 "failures": { "availability": 0.8, "repair_time": { "constant": "3d" } } } },
+            { "name": "Worn mill", "parent": "Mill", "attributes": { "failures": [
+                { "name": "Shaped", "availability": 0.9, "repair_time": { "exponential": { "mean": "1:00" } }, "time_between_failures": "constant" },
+                { "name": "Phased", "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 2 } } },
+                { "name": "Default", "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": "exponential" },
+                { "name": "Given", "repair_time": { "constant": "1:00" }, "time_between_failures": { "normal": { "mean": "8h", "std": "1h" } } },
+                { "name": "Given exponential", "repair_time": { "constant": "1:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } }
+            ] } },
             { "name": "Store", "parent": "Buffer", "attributes": { "capacity": 4, "dwelling_time": "0:30", "exit_strategy": "last_in_first_out", "starting_mus": 3,
                 "state_notes": { "holding": "cooling down" } } },
             { "name": "Open store", "parent": "Store", "attributes": { "capacity": "unlimited", "exit_strategy": "first_in_first_out" } },

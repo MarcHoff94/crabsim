@@ -832,8 +832,9 @@ pub fn time_basis_named(name: &str) -> Option<TimeBasis> {
 /// The name of the only failure profile when a file's single `failures` object is read.
 pub const DEFAULT_FAILURES_NAME: &str = "Failures";
 
-/// One random failure profile: how much of the time the object is available, and how long a
-/// repair takes. The time between failures follows from the two.
+/// One random failure profile: how long a repair takes, and either how much of the time the object
+/// is available, the time between failures being drawn with a mean that follows from the two, or
+/// the time between failures given whole, from which the availability follows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failures {
     /// Unique among the profiles of one object.
@@ -845,18 +846,58 @@ pub struct Failures {
     /// What counts down to its next failure: simulation time by default, working time on any
     /// object, processing time only on a Station or Source.
     pub time_basis: TimeBasis,
-    /// Strictly between 0 and 1.
-    pub availability: f64,
-    pub repair_time: RepairTime,
+    /// Strictly between 0 and 1, or `None` when the time between failures is given whole.
+    pub availability: Option<f64>,
+    pub repair_time: TimeDistribution,
+    /// How the time from a repair to the next failure is drawn: exponential when left out.
+    pub time_between_failures: Option<TimeBetweenFailures>,
 }
 
-/// How long a repair takes.
+impl Failures {
+    /// The share of time it is available: as given, or worked out from the time between failures
+    /// given whole, its mean over its mean plus the mean repair time.
+    pub fn availability_share(&self) -> f64 {
+        match (&self.time_between_failures, self.availability) {
+            (Some(TimeBetweenFailures::Given(given)), _) => {
+                let up = given.mean().as_secs_f64();
+                up / (up + self.repair_time.mean().as_secs_f64())
+            }
+            (_, availability) => availability.unwrap_or(1.0),
+        }
+    }
+}
+
+/// How long something takes, a repair or the time between failures: a distribution of times.
 #[derive(Debug, Clone, PartialEq)]
-pub enum RepairTime {
+pub enum TimeDistribution {
     Constant(SimTime),
     Uniform { min: SimTime, max: SimTime },
     Normal { mean: SimTime, std: SimTime },
     Erlang { mean: SimTime, k: u64 },
+    Exponential(SimTime),
+}
+
+impl TimeDistribution {
+    pub fn mean(&self) -> SimTime {
+        match *self {
+            TimeDistribution::Constant(time) | TimeDistribution::Exponential(time) => time,
+            TimeDistribution::Uniform { min, max } => SimTime::from_millis((min.as_millis() + max.as_millis()) / 2),
+            TimeDistribution::Normal { mean, .. } | TimeDistribution::Erlang { mean, .. } => mean,
+        }
+    }
+}
+
+/// How a failure profile draws the time from a repair to its next failure.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimeBetweenFailures {
+    /// Exponential, its mean following from the availability and the mean repair time.
+    Exponential,
+    /// Always the mean that follows from the availability and the mean repair time.
+    Constant,
+    /// Erlang with `k` phases, its mean following from the availability and the mean repair time.
+    Erlang { k: u64 },
+    /// This distribution, whole, in place of the availability.
+    Given(TimeDistribution),
 }
 
 /// Where an instance's value of an attribute comes from.

@@ -214,16 +214,19 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
         ),
         SyntaxKind::Failures => (
             "An object's failures: its `failures` attribute, a list of named failure profiles, independent of each other, each failing and being repaired on its own. Any object can have them.",
-            "[{\"name\": \"<unique in the object>\", \"availability\": <between 0 and 1>, \"repair_time\": <distribution>, [\"time_basis\": \"simulation|working|processing\"], [\"stream\": <n>]}, …]",
+            "[{\"name\": \"<unique in the object>\", \"availability\": <between 0 and 1>, \"repair_time\": <distribution>, [\"time_between_failures\": \"exponential\"|\"constant\"|{\"erlang\": {\"k\": <n>}}], [\"time_basis\": \"simulation|working|processing\"], [\"stream\": <n>]}, …], or \"time_between_failures\": <distribution> in place of \"availability\"",
             vec![
                 example(r#"[{ "name": "Tool wear", "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } }]"#, "up 90% of the time, each repair an Erlang time with a mean of a minute"),
                 example(r#"[{ "name": "Jam", "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }]"#, "fails only by the time it is busy, up 98% of that, each repair 20 seconds"),
                 example(r#"[{ "name": "Power", "availability": 0.995, "repair_time": { "uniform": { "min": "5:00", "max": "20:00" } } }, { "name": "Tooling", "stream": 1, "availability": 0.97, "repair_time": { "normal": { "mean": "2:00", "std": "0:30" } } }]"#, "two profiles, overlapping failures making one"),
+                example(r#"[{ "name": "Service", "availability": 0.97, "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" }]"#, "up 97% of the time, each repair 10 minutes, and the next failure always the same time after it"),
+                example(r#"[{ "name": "Breakdown", "repair_time": { "exponential": { "mean": "10:00" } }, "time_between_failures": { "exponential": { "mean": "8h" } } }]"#, "8 hours between failures and 10 minutes a repair on average, as a machine log gives them, and the availability following from them"),
                 example("[]", "never fails, though its class does"),
             ],
             notes(&[
-                "Availability is strictly between 0 and 1: up time over up and failed time. The time between failures is worked out from it and the mean repair time.",
-                "`repair_time` is `{\"constant\": t}`, `{\"uniform\": {\"min\": t, \"max\": t}}`, `{\"normal\": {\"mean\": t, \"std\": t}}` or `{\"erlang\": {\"mean\": t, \"k\": n}}`, each a time (kind `time`), such as `\"90s\"` or `\"1:30\"`, its mean above 0.",
+                "Availability is strictly between 0 and 1: up time over up and failed time. The time between failures is then exponential, its mean worked out from the availability and the mean repair time, unless `time_between_failures` gives another shape with the same mean: `\"constant\"`, always that mean, or `{\"erlang\": {\"k\": n}}`.",
+                "Or leave out `availability` and give `time_between_failures` whole, a distribution as `repair_time` takes, with its mean: the availability follows from it, its mean over its mean plus the mean repair time. Not both.",
+                "`repair_time` is `{\"constant\": t}`, `{\"exponential\": {\"mean\": t}}`, `{\"uniform\": {\"min\": t, \"max\": t}}`, `{\"normal\": {\"mean\": t, \"std\": t}}` or `{\"erlang\": {\"mean\": t, \"k\": n}}`, each a time (kind `time`), such as `\"90s\"` or `\"1:30\"`, its mean above 0.",
                 "`time_basis` is what counts down to the next failure: `simulation`, all time, the default; `working`, all but paused time; or `processing`, only time busy, which only a Station or Source has.",
                 "`stream`, unique in the object, gives the profile its own random numbers, so adding or removing another changes nothing for it; without one, its place in the list.",
                 "The list is inherited as a whole, and at most 255 profiles. A verification run has no randomness, so no failures.",

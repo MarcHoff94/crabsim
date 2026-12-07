@@ -8,7 +8,7 @@ use crate::error::OperationError;
 use crate::folder::EXPORTS_FOLDER;
 use crate::graph::model_text;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use crabsim_model::{Attribute, Attributes, Model, RepairTime, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Attributes, Model, TimeDistribution, BUILT_IN_CLASSES};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -105,15 +105,16 @@ fn attribute_properties(attributes: &Attributes, has: impl Fn(Attribute) -> bool
     // others, which a graph tool rarely needs apart, go into one text property.
     if let Some(failures) = attributes.failures.as_ref().and_then(|list| list.first()).filter(|_| has(Attribute::Failures)) {
         if let Some(list) = attributes.failures.as_ref().filter(|list| list.len() > 1) {
-            let names: Vec<String> = list.iter().map(|profile| format!("{} ({})", profile.name, profile.availability)).collect();
+            let names: Vec<String> = list.iter().map(|profile| format!("{} ({})", profile.name, profile.availability_share())).collect();
             properties.push(("failure_profiles", Value::Text(names.join(", "))));
         }
-        properties.push(("availability", Value::Double(failures.availability)));
+        properties.push(("availability", Value::Double(failures.availability_share())));
         let (distribution, parameters): (&str, Properties) = match failures.repair_time {
-            RepairTime::Constant(time) => ("constant", vec![("repair_time_s", seconds(time))]),
-            RepairTime::Uniform { min, max } => ("uniform", vec![("repair_min_s", seconds(min)), ("repair_max_s", seconds(max))]),
-            RepairTime::Normal { mean, std } => ("normal", vec![("repair_mean_s", seconds(mean)), ("repair_std_s", seconds(std))]),
-            RepairTime::Erlang { mean, k } => ("erlang", vec![("repair_mean_s", seconds(mean)), ("repair_k", Value::Long(k))]),
+            TimeDistribution::Constant(time) => ("constant", vec![("repair_time_s", seconds(time))]),
+            TimeDistribution::Uniform { min, max } => ("uniform", vec![("repair_min_s", seconds(min)), ("repair_max_s", seconds(max))]),
+            TimeDistribution::Normal { mean, std } => ("normal", vec![("repair_mean_s", seconds(mean)), ("repair_std_s", seconds(std))]),
+            TimeDistribution::Erlang { mean, k } => ("erlang", vec![("repair_mean_s", seconds(mean)), ("repair_k", Value::Long(k))]),
+            TimeDistribution::Exponential(mean) => ("exponential", vec![("repair_mean_s", seconds(mean))]),
         };
         properties.push(("repair_distribution", Value::Text(distribution.to_string())));
         properties.extend(parameters);

@@ -891,10 +891,50 @@ pub struct FailureProfileFile {
     pub stream: Option<u64>,
     /// What counts down to its next failure. Simulation time by default.
     pub time_basis: Option<TimeBasisFile>,
-    /// The share of time available, above 0 and below 1.
+    /// The share of time available, above 0 and below 1. Left out when `time_between_failures` is
+    /// given whole, with its mean, which sets it.
     #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
-    pub availability: f64,
-    pub repair_time: RepairTimeFile,
+    pub availability: Option<f64>,
+    pub repair_time: TimeDistributionFile,
+    /// How the time from a repair to the next failure is drawn: exponential by default.
+    pub time_between_failures: Option<TimeBetweenFailuresFile>,
+}
+
+/// How the time from a repair to the next failure is drawn.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum TimeBetweenFailuresFile {
+    /// A shape, its mean following from the availability and the mean repair time.
+    Shape(ShapeFile),
+    /// Erlang with `k` phases, its mean following from the availability and the mean repair time.
+    ErlangShape(ErlangShapeFile),
+    /// A distribution given whole, with its mean, in place of `availability`.
+    Given(TimeDistributionFile),
+}
+
+/// A shape for the time between failures that takes no value.
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeFile {
+    /// Exponential: the default.
+    Exponential,
+    /// Always the same time.
+    Constant,
+}
+
+/// Erlang with `k` phases, its mean following from the availability.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ErlangShapeFile {
+    pub erlang: ErlangKFile,
+}
+
+/// The phases of an Erlang shape.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ErlangKFile {
+    #[schemars(range(min = 1))]
+    pub k: u64,
 }
 
 /// The kind of time that counts down to a failure profile's next failure.
@@ -916,13 +956,13 @@ pub struct FailuresFile {
     /// The share of time available, above 0 and below 1.
     #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
     pub availability: f64,
-    pub repair_time: RepairTimeFile,
+    pub repair_time: TimeDistributionFile,
 }
 
-/// How long a repair takes: exactly one of these.
+/// How long a repair, or the time between failures, takes: exactly one of these.
 #[derive(JsonSchema)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub enum RepairTimeFile {
+pub enum TimeDistributionFile {
     /// Always the same time, above 0.
     Constant(Time),
     /// Evenly spread between `min` and `max`.
@@ -935,6 +975,8 @@ pub enum RepairTimeFile {
         #[schemars(range(min = 1))]
         k: u64,
     },
+    /// Exponentially distributed with this mean.
+    Exponential { mean: Time },
 }
 
 /// An object's size and rotation.

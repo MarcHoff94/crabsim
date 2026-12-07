@@ -125,6 +125,10 @@ pub struct FailureProfile {
 	pub mtbf: SimTime,
 	pub dist_sampler_mttr: DistributionSampler,
 	pub dist_sampler_mtbf: DistributionSampler,
+	/// How the time between failures is drawn: a shape whose mean follows from the availability
+	/// and the mean repair time, exponential by default, or a distribution given whole, from which
+	/// the availability follows.
+	pub between: TimeBetweenFailures,
 	pub seed: u64,
 	/// Since when this profile has been failing, if it is.
 	pub failing_since: Option<SimTime>,
@@ -133,6 +137,19 @@ pub struct FailureProfile {
 	/// How many failures began since statistics began.
 	pub failures: u64,
 }
+/// How a failure profile draws the time from a repair to its next failure.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimeBetweenFailures {
+	/// Exponential, its mean following from the availability and the mean repair time: the default.
+	Exponential,
+	/// Always the mean that follows from the availability and the mean repair time.
+	Constant,
+	/// Erlang with `k` phases, its mean following from the availability and the mean repair time.
+	Erlang { k: usize },
+	/// This distribution, whole: the availability follows from its mean.
+	Given(Distribution),
+}
+
 impl FailureProfile {
 	pub fn new(availablity: f32, distribution_mttr: Distribution, seed: u64) -> FailureProfile {
 		let placeholder = distribution_mttr.with_mean(0.0);
@@ -146,6 +163,7 @@ impl FailureProfile {
 			mtbf: SimTime::ZERO,
 			dist_sampler_mttr: DistributionSampler::new(distribution_mttr, seed),
 			dist_sampler_mtbf: DistributionSampler::new(placeholder, seed.wrapping_add(1)),
+			between: TimeBetweenFailures::Exponential,
 			seed,
 			failing_since: None,
 			time_failed: SimTime::ZERO,
@@ -164,6 +182,21 @@ impl FailureProfile {
 	}
 	pub fn with_time_basis(mut self, time_basis: TimeBasis) -> FailureProfile {
 		self.time_basis = time_basis;
+		self
+	}
+	/// How the time between failures is drawn. Given whole, it sets the availability, whatever was
+	/// given to `new`: its mean over its mean plus the mean repair time.
+	pub fn with_time_between_failures(mut self, between: TimeBetweenFailures) -> FailureProfile {
+		if let TimeBetweenFailures::Given(given) = &between {
+			let up = given.mean();
+			let repair = self.dist_sampler_mttr.params.mean();
+			self.availablity = (up / (up + repair)) as f32;
+			self.active = true;
+		}
+		self.between = between;
+		if self.active {
+			self.calculate_mtbf();
+		}
 		self
 	}
 	/// How long it has failed by `now`, a failure in progress included.
@@ -196,10 +229,19 @@ impl FailureProfile {
 		if self.availablity <= 0.0 || self.availablity >= 1.0 {
 			panic!("FailureProfile: availablity must be in (0.0,1.0) range");
 		}
-		let mttr_mean = self.dist_sampler_mttr.params.mean();
-		let mtbf_mean = mttr_mean / (1.0 / self.availablity as f64 - 1.0);
-		self.mtbf = SimTime::from_millis_f64(mtbf_mean);
-		let mtbf_dist = self.dist_sampler_mttr.params.with_mean(mtbf_mean);
+		let mtbf_dist = match &self.between {
+			TimeBetweenFailures::Given(given) => given.clone(),
+			shape => {
+				let mttr_mean = self.dist_sampler_mttr.params.mean();
+				let mtbf_mean = mttr_mean / (1.0 / self.availablity as f64 - 1.0);
+				match shape {
+					TimeBetweenFailures::Constant => Distribution::CONSTANT { value: mtbf_mean },
+					TimeBetweenFailures::Erlang { k } => Distribution::ERLANG { mean: mtbf_mean, k: *k },
+					_ => Distribution::EXPONENTIAL { mean: mtbf_mean },
+				}
+			}
+		};
+		self.mtbf = SimTime::from_millis_f64(mtbf_dist.mean());
 		self.dist_sampler_mtbf = DistributionSampler::new(mtbf_dist, self.seed.wrapping_add(1));
 	}
 }

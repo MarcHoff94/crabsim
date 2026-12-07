@@ -850,7 +850,8 @@ fn stream_of(profile: &Value, place: usize) -> u64 {
     profile["stream"].as_u64().unwrap_or(place as u64)
 }
 
-/// `add failure "Jam" to A, B availability 95% repair 2:00`, `remove failure "Jam" from A, B` and
+/// `add failure "Jam" to A, B availability 95% repair 2:00 [between constant]` or `… every 8h repair
+/// 2:00`, `remove failure "Jam" from A, B` and
 /// `rename failure "Jam" of A, B to "Belt jam"`: each instance named gets its whole list set, so a
 /// class's list it inherited is copied to it first.
 fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> Result<(Vec<Value>, Vec<String>), String> {
@@ -861,15 +862,28 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
     let (instances, change): (Vec<String>, Box<dyn Fn(&str, &mut Vec<Value>) -> Result<(), String>>) = match what {
         "add" => {
             let rest = rest.strip_prefix("to ").ok_or("write it as add failure \"Jam\" to Station 3 availability 95% repair 2:00")?;
-            let (targets, values) = rest.split_once(" availability ").ok_or("give its availability, such as availability 95%")?;
-            let (availability, repair) = values.split_once(" repair ").ok_or("give its repair time, such as repair 2:00")?;
-            let availability = availability.trim();
-            let share = match availability.strip_suffix('%') {
-                Some(percent) => percent.trim().parse::<f64>().ok().map(|percent| percent / 100.0),
-                None => availability.parse::<f64>().ok(),
-            }
-            .filter(|share| *share > 0.0 && *share < 1.0)
-            .ok_or_else(|| format!("`{availability}` isn't an availability: type one above 0% and below 100%, such as 95%"))?;
+            // Its availability, or `every 8h`, an exponential time between failures given whole.
+            let (targets, values, every) = match (rest.split_once(" availability "), rest.split_once(" every ")) {
+                (Some((targets, values)), _) => (targets, values, false),
+                (None, Some((targets, values))) => (targets, values, true),
+                (None, None) => return Err("give its availability, such as availability 95%, or its mean time between failures, such as every 8h".into()),
+            };
+            let (first, repair) = values.split_once(" repair ").ok_or("give its repair time, such as repair 2:00")?;
+            let first = first.trim();
+            let (share, between) = if every {
+                let mean = parse_time(first)
+                    .filter(|time| *time > SimTime::ZERO)
+                    .ok_or_else(|| format!("`{first}` isn't a time between failures: type one such as 8h or 2d"))?;
+                (None, Some(json!({ "exponential": { "mean": crabsim::time::format_time_exact(mean) } })))
+            } else {
+                let share = match first.strip_suffix('%') {
+                    Some(percent) => percent.trim().parse::<f64>().ok().map(|percent| percent / 100.0),
+                    None => first.parse::<f64>().ok(),
+                }
+                .filter(|share| *share > 0.0 && *share < 1.0)
+                .ok_or_else(|| format!("`{first}` isn't an availability: type one above 0% and below 100%, such as 95%"))?;
+                (Some(share), None)
+            };
             // An optional `on working time` at the end names its time basis.
             let (repair, basis) = match repair.rsplit_once(" on ") {
                 Some((repair, basis)) => {
@@ -879,6 +893,28 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                     (repair, basis)
                 }
                 None => (repair, crabsim_model::TimeBasis::Simulation),
+            };
+            // An optional `between constant`, `between exponential` or `between erlang 3` before it
+            // shapes the time between failures, its mean following from the availability.
+            let (repair, between) = match repair.split_once(" between ") {
+                Some(_) if every => {
+                    return Err("`every` gives the time between failures whole, exponential: leave out `between`, or give an availability instead".into());
+                }
+                Some((repair, shape)) => {
+                    let shape = shape.trim();
+                    let words: Vec<&str> = shape.split_whitespace().collect();
+                    let shaped = match words.as_slice() {
+                        ["exponential"] => json!("exponential"),
+                        ["constant"] => json!("constant"),
+                        ["erlang", k] => match k.parse::<u64>() {
+                            Ok(k) if k >= 1 => json!({ "erlang": { "k": k } }),
+                            _ => return Err(format!("`{k}` isn't an Erlang k: type a whole number from 1, such as between erlang 3")),
+                        },
+                        _ => return Err(format!("`{shape}` isn't a time between failures: write between exponential, between constant or between erlang 3")),
+                    };
+                    (repair, Some(shaped))
+                }
+                None => (repair, between),
             };
             let repair = repair.trim();
             let time = parse_time(repair).filter(|time| *time > SimTime::ZERO).ok_or_else(|| format!("`{repair}` isn't a repair time: type one such as 120s, 2min or 2:00"))?;
@@ -891,9 +927,16 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                         return Err(format!("{instance} already has a failure profile named \"{profile}\""));
                     }
                     let stream = list.iter().enumerate().map(|(place, existing)| stream_of(existing, place) + 1).max().unwrap_or(0);
-                    let mut added = json!({ "name": profile, "stream": stream, "availability": share, "repair_time": { "constant": repair } });
+                    let mut added = json!({ "name": profile, "stream": stream });
                     if basis != crabsim_model::TimeBasis::Simulation {
                         added["time_basis"] = json!(crabsim_model::time_basis_name(basis));
+                    }
+                    if let Some(share) = share {
+                        added["availability"] = json!(share);
+                    }
+                    added["repair_time"] = json!({ "constant": repair });
+                    if let Some(between) = &between {
+                        added["time_between_failures"] = between.clone();
                     }
                     list.push(added);
                     Ok(())
@@ -1276,7 +1319,7 @@ pub struct RunCommandsOutput {
 
 impl Operation for RunCommands {
     const NAME: &'static str = "run_commands";
-    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one edit_model batch, all or nothing. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [on working time] (a constant repair time, on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for edit_model.";
+    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one edit_model batch, all or nothing. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [between exponential|constant|erlang <k>] [on working time] or add failure <profile> to <a> every <8h> repair <2:00> [on working time] (a constant repair time; the time between failures exponential unless between gives its shape, its mean following from the availability, or every gives it whole with its mean in place of the availability; on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for edit_model.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = RunCommandsInput;

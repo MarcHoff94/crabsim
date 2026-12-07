@@ -1,10 +1,10 @@
 //! Building a valid model into the engine's `ModelDescription`, with every instance's values
 //! worked out from its chain of classes, so a run never sees classes or files.
 
-use crate::{Attribute, Failures, Model, Origin, RepairTime};
+use crate::{Attribute, Failures, Model, Origin, TimeDistribution};
 use crabsim::distribution::{DistributionRule, WeighBy, WeightedRule};
 use crabsim::random_numbers::Distribution;
-use crabsim::{DestinationId, FailureProfile, ModelDescription, PlanStep, SimTime};
+use crabsim::{DestinationId, FailureProfile, ModelDescription, PlanStep, SimTime, TimeBetweenFailures};
 use std::collections::HashMap;
 
 pub(crate) fn build(model: &Model) -> ModelDescription {
@@ -257,13 +257,23 @@ fn failure_profile(failures: Option<&Failures>) -> FailureProfile {
         // Availability 1 never fails, whatever the repair time.
         None => FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0),
         Some(failures) => {
-            let repair_time = match failures.repair_time {
-                RepairTime::Constant(time) => Distribution::CONSTANT { value: millis(time) },
-                RepairTime::Uniform { min, max } => Distribution::UNIFORM { min: millis(min), max: millis(max) },
-                RepairTime::Normal { mean, std } => Distribution::NORMAL { mean: millis(mean), std: millis(std) },
-                RepairTime::Erlang { mean, k } => Distribution::ERLANG { mean: millis(mean), k: k as usize },
+            let distribution = |given: &TimeDistribution| match *given {
+                TimeDistribution::Constant(time) => Distribution::CONSTANT { value: millis(time) },
+                TimeDistribution::Uniform { min, max } => Distribution::UNIFORM { min: millis(min), max: millis(max) },
+                TimeDistribution::Normal { mean, std } => Distribution::NORMAL { mean: millis(mean), std: millis(std) },
+                TimeDistribution::Erlang { mean, k } => Distribution::ERLANG { mean: millis(mean), k: k as usize },
+                TimeDistribution::Exponential(mean) => Distribution::EXPONENTIAL { mean: millis(mean) },
             };
-            let profile = FailureProfile::new(failures.availability as f32, repair_time, 0).named(failures.name.clone()).with_time_basis(failures.time_basis);
+            let between = match &failures.time_between_failures {
+                None | Some(crate::TimeBetweenFailures::Exponential) => TimeBetweenFailures::Exponential,
+                Some(crate::TimeBetweenFailures::Constant) => TimeBetweenFailures::Constant,
+                Some(crate::TimeBetweenFailures::Erlang { k }) => TimeBetweenFailures::Erlang { k: *k as usize },
+                Some(crate::TimeBetweenFailures::Given(given)) => TimeBetweenFailures::Given(distribution(given)),
+            };
+            let profile = FailureProfile::new(failures.availability.unwrap_or(1.0) as f32, distribution(&failures.repair_time), 0)
+                .named(failures.name.clone())
+                .with_time_basis(failures.time_basis)
+                .with_time_between_failures(between);
             match failures.stream {
                 Some(stream) => profile.with_stream(stream),
                 None => profile,

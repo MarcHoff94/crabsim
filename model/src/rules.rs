@@ -135,7 +135,7 @@ fn time_of_day(typed: &str) -> Option<SimTime> {
 
 pub(crate) fn time_of_day_text(time: SimTime) -> String {
     let seconds = time.as_millis() / 1000;
-    if seconds % 60 == 0 {
+    if seconds.is_multiple_of(60) {
         format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60)
     } else {
         format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)

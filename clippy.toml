@@ -1,0 +1,2 @@
+# Long tuple and closure types are written out where they are used, on purpose.
+type-complexity-threshold = 1000

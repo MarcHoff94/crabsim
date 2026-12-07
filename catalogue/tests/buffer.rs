@@ -133,7 +133,7 @@ fn a_run_keeps_a_buffers_fill_and_run_results_gives_its_histogram_when_named() {
     assert_eq!((figures["max_mus"], figures["median_mus"]), (5.0, 5.0), "full nearly all the time: {figures:?}");
     assert!(figures["full_share"] > 0.9 && figures["mean_mus"] > 4.5, "{figures:?}");
     assert_eq!(figures["min_mus"], 0.0, "empty until the first MU");
-    assert!(setup.stored(&run, "Slow")[&1].get("mean_mus").is_none(), "only a Buffer");
+    assert!(!setup.stored(&run, "Slow")[&1].contains_key("mean_mus"), "only a Buffer");
 
     let named = setup.ok("run_results", json!({ "run": run, "objects": ["Store"] }));
     let histogram = named["objects"][0]["histogram"].as_array().unwrap().clone();

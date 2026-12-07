@@ -1622,7 +1622,7 @@ fn pausing_what_is_already_paused_does_nothing() {
     watched.at(1_100);
     watched.look();
     watched.session.pause(STATION).unwrap();
-    watched.session.resume(0 + STATION).unwrap();
+    watched.session.resume(STATION).unwrap();
     watched.session.resume(STATION).unwrap();
     assert_eq!(watched.look().errors, vec![]);
     let done = [(1_000, Done::Pause(STATION)), (1_100, Done::Resume(STATION))];

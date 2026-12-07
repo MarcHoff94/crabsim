@@ -176,7 +176,7 @@ pub fn cross_line() -> ModelDescription {
     let in_b = model.add_source(SimTime::from_secs(12));
     place(&mut model, in_b, "In B", 0.0, -1.0);
     let saw = model.add_station(SimTime::from_secs(4), never());
-    place(&mut model, saw, "Saw", 2.5, 0.0);
+    place(&mut model, saw, "Saw", 3.0, 0.0);
     let feed = model.add_conveyor(8.0, 0.6, 0.5);
     place(&mut model, feed, "Feed", 8.0, 0.0);
     let fork = model.add_cross_conveyor(0.6, 0.6, 0.5);

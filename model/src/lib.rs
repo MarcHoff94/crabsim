@@ -13,6 +13,8 @@ mod bounds;
 mod build;
 mod check;
 mod code;
+pub mod ends;
+pub use ends::EndFit;
 pub use code::CODE_FOLDER;
 pub mod decisions;
 pub use decisions::{DecisionNames, DecisionWords};
@@ -1305,7 +1307,7 @@ fn start_to_centre(resolved: &Resolved) -> (f64, f64) {
 }
 
 /// How a conveyor with these values lies when its path starts at `at`, none for anything else.
-fn conveyor_laid(resolved: &Resolved, at: Position) -> Option<(Vec<Segment>, path::Laid)> {
+pub(crate) fn conveyor_laid(resolved: &Resolved, at: Position) -> Option<(Vec<Segment>, path::Laid)> {
     if resolved.built_in != "Conveyor" {
         return None;
     }
@@ -1331,9 +1333,8 @@ pub struct Placement {
     pub rotation_degrees: f64,
 }
 
-/// Which way to go `length` metres from `x`, `y` along `heading_degrees`.
 /// The way out through a cross conveyor's side, counterclockwise from its own x axis.
-fn side_heading(side: Side) -> f64 {
+pub(crate) fn side_heading(side: Side) -> f64 {
     match side {
         Side::Front => 0.0,
         Side::Left => 90.0,
@@ -1344,12 +1345,13 @@ fn side_heading(side: Side) -> f64 {
 
 /// How far a cross conveyor's side's middle is from its centre: half its length for its front
 /// and back, half its width for its left and right.
-fn side_reach(resolved: &Resolved, side: Side) -> f64 {
+pub(crate) fn side_reach(resolved: &Resolved, side: Side) -> f64 {
     let (length, width) = (resolved.attributes.length.unwrap_or(0.6), resolved.attributes.width.unwrap_or(0.6));
     if side.along_length() { length / 2.0 } else { width / 2.0 }
 }
 
-fn ahead(x: f64, y: f64, heading_degrees: f64, length: f64) -> (f64, f64) {
+/// Where going `length` metres from `x`, `y` along `heading_degrees` leads.
+pub(crate) fn ahead(x: f64, y: f64, heading_degrees: f64, length: f64) -> (f64, f64) {
     let (sin, cos) = heading_degrees.to_radians().sin_cos();
     (x + cos * length, y + sin * length)
 }

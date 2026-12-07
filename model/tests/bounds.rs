@@ -343,6 +343,27 @@ fn a_reference_figure_has_a_tolerance_and_says_where_it_came_from() {
 }
 
 #[test]
+fn a_bound_at_validation_is_a_target_rather_than_a_reference_figure() {
+    let file = line(json!([
+        { "id": "at-least", "text": "Drain.throughput_per_hour since start >= 48/h", "stage": "validation" },
+        { "id": "below", "text": "Buffer.mus always < 20", "stage": "validation" },
+        { "id": "entering", "text": "Drain.entering_mu.lead_time_s <= 1h", "stage": "validation" },
+        { "id": "reference", "text": "Drain.mus_in since start = 7000 ± 3%", "stage": "validation", "source": "MES, October" },
+        { "id": "verifying", "text": "Drain.throughput_per_hour since start >= 48/h" }
+    ]));
+    let model = load(&file.to_string()).unwrap();
+    let warned: Vec<String> = model
+        .warnings()
+        .iter()
+        .filter(|warning| warning.pointer.starts_with("/expectations/") && warning.message.contains("is a target"))
+        .map(|warning| format!("{} {}", warning.pointer, warning.name.as_deref().unwrap()))
+        .collect();
+    assert_eq!(warned, ["/expectations/0/text at-least", "/expectations/1/text below", "/expectations/2/text entering"]);
+    let message = &model.warnings().into_iter().find(|warning| warning.name.as_deref() == Some("at-least")).unwrap().message;
+    assert!(message.contains("`>=`") && message.contains("reference figure") && message.contains("move the line to verification"), "{message}");
+}
+
+#[test]
 fn a_throughput_since_start_counts_the_mus_over_the_time_measured() {
     // Ten places of an hour each over two hours: ten MUs come at 1:00 and ten at 2:00, so 20 in
     // the two hours measured, 10/h. The bound is the most MUs that can come over the time

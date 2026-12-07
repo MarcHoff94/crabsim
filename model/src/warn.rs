@@ -9,7 +9,8 @@ impl Model {
     /// Every warning about a model without problems, in file order: an instance no Source
     /// reaches, one with no route to a Drain, a Drain list naming something that isn't a Drain,
     /// a weighted object whose weight is nothing on every route onward, so its successors all
-    /// rank the same, and an unlimited Buffer that can get MUs faster than it can pass them on.
+    /// rank the same, an unlimited Buffer that can get MUs faster than it can pass them on, and
+    /// placed objects whose footprints overlap in plan (`overlap.rs`).
     /// For a model `load` gave, so without problems: checking again would cost as much as the
     /// warnings themselves.
     pub fn warnings(&self) -> Vec<Problem> {
@@ -122,6 +123,7 @@ impl Model {
                 );
             }
         }
+        warnings.extend(self.overlap_warnings());
         warnings.extend(self.request_warnings());
         warnings.extend(self.reference_warnings());
         warnings.extend(self.expectation_bounds());

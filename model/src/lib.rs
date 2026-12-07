@@ -26,6 +26,7 @@ mod read;
 pub use read::CONVERTED_REASON;
 pub mod rules;
 pub mod schema;
+mod overlap;
 mod suggest;
 mod warn;
 mod write;

@@ -324,6 +324,9 @@ fn write(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(file, text)
 }
 
+/// The name of the document's overview as a topic.
+const OVERVIEW: &str = "overview";
+
 // --- copy_model ---
 
 pub struct CopyModel;
@@ -375,9 +378,11 @@ impl Operation for CopyModel {
         // so the outside change can't slip in through it.
         let mut editing = catalogue.editing()?;
         let recorded = editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
+        let copy = crate::editing::key_of(catalogue, &input.to)?;
         if recorded {
-            editing.record_at(crate::editing::key_of(catalogue, &input.to)?, &text);
+            editing.record_at(copy.clone(), &text);
         }
+        crate::answers::keep_as_given(&mut editing, &copy, &crabsim_model::load_what_can_be_read(&text).0);
         crate::history::forget(catalogue, &input.to);
         Ok(CopyModelOutput { path: input.to, changed_outside: !recorded })
     }
@@ -540,8 +545,8 @@ mod plain_paths {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelFileFormatInput {
-    /// One topic of the document to give: objects, classes, mu_classes, conveyors, rules,
-    /// expectations, statistics or code. Left out, the overview.
+    /// The part of the document to give: overview, objects, classes, mu_classes, conveyors, rules,
+    /// expectations, statistics, code or changes. Left out, the overview.
     pub topic: Option<String>,
 }
 
@@ -580,15 +585,17 @@ impl Operation for ModelFileFormat {
     type Output = ModelFileFormatOutput;
 
     fn run(catalogue: &Catalogue, input: ModelFileFormatInput) -> Result<ModelFileFormatOutput, OperationError> {
-        if let Some(topic) = input.topic.as_deref().filter(|topic| !FORMAT_TOPICS.iter().any(|(name, _, _)| name == topic)) {
-            let names: Vec<&str> = FORMAT_TOPICS.iter().map(|(name, _, _)| *name).collect();
+        // The overview is what no topic gives, and named as a topic too, since the output names it so.
+        let topic = input.topic.as_deref().filter(|topic| *topic != OVERVIEW);
+        if let Some(topic) = topic.filter(|topic| !FORMAT_TOPICS.iter().any(|(name, _, _)| name == topic)) {
+            let names: Vec<&str> = std::iter::once(OVERVIEW).chain(FORMAT_TOPICS.iter().map(|(name, _, _)| *name)).collect();
             return Err(OperationError::invalid_input(format!("there is no topic `{topic}`: the topics are {}", names.join(", "))));
         }
         let document = format_document();
         let files = write_format_files(catalogue.folder()).ok();
         Ok(ModelFileFormatOutput {
-            topic: input.topic.clone().unwrap_or_else(|| "overview".to_string()),
-            text: format_part(&document, input.topic.as_deref()),
+            topic: topic.unwrap_or(OVERVIEW).to_string(),
+            text: format_part(&document, topic),
             topics: FORMAT_TOPICS.iter().map(|(name, _, about)| FormatTopic { name: name.to_string(), about: about.to_string() }).collect(),
             document: files.as_ref().map(|(document, _)| document.display().to_string()),
             schema: files.as_ref().map(|(_, schema)| schema.display().to_string()),

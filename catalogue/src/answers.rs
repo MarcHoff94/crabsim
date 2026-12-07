@@ -86,6 +86,23 @@ pub(crate) fn take_unseen(catalogue: &Catalogue, path: &str, model: &Model, agen
     Ok(new)
 }
 
+/// Keeps everything the user said in `model`'s requests as given to each request's agent at `key`,
+/// a copy's path: the user said it in the file copied, so it is never new in the copy, given there
+/// yet or not, while that file still gives its own.
+pub(crate) fn keep_as_given(editing: &mut crate::editing::Editing, key: &str, model: &Model) {
+    let mut by_agent: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for request in &model.requests {
+        let Some(agent) = request.agent.as_deref() else { continue };
+        let said: Vec<String> = request.thread.iter().filter(|said| said.by_user()).map(fingerprint).collect();
+        if !said.is_empty() {
+            by_agent.entry(agent).or_default().insert(request.id.clone(), said);
+        }
+    }
+    for (agent, seen) in by_agent {
+        editing.set_seen(key, agent, seen);
+    }
+}
+
 /// `agent`'s requests in `model` waiting for the user's answer.
 pub(crate) fn waiting_for_user(model: &Model, agent: &str) -> Vec<String> {
     model.requests.iter().filter(|request| request.agent.as_deref() == Some(agent) && request.waiting_for() == Some(WaitingFor::User)).map(|request| request.id.clone()).collect()

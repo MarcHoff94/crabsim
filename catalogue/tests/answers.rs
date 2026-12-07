@@ -296,3 +296,29 @@ fn a_claim_of_an_agent_whose_requests_dont_wait_for_the_user_lapses_as_before() 
     std::thread::sleep(timeout * 3);
     assert_eq!(user.call("get_editors", json!({ "path": "line.json" })).unwrap()["files"], json!([]));
 }
+
+/// In the owner's battery trials (2026-12-02) an agent copied a model to try a variant, and crabsim's
+/// chat told it the user had just accepted the copy's `r1`, which the user had accepted long before
+/// in the original: what the agent was given was kept by file, and a copy started with none. What
+/// the user said in the original is never new in a copy, given yet or not; the original still gives
+/// its own, and what the user says in the copy afterwards is new.
+#[test]
+fn a_copy_of_a_model_brings_none_of_the_users_answers_as_new() {
+    let both = Both::new("answers-copied");
+    both.answer("r1", "accept", Some("good"));
+    both.agent.call("copy_model", json!({ "from": "line.json", "to": "variant.json" })).unwrap();
+    let take_from = |path: &str| both.user.call("take_answers", json!({ "path": path, "agent": "test-harness" })).unwrap();
+    assert!(answers(&take_from("variant.json")).is_empty(), "the user answered the original, not the copy");
+    let status = both.agent.call("get_status", json!({ "path": "variant.json", "full": true })).unwrap();
+    assert_eq!(status["unseen_answers"], json!([]), "{status:#}");
+    assert_eq!(answers(&take_from("line.json")).len(), 1, "the original still gives its own answer once");
+
+    both.agent.call("claim_model", json!({ "path": "variant.json", "goal": "try a variant", "doing": "proposing" })).unwrap();
+    both.agent
+        .call("edit_model", json!({ "path": "variant.json", "changes": [{ "change": "add_request", "words": "a faster press", "drafts": [
+            { "id": "faster", "text": "Press A.working_share since start >= 75%" }
+        ] }] }))
+        .unwrap();
+    both.user.call("answer_request", json!({ "path": "variant.json", "request": "r2", "answer": "decline", "comment": "no" })).unwrap();
+    assert_eq!(answers(&take_from("variant.json")), [("r2".to_string(), "decline".to_string(), "no".to_string())], "said in the copy, so new");
+}

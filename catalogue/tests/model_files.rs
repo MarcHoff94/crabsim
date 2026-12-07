@@ -685,3 +685,22 @@ fn a_link_round_in_a_circle_doesnt_stop_opening_the_folder() {
     link_folder(&folder.join("plant").join("again"), &folder.path);
     assert!(Catalogue::open(Settings::new(&folder.path, Source::Mcp)).is_ok());
 }
+
+/// Asked for no topic, `model_file_format` answers with the topic `overview`. In the owner's battery
+/// trial (2026-12-02) an agent then asked for `overview` by name and was refused, so the name it
+/// gives is one it takes, and its input names every topic it takes.
+#[test]
+fn the_overview_is_a_topic_by_name_too() {
+    let setup = Setup::new("format-overview");
+    let unnamed = setup.ok("model_file_format", json!({}));
+    let named = setup.ok("model_file_format", json!({ "topic": "overview" }));
+    assert_eq!(named["topic"], json!("overview"));
+    assert_eq!(named["text"], unnamed["text"]);
+    let refused = setup.err("model_file_format", json!({ "topic": "belts" }));
+    assert!(refused["message"].as_str().unwrap().contains("overview, objects"), "{refused}");
+    let info = setup.catalogue.operations().into_iter().find(|operation| operation.name == "model_file_format").unwrap();
+    let input = serde_json::to_string(&info.input_schema).unwrap();
+    for (name, _) in unnamed["topics"].as_array().unwrap().iter().map(|topic| (topic["name"].as_str().unwrap(), ())) {
+        assert!(input.contains(name), "the input names `{name}`: {input}");
+    }
+}

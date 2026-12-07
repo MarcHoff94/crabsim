@@ -95,7 +95,8 @@ fn some_id(id: i32) -> Option<u32> {
 pub enum Answer {
     /// The object's own distribution strategy chooses, as without code.
     Default,
-    /// The object keeps the MU until code moves it.
+    /// The object keeps the MU until code moves it, offering no other on meanwhile; once code
+    /// has moved it, the object offers its next MU on, asking again. Nothing else ends a hold.
     Hold,
     /// This successor, which the MU then waits for alone.
     Successor(Object),

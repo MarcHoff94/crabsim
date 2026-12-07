@@ -174,6 +174,60 @@ fn hold_keeps_the_mu_until_code_moves_it() {
     assert!(now_held.len() == 1 && *now_held != held, "the Fork took the Source's waiting MU as the held one went: {held:?}, then {now_held:?}");
 }
 
+/// A Source every 10 s feeding `holder`, whose distribution hook holds its first MU and sends every
+/// later one to `b`, and a timer at 25 s moving the held MU to `a`. Advanced to 55 s, it returns
+/// how many MUs left at `a` and at `b`, and what `holder` still holds.
+fn release_the_held_mu(mut model: ModelDescription, source: u32, holder: u32) -> (usize, usize, Vec<u32>) {
+    let a = model.add_drain();
+    let b = model.add_drain();
+    model.connect(source, holder);
+    model.connect(holder, a);
+    model.connect(holder, b);
+    let code = Code::new(move |call, run, memory| match call.kind {
+        CallKind::Distribution { .. } => {
+            memory.counter += 1;
+            Ok(Some(if memory.counter == 1 { Decision::Hold } else { Decision::Successor(b) }))
+        }
+        CallKind::Lifecycle(Lifecycle::AfterInit) => {
+            run.call_at(secs(25), TIMER, 0).unwrap();
+            Ok(None)
+        }
+        CallKind::Timer { .. } => {
+            run.move_mu(1, a).unwrap();
+            Ok(None)
+        }
+        _ => Ok(None),
+    });
+    model.set_hooks(Box::new(code));
+    model.set_object_hooks(holder, distribution(DISTRIBUTE));
+    model.set_lifecycle_hook(Lifecycle::AfterInit, Some(LIFECYCLE));
+    let mut run = recorded(model.build(0));
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(55)).unwrap());
+    (left_at(&occurrences, a), left_at(&occurrences, b), run.state().objects[holder as usize].contents.clone())
+}
+
+#[test]
+fn once_code_moves_a_buffers_held_mu_the_next_one_goes_on() {
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(10));
+    let buffer = model.add_buffer(Capacity::Unlimited);
+    // MU 1 comes at 10 s and is held; MU 2 at 20 s waits behind it. Once code moves MU 1 at 25 s,
+    // MU 2 goes on at once, and MUs 3 to 5 as they come.
+    assert_eq!(release_the_held_mu(model, source, buffer), (1, 4, vec![]));
+}
+
+#[test]
+fn once_code_moves_a_stations_held_mu_the_next_finished_one_goes_on() {
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(10));
+    let mill = station(&mut model, 1);
+    model.set_station_capacity(mill, 2, crabsim::StartMode::Individual);
+    // MU 1 is finished at 11 s and held; MU 2, finished at 21 s, waits behind it. MU 3 can't
+    // enter: both places are taken.
+    assert_eq!(release_the_held_mu(model, source, mill), (1, 4, vec![]));
+}
+
 #[test]
 fn default_hands_the_choice_to_the_objects_own_strategy_and_changes_nothing() {
     let plain = crabsim::demo::model();

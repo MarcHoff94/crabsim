@@ -360,7 +360,7 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - `function` is `<module>.<function>`. `with` gives each parameter the function declares, by name: a whole number, a number, true or false, a time as text, an instance's name, or text.
 - `on_entry` runs as an MU comes in, on any object; `on_exit` as it leaves, after it has moved on, on any object but a Drain. Each is inherited as a whole.
 - `at` lists the trigger points it runs at, each once: `"front"`, `"booking_point"` (the default alone) and `"rear"`. They differ only where a conveyor is at either end of a move; between two objects without geometry all three are one instant.
-- **A distribution by code** answers one successor, hold, or default, which hands the choice to `default`, round robin when left out:
+- **A distribution by code** answers one successor, hold, or default, which hands the choice to `default`, round robin when left out. A held MU stays until code moves it, and the object offers nothing else on meanwhile; once code has moved it, the object offers its next MU on, asking the code again:
 
   ```json
   "distribution": { "code": { "function": "routing.every_nth", "with": { "n": 3, "left": "Left", "right": "Right" } }, "default": "round_robin", "asked_on_entry": "booking_point" }

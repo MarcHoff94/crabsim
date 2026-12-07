@@ -470,11 +470,13 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("changes", "Changes through edit_model", "every kind of change edit_model makes, with its fields; batches, refusals, expected_hash and streams"),
 ];
 
-/// The whole document, with its list of topics and its example filled in.
+/// The whole document, with its list of topics and its example filled in. Its line ends are
+/// `\n` whatever git checked out: with `core.autocrlf` on Windows the file has `\r\n`, which
+/// `include_str!` keeps, and finding a topic's section would panic.
 pub(crate) fn format_document() -> String {
     let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}`, {heading}: {about}.")).collect();
     let example = crabsim_model::load(EXAMPLE).expect("the example is a valid model").save();
-    DOCUMENT.replacen("{topics}", &topics.join("\n"), 1).replacen("{example}", example.trim_end(), 1)
+    DOCUMENT.replace("\r\n", "\n").replacen("{topics}", &topics.join("\n"), 1).replacen("{example}", example.trim_end(), 1)
 }
 
 /// The overview, or a topic's section, of the whole document.

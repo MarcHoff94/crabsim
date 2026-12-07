@@ -9,7 +9,7 @@ use crate::routing::Arrival;
 use crate::time::SimTime;
 use super::interruptions::{Interruptible, Interruptions};
 use super::flows::{
-    FailureProfile, list_blocked, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing, EventInterface,
+    FailureProfile, list_blocked, passes_on_after_hold, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing, EventInterface,
     MaterialFlow, MoveableUnit, ProcessState, SuccessorContainer, Waiting,
 };
 
@@ -233,6 +233,7 @@ impl Buffer {
             return Err(crate::hooks::Refusal::new(format!("object {} doesn't hold MU {mu_id}", self.base.object_id)));
         };
         let offered = self.offered(context.time);
+        let held_by_code = offered == Some(at) && self.distribution.holds(mu_id);
         let mu = self.content.remove(at).expect("found above").mu;
         self.statistics.count_mu_out();
         if self.blocked && offered == Some(at) {
@@ -244,6 +245,9 @@ impl Buffer {
             if next.is_none() {
                 self.set_blocked(false, context);
             }
+        }
+        if held_by_code {
+            passes_on_after_hold(self.base.object_id, self.offered(context.time).is_some(), context);
         }
         retries_for_blocked(&mut self.blockedlist, self.base.object_id, context);
         self.update_statistics(context.time);

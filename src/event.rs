@@ -477,7 +477,8 @@ pub enum EventType {
     /// One of a conveyor's own events, for the plan it was queued in.
     Conveyor(crate::materialflow_objects::conveyor::ConveyorTicket),
     /// User code answered which successor gets the object's MU (ADR 0029): it tries to pass it on.
-    /// The run hands it over at once, never through the queue.
+    /// The run hands an answer over at once, outside the queue. Queued only at the current time,
+    /// after code took out an MU the object held by its answer, so its next MU is offered on.
     Decided,
     /// A timer user code started: the run calls `function` with `data`. Queued for no object.
     Timer { function: u32, data: u32 },

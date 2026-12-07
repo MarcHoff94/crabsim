@@ -105,6 +105,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 **Visual and descriptive attributes**, which never reach a run, so never change a result:
 - `position` on an instance, in metres: the centre of its footprint, `x` and `y`, and `z` optional. A conveyor's is where its path starts (topic `conveyors`).
 - `dimensions` on any object: `length`, `width`, `height` above 0 and `rotation_degrees`, 0 by default. By type: a Station 2 × 1.5 × 1.5 m, a Buffer 2 × 1 × 1 m, a Source and a Drain 1 m each way.
+- `validate_model` warns, once a pair, about placed objects whose footprints overlap in plan, naming both and about where: a conveyor's band crossing another's or running through a Station, two Stations on top of each other. Connected objects may meet where they are connected: a conveyor's end may reach into the object at that end. A different `z` doesn't hide a crossing: the warning still comes, with both heights, since the top view shows them on the same floor and a real plant needs a bridge or a tunnel for it. Lay conveyors around each other, or join crossing ways with a cross conveyor.
 - `description`, free text, on any class or instance.
 - `state_notes`, a note per state saying what it means for this class or instance, such as `{ "blocked": "waits for the conveyor to clear", "failed": "the gripper needs changing" }`. The states are `busy`, `holding`, `blocked`, `idle`, `failed`, `stopped` and `paused`, and a note may name only the states its class can be in: a Source busy or blocked, a Station any but holding, a Buffer holding, blocked or idle, a Drain only idle. Inherited as a whole.
 
@@ -222,7 +223,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 
 **A Conveyor into a Conveyor:** the second reserves the space under the MU's front from when it touches its start, an MU on both moves at the slower of their speeds, and the MUs behind it close up to its rear. While one is interrupted, an MU on both moves at the speed of the one its booking point is on.
 
-`validate_model` warns about a Source whose MUs are too wide or too long for a conveyor it reaches through objects without geometry, which would refuse them for good, and about MUs whose corners stick out past a conveyor's edge in its tightest bend.
+`validate_model` warns about a Source whose MUs are too wide or too long for a conveyor it reaches through objects without geometry, which would refuse them for good, and about MUs whose corners stick out past a conveyor's edge in its tightest bend. It also warns where a conveyor's band, its path widened by its `width`, crosses an object it isn't connected to (topic `objects`).
 
 **A CrossConveyor** is a square transfer between conveyors with four sides: `front`, where its own x axis points, `back`, `left`, 90° counter-clockwise from the front, and `right`.
 

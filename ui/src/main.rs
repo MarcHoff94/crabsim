@@ -26,7 +26,7 @@ use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostU
 use clap::Parser;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
-use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint};
+use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, SPINNER_FRAME};
 use crabsim_ui::view::{
     Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MAX_SPEED,
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
@@ -7653,6 +7653,30 @@ fn honour_egui_repaints(repaint: Res<EguiRepaint>, mut redraws: ResMut<Messages<
     }
 }
 
+/// A spinner that turns a step a `SPINNER_FRAME`, asking for its next frame then rather than at
+/// once, as egui's `Spinner` does: drawn as egui draws it, about ten steps a second rather than
+/// sixty while an agent works.
+fn spinner(ui: &mut egui::Ui) -> egui::Response {
+    let size = ui.style().spacing.interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(SPINNER_FRAME);
+        let radius = rect.height().min(rect.width()) / 2.0 - 2.0;
+        let points = (radius.round() as u32).clamp(8, 128);
+        let time = ui.input(|input| input.time);
+        let start = time * std::f64::consts::TAU;
+        let end = start + 240f64.to_radians() * time.sin();
+        let line = (0..points)
+            .map(|point| {
+                let (sin, cos) = egui::emath::lerp(start..=end, point as f64 / points as f64).sin_cos();
+                rect.center() + radius * egui::vec2(cos as f32, sin as f32)
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(line, egui::Stroke::new(3.0, ui.visuals().strong_text_color())));
+    }
+    response
+}
+
 /// No two frames begin less than `FRAME_INTERVAL` apart, whatever asks for them: a spinner, egui's
 /// animations, or the chat's agent waking the window for every line it sends. Vsync doesn't cap
 /// them on the owner's PC.
@@ -8098,7 +8122,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
         foot.horizontal(|row| {
             if working {
-                row.spinner();
+                spinner(row);
                 let label = if conversation.cancelling() { "Stopping" } else { "Stop" };
                 if row.add_enabled(!conversation.cancelling(), egui::Button::new(label)).on_hover_text("Stops the agent's turn (Esc in the chat)").clicked() {
                     asked = Some(ChatAsk::Stop);
@@ -8123,7 +8147,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         if *conversation.phase() == Phase::Starting {
             // Wrapped: the agent's command line, with its paths, is often wider than the chat.
             list.horizontal(|row| {
-                row.spinner();
+                spinner(row);
                 row.add(egui::Label::new(egui::RichText::new(format!("Starting {}", workspace.agent_line())).weak()).wrap());
             });
         }
@@ -8407,7 +8431,7 @@ fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, as
         match &card.state {
             LoginState::Running(name) => {
                 inside.horizontal_wrapped(|row| {
-                    row.spinner();
+                    spinner(row);
                     row.label(format!("Log in with {name} in the window that opened. The chat goes on once it closes."));
                 });
             }
@@ -8472,12 +8496,12 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
                     panel.add(egui::ProgressBar::new(progress.done as f32 / total as f32));
                 }
                 panel.horizontal_wrapped(|row| {
-                    row.spinner();
+                    spinner(row);
                     row.add(egui::Label::new(egui::RichText::new(progress.line()).weak()).wrap());
                 });
             }
             None => {
-                panel.spinner();
+                spinner(panel);
             }
         }
         if panel.button("Cancel").on_hover_text("Stops the install, leaving nothing of it").clicked() {
@@ -8500,7 +8524,7 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
         match agent.registry() {
             RegistryShown::Reading => {
                 list.horizontal(|row| {
-                    row.spinner();
+                    spinner(row);
                     row.weak("Reading the ACP registry");
                 });
             }
@@ -8712,9 +8736,10 @@ mod tests {
 
     /// The cursor in a field asks egui for a frame at its next blink, which bevy_egui asked Bevy to
     /// draw at once, every frame: the window spun at thousands of frames a second with the cursor
-    /// in the chat. A spinner still wants its frames at once, which `cap_frames` paces.
+    /// in the chat. egui's spinner wants its frames at once, so crabsim's own asks for one a
+    /// `SPINNER_FRAME` instead.
     #[test]
-    fn a_blinking_cursor_asks_for_its_frame_later_and_a_spinner_at_once() {
+    fn a_blinking_cursor_and_crabsims_spinner_ask_for_their_frames_later() {
         fn field(root: &mut egui::Ui) {
             let id = egui::Id::new("field");
             root.memory_mut(|memory| memory.request_focus(id));
@@ -8729,7 +8754,13 @@ mod tests {
             root.spinner();
         });
         assert_eq!(repaint, Repaint::Now);
-        assert_eq!(redraws, 1, "a spinner's next frame is asked for at once");
+        assert_eq!(redraws, 1, "egui's spinner asks for its next frame at once");
+
+        let (redraws, repaint) = redraws_after(|root| {
+            spinner(root);
+        });
+        assert!(matches!(repaint, Repaint::After(delay) if delay <= SPINNER_FRAME && delay > SPINNER_FRAME / 2), "crabsim's spinner turns a step a SPINNER_FRAME: {repaint:?}");
+        assert_eq!(redraws, 0, "so no redraw is asked for now");
 
         let (redraws, repaint) = redraws_after(|root| {
             root.label("crabsim");

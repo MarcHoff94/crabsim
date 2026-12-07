@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 /// anything can change: about 60 frames a second.
 pub const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// How long crabsim's spinner shows each step of its turn: a frame it asks for later, as a blinking
+/// cursor does, where egui's own spinner asks for 60 frames a second while an agent works.
+pub const SPINNER_FRAME: Duration = Duration::from_millis(100);
+
 /// When frames began, so the next begins no sooner than `FRAME_INTERVAL` after the last.
 #[derive(Debug, Default)]
 pub struct Frames {

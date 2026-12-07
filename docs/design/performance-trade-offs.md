@@ -16,6 +16,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### The window's frames capped and egui's delayed repaints kept for later (2026-12-07)
+- **Chosen:** in the window (`ui/`), no two frames begin less than `FRAME_INTERVAL` (about 1/60 s) apart, by sleeping at the start of a frame (`cap_frames`, `crabsim_ui::pace::Frames`), over trusting vsync, which doesn't cap frames on the owner's PC, or a reactive update mode alone, which Bevy's event loop leaves at once for any redraw asked for. And a repaint egui asks for later, such as a cursor's blink, wakes the window at that time through a thread (`pace::Alarm`) rather than becoming bevy_egui's redraw at once.
+- **Cost:** an input arriving within 16.7 ms of the last frame's beginning waits for the rest of it; a halted window pays nothing. The engine and headless runs are untouched.
+- **Gain,** measured on the owner's first PC with a temporary frame counter and a repaint asked for every 500 ms, as a blinking cursor does: 180 frames a second in view and 780 minimized before, at about 600 change ticks a frame; 3 or 4 a second after, once egui's start-up animations end. The trials before it drew enough frames to wrap Bevy's change ticks in about 34 minutes.
+- **Decided by** Claude, fixing what the seat-line trial's analysis found (handoff, "How it got here", 2026-12-07).
+
 ### The decision record, spec issue 162's PR 6 (2026-12-01)
 - **Chosen:** decisions made on the cold path rules and code already take, noting what they read through the same code that decides, given a note that does nothing while nobody records (`decisions::Note` for `()`); recorded as a small `OccurrenceKind::Decided { mu_id, at }` with the decision itself in a list beside the occurrences, in the context's `Extras` (`EventContext::record_decision`, `SimulationRun::take_decisions`), over a boxed decision inside the occurrence. `get_decisions` runs a stored observation again rather than any run storing decisions.
 - **Cost on models without rules or code: nothing on the per-event path.** Every occurrence and the final state hash identical to `master` for 27 runs: the demo, the buffered, conveyor and cross lines, a model with rules and process-time lines recorded with `Recording::ALL` (which leaves decisions out), and the four model files, seeds 0, 7 and 123, 20 days each.

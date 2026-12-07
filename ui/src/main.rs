@@ -19,13 +19,14 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     log::LogPlugin,
     prelude::*,
-    window::{ExitCondition, ExitSystems, Monitor, MonitorSelection, OnMonitor, PrimaryWindow, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution},
+    window::{ExitCondition, ExitSystems, Monitor, MonitorSelection, OnMonitor, PrimaryWindow, RequestRedraw, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution},
     winit::{EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
 };
-use bevy_egui::{EguiContext, EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiSchedule, egui, input::egui_wants_any_pointer_input};
+use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiSchedule, egui, input::egui_wants_any_pointer_input};
 use clap::Parser;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
+use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint};
 use crabsim_ui::view::{
     Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MAX_SPEED,
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
@@ -94,8 +95,6 @@ const INSPECTOR_WIDTH: f32 = 280.0;
 const MODELS_WIDTH: f32 = 230.0;
 /// The model's name in the top bar, so the run controls after it never move.
 const NAME_WIDTH: f32 = 160.0;
-/// The longest wait between frames while anything can change: about 60 frames a second.
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
 fn shade_colour(shade: Shade) -> Color {
     let [r, g, b] = rgb(shade);
@@ -272,7 +271,10 @@ fn main() {
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
         .init_resource::<StatusWindowOwn>()
-        .add_systems(Startup, (setup, watch_the_open_file))
+        .init_resource::<EguiRepaint>()
+        .add_systems(Startup, (setup, watch_the_open_file, set_the_repaint_alarm))
+        .add_systems(First, cap_frames.before(bevy::time::TimeSystems))
+        .add_systems(PostUpdate, (read_egui_repaints.after(EguiPostUpdateSet::EndPass).before(EguiPostUpdateSet::ProcessOutput), honour_egui_repaints.after(EguiPostUpdateSet::ProcessOutput)))
         .add_systems(
             Update,
             (
@@ -7613,6 +7615,54 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
     }
 }
 
+/// When the egui contexts want their next frame, read from their output before bevy_egui takes it.
+#[derive(Resource, Default)]
+struct EguiRepaint(Repaint);
+
+/// Wakes the window when egui wants a frame later, such as for a text cursor's blink.
+#[derive(Resource)]
+struct RepaintAlarm(Alarm);
+
+fn set_the_repaint_alarm(mut commands: Commands, proxy: Res<EventLoopProxyWrapper>) {
+    let proxy = (**proxy).clone();
+    commands.insert_resource(RepaintAlarm(Alarm::new(move || proxy.send_event(WinitUserEvent::WakeUp).is_ok())));
+}
+
+/// Reads when each egui context, the main window's and the chat's and Status window's, wants its
+/// next frame.
+fn read_egui_repaints(outputs: Query<&EguiFullOutput>, mut repaint: ResMut<EguiRepaint>) {
+    let delays = outputs.iter().filter_map(|output| output.0.as_ref()).flat_map(|output| output.viewport_output.values().map(|viewport| viewport.repaint_delay));
+    repaint.0 = crabsim_ui::pace::soonest(delays);
+}
+
+/// bevy_egui asks for a redraw at once whenever egui wants a frame, however much later, and Bevy
+/// draws one at once: a blinking cursor in a field, the chat's above all, had the window drawing
+/// thousands of frames a second (`crabsim_ui::pace`). So unless egui wants a frame now, its redraw
+/// goes, and the alarm wakes the window when egui wants it. Only bevy_egui asks for redraws here:
+/// crabsim's own threads wake the window with `WinitUserEvent::WakeUp`.
+fn honour_egui_repaints(repaint: Res<EguiRepaint>, mut redraws: ResMut<Messages<RequestRedraw>>, alarm: Option<Res<RepaintAlarm>>) {
+    match repaint.0 {
+        Repaint::Now => {}
+        Repaint::After(delay) => {
+            redraws.clear();
+            if let Some(alarm) = alarm {
+                alarm.0.ask(std::time::Instant::now() + delay);
+            }
+        }
+        Repaint::Never => redraws.clear(),
+    }
+}
+
+/// No two frames begin less than `FRAME_INTERVAL` apart, whatever asks for them: a spinner, egui's
+/// animations, or the chat's agent waking the window for every line it sends. Vsync doesn't cap
+/// them on the owner's PC.
+fn cap_frames(mut frames: Local<Frames>) {
+    let wait = frames.wait_before(std::time::Instant::now());
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+}
+
 /// Draws a steady stream of frames while anything can change, and otherwise only on input, so a
 /// halted window costs nothing. Asking for vsync didn't cap the frame rate on the owner's PC, so
 /// the stream is capped here, and input still draws a frame at once.
@@ -8623,6 +8673,69 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs one frame of an app with bevy_egui's own output system and the window's handling of
+    /// repaints, on an egui context that has drawn `draw` for a few passes, and returns the
+    /// redraws left asked for and when egui wants its next frame.
+    fn redraws_after(draw: fn(&mut egui::Ui)) -> (usize, Repaint) {
+        let mut app = App::new();
+        app.add_message::<RequestRedraw>()
+            .init_resource::<EguiRepaint>()
+            .init_resource::<bevy_egui::EguiGlobalSettings>()
+            .init_resource::<bevy_egui::input::WindowToEguiContextMap>()
+            .init_resource::<bevy_egui::EguiClipboard>()
+            .configure_sets(PostUpdate, (EguiPostUpdateSet::EndPass, EguiPostUpdateSet::ProcessOutput).chain())
+            .add_systems(
+                PostUpdate,
+                (
+                    (move |mut contexts: Query<(&mut EguiContext, &mut EguiFullOutput)>| {
+                        for (mut context, mut output) in &mut contexts {
+                            let ctx = context.get_mut().clone();
+                            // egui draws a couple of frames at first, and one more after the
+                            // keyboard moves: the last is as an idle window's would be.
+                            for _ in 0..4 {
+                                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+                                output.0 = Some(ctx.run_ui(input, |root| draw(root)));
+                            }
+                        }
+                    })
+                    .in_set(EguiPostUpdateSet::EndPass),
+                    bevy_egui::output::process_output_system.in_set(EguiPostUpdateSet::ProcessOutput),
+                    read_egui_repaints.after(EguiPostUpdateSet::EndPass).before(EguiPostUpdateSet::ProcessOutput),
+                    honour_egui_repaints.after(EguiPostUpdateSet::ProcessOutput),
+                ),
+            );
+        app.world_mut().spawn(EguiContext::default());
+        app.update();
+        (app.world().resource::<Messages<RequestRedraw>>().len(), app.world().resource::<EguiRepaint>().0)
+    }
+
+    /// The cursor in a field asks egui for a frame at its next blink, which bevy_egui asked Bevy to
+    /// draw at once, every frame: the window spun at thousands of frames a second with the cursor
+    /// in the chat. A spinner still wants its frames at once, which `cap_frames` paces.
+    #[test]
+    fn a_blinking_cursor_asks_for_its_frame_later_and_a_spinner_at_once() {
+        fn field(root: &mut egui::Ui) {
+            let id = egui::Id::new("field");
+            root.memory_mut(|memory| memory.request_focus(id));
+            let mut text = String::from("Add a Buffer");
+            root.add(egui::TextEdit::singleline(&mut text).id(id));
+        }
+        let (redraws, repaint) = redraws_after(field);
+        assert!(matches!(repaint, Repaint::After(delay) if delay > Duration::from_millis(100)), "the next blink, not at once: {repaint:?}");
+        assert_eq!(redraws, 0, "so no redraw is asked for now");
+
+        let (redraws, repaint) = redraws_after(|root| {
+            root.spinner();
+        });
+        assert_eq!(repaint, Repaint::Now);
+        assert_eq!(redraws, 1, "a spinner's next frame is asked for at once");
+
+        let (redraws, repaint) = redraws_after(|root| {
+            root.label("crabsim");
+        });
+        assert_eq!((redraws, repaint), (0, Repaint::Never), "nothing moving asks for nothing");
+    }
 
     /// Runs frames of a window 1000 by 600 with only the inspector panel, holding `contents`, and
     /// returns the panel's left edge as `inspector_panel` gives it and as egui's response has it.

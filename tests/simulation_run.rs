@@ -6,7 +6,7 @@ use crabsim::flows::MaterialFlow;
 use crabsim::random_numbers::Distribution;
 use crabsim::{
     Dimensions, Drain, EventType, FailureProfile, ActiveInterruption, ModelDescription, MuKind, ObjectKind, Position, ObjectStatistics, Occurrence, OccurrenceKind, OccurrenceType,
-    ProcessState, Recording, RunError, RunState, SimTime, SimulationRun, SingleStation, Interruption,
+    ProcessState, Recording, RunError, RunState, SimTime, SimulationRun, SingleStation, Interruption, TimeBetweenFailures,
     ZERO_TIME_EVENT_LIMIT,
 };
 
@@ -785,9 +785,10 @@ fn a_failure_on_an_idle_station_denies_entrance_until_repaired() {
 
 #[test]
 fn an_active_failure_profile_keeps_producing_failures() {
-    let profile = FailureProfile::new(0.5, Distribution::CONSTANT { value: 30_000.0 }, 0);
+    let profile = FailureProfile::new(0.5, Distribution::CONSTANT { value: 30_000.0 }, 0).with_time_between_failures(TimeBetweenFailures::Constant);
     let mut model = ModelDescription::new();
-    // Availability 0.5 with a 30s repair means a failure 30s after each repair.
+    // Availability 0.5 with a 30s repair and a constant time between failures means a failure 30s
+    // after each repair.
     let st = station_with_failures(&mut model, 10, profile);
     let mut run = recorded(model.build(0));
     run.init().unwrap();
@@ -798,6 +799,72 @@ fn an_active_failure_profile_keeps_producing_failures() {
         .map(|o| o.time.as_secs_f64())
         .collect();
     assert_eq!(began, vec![30.0, 90.0, 150.0]);
+}
+
+fn failure_starts(occurrences: &[Occurrence], object_id: u32) -> Vec<f64> {
+    occurrences
+        .iter()
+        .filter(|o| matches!(o.kind, OccurrenceKind::InterruptionBegan { object_id: id, cause: Interruption::Failed, .. } if id == object_id))
+        .map(|o| o.time.as_secs_f64())
+        .collect()
+}
+
+#[test]
+fn a_constant_repair_time_leaves_the_time_between_failures_random() {
+    // The time between failures has a distribution of its own, exponential unless given, so a
+    // constant repair time no longer makes failures come at a fixed interval.
+    let profile = FailureProfile::new(0.5, Distribution::CONSTANT { value: 30_000.0 }, 0);
+    let mut model = ModelDescription::new();
+    let st = station_with_failures(&mut model, 10, profile);
+    let mut run = recorded(model.build(0));
+    run.init().unwrap();
+    let began = failure_starts(&run.advance_to(secs(3_000)).unwrap(), st);
+    assert!(began.len() > 10, "about 50 failures expected, not {}", began.len());
+    let gaps: Vec<f64> = began.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps.iter().any(|&gap| (gap - gaps[0]).abs() > 1.0), "failures came at a fixed interval: {gaps:?}");
+}
+
+#[test]
+fn stations_alike_with_a_constant_repair_time_fail_at_different_moments() {
+    let profile = || FailureProfile::new(0.97, Distribution::CONSTANT { value: 600_000.0 }, 0);
+    let mut model = ModelDescription::new();
+    let a = station_with_failures(&mut model, 10, profile());
+    let b = station_with_failures(&mut model, 10, profile());
+    let mut run = recorded(model.build(0));
+    run.init().unwrap();
+    let occurrences = run.advance_to(secs(200_000)).unwrap();
+    let (a, b) = (failure_starts(&occurrences, a), failure_starts(&occurrences, b));
+    assert!(!a.is_empty() && !b.is_empty());
+    assert_ne!(a[0], b[0], "both stations failed first at the same moment");
+}
+
+#[test]
+fn a_given_time_between_failures_sets_when_failures_come_and_the_availability() {
+    // 30 s up, 30 s repair: failures every minute, half the time failed.
+    let profile = FailureProfile::new(1.0, Distribution::CONSTANT { value: 30_000.0 }, 0)
+        .with_time_between_failures(TimeBetweenFailures::Given(Distribution::CONSTANT { value: 30_000.0 }));
+    let mut model = ModelDescription::new();
+    let st = station_with_failures(&mut model, 10, profile);
+    let mut run = recorded(model.build(0));
+    run.init().unwrap();
+    let began = failure_starts(&run.advance_to(secs(200)).unwrap(), st);
+    assert_eq!(began, vec![30.0, 90.0, 150.0]);
+    assert_eq!(object(&run.state(), st).failure_profiles[0].availability, 0.5);
+}
+
+#[test]
+fn an_erlang_time_between_failures_keeps_the_mean_the_availability_gives() {
+    let profile = FailureProfile::new(0.75, Distribution::CONSTANT { value: 10_000.0 }, 0)
+        .with_time_between_failures(TimeBetweenFailures::Erlang { k: 3 });
+    let mut model = ModelDescription::new();
+    let st = station_with_failures(&mut model, 10, profile);
+    let mut run = recorded(model.build(0));
+    run.init().unwrap();
+    run.advance_to(secs(2_000_000)).unwrap();
+    let failed = object(&run.state(), st).failure_profiles[0].clone();
+    // 30 s up on average and 10 s repairs: a quarter of the time failed.
+    let share = failed.time_failed.as_secs_f64() / 2_000_000.0;
+    assert!((share - 0.25).abs() < 0.01, "failed {share} of the time");
 }
 
 // ---------- Blocking and retries ----------
@@ -1540,8 +1607,9 @@ fn an_error_from_advancing_to_a_time_carries_the_occurrences_before_it() {
 
 #[test]
 fn sampled_times_are_rounded_to_the_nearest_millisecond() {
-    // Availability 0.5 makes the time to failure the same as the 1500.6 ms repair.
-    let profile = FailureProfile::new(0.5, Distribution::CONSTANT { value: 1_500.6 }, 0);
+    // Availability 0.5 with a constant time between failures makes the time to failure the same
+    // as the 1500.6 ms repair.
+    let profile = FailureProfile::new(0.5, Distribution::CONSTANT { value: 1_500.6 }, 0).with_time_between_failures(TimeBetweenFailures::Constant);
     let mut model = ModelDescription::new();
     let st = station_with_failures(&mut model, 10, profile);
     let mut run = recorded(model.build(0));

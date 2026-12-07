@@ -2,7 +2,7 @@
 //! out of range, values set nowhere, connections, and a Source that would create MUs forever.
 
 use crate::read::Broken;
-use crate::{Attribute, Attributes, Capacity, Failures, Model, Problem, RepairTime, Segment, BUILT_IN_CLASSES};
+use crate::{Attribute, Attributes, Capacity, Failures, Model, Problem, TimeDistribution, Segment, BUILT_IN_CLASSES};
 
 /// More starting MUs than this in one Buffer is refused: each takes memory from Init on.
 const MOST_STARTING_MUS: u64 = 1_000_000;
@@ -427,32 +427,50 @@ impl<'m> Checker<'m> {
     fn failures(&mut self, owner: Owner, index: usize, failures: &Failures) {
         let at = format!("/attributes/failures/{index}");
         let at = at.as_str();
-        if !(failures.availability > 0.0 && failures.availability < 1.0) {
+        if let Some(availability) = failures.availability
+            && !(availability > 0.0 && availability < 1.0)
+        {
             self.problem(
                 owner,
                 &format!("{at}/availability"),
-                format!("an availability must be above 0 and below 1, not {}: leave out `failures` for one that never fails", failures.availability),
+                format!("an availability must be above 0 and below 1, not {availability}: leave out `failures` for one that never fails"),
             );
         }
-        let at = format!("{at}/repair_time");
-        match failures.repair_time {
-            RepairTime::Constant(time) if time == SimTime::ZERO => {
-                self.problem(owner, &format!("{at}/constant"), "a repair has to take some time");
+        self.time_distribution(owner, &format!("{at}/repair_time"), &failures.repair_time, "a repair has to take some time");
+        match &failures.time_between_failures {
+            Some(crate::TimeBetweenFailures::Erlang { k: 0 }) => {
+                self.problem(owner, &format!("{at}/time_between_failures/erlang/k"), "`k` must be at least 1");
             }
-            RepairTime::Uniform { min, max } if min > max => {
+            Some(crate::TimeBetweenFailures::Given(given)) => {
+                self.time_distribution(owner, &format!("{at}/time_between_failures"), given, "a time between failures has to be above 0");
+            }
+            _ => {}
+        }
+    }
+
+    /// A repair time or a time between failures: its mean above 0, and its values in order.
+    fn time_distribution(&mut self, owner: Owner, at: &str, distribution: &TimeDistribution, too_short: &str) {
+        match *distribution {
+            TimeDistribution::Constant(time) if time == SimTime::ZERO => {
+                self.problem(owner, &format!("{at}/constant"), too_short);
+            }
+            TimeDistribution::Uniform { min, max } if min > max => {
                 self.problem(owner, &format!("{at}/uniform"), "`min` can't be more than `max`");
             }
-            RepairTime::Uniform { max, .. } if max == SimTime::ZERO => {
-                self.problem(owner, &format!("{at}/uniform"), "a repair has to take some time");
+            TimeDistribution::Uniform { max, .. } if max == SimTime::ZERO => {
+                self.problem(owner, &format!("{at}/uniform"), too_short);
             }
-            RepairTime::Normal { mean, .. } if mean == SimTime::ZERO => {
-                self.problem(owner, &format!("{at}/normal/mean"), "a repair has to take some time");
+            TimeDistribution::Normal { mean, .. } if mean == SimTime::ZERO => {
+                self.problem(owner, &format!("{at}/normal/mean"), too_short);
             }
-            RepairTime::Erlang { mean, .. } if mean == SimTime::ZERO => {
-                self.problem(owner, &format!("{at}/erlang/mean"), "a repair has to take some time");
+            TimeDistribution::Erlang { mean, .. } if mean == SimTime::ZERO => {
+                self.problem(owner, &format!("{at}/erlang/mean"), too_short);
             }
-            RepairTime::Erlang { k: 0, .. } => {
+            TimeDistribution::Erlang { k: 0, .. } => {
                 self.problem(owner, &format!("{at}/erlang/k"), "`k` must be at least 1");
+            }
+            TimeDistribution::Exponential(mean) if mean == SimTime::ZERO => {
+                self.problem(owner, &format!("{at}/exponential/mean"), too_short);
             }
             _ => {}
         }

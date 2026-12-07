@@ -423,6 +423,20 @@ fn remove_and_rename_failure_keep_the_other_profiles_streams() {
 }
 
 #[test]
+fn add_failure_takes_a_shape_for_the_time_between_failures_or_the_time_whole() {
+    let setup = Setup::new("add-failure-between");
+    setup.ok("write_model", json!({ "path": "line.json", "text": LINE }));
+    setup.ok(
+        "run_commands",
+        json!({ "path": "line.json", "commands": "add failure A to Mill 1 availability 90% repair 1:00 between constant; add failure B to Mill 1 availability 90% repair 1:00 between erlang 3 on working time; add failure C to Mill 1 every 8h repair 1:00" }),
+    );
+    let list = failures_of(&setup, "Mill 1")["value"].clone();
+    assert_eq!(list[0]["time_between_failures"], "constant");
+    assert_eq!((list[1]["time_between_failures"].clone(), list[1]["time_basis"].clone()), (json!({ "erlang": { "k": 3 } }), json!("working")));
+    assert_eq!(list[2], json!({ "name": "C", "stream": 2, "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "exponential": { "mean": "08:00:00" } } }));
+}
+
+#[test]
 fn failure_commands_take_the_selected_instance() {
     let setup = Setup::new("failure-selected");
     setup.ok("write_model", json!({ "path": "line.json", "text": LINE }));
@@ -435,6 +449,9 @@ fn a_failure_command_written_wrongly_says_how_to_write_it() {
     assert!(refused("add failure Jam to Mill 1 repair 1:00").contains("availability"));
     assert!(refused("add failure Jam to Mill 1 availability 100% repair 1:00").contains("isn't an availability"));
     assert!(refused("add failure Jam to Mill 1 availability 90% repair soon").contains("isn't a repair time"));
+    assert!(refused("add failure Jam to Mill 1 availability 90% repair 1:00 between weibull").contains("isn't a time between failures"));
+    assert!(refused("add failure Jam to Mill 1 every 8h repair 1:00 between constant").contains("every"));
+    assert!(refused("add failure Jam to Mill 1 every soon repair 1:00").contains("isn't a time between failures"));
     assert!(refused("rename failure Jam of Mill 1").contains("write it as rename failure"));
 }
 

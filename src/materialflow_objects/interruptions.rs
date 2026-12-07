@@ -570,8 +570,9 @@ mod tests {
     #[test]
     fn on_working_time_a_failure_comes_later_by_the_time_paused_checked_when_it_fires() {
         let mut fixture = Fixture::new(None);
-        // 50 % available with a constant minute's repair: a minute between failures.
-        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0).with_time_basis(TimeBasis::Working)]);
+        // 50 % available with a constant minute's repair and a constant time between failures: a
+        // minute between them.
+        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0).with_time_between_failures(crate::TimeBetweenFailures::Constant).with_time_basis(TimeBasis::Working)]);
         let first = fixture.interruptions.first_failure(ID);
         assert_eq!(first[0].exec_time.as_millis(), 60_000, "as soon as it could come, as if never paused");
         fixture.at(10_000, EventType::PauseOn);
@@ -588,7 +589,7 @@ mod tests {
     #[test]
     fn a_pause_in_progress_holds_a_working_time_failure_back() {
         let mut fixture = Fixture::new(None);
-        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0).with_time_basis(TimeBasis::Working)]);
+        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0).with_time_between_failures(crate::TimeBetweenFailures::Constant).with_time_basis(TimeBasis::Working)]);
         fixture.interruptions.first_failure(ID);
         fixture.at(50_000, EventType::PauseOn);
         let (change, events) = fixture.at(60_000, EventType::StartFailure(0));
@@ -599,7 +600,7 @@ mod tests {
     #[test]
     fn on_simulation_time_nothing_is_checked() {
         let mut fixture = Fixture::new(None);
-        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0)]);
+        fixture.interruptions = Interruptions::with_profiles(vec![FailureProfile::new(0.5, Distribution::CONSTANT { value: 60_000.0 }, 0).with_time_between_failures(crate::TimeBetweenFailures::Constant)]);
         fixture.interruptions.first_failure(ID);
         fixture.at(10_000, EventType::PauseOn);
         fixture.at(30_000, EventType::PauseOff);

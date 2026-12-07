@@ -1,12 +1,14 @@
 use rand::{Rng, SeedableRng};
 use rand::rngs::StdRng;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Distribution {
     CONSTANT {value: f64},
     UNIFORM {min: f64, max: f64},
     ERLANG {mean: f64, k: usize},
     NORMAL {mean: f64, std: f64},
+    /// Draws exactly what an Erlang of one phase with the same mean draws.
+    EXPONENTIAL {mean: f64},
 }
 impl Distribution {
     pub fn mean(&self) -> f64 {
@@ -15,6 +17,7 @@ impl Distribution {
             Distribution::UNIFORM { min, max } => (min + max) / 2.0,
             Distribution::ERLANG { mean, .. } => *mean,
             Distribution::NORMAL { mean, .. } => *mean,
+            Distribution::EXPONENTIAL { mean } => *mean,
         }
     }
     pub fn with_mean(&self, mean: f64) -> Distribution {
@@ -26,6 +29,7 @@ impl Distribution {
             }
             Distribution::ERLANG { k, .. } => Distribution::ERLANG { mean, k: *k },
             Distribution::NORMAL { std, .. } => Distribution::NORMAL { mean, std: *std },
+            Distribution::EXPONENTIAL { .. } => Distribution::EXPONENTIAL { mean },
         }
     }
 }
@@ -54,6 +58,10 @@ impl DistributionSampler {
                 let u2: f64 = prng.random::<f64>();
                 let z0: f64 = (-2.0f64 * u1.ln()).sqrt() * (2.0f64 * std::f64::consts::PI * u2).cos();
                 mean + std * z0
+            }
+            Distribution::EXPONENTIAL { mean } => {
+                let u: f64 = prng.random::<f64>().max(f64::MIN_POSITIVE);
+                -mean * u.ln()
             }
             Distribution::ERLANG { mean, k } => {
                 let mut product: f64 = 1.0;
@@ -187,6 +195,17 @@ mod tests {
         let min = 0.0;
         let max = target_mean * 3.0;
         print_histogram(&xs, min, max, 30, "Erlang(k=3)");
+    }
+
+    #[test]
+    fn an_exponential_draws_what_an_erlang_of_one_phase_draws() {
+        let mut exponential = DistributionSampler::new(Distribution::EXPONENTIAL { mean: 42.0 }, 7);
+        let mut erlang = DistributionSampler::new(Distribution::ERLANG { mean: 42.0, k: 1 }, 7);
+        for _ in 0..1_000 {
+            assert_eq!(exponential.sample(), erlang.sample());
+        }
+        assert_eq!(Distribution::EXPONENTIAL { mean: 42.0 }.mean(), 42.0);
+        assert!(matches!(Distribution::EXPONENTIAL { mean: 1.0 }.with_mean(5.0), Distribution::EXPONENTIAL { mean } if mean == 5.0));
     }
 
     #[test]

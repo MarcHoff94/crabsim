@@ -121,11 +121,12 @@ pub const RESULTS_TABLES_FILE: &str = "results-tables.md";
 const RESULTS_TABLES: &str = include_str!("results-tables.md");
 
 /// Writes the description of the results store's tables into the models folder's `.crabsim` if it
-/// is missing or differs, and gives its path.
+/// is missing or differs, and gives its path. Its line ends are `\n` whatever git checked out, as
+/// the model file format's are, so every build writes the same text.
 pub fn write_results_tables(folder: &crate::folder::ModelsFolder) -> std::io::Result<PathBuf> {
     let directory = folder.crabsim_folder();
     std::fs::create_dir_all(&directory)?;
-    crate::model_files::write_if_different(&directory, RESULTS_TABLES_FILE, RESULTS_TABLES)
+    crate::model_files::write_if_different(&directory, RESULTS_TABLES_FILE, &RESULTS_TABLES.replace("\r\n", "\n"))
 }
 
 pub(crate) fn entries() -> Vec<Entry> {

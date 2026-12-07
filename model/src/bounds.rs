@@ -821,7 +821,7 @@ impl Ord for Reaching {
 fn short(time: SimTime) -> String {
     let millis = time.as_millis();
     for (unit, length) in [("d", 86_400_000), ("h", 3_600_000), ("min", 60_000), ("s", 1_000)] {
-        if millis > 0 && millis % length == 0 {
+        if millis > 0 && millis.is_multiple_of(length) {
             return format!("{}{unit}", millis / length);
         }
     }

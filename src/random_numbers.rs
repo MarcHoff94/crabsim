@@ -94,11 +94,11 @@ mod tests {
         }
         let total: usize = counts.iter().sum();
         println!("\nHistogram: {} (range [{}, {}], bins={})", title, min, max, bins);
-        for i in 0..bins {
+        for (i, &count) in counts.iter().enumerate() {
             let start = min + i as f64 * width;
             let end = start + width;
-            let pct = if total > 0 { (counts[i] as f64) * 100.0 / (total as f64) } else { 0.0 };
-            println!("[{:.3}, {:.3}): {:6} ({:5.2}%)", start, end, counts[i], pct);
+            let pct = if total > 0 { (count as f64) * 100.0 / (total as f64) } else { 0.0 };
+            println!("[{:.3}, {:.3}): {:6} ({:5.2}%)", start, end, count, pct);
         }
     }
 
@@ -218,7 +218,7 @@ mod tests {
         }
 
         // KS test vs Uniform(0,1)
-        let p = ks_test(&mut xs, |x| if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x });
+        let p = ks_test(&mut xs, |x| x.clamp(0.0, 1.0));
         assert!(p > 1e-6, "Uniform KS p-value too small: {}", p);
         print_histogram(&xs, 0.0, 1.0, 20, "Uniform(0,1)");
     }

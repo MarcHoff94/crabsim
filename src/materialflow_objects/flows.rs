@@ -204,7 +204,7 @@ impl FailureProfile {
 		self.time_failed + self.failing_since.map_or(SimTime::ZERO, |since| now.saturating_sub(since))
 	}
 	pub fn get_time_to_next_failure(&mut self) -> Result<Option<SimTime>,MaterialflowError> {
-		if self.active == false {
+		if !self.active {
 			return Ok(None);
 		}
 		Ok(Some(SimTime::from_millis_f64(self.dist_sampler_mtbf.sample())))
@@ -1198,37 +1198,6 @@ fn move_by_code(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mut
 	result
 }
 
-
-#[cfg(test)]
-mod size_tests {
-	use super::{MoveableUnit, TIME_LIMIT};
-	use crate::time::SimTime;
-
-	/// Every object holding MUs pays for each, so an MU's kind (ADR 0021), its step and its detour
-	/// (ADR 0026) cost no room: 16 bytes, as before it had any (ADR 0027).
-	#[test]
-	fn an_mu_is_16_bytes() {
-		assert_eq!(size_of::<MoveableUnit>(), 16);
-	}
-
-	#[test]
-	fn an_mu_keeps_its_departure_time_and_kind_apart_up_to_the_limit() {
-		let mut mu = MoveableUnit::new(7, TIME_LIMIT, u16::MAX);
-		assert_eq!((mu.left_source(), mu.kind()), (TIME_LIMIT, u16::MAX));
-		mu.set_left_source(SimTime::from_millis(1));
-		assert_eq!((mu.left_source(), mu.kind()), (SimTime::from_millis(1), u16::MAX));
-		let mu = MoveableUnit::new(8, TIME_LIMIT, 0);
-		assert_eq!((mu.left_source(), mu.kind()), (TIME_LIMIT, 0));
-		assert!(!mu.is_routed(), "a new MU has no plan and no detour");
-	}
-
-	#[test]
-	fn the_limit_is_about_8900_years() {
-		let years = TIME_LIMIT.as_secs_f64() / (365.25 * 86_400.0);
-		assert!((8_900.0..8_930.0).contains(&years), "{years}");
-	}
-}
-
 // ---------- Rules (ADR 0030) ----------
 
 /// Offers the MU to the exits a rule listed, in its order, without moving the object's turn on.
@@ -1392,5 +1361,36 @@ impl<S: DistributionStrategy> DistributionStrategy for ByRules<S> {
 	}
 	fn answers_retry(&self) -> bool {
 		self.0.answers_retry()
+	}
+}
+
+
+#[cfg(test)]
+mod size_tests {
+	use super::{MoveableUnit, TIME_LIMIT};
+	use crate::time::SimTime;
+
+	/// Every object holding MUs pays for each, so an MU's kind (ADR 0021), its step and its detour
+	/// (ADR 0026) cost no room: 16 bytes, as before it had any (ADR 0027).
+	#[test]
+	fn an_mu_is_16_bytes() {
+		assert_eq!(size_of::<MoveableUnit>(), 16);
+	}
+
+	#[test]
+	fn an_mu_keeps_its_departure_time_and_kind_apart_up_to_the_limit() {
+		let mut mu = MoveableUnit::new(7, TIME_LIMIT, u16::MAX);
+		assert_eq!((mu.left_source(), mu.kind()), (TIME_LIMIT, u16::MAX));
+		mu.set_left_source(SimTime::from_millis(1));
+		assert_eq!((mu.left_source(), mu.kind()), (SimTime::from_millis(1), u16::MAX));
+		let mu = MoveableUnit::new(8, TIME_LIMIT, 0);
+		assert_eq!((mu.left_source(), mu.kind()), (TIME_LIMIT, 0));
+		assert!(!mu.is_routed(), "a new MU has no plan and no detour");
+	}
+
+	#[test]
+	fn the_limit_is_about_8900_years() {
+		let years = TIME_LIMIT.as_secs_f64() / (365.25 * 86_400.0);
+		assert!((8_900.0..8_930.0).contains(&years), "{years}");
 	}
 }

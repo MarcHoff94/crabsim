@@ -891,11 +891,10 @@ impl Model {
         if check.is_limit() && !check.figure.limit_kept(kind, check.comparison.upper()) {
             return Err(format!("nothing keeps {} {built_in}'s `{}` at every moment", crate::article(built_in), check.figure.name()));
         }
-        if let Target::State(state) = check.target {
-            if !State::of(built_in).contains(&state) {
+        if let Target::State(state) = check.target
+            && !State::of(built_in).contains(&state) {
                 return Err(format!("{} {built_in} is never {}", crate::article(built_in), state.never()));
             }
-        }
         Ok(())
     }
 
@@ -1234,12 +1233,11 @@ pub struct Judgement {
 /// with randomness the verdict holds for that observation: met so far.
 pub fn judge(bound: &Bound, observations: &[Observed], deterministic: bool, length: SimTime) -> Judgement {
     let check = &bound.check;
-    if let Scope::Last(stretch) = check.scope {
-        if stretch > length {
+    if let Scope::Last(stretch) = check.scope
+        && stretch > length {
             let why = format!("the run measured {} after its warm-up, shorter than the last {}", format_time(length), format_time(stretch));
             return Judgement { verdict: Verdict::Error, subjects: vec![error_judgement(None, why.clone())], violation: None, advice: Some("run it longer, or shorten the stretch".into()) };
         }
-    }
     if observations.is_empty() {
         return Judgement { verdict: Verdict::Error, subjects: Vec::new(), violation: None, advice: Some("no observation ran to its end".into()) };
     }

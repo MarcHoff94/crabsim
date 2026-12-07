@@ -1142,11 +1142,10 @@ impl Conversation {
         let Some(found) = status["requests"].as_array() else { return };
         // The agent's own changes tell whose its requests are, as its claim does.
         for request in found {
-            if self.marks.iter().any(|(file, mark)| file == path && mark.names(request)) {
-                if let Some(agent) = request["agent"].as_str().filter(|agent| !self.agents.iter().any(|known| known == agent)) {
+            if self.marks.iter().any(|(file, mark)| file == path && mark.names(request))
+                && let Some(agent) = request["agent"].as_str().filter(|agent| !self.agents.iter().any(|known| known == agent)) {
                     self.agents.push(agent.to_string());
                 }
-            }
         }
         let mut present = HashSet::new();
         for request in found {

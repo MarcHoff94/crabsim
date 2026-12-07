@@ -254,12 +254,11 @@ impl Chat {
     pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
         let link = Link::spawn(command, &setup.models, waker.clone());
         let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
-        if let Some(log) = log {
-            if let Err(error) = chat.record_to(log) {
+        if let Some(log) = log
+            && let Err(error) = chat.record_to(log) {
                 chat.conversation.ended(format!("The chat's log {} can't be written: {error}", log.display()));
                 return chat;
             }
-        }
         match link {
             Ok(link) => chat.link = Some(link),
             Err(error) => chat.conversation.ended(format!("The agent couldn't start: {} ({error})", command.line())),
@@ -362,12 +361,11 @@ impl Chat {
         for message in self.conversation.outgoing() {
             let line = message.to_string();
             self.log(format!("-> {line}"));
-            if let Some(link) = self.link.as_mut() {
-                if link.write(&line).is_err() {
+            if let Some(link) = self.link.as_mut()
+                && link.write(&line).is_err() {
                     // Its end comes in as Closed.
                     break;
                 }
-            }
         }
     }
 

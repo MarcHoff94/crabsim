@@ -447,8 +447,8 @@ fn reset_mid_run_behaves_like_a_fresh_model() {
         let dr = drain(&mut model);
         model.connect(src, st);
         model.connect(st, dr);
-        let run = recorded(model.build(11));
-        run
+        
+        recorded(model.build(11))
     };
     let mut fresh = build();
     fresh.init().unwrap();
@@ -1424,8 +1424,8 @@ fn zero_time_loop() -> SimulationRun {
     let src = source(&mut model, 0);
     let dr = drain(&mut model);
     model.connect(src, dr);
-    let run = recorded(model.build(0));
-    run
+    
+    recorded(model.build(0))
 }
 
 /// Steps until the run refuses, returning everything it reported and the error.

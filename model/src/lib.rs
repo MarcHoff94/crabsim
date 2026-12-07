@@ -962,7 +962,7 @@ pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
     let (mut model, mut problems, broken) = read::read(text);
     model.assign_streams();
     problems.extend(check::check(&model, &broken));
-    problems.sort_by(|a, b| order(&a.pointer).cmp(&order(&b.pointer)));
+    problems.sort_by_key(|a| order(&a.pointer));
     (model, problems)
 }
 

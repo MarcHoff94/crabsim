@@ -5,3 +5,5 @@
 channel = "1.99.1"
 # User code compiles to WebAssembly (ADR 0029), for the tests and the example modules.
 targets = ["wasm32-unknown-unknown"]
+# For CI's checks, and the same checks run locally.
+components = ["clippy", "rustfmt"]

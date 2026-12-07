@@ -149,7 +149,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 let kind = model.mu_kind_of(index).expect("checked: a Source's MU class is an MU class");
                 let steps = model.work_plan_of(index).expect("checked: a Source's MU class is an MU class");
                 let class = resolved.attributes.mu_class.clone().unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
-                let found = description.add_mu_kind_with_plan(kind.clone(), plan(&steps));
+                let found = description.add_mu_kind_with_plan(kind, plan(&steps));
                 // An MU class alike another in every value still has MUs of its own, which rules
                 // and expectations tell apart by their class: a kind of its own, or one of its
                 // class's alike.

@@ -79,7 +79,7 @@ fn a_process_time_by_mu_is_read_saved_canonical_and_run() {
     // A Big frame is a Frame: 45 s; a tote 20 s, the Station's own. Both Sources offer at the same
     // instants, frames first.
     let times = work(&text, "Mill", 1000);
-    assert!(times.len() >= 18 && times.chunks_exact(2).all(|pair| pair == [45, 20]), "{times:?}");
+    assert!(times.len() >= 18 && times.as_chunks::<2>().0.iter().all(|pair| *pair == [45, 20]), "{times:?}");
 
     // Inherited as a whole: a class's lines, and an instance's own plain time cutting them off.
     let mut value: Value = serde_json::from_str(&line(json!("20"), json!([]))).unwrap();
@@ -92,7 +92,7 @@ fn a_process_time_by_mu_is_read_saved_canonical_and_run() {
     // Frames are on their plan at Weld 1, whose step has no time of its own, so the lines decide:
     // the Station's own 8 s for a frame, 3 s for a tote.
     let times = work(&text, "Weld 1", 1000);
-    assert!(times.chunks_exact(2).all(|pair| pair == [8, 3]), "{times:?}");
+    assert!(times.as_chunks::<2>().0.iter().all(|pair| *pair == [8, 3]), "{times:?}");
     value["instances"][3]["attributes"] = json!({ "process_time": "6" });
     let model = load(&value.to_string()).unwrap();
     assert_eq!(model.resolve(3).unwrap().attributes.process_time_rules, None, "a plain time set on the instance cuts the lines off too");
@@ -104,7 +104,7 @@ fn a_plan_steps_own_time_wins_over_the_lines() {
     value["classes"][0]["attributes"]["work_plan"][0]["process_time"] = json!("7");
     value["classes"][3]["attributes"]["process_time"] = json!({ "rules": ["otherwise 30s"], "default": "8" });
     let times = work(&value.to_string(), "Weld 1", 1000);
-    assert!(times.chunks_exact(2).all(|pair| pair == [7, 30]), "the frames on plan take their step's 7 s: {times:?}");
+    assert!(times.as_chunks::<2>().0.iter().all(|pair| *pair == [7, 30]), "the frames on plan take their step's 7 s: {times:?}");
 }
 
 #[test]

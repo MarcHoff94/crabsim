@@ -343,6 +343,17 @@ pub fn relist_blocked(blockedlist: &mut Vec<Waiting>, id_blocked: u32, next: Opt
 	}
 }
 
+/// After code took out the MU an object held by its distribution hook's answer, has the object
+/// pass on its next MU, if one may leave, as it does once code answers (ADR 0029): it waited in
+/// no successor's line, so no retry would come. At this instant, after the move code is making,
+/// so the next MU never overtakes the one code moved.
+#[cold]
+pub(crate) fn passes_on_after_hold(object_id: u32, next_may_leave: bool, context: &mut EventContext) {
+	if next_may_leave {
+		context.schedule(EventTemplate { eventtype: EventType::Decided, exec_time: SimTime::ZERO, object_id });
+	}
+}
+
 /// Schedules one retry for each predecessor waiting, longest-waiting first. Each keeps its entry
 /// until its retry is answered: refused, it is back in its place, and otherwise the place is
 /// gone. Those whose last retry came to nothing aren't waiting, and go in the same pass.
@@ -457,6 +468,13 @@ impl Distributing {
 			(Distributing::Code(coded), Some(mu)) => coded.awaits(mu),
 			_ => false,
 		}
+	}
+
+	/// Whether user code answered hold for this MU. An object holding its MU waits in no
+	/// successor's line, so when code takes that MU out, nothing would offer the next one on:
+	/// the object has to try itself (`passes_on_after_hold`).
+	pub fn holds(&self, mu: u32) -> bool {
+		matches!(self, Distributing::Code(coded) if coded.decision(mu) == Some(crate::hooks::Decision::Hold))
 	}
 
 	/// Whether user code chooses: a distribution hook. Checked before anything else about code, so

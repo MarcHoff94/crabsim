@@ -5,7 +5,7 @@
 use crate::error::{InitError, MaterialflowError, RunTimeError};
 use crate::event::{EventContext, EventTemplate, EventType, ExitTicket};
 use crate::flows::{
-	list_blocked, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing,
+	list_blocked, passes_on_after_hold, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing,
 	EventInterface, FailureProfile, MaterialFlow, MoveableUnit, ProcessState, SuccessorContainer, Waiting,
 };
 use super::interruptions::{Interruptible, Interruptions};
@@ -306,6 +306,7 @@ impl MultiStation {
 		};
 		let offered = self.offered();
 		let was_blocked = self.process_state() == ProcessState::Blocked;
+		let held_by_code = offered == Some(at) && self.distribution.holds(mu_id);
 		let mu = self.places.remove(at).mu;
 		self.statistics.count_mu_out();
 		if self.waiting && offered == Some(at) {
@@ -315,6 +316,9 @@ impl MultiStation {
 				others.get_mut(successor).relist_blocked(self.base.object_id, next);
 			}
 			self.waiting = next.is_some();
+		}
+		if held_by_code {
+			passes_on_after_hold(self.base.object_id, self.offered().is_some(), context);
 		}
 		if self.places.is_empty() {
 			self.batch_closed = false;

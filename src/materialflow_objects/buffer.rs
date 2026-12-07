@@ -461,7 +461,7 @@ impl Interruptible for Buffer {
             let length = now.saturating_sub(began);
             for at in 0..self.content.len() {
                 if self.content[at].ready_at > began {
-                    self.content[at].ready_at = self.content[at].ready_at + length;
+                    self.content[at].ready_at += length;
                     let (mu_id, ready_at) = (self.content[at].mu.id, self.content[at].ready_at);
                     context.schedule(self.exit_event(mu_id, ready_at.saturating_sub(now)));
                 }

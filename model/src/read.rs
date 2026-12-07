@@ -276,8 +276,8 @@ impl Reader {
         };
         let (expectations, requests) = convert_older(expectations, requests);
         let mut stages = crate::Stages::default();
-        if let Some(value) = fields.get("stages") {
-            if let Some(fields) = self.object(value, "/stages", None, "`stages`", &["verification", "validation"]) {
+        if let Some(value) = fields.get("stages")
+            && let Some(fields) = self.object(value, "/stages", None, "`stages`", &["verification", "validation"]) {
                 for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
                     if let Some(value) = fields.get(stage.name()) {
                         let pointer = format!("/stages/{}", stage.name());
@@ -287,7 +287,6 @@ impl Reader {
                     }
                 }
             }
-        }
         Model { schema, description, classes, instances, connections, hooks, expectations, requests, stages }
     }
 
@@ -475,11 +474,10 @@ impl Reader {
         let mut line = crate::Expectation::new(String::new(), String::new());
         let id = fields.get("id").and_then(|value| value.as_str()).map(str::to_owned);
         for key in ["id", "text"] {
-            if let Some(value) = fields.get(key) {
-                if let Some(text) = self.text(value, &format!("{pointer}/{key}"), id.as_deref()) {
+            if let Some(value) = fields.get(key)
+                && let Some(text) = self.text(value, &format!("{pointer}/{key}"), id.as_deref()) {
                     if key == "id" { line.id = text } else { line.text = text }
                 }
-            }
         }
         if let Ok(check) = crate::expect::Check::parse(&line.text) {
             line.text = check.text();

@@ -210,8 +210,8 @@ pub struct ExpectationFile {
     #[schemars(extend("pattern" = r"^\S+$"))]
     pub id: String,
     /// The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start|
-    /// last <time>|always> <comparison> <value>`, such as `every Press.working_share since start
-    /// >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A
+    /// last <time>|always> <comparison> <value>`, such as `every Press.working_share since
+    /// start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A
     /// reference figure, measured on the real line, is `=` with a tolerance after `±`: in the
     /// figure's unit, or a percentage of the value for a figure not in shares, such as
     /// `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an

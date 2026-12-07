@@ -257,7 +257,7 @@ impl Store {
         if !statement.readonly() {
             return Err(refused("the query would change the store"));
         }
-        let columns: Vec<String> = statement.column_names().into_iter().map(String::from).collect();
+        let columns: Vec<String> = statement.column_names().map(String::from).collect();
         let mut rows = statement.query([]).map_err(|error| query_failed(error, deadline))?;
         let mut out = Vec::new();
         let mut truncated = false;

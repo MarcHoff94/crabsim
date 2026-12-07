@@ -284,7 +284,8 @@ fn an_npm_packages_program_is_its_one_bin_or_the_one_named_after_it() {
 
 #[test]
 fn an_agent_installed_through_npm_runs_on_crabsims_node_first_on_the_path() {
-    let node = PathBuf::from("C:/crabsim/node/26.13.1");
+    // No drive letter: on Linux the `:` in one would split the PATH it is joined into.
+    let node = PathBuf::from("/crabsim/node/26.13.1");
     let installed = install::Installed {
         id: "codex-acp".to_string(),
         name: "Codex".to_string(),

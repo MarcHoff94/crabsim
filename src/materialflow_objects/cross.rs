@@ -152,7 +152,7 @@ impl CrossKeeper {
 		match (self.switching_since, switching) {
 			(None, true) => self.switching_since = Some(now),
 			(Some(since), false) => {
-				self.figures.time_switching = self.figures.time_switching + now.saturating_sub(since);
+				self.figures.time_switching += now.saturating_sub(since);
 				self.switching_since = None;
 			}
 			_ => {}
@@ -166,7 +166,7 @@ impl CrossKeeper {
 	pub(crate) fn read(&self, now: SimTime) -> CrossStatistics {
 		let mut figures = self.figures;
 		if let Some(since) = self.switching_since {
-			figures.time_switching = figures.time_switching + now.saturating_sub(since);
+			figures.time_switching += now.saturating_sub(since);
 		}
 		figures
 	}

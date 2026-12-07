@@ -136,7 +136,7 @@ fn sides_exits_and_times_save_and_load_the_same() {
     let resolved = model.resolve(1).unwrap();
     assert_eq!(resolved.attributes.switch_time, Some(SimTime::from_millis(1_500)));
     assert_eq!(resolved.attributes.release_time, Some(secs(1)));
-    assert_eq!(resolved.attributes.exits.unwrap().into_iter().map(|(side, _)| side).collect::<Vec<_>>(), [Side::Left, Side::Right], "by side, whatever the file's order");
+    assert_eq!(resolved.attributes.exits.unwrap().into_keys().collect::<Vec<_>>(), [Side::Left, Side::Right], "by side, whatever the file's order");
     let size = resolved.attributes.dimensions.unwrap();
     assert_eq!((size.length, size.width), (0.8, 0.6), "its own length and width");
     assert_eq!(model.connections[0].to_side, Some(Side::Back));

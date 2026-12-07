@@ -261,15 +261,14 @@ impl Model {
                 continue;
             }
             let next = |step: usize, detour: &Option<String>| detour.clone().or_else(|| plans[plan].get(step).map(|step| step.at.clone()));
-            if arrived && let Some(going) = next(step, &detour) {
-                if members[going.as_str()][at] {
+            if arrived && let Some(going) = next(step, &detour)
+                && members[going.as_str()][at] {
                     if detour.is_some() {
                         detour = None;
                     } else {
                         step += 1;
                     }
                 }
-            }
             // As the engine does: a Station's detour replaces any the MU had.
             if built_in[at] == "Station" && detours[at].is_some() {
                 detour = detours[at].clone();

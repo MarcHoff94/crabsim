@@ -58,6 +58,51 @@ pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
 /// outside git. Every run records it.
 pub const BUILD: &str = env!("CRABSIM_BUILD");
 
+/// A build of crabsim out of date with its source checkout (issue 228): built from another commit
+/// than the checkout is at now, so what it says and does may be old. A harness keeps running
+/// whatever binary it was pointed at, and an agent with a shell runs whatever `target` holds, so
+/// an old one can go unnoticed: an agent was once told Buffers didn't work, long after they did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutOfDate {
+    /// The commit it was built from.
+    pub built: String,
+    /// The commit its source checkout is at now.
+    pub source: String,
+}
+
+impl OutOfDate {
+    /// Whether this build is out of date with the checkout it was built from, if that is still
+    /// there and git can say where it is. Asks git, so a front-end looks once, at startup.
+    pub fn now() -> Option<OutOfDate> {
+        OutOfDate::of(BUILD, source_commit().as_deref())
+    }
+
+    /// Whether a build from `built`, as `BUILD` says it, is out of date with a checkout at
+    /// `source`: never when it was built outside git or the checkout can't be found, and not for
+    /// uncommitted changes on the commit the checkout is at.
+    pub fn of(built: &str, source: Option<&str>) -> Option<OutOfDate> {
+        let built = built.trim_end_matches("-dirty");
+        let source = source?;
+        (built != "unknown" && built != source).then(|| OutOfDate { built: built.to_string(), source: source.to_string() })
+    }
+
+    /// What to say, for the program `program`, rebuilt by `rebuild`, such as "This crabsim-mcp is
+    /// out of date: it was built from commit abc1234, and its source is now at def5678, so what
+    /// it says and does may be old."
+    pub fn warning(&self, program: &str) -> String {
+        format!(
+            "This {program} is out of date: it was built from commit {}, and its source is now at {}, so what it says and does may be old.",
+            self.built, self.source
+        )
+    }
+}
+
+/// The commit the source checkout this crabsim was built from is at now, if it is still there.
+fn source_commit() -> Option<String> {
+    let output = std::process::Command::new("git").args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "--short=7", "HEAD"]).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;

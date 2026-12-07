@@ -100,6 +100,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - The handoff's "Conveyors (spec issue 133)" has the details.
 
 ### Smaller decisions recorded elsewhere
+- **The CLI asks git where its checkout is at every start** (`crabsim_catalogue::OutOfDate::now`, issue 228), as the MCP server does at its start, to warn of an out-of-date build. One `git rev-parse` took a median of 4.1 ms (at most 7.5 ms in 20) in the Linux container on 2026-12-07; an agent calling `crabsim call` once per operation pays it each time. Nothing at all when git or the checkout is gone. Decided by Claude, building the issue as written.
 - **A conveyor's start coming free has no event of its own** (`clears_at`, `short_until`). An event per MU entering made `conveyor-line` 20% slower in simulated time (`conveyor.md`).
 - **Each MU's length along the belt is kept on the belt** (`OnBelt::along`), so a replan reads no MU kind. Reading it each time had made the conveyor line slower in every round (handoff, "Conveyors").
 - **A Station of capacity 1 stays a `SingleStation`,** the cheaper path, so models without capacity can't get slower (handoff, build step 7).

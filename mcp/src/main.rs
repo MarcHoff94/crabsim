@@ -7,7 +7,7 @@
 //! ```
 
 use clap::Parser;
-use crabsim_catalogue::{Catalogue, Effect, Settings, Source};
+use crabsim_catalogue::{Catalogue, Effect, OutOfDate, Settings, Source};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -53,24 +53,15 @@ struct Server {
     instructions: String,
 }
 
-/// What to say when the server was built from another commit than its source checkout is at now,
-/// so its tools' descriptions and behaviour may be out of date. A harness keeps running whatever
-/// binary it was pointed at, and `cargo test` and `cargo build` at the root never build this one,
-/// so an old one can go unnoticed: an agent was once told Buffers didn't work, long after they did.
-fn staleness(built: &str, source: Option<&str>) -> Option<String> {
-    let built_commit = built.trim_end_matches("-dirty");
-    let source = source?;
-    (built_commit != "unknown" && built_commit != source).then(|| {
+/// What to say when the server was built from another commit than its source checkout is at now
+/// (`OutOfDate`): `cargo test` and `cargo build` at the root never build this one.
+fn staleness(out_of_date: Option<OutOfDate>) -> Option<String> {
+    out_of_date.map(|out_of_date| {
         format!(
-            "This crabsim-mcp is out of date: it was built from commit {built_commit}, and its source is now at {source}, so what its tools say and do may be old. Tell the user to stop this server and rebuild it with `cargo build --release -p crabsim-mcp`."
+            "{} Tell the user to stop this server and rebuild it with `cargo build --release -p crabsim-mcp`.",
+            out_of_date.warning("crabsim-mcp")
         )
     })
-}
-
-/// The commit the source checkout this server was built from is at now, if it is still there.
-fn source_commit() -> Option<String> {
-    let output = std::process::Command::new("git").args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "--short=7", "HEAD"]).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 impl Server {
@@ -91,7 +82,7 @@ impl Server {
                     .with_annotations(annotations)
             })
             .collect();
-        let instructions = match staleness(crabsim_catalogue::BUILD, source_commit().as_deref()) {
+        let instructions = match staleness(OutOfDate::now()) {
             Some(warning) => {
                 eprintln!("{warning}");
                 format!("{warning}
@@ -192,19 +183,20 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::staleness;
+    use crabsim_catalogue::OutOfDate;
 
     #[test]
     fn a_server_built_from_another_commit_than_its_source_says_it_is_out_of_date() {
-        let warning = staleness("abc1234", Some("def5678")).expect("out of date");
+        let warning = staleness(OutOfDate::of("abc1234", Some("def5678"))).expect("out of date");
         assert!(warning.contains("built from commit abc1234") && warning.contains("now at def5678") && warning.contains("cargo build --release -p crabsim-mcp"), "{warning}");
-        assert!(staleness("abc1234-dirty", Some("def5678")).is_some(), "uncommitted changes on an old commit");
+        assert!(staleness(OutOfDate::of("abc1234-dirty", Some("def5678"))).is_some(), "uncommitted changes on an old commit");
     }
 
     #[test]
     fn a_current_build_or_one_without_its_source_says_nothing() {
-        assert_eq!(staleness("abc1234", Some("abc1234")), None);
-        assert_eq!(staleness("abc1234-dirty", Some("abc1234")), None, "built from the commit the source is at");
-        assert_eq!(staleness("abc1234", None), None, "the source checkout is gone, or git isn't there");
-        assert_eq!(staleness("unknown", Some("abc1234")), None, "built outside git");
+        assert_eq!(OutOfDate::of("abc1234", Some("abc1234")), None);
+        assert_eq!(OutOfDate::of("abc1234-dirty", Some("abc1234")), None, "built from the commit the source is at");
+        assert_eq!(OutOfDate::of("abc1234", None), None, "the source checkout is gone, or git isn't there");
+        assert_eq!(OutOfDate::of("unknown", Some("abc1234")), None, "built outside git");
     }
 }

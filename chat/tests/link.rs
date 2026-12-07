@@ -92,6 +92,21 @@ fn an_agent_whose_recording_crabsim_breaks_says_why() {
     let _ = std::fs::remove_dir_all(&models);
 }
 
+/// An agent whose stdout closes before it writes why it stops to stderr: the conversation still
+/// says what it wrote, since the link waits for stderr to end before saying the agent closed. It
+/// failed now and then in CI before, with the fake agent's mismatch missing from why it ended.
+#[cfg(unix)]
+#[test]
+fn what_an_agent_says_on_stderr_after_closing_stdout_is_kept_for_why_it_ended() {
+    let models = folder("stderr-last");
+    let command = AgentCommand { program: "sh".to_string(), args: vec!["-c".to_string(), "exec 1>&-; sleep 0.3; echo 'gave up on purpose' >&2; exit 1".to_string()], env: Vec::new() };
+    let mut chat = Chat::start(&command, setup(&models), Arc::new(|| {}), None);
+    until(&mut chat, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
+    let Phase::Ended(why) = chat.conversation().phase() else { unreachable!() };
+    assert!(why.contains("(exit code 1)") && why.contains("gave up on purpose"), "{why}");
+    let _ = std::fs::remove_dir_all(&models);
+}
+
 #[test]
 fn an_agent_that_cant_start_ends_the_conversation_saying_so() {
     let models = folder("missing");

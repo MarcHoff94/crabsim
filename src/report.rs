@@ -25,6 +25,10 @@ pub enum OccurrenceKind {
     /// `duration` is the process time, not counting any stop.
     WorkStarted { mu_id: u32, at: u32, duration: SimTime },
     WorkFinished { mu_id: u32, at: u32 },
+    /// A Station began to load the MU it took in, before its work, or to unload its finished MU
+    /// to the successor that reserved a place for it, which takes it after `duration`, its
+    /// `MuMoved` (ADR 0034).
+    Handling { mu_id: u32, at: u32, loading: bool, duration: SimTime },
     Blocked { object_id: u32 },
     Unblocked { object_id: u32 },
     /// The object reserved a place for the MU `mu_id`, which a conveyor is handing over, and is
@@ -65,6 +69,7 @@ pub enum OccurrenceType {
     InterruptionEnded,
     Reserved,
     MotionPlanned,
+    Handling,
     /// A decision of the decision record, which `Recording::ALL` leaves out.
     Decided,
 }
@@ -85,6 +90,7 @@ impl OccurrenceKind {
             OccurrenceKind::Reserved { .. } => OccurrenceType::Reserved,
             OccurrenceKind::MotionPlanned { .. } => OccurrenceType::MotionPlanned,
             OccurrenceKind::Decided { .. } => OccurrenceType::Decided,
+            OccurrenceKind::Handling { .. } => OccurrenceType::Handling,
         }
     }
 }

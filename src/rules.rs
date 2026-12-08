@@ -84,6 +84,8 @@ pub enum StateName {
     Blocked,
     Idle,
     Receiving,
+    Loading,
+    Unloading,
     Failed,
     Paused,
 }
@@ -96,6 +98,8 @@ impl StateName {
             MachineState::Blocked => StateName::Blocked,
             MachineState::Idle => StateName::Idle,
             MachineState::Receiving => StateName::Receiving,
+            MachineState::Loading => StateName::Loading,
+            MachineState::Unloading => StateName::Unloading,
             MachineState::Failed => StateName::Failed,
             MachineState::Paused => StateName::Paused,
         }
@@ -638,6 +642,8 @@ pub fn readable(figure: Figure) -> bool {
             | Figure::BlockedShare
             | Figure::IdleShare
             | Figure::ReceivingShare
+            | Figure::LoadingShare
+            | Figure::UnloadingShare
             | Figure::FailedShare
             | Figure::PausedShare
             | Figure::WorkingFullShare
@@ -672,6 +678,8 @@ fn of_statistics(figure: Figure, kind: ObjectKind, earlier: Option<&ObjectStatis
         Figure::BlockedShare => share(a.time_blocked, b.time_blocked),
         Figure::IdleShare => share(a.time_idle, b.time_idle),
         Figure::ReceivingShare => share(a.time_receiving, b.time_receiving),
+        Figure::LoadingShare => share(a.time_loading, b.time_loading),
+        Figure::UnloadingShare => share(a.time_unloading, b.time_unloading),
         Figure::FailedShare => share(a.time_failed, b.time_failed),
         Figure::PausedShare => share(a.time_paused, b.time_paused),
         Figure::WorkingFullShare => share(a.time_busy_full(), b.time_busy_full()),

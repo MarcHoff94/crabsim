@@ -174,6 +174,8 @@ fn state_word(state: StateName) -> &'static str {
         StateName::Blocked => "blocked",
         StateName::Idle => "idle",
         StateName::Receiving => "receiving",
+        StateName::Loading => "loading",
+        StateName::Unloading => "unloading",
         StateName::Failed => "failed",
         StateName::Paused => "paused",
     }

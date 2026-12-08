@@ -1,8 +1,8 @@
 //! The likely bottleneck, by one rule for everyone: the window applies it to a live run's state,
 //! and `find_bottleneck` to a run in the results store, so a person and an agent never disagree.
 //!
-//! The rule: among Stations, Conveyors and cross conveyors, the one busy and full or interrupted (failed, stopped or paused) the largest share
-//! of the time. A Station with capacity working with free places isn't what limits the flow, and nor is a Conveyor moving MUs with room at its start, or accumulating behind a slow successor. The glossary's bottleneck is what limits the flow, with what is upstream of it mostly
+//! The rule: among Stations, Conveyors and cross conveyors, the one busy and full, loading or
+//! unloading, or interrupted (failed, stopped or paused) the largest share of the time. A Station with capacity working with free places isn't what limits the flow, and nor is a Conveyor moving MUs with room at its start, or accumulating behind a slow successor. The glossary's bottleneck is what limits the flow, with what is upstream of it mostly
 //! blocked and what is downstream mostly starved, so its direct neighbours' shares come with it as
 //! evidence. It is likely, not certain: changing it and comparing runs settles it.
 
@@ -23,7 +23,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 const RANKING_LENGTH: usize = 5;
 
 /// What the rule says, for anyone reading its answer.
-pub const RULE: &str = "The likely bottleneck is the Station or Conveyor busy and full or interrupted (failed, stopped or paused) the largest share of the time: a Station with a capacity above 1 counts only the time every place was in work, not time working with free places or while a finished MU couldn't leave, and a Conveyor only the time it moved MUs with its start taken, so that no MU could enter, not time moving with room at its start or while the MU at its end waited for a successor, and a CrossConveyor all the time it moved or switched an MU, but not while one waited for what comes after it. It is likely, not certain: what is upstream of a bottleneck is mostly blocked and what is downstream mostly idle, waiting for MUs, so check its neighbours, and settle it by running the model with it faster and comparing the runs.";
+pub const RULE: &str = "The likely bottleneck is the Station or Conveyor busy and full, loading or unloading, or interrupted (failed, stopped or paused) the largest share of the time: a Station with a capacity above 1 counts only the time every place was in work, not time working with free places or while a finished MU couldn't leave, and a Conveyor only the time it moved MUs with its start taken, so that no MU could enter, not time moving with room at its start or while the MU at its end waited for a successor, and a CrossConveyor all the time it moved or switched an MU, but not while one waited for what comes after it. It is likely, not certain: what is upstream of a bottleneck is mostly blocked and what is downstream mostly idle, waiting for MUs, so check its neighbours, and settle it by running the model with it faster and comparing the runs.";
 
 /// One object's shares of the time measured, from 0 to 1, for judging the bottleneck.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,14 +38,16 @@ pub struct Shares {
     pub idle: f64,
     pub failed: f64,
     pub paused: f64,
+    /// A Station's loading and unloading together, which count as busy (ADR 0034).
+    pub handling: f64,
 }
 
 impl Shares {
-    /// Busy and full, or interrupted: the share of time it worked at its limit or was kept from it.
-    /// Blocked time never counts, a cross conveyor's no more than a Station's: what holds it up
-    /// lies after it (#231).
+    /// Busy and full, loading or unloading, or interrupted: the share of time it worked at its
+    /// limit or was kept from it. Blocked time never counts, a cross conveyor's no more than a
+    /// Station's: what holds it up lies after it (#231).
     pub fn full_or_interrupted(&self) -> f64 {
-        self.working_full + self.failed + self.paused
+        self.working_full + self.handling + self.failed + self.paused
     }
 }
 
@@ -160,7 +162,7 @@ pub struct FindBottleneckOutput {
 
 impl Operation for FindBottleneck {
     const NAME: &'static str = "find_bottleneck";
-    const DESCRIPTION: &'static str = "Names a run's likely bottleneck: the Station or Conveyor busy and full or interrupted (failed, stopped or paused) the largest share of the time, from the means over its observations (a Station with a capacity above 1 counts only the time every place was in work, and a Conveyor only the time it moved MUs with its start taken so that no MU could enter), with its direct predecessors' blocked shares and direct successors' idle shares as evidence (a bottleneck's upstream is mostly blocked and its downstream mostly idle), and the five Stations and Conveyors most busy and full or interrupted. Shares are from 0 to 1, to 4 significant digits. It is likely, not certain: settle it by running the model with that Station or Conveyor faster and comparing the runs with compare_runs. The window's statistics window uses the same rule.";
+    const DESCRIPTION: &'static str = "Names a run's likely bottleneck: the Station or Conveyor busy and full, loading or unloading, or interrupted (failed, stopped or paused) the largest share of the time, from the means over its observations (a Station with a capacity above 1 counts only the time every place was in work, and a Conveyor only the time it moved MUs with its start taken so that no MU could enter), with its direct predecessors' blocked shares and direct successors' idle shares as evidence (a bottleneck's upstream is mostly blocked and its downstream mostly idle), and the five Stations and Conveyors most busy and full or interrupted. Shares are from 0 to 1, to 4 significant digits. It is likely, not certain: settle it by running the model with that Station or Conveyor faster and comparing the runs with compare_runs. The window's statistics window uses the same rule.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = FindBottleneckInput;
     type Output = FindBottleneckOutput;
@@ -180,7 +182,7 @@ impl Operation for FindBottleneck {
         let mut objects: Vec<Shares> = Vec::new();
         let mut statement = connection.prepare(
             "SELECT object, built_in_class, statistic, avg(value) FROM statistics
-             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share')
+             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share')
              GROUP BY object, statistic ORDER BY min(rowid)",
         )?;
         let rows = statement.query_map([&id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;
@@ -190,7 +192,7 @@ impl Operation for FindBottleneck {
         for row in rows {
             let (name, built_in, statistic, mean) = row?;
             let at = *index.entry(name.clone()).or_insert_with(|| {
-                objects.push(Shares { name, built_in, working: 0.0, working_full: 0.0, blocked: 0.0, idle: 0.0, failed: 0.0, paused: 0.0 });
+                objects.push(Shares { name, built_in, working: 0.0, working_full: 0.0, blocked: 0.0, idle: 0.0, failed: 0.0, paused: 0.0, handling: 0.0 });
                 full_stored.push(false);
                 objects.len() - 1
             });
@@ -204,6 +206,7 @@ impl Operation for FindBottleneck {
                 "blocked_share" => shares.blocked = mean,
                 "idle_share" => shares.idle = mean,
                 "failed_share" => shares.failed = mean,
+                "loading_share" | "unloading_share" => shares.handling += mean,
                 _ => shares.paused = mean,
             }
         }

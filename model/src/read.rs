@@ -46,13 +46,15 @@ const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 33] = [
+const ATTRIBUTES: [&str; 35] = [
     "interval",
     "process_time",
     "failures",
     "starting_mus",
     "capacity",
     "start",
+    "load_time",
+    "unload_time",
     "dwelling_time",
     "exit_strategy",
     "histogram_bar_width",
@@ -708,6 +710,8 @@ impl Reader {
                 "capacity" => self.capacity(value, &at, name).map(|capacity| attributes.capacity = Some(capacity)),
                 "start" => self.start(value, &at, name).map(|start| attributes.start = Some(start)),
                 "dwelling_time" => self.time(value, &at, name).map(|time| attributes.dwelling_time = Some(time)),
+                "load_time" => self.time(value, &at, name).map(|time| attributes.load_time = Some(time)),
+                "unload_time" => self.time(value, &at, name).map(|time| attributes.unload_time = Some(time)),
                 "exit_strategy" => self.exit_strategy(value, &at, name).map(|strategy| attributes.exit_strategy = Some(strategy)),
                 "histogram_bar_width" => self.count(value, &at, name).map(|width| attributes.histogram_bar_width = Some(width)),
                 "stop_freezes_dwelling" => self.yes_or_no(value, &at, name).map(|freezes| attributes.stop_freezes_dwelling = Some(freezes)),

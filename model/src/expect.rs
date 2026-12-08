@@ -712,7 +712,7 @@ pub(crate) fn target(unit: Unit, typed: &str) -> Result<Target, String> {
         },
         Unit::State => match State::from_name(typed) {
             Some(state) => Ok(Target::State(state)),
-            None => Err(format!("`{typed}` isn't a state: busy, holding, blocked, idle, receiving, failed, stopped or paused")),
+            None => Err(format!("`{typed}` isn't a state: busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused")),
         },
         Unit::Name => Err("an expectation can't compare a name".into()),
     }

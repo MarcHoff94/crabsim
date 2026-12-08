@@ -228,6 +228,9 @@ impl<'m> Checker<'m> {
             if built_in == "Buffer" || built_in == "Station" {
                 self.starting_mus_fit(index);
             }
+            if built_in == "Station" {
+                self.handling_fits(index);
+            }
             if built_in == "Conveyor" {
                 self.path_limits(index);
             }
@@ -253,6 +256,29 @@ impl<'m> Checker<'m> {
             ""
         };
         self.problem(Owner::Instance(index), at, format!("it starts with {starting} MUs but holds only {capacity}"));
+    }
+
+    /// Only a Station of capacity 1 has load and unload times (ADR 0034), wherever the values come
+    /// from.
+    fn handling_fits(&mut self, index: usize) {
+        let model = self.model;
+        let Some(resolved) = model.resolve(index) else { return };
+        let Some(Capacity::Limited(capacity)) = resolved.attributes.capacity else { return };
+        let handles = |time: Option<SimTime>| time.is_some_and(|time| time > SimTime::ZERO);
+        if capacity <= 1 || !(handles(resolved.attributes.load_time) || handles(resolved.attributes.unload_time)) {
+            return;
+        }
+        let own = &model.instances[index].attributes;
+        let at = if handles(own.load_time) {
+            "/attributes/load_time"
+        } else if handles(own.unload_time) {
+            "/attributes/unload_time"
+        } else if own.capacity.is_some() {
+            "/attributes/capacity"
+        } else {
+            ""
+        };
+        self.problem(Owner::Instance(index), at, format!("only a Station of capacity 1 has a load or unload time, and this one holds {capacity}"));
     }
 
     /// A conveyor's path within its limits, wherever its path, width and limits come from: no bend

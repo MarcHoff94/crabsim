@@ -231,6 +231,12 @@ pub struct Attributes {
     pub capacity: Option<Capacity>,
     /// When a Station with capacity begins work: on each MU's entry, the default, or once full.
     pub start: Option<StartMode>,
+    /// How long a Station takes to load each MU it takes in, before working on it (ADR 0034). 0 by
+    /// default. Only for a Station of capacity 1.
+    pub load_time: Option<SimTime>,
+    /// How long a Station takes to unload each finished MU once a successor takes it, that
+    /// successor receiving it meanwhile (ADR 0034). 0 by default. Only for a Station of capacity 1.
+    pub unload_time: Option<SimTime>,
     /// How long each MU stays in a Buffer before it may leave, counted from its entry. 0 by
     /// default.
     pub dwelling_time: Option<SimTime>,
@@ -496,6 +502,8 @@ impl Attributes {
             Attribute::StartingMus => self.starting_mus.is_some(),
             Attribute::Capacity => self.capacity.is_some(),
             Attribute::Start => self.start.is_some(),
+            Attribute::LoadTime => self.load_time.is_some(),
+            Attribute::UnloadTime => self.unload_time.is_some(),
             Attribute::DwellingTime => self.dwelling_time.is_some(),
             Attribute::ExitStrategy => self.exit_strategy.is_some(),
             Attribute::HistogramBarWidth => self.histogram_bar_width.is_some(),
@@ -538,6 +546,8 @@ impl Attributes {
             Attribute::StartingMus => self.starting_mus = from.starting_mus,
             Attribute::Capacity => self.capacity = from.capacity,
             Attribute::Start => self.start = from.start,
+            Attribute::LoadTime => self.load_time = from.load_time,
+            Attribute::UnloadTime => self.unload_time = from.unload_time,
             Attribute::DwellingTime => self.dwelling_time = from.dwelling_time,
             Attribute::ExitStrategy => self.exit_strategy = from.exit_strategy,
             Attribute::HistogramBarWidth => self.histogram_bar_width = from.histogram_bar_width,
@@ -578,6 +588,8 @@ pub enum Attribute {
     StartingMus,
     Capacity,
     Start,
+    LoadTime,
+    UnloadTime,
     DwellingTime,
     ExitStrategy,
     HistogramBarWidth,
@@ -608,13 +620,15 @@ pub enum Attribute {
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 33] = [
+    pub const ALL: [Attribute; 35] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
         Attribute::StartingMus,
         Attribute::Capacity,
         Attribute::Start,
+        Attribute::LoadTime,
+        Attribute::UnloadTime,
         Attribute::DwellingTime,
         Attribute::ExitStrategy,
         Attribute::HistogramBarWidth,
@@ -653,6 +667,8 @@ impl Attribute {
             Attribute::StartingMus => "starting_mus",
             Attribute::Capacity => "capacity",
             Attribute::Start => "start",
+            Attribute::LoadTime => "load_time",
+            Attribute::UnloadTime => "unload_time",
             Attribute::DwellingTime => "dwelling_time",
             Attribute::ExitStrategy => "exit_strategy",
             Attribute::HistogramBarWidth => "histogram_bar_width",
@@ -707,7 +723,17 @@ impl Attribute {
                         | Attribute::Distribution
                 )
                 | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues)
-                | ("Station", Attribute::ProcessTime | Attribute::StartingMus | Attribute::Capacity | Attribute::Start | Attribute::Distribution | Attribute::Detour)
+                | (
+                    "Station",
+                    Attribute::ProcessTime
+                        | Attribute::StartingMus
+                        | Attribute::Capacity
+                        | Attribute::Start
+                        | Attribute::LoadTime
+                        | Attribute::UnloadTime
+                        | Attribute::Distribution
+                        | Attribute::Detour
+                )
                 | (
                     "Buffer",
                     Attribute::Distribution
@@ -735,16 +761,32 @@ pub enum State {
     /// Interrupted by hand, called "forced failure" before ADR 0020.
     Stopped,
     Paused,
-    /// A place reserved for an MU a conveyor is handing over, and nothing else going on
-    /// (ADR 0023).
+    /// A place reserved for an MU a conveyor or a Station unloading is handing over, and nothing
+    /// else going on (ADR 0023).
     Receiving,
+    /// A Station taking an MU in, for its load time, before its work (ADR 0034).
+    Loading,
+    /// A Station handing a finished MU over to the successor that took it, for its unload time
+    /// (ADR 0034).
+    Unloading,
 }
 
 /// A model's own notes on what states mean for a class or instance, by state.
 pub type StateNotes = std::collections::BTreeMap<State, String>;
 
 impl State {
-    pub const ALL: [State; 8] = [State::Busy, State::Holding, State::Blocked, State::Idle, State::Failed, State::Stopped, State::Paused, State::Receiving];
+    pub const ALL: [State; 10] = [
+        State::Busy,
+        State::Holding,
+        State::Blocked,
+        State::Idle,
+        State::Failed,
+        State::Stopped,
+        State::Paused,
+        State::Receiving,
+        State::Loading,
+        State::Unloading,
+    ];
 
     /// Its name in a file.
     pub fn name(self) -> &'static str {
@@ -757,6 +799,8 @@ impl State {
             State::Stopped => "stopped",
             State::Paused => "paused",
             State::Receiving => "receiving",
+            State::Loading => "loading",
+            State::Unloading => "unloading",
         }
     }
 
@@ -779,6 +823,8 @@ impl State {
             State::Stopped => "Stopped",
             State::Paused => "Paused",
             State::Receiving => "Receiving",
+            State::Loading => "Loading",
+            State::Unloading => "Unloading",
         }
     }
 
@@ -789,7 +835,7 @@ impl State {
     pub fn of(built_in: &str) -> &'static [State] {
         match built_in {
             "Source" => &[State::Busy, State::Blocked, State::Failed, State::Stopped, State::Paused],
-            "Station" => &[State::Busy, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
+            "Station" => &[State::Busy, State::Loading, State::Unloading, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             "Buffer" => &[State::Holding, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             "Drain" => &[State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             // Moving MUs, every MU standing, or empty.
@@ -811,6 +857,8 @@ impl State {
             State::Stopped => "stopped",
             State::Paused => "paused",
             State::Receiving => "receiving",
+            State::Loading => "loading",
+            State::Unloading => "unloading",
         }
     }
 }
@@ -1215,6 +1263,8 @@ impl Model {
             attributes.starting_mus.get_or_insert(0);
             attributes.capacity.get_or_insert(Capacity::Limited(1));
             attributes.start.get_or_insert(StartMode::Individual);
+            attributes.load_time.get_or_insert(SimTime::ZERO);
+            attributes.unload_time.get_or_insert(SimTime::ZERO);
         }
         if built_in == "Buffer" {
             attributes.starting_mus.get_or_insert(0);

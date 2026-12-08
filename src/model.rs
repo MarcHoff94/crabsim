@@ -285,14 +285,17 @@ impl ModelDescription {
         assert!(capacity >= 1, "a Station's capacity is at least 1");
         let object = self.objects.get_mut(id as usize).unwrap_or_else(|| panic!("object {id} is not in the model"));
         let failures = object.failure_profiles().to_vec();
-        let (proc_time, succ, mus, detour) = match object {
-            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().map(|mu| mu.id).collect(), station.detour),
-            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.clone(), station.detour),
+        let (proc_time, succ, mus, detour, handling) = match object {
+            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().map(|mu| mu.id).collect(), station.detour, station.handling_times()),
+            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.clone(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
             _ => panic!("object {id} is not a Station"),
         };
+        assert!(capacity == 1 || handling == (SimTime::ZERO, SimTime::ZERO), "only a Station of capacity 1 has load and unload times");
         *object = if capacity == 1 {
             let mu = mus.first().map(|&mu_id| MoveableUnit::starting(mu_id));
-            ModelObject::Station(SingleStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), mu, succ))
+            let mut station = SingleStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), mu, succ);
+            station.set_handling(handling.0, handling.1);
+            ModelObject::Station(station)
         } else {
             let mut station = MultiStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), capacity, start);
             station.succ = succ;
@@ -301,6 +304,19 @@ impl ModelDescription {
         };
         object.set_failure_profiles(failures);
         self.set_detour(id, detour);
+    }
+
+    /// Gives a Station of capacity 1 a load time and an unload time (ADR 0034): it loads each MU it
+    /// takes in for the load time before working on it, and unloads each finished MU for the
+    /// unload time once a successor has taken it, that successor receiving it meanwhile. Both 0,
+    /// the default, is a Station without them.
+    pub fn set_handling_times(&mut self, id: u32, load: SimTime, unload: SimTime) {
+        match self.objects.get_mut(id as usize) {
+            Some(ModelObject::Station(station)) => station.set_handling(load, unload),
+            Some(ModelObject::MultiStation(_)) if load == SimTime::ZERO && unload == SimTime::ZERO => {}
+            Some(ModelObject::MultiStation(_)) => panic!("only a Station of capacity 1 has load and unload times, not object {id}"),
+            _ => panic!("object {id} is not a Station"),
+        }
     }
 
     /// Builds every Station with capacity 1 as a `MultiStation`, for tests that check it behaves

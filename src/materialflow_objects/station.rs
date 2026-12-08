@@ -8,7 +8,7 @@ use crate::materialflow_objects::OtherObjects;
 use super::interruptions::{Interruptible, Interruptions};
 use crate::routing::{Arrival, PlanCounts};
 use crate::flows::{
-	DestinationId, NO_DESTINATION, EventInterface, FailureProfile, MaterialFlow, MoveableUnit, MuKindId, ProcessState, SuccessorContainer, Distributing, Waiting, list_blocked, relist_blocked, waiting_ids, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor
+	DestinationId, NO_DESTINATION, EventInterface, FailureProfile, MaterialFlow, MoveableUnit, MuKindId, ProcessState, SuccessorContainer, Distributing, Waiting, list_blocked, relist_blocked, waiting_ids, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, try_to_reserve_successor
 };
 
 /// When a Station's work ends, or ended, or how much is left of it. One field for all three, since
@@ -25,6 +25,24 @@ enum Finish {
 	/// Holding a finished MU, ready to leave since this time, when its work finished. An
 	/// interruption doesn't change it, so the Station keeps its place in line (spec issue 122).
 	ReadySince(SimTime),
+}
+
+/// A Station's load and unload times (ADR 0034), boxed, so a Station without them stays the size
+/// it was and pays one check at each entry and finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Handling {
+	pub load: SimTime,
+	pub unload: SimTime,
+	/// The work the MU being loaded gets once it is in, decided as it entered.
+	work: SimTime,
+	/// The successor that reserved a place for the MU being unloaded.
+	to: u32,
+}
+
+impl Handling {
+	pub fn new(load: SimTime, unload: SimTime) -> Handling {
+		Handling { load, unload, work: SimTime::ZERO, to: 0 }
+	}
 }
 
 #[derive(Clone)]
@@ -52,6 +70,8 @@ pub struct SingleStation {
 	pub detour: DestinationId,
 	/// MUs worked on for their plan and off it, since statistics began.
 	plan: PlanCounts,
+	/// Its load and unload times, if it has either (ADR 0034).
+	handling: Option<Box<Handling>>,
 }
 
 impl SingleStation {
@@ -81,7 +101,19 @@ impl SingleStation {
 			statistics: StatisticsKeeper::new(1),
 			detour: NO_DESTINATION,
 			plan: PlanCounts::default(),
+			handling: None,
 		}
+	}
+	/// Gives it a load time and an unload time (ADR 0034). Both 0 is a Station without them.
+	pub fn set_handling(&mut self, load: SimTime, unload: SimTime) {
+		self.handling = (load > SimTime::ZERO || unload > SimTime::ZERO).then(|| Box::new(Handling::new(load, unload)));
+	}
+	/// Its load and unload times, 0 without them.
+	pub fn handling_times(&self) -> (SimTime, SimTime) {
+		self.handling.as_ref().map_or((SimTime::ZERO, SimTime::ZERO), |handling| (handling.load, handling.unload))
+	}
+	fn unload_time(&self) -> SimTime {
+		self.handling.as_ref().map_or(SimTime::ZERO, |handling| handling.unload)
 	}
 	fn exit_event(&self, mu_id: u32, after: SimTime) -> EventTemplate {
 		EventTemplate {
@@ -105,6 +137,23 @@ impl SingleStation {
 		context.record(OccurrenceKind::WorkStarted { mu_id, at: self.base.object_id, duration });
 		self.exit_event(mu_id, duration)
 	}
+	/// Begins loading the MU now in the station, if it has a load time, and returns the exit for its
+	/// end, when its work begins (ADR 0034); otherwise begins its work.
+	#[cold]
+	#[inline(never)]
+	fn load_or_work(&mut self, mu_id: u32, work: SimTime, context: &mut EventContext) -> EventTemplate {
+		let handling = self.handling.as_deref_mut().expect("a Station with handling times");
+		if handling.load == SimTime::ZERO {
+			return self.start_work(mu_id, work, context);
+		}
+		handling.work = work;
+		let load = handling.load;
+		self.finish = Finish::At(context.time + load);
+		self.entrancelocked = true;
+		self.state = ProcessState::Loading;
+		context.record(OccurrenceKind::Handling { mu_id, at: self.base.object_id, loading: true, duration: load });
+		self.exit_event(mu_id, load)
+	}
 	/// Schedules what it does through `context`, in the order the queue's ties need.
 	fn handle_event(
 		&mut self,
@@ -114,6 +163,10 @@ impl SingleStation {
 	) -> Result<(), RunTimeError> {
 		match eventtype {
 			&EventType::MUExit(ticket) => {
+				// One check of a pointer for a Station without handling times (ADR 0034).
+				if self.handling.is_some() && matches!(self.state, ProcessState::Loading | ProcessState::Unloading) {
+					return self.handled(ticket, context, others);
+				}
 				if self.is_interrupted() || self.is_stale_exit(ticket) {
 					return Ok(());
 				}
@@ -145,6 +198,9 @@ impl SingleStation {
 				if !self.is_exit_allowed() {
 					return Ok(());
 				}
+				if self.unload_time() > SimTime::ZERO {
+					return self.unload(context, others, Some(from));
+				}
 				match retry_move_to_successor(self, context, others, from).map_err(|_| RunTimeError {})? {
 					Some(entered) if self.content.is_none() => {
 						self.entrancelocked = false;
@@ -168,6 +224,9 @@ impl SingleStation {
 	}
 	/// Offers its finished MU to its successors: it moves on, or the Station is blocked.
 	fn pass_on(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
+		if self.handling.as_ref().is_some_and(|handling| handling.unload > SimTime::ZERO) {
+			return self.unload(context, others, None);
+		}
 		match try_to_move_to_successor(self, context, others).map_err(|_| RunTimeError {})? {
 			Some(entered) => {
 				self.entrancelocked = false;
@@ -190,6 +249,83 @@ impl SingleStation {
 		}
 		Ok(())
 	}
+	/// Loading or unloading is over (ADR 0034): work begins, or the MU goes to the successor that
+	/// reserved a place for it. A transfer once begun always finishes, even while the Station is
+	/// interrupted; loading waits.
+	#[cold]
+	#[inline(never)]
+	fn handled(&mut self, ticket: ExitTicket, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
+		if self.is_stale_exit(ticket) || !matches!(self.state, ProcessState::Loading | ProcessState::Unloading) {
+			return Ok(());
+		}
+		if self.state == ProcessState::Unloading {
+			return self.unloaded(context, others);
+		}
+		if self.is_interrupted() {
+			return Ok(());
+		}
+		let work = self.handling.as_ref().map_or(SimTime::ZERO, |handling| handling.work);
+		if let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) {
+			let exit = self.start_work(mu_id, work, context);
+			context.schedule(exit);
+		}
+		Ok(())
+	}
+	/// Offers its finished MU to its successors, or only to `only` answering its retry, for
+	/// unloading: the one that takes it reserves a place and is receiving it while the Station
+	/// unloads it, for its unload time; otherwise the Station is blocked (ADR 0034).
+	#[cold]
+	#[inline(never)]
+	fn unload(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>, only: Option<u32>) -> Result<(), RunTimeError> {
+		let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) else {
+			self.entrancelocked = false;
+			self.set_state(ProcessState::Idle, context);
+			return self.notify_blocked_predecessors(context).map_err(|_| RunTimeError {});
+		};
+		match try_to_reserve_successor(self, context, others, mu_id, only) {
+			Some(to) => {
+				let handling = self.handling.as_deref_mut().expect("a Station unloading has handling times");
+				handling.to = to;
+				let unload = handling.unload;
+				self.set_state(ProcessState::Unloading, context);
+				self.entrancelocked = true;
+				self.finish = Finish::At(context.time + unload);
+				context.record(OccurrenceKind::Handling { mu_id, at: self.base.object_id, loading: false, duration: unload });
+				context.schedule(self.exit_event(mu_id, unload));
+			}
+			None if self.awaits_code() => {}
+			None => {
+				self.set_state(ProcessState::Blocked, context);
+				self.entrancelocked = true;
+			}
+		}
+		Ok(())
+	}
+	/// Its unload time is over: the MU goes to the successor that reserved a place for it.
+	#[cold]
+	#[inline(never)]
+	fn unloaded(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
+		let to = self.handling.as_ref().expect("a Station unloading has handling times").to;
+		let mu = self.content.take().expect("a Station unloading holds its MU");
+		let from = self.base.object_id;
+		self.finish = Finish::Unknown;
+		self.statistics.count_mu_out();
+		context.moved(&mu, from, to);
+		others.get_mut(to).arriving(from, false);
+		let entered = if context.decides_times() {
+			crate::flows::enter_deciding_time_from(self, others, to, mu, context)
+		} else {
+			others.get_mut(to).enter(mu, context)
+		};
+		let entered = entered.map_err(|_| RunTimeError {})?;
+		self.entrancelocked = false;
+		self.set_state(ProcessState::Idle, context);
+		self.notify_blocked_predecessors(context).map_err(|_| RunTimeError {})?;
+		if let Some(entered) = entered {
+			context.schedule(entered);
+		}
+		Ok(())
+	}
 	/// Whether user code has yet to answer where its MU goes.
 	fn awaits_code(&self) -> bool {
 		self.distribution.awaits(self.content.as_ref().map(|mu| mu.id))
@@ -199,6 +335,9 @@ impl SingleStation {
 	pub(crate) fn take_out(&mut self, mu_id: u32, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<MoveableUnit, crate::hooks::Refusal> {
 		if self.content.as_ref().map(|mu| mu.id) != Some(mu_id) {
 			return Err(crate::hooks::Refusal::new(format!("object {} doesn't hold MU {mu_id}", self.base.object_id)));
+		}
+		if self.state == ProcessState::Unloading {
+			return Err(crate::hooks::Refusal::new(format!("object {} is handing MU {mu_id} over", self.base.object_id)));
 		}
 		let mu = self.content.take().expect("checked above");
 		if matches!(self.finish, Finish::At(_) | Finish::Interrupted(_)) {
@@ -220,6 +359,9 @@ impl SingleStation {
 		if self.content.as_ref().map(|mu| mu.id) != Some(mu_id) {
 			return Err(crate::hooks::Refusal::new(format!("object {} doesn't hold MU {mu_id}", self.base.object_id)));
 		}
+		if matches!(self.state, ProcessState::Loading | ProcessState::Unloading) {
+			return Err(crate::hooks::Refusal::new(format!("MU {mu_id} isn't in work at object {}", self.base.object_id)));
+		}
 		match self.finish {
 			Finish::At(_) => {
 				self.stop_count += 1;
@@ -239,24 +381,29 @@ impl SingleStation {
 	fn freeze_work(&mut self, context: &mut EventContext) {
 		// Only work in progress freezes: a finished MU whose successor user code is choosing has
 		// none.
-		if let (ProcessState::Processing, Finish::At(completion)) = (&self.state, self.finish) {
+		if let (ProcessState::Processing | ProcessState::Loading, Finish::At(completion)) = (&self.state, self.finish) {
 			self.finish = Finish::Interrupted(completion.saturating_sub(context.time));
 			self.stop_count += 1;
 		}
 	}
 	/// The last interruption has ended, so the station picks up from where it was stopped.
 	fn resume(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
-		if self.state == ProcessState::Receiving {
-			// Still receiving: the MU arrives in its own time, whatever happened meanwhile.
+		if matches!(self.state, ProcessState::Receiving | ProcessState::Unloading) {
+			// Still receiving or unloading: the MU arrives in its own time, whatever happened
+			// meanwhile.
 			return Ok(());
 		}
 		if let Finish::Interrupted(remain) = self.finish {
-			// Resume interrupted processing
+			// Resume interrupted loading or processing
 			self.finish = Finish::At(context.time + remain);
-			self.state = ProcessState::Processing;
+			if self.state != ProcessState::Loading {
+				self.state = ProcessState::Processing;
+			}
 			if let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) {
 				context.schedule(self.exit_event(mu_id, remain));
 			}
+		} else if self.content.is_some() && self.unload_time() > SimTime::ZERO {
+			self.unload(context, others, None)?;
 		} else if self.content.is_some() {
 			// Blocked when the stop began (MU done, waiting to exit): retry the move. Its MU has
 			// been ready to leave since its work finished, so it keeps its place in every line it
@@ -303,7 +450,8 @@ impl SingleStation {
 		}
 		self.content = Some(mu);
 		self.statistics.count_mu_in();
-		let exit = self.start_work(mu_id, arrival.process_time(decided.unwrap_or(self.proc_time)), context);
+		let work = arrival.process_time(decided.unwrap_or(self.proc_time));
+		let exit = if self.handling.is_some() { self.load_or_work(mu_id, work, context) } else { self.start_work(mu_id, work, context) };
 		// An MU it was receiving arrives even while it is interrupted, and waits with its work
 		// frozen until the interruption ends. The exit just scheduled is then stale.
 		if self.is_interrupted() {
@@ -339,7 +487,7 @@ impl MaterialFlow for SingleStation {
 		}
 		match self.state {
 			ProcessState::Idle => !self.is_interrupted(),
-			ProcessState::Processing | ProcessState::Blocked | ProcessState::Receiving => false,
+			ProcessState::Processing | ProcessState::Blocked | ProcessState::Receiving | ProcessState::Loading | ProcessState::Unloading => false,
 		}
 	}
 	fn is_exit_allowed(&self) -> bool {
@@ -350,8 +498,8 @@ impl MaterialFlow for SingleStation {
 			ProcessState::Processing => false,
 			// Blocked: allow exit when not interrupted
 			ProcessState::Blocked => !self.is_interrupted(),
-			// Receiving: it has nothing to pass on yet
-			ProcessState::Receiving => false,
+			// Receiving, loading or unloading: it has nothing to pass on now
+			ProcessState::Receiving | ProcessState::Loading | ProcessState::Unloading => false,
 		}
 	}
 	#[inline]
@@ -408,6 +556,9 @@ impl EventInterface for SingleStation {
 		self.interruptions.reset();
 		self.statistics.reset();
 		self.plan = PlanCounts::default();
+		if let Some(handling) = self.handling.as_deref_mut() {
+			*handling = Handling::new(handling.load, handling.unload);
+		}
 	}
 	fn clear_statistics(&mut self, now: SimTime) {
 		self.interruptions.clear_statistics(now, &self.statistics);
@@ -416,6 +567,8 @@ impl EventInterface for SingleStation {
 	}
 	fn report(&self, now: SimTime) -> ObjectState {
 		let remaining = match self.finish {
+			// Loading and unloading aren't work.
+			_ if matches!(self.state, ProcessState::Loading | ProcessState::Unloading) => None,
 			Finish::Interrupted(left) => Some(left),
 			Finish::At(completion) => Some(completion.saturating_sub(now)),
 			_ => None,

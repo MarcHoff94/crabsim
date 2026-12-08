@@ -95,7 +95,8 @@ One row per failure profile that can fail, of an observation that ran to its end
 The names in `statistics.statistic`:
 
 - `mus_in`, `mus_out`
-- `working_share`, `blocked_share`, `idle_share`, `receiving_share` (a place reserved for an MU a conveyor is handing over), `failed_share`, `paused_share`: each 0 to 1 of the time measured after the warm-up
+- `working_share`, `blocked_share`, `idle_share`, `receiving_share` (a place reserved for an MU a conveyor or a Station unloading is handing over), `failed_share`, `paused_share`: each 0 to 1 of the time measured after the warm-up
+- for a Station with a load or unload time, `loading_share` and `unloading_share`, 0 to 1 of the time measured
 - for a Station with a capacity above 1 or a Conveyor, `working_full_share`, `working_not_full_share` and `working_partly_blocked_share`: the three parts of `working_share`. For a Conveyor: moving MUs with its start taken so that no MU could enter, moving with room at its start, and moving while the MU at its end waits for a successor
 - `failures`, `availability` (0 to 1)
 - for Drains, `throughput_per_hour` and `mean_lead_time_s`

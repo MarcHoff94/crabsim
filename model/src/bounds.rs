@@ -56,8 +56,13 @@ struct Object {
     work_most: Option<SimTime>,
     /// It has a failure profile, so it can fail in a run with randomness.
     can_fail: bool,
-    /// A conveyor or cross conveyor leads into it, so it can be receiving.
+    /// A conveyor, a cross conveyor or a Station with an unload time leads into it, so it can be
+    /// receiving.
     can_receive: bool,
+    /// A Station with a load time, so it can be loading (ADR 0034).
+    can_load: bool,
+    /// A Station with an unload time, so it can be unloading (ADR 0034).
+    can_unload: bool,
     /// It can come back to itself along the connections, as in a rework loop, so the MUs it
     /// takes can be more than those that reach it from outside the loop.
     in_loop: bool,
@@ -197,7 +202,13 @@ impl<'a> Analysis<'a> {
                     least: 0.0,
                     work_most: None,
                     can_fail: has.failures.as_ref().is_some_and(|list| !list.is_empty()),
-                    can_receive: predecessors[i].iter().any(|&p| matches!(model.resolve(p).map(|r| r.built_in), Some("Conveyor" | "CrossConveyor"))),
+                    can_receive: predecessors[i].iter().any(|&p| {
+                        model.resolve(p).is_some_and(|r| {
+                            matches!(r.built_in, "Conveyor" | "CrossConveyor") || r.built_in == "Station" && r.attributes.unload_time.is_some_and(|time| time > SimTime::ZERO)
+                        })
+                    }),
+                    can_load: built_in == "Station" && has.load_time.is_some_and(|time| time > SimTime::ZERO),
+                    can_unload: built_in == "Station" && has.unload_time.is_some_and(|time| time > SimTime::ZERO),
                     in_loop: false,
                     why: String::new(),
                 };
@@ -473,7 +484,9 @@ impl<'a> Analysis<'a> {
                 }
             }
             Figure::PausedShare => high(0.0, never("is never paused in a check: only a person or code pauses an object")),
-            Figure::ReceivingShare if !it.can_receive => high(0.0, never("is never receiving: no conveyor leads into it")),
+            Figure::ReceivingShare if !it.can_receive => high(0.0, never("is never receiving: no conveyor or Station with an unload time leads into it")),
+            Figure::LoadingShare if !it.can_load => high(0.0, never("is never loading: it has no load time")),
+            Figure::UnloadingShare if !it.can_unload => high(0.0, never("is never unloading: it has no unload time")),
             _ => {}
         }
         let Some(stretch) = Self::stretch(scope, settings) else { return done(highs, low) };
@@ -674,13 +687,23 @@ impl<'a> Analysis<'a> {
         found
     }
 
-    /// An object's shares of time add up to 100%: working, blocked, idle, receiving, failed and
-    /// paused. Expectations asking for more than that together, or less, can't all be met.
+    /// An object's shares of time add up to 100%: working, blocked, idle, receiving, loading,
+    /// unloading, failed and paused. Expectations asking for more than that together, or less,
+    /// can't all be met.
     fn shares_that_cant_add_up(&self, bound: &[Bound], keys: &dyn Fn(&Bound) -> Vec<Key>) -> Vec<(usize, String)> {
-        const PARTS: [Figure; 6] = [Figure::WorkingShare, Figure::BlockedShare, Figure::IdleShare, Figure::ReceivingShare, Figure::FailedShare, Figure::PausedShare];
+        const PARTS: [Figure; 8] = [
+            Figure::WorkingShare,
+            Figure::BlockedShare,
+            Figure::IdleShare,
+            Figure::ReceivingShare,
+            Figure::LoadingShare,
+            Figure::UnloadingShare,
+            Figure::FailedShare,
+            Figure::PausedShare,
+        ];
         // By instance and check: each part's least and most, and which expectations ask it.
         type Group = (u32, Scope, CheckStage, Settings);
-        let mut groups: HashMap<Group, ([f64; 6], [f64; 6], Vec<usize>)> = HashMap::new();
+        let mut groups: HashMap<Group, ([f64; 8], [f64; 8], Vec<usize>)> = HashMap::new();
         for (place, expectation) in bound.iter().enumerate() {
             let check = &expectation.check;
             let Some(part) = PARTS.iter().position(|&part| part == check.figure) else { continue };
@@ -692,13 +715,13 @@ impl<'a> Analysis<'a> {
                 let (Some(id), _, _, scope, stage, settings) = key else { continue };
                 let entry = groups.entry((id, scope, stage, settings)).or_insert_with(|| {
                     // A part that can't happen is 0 at most: those are known without asking.
-                    let mut most = [1.0; 6];
+                    let mut most = [1.0; 8];
                     for (k, &figure) in PARTS.iter().enumerate() {
                         if let Some(side) = self.range(id as usize, figure, scope, stage, settings).high {
                             most[k] = side.value.min(1.0);
                         }
                     }
-                    ([0.0; 6], most, Vec::new())
+                    ([0.0; 8], most, Vec::new())
                 });
                 if let Some((value, _)) = low {
                     entry.0[part] = entry.0[part].max(value);
@@ -712,7 +735,7 @@ impl<'a> Analysis<'a> {
             }
         }
         let mut found = Vec::new();
-        let mut groups: Vec<(Group, ([f64; 6], [f64; 6], Vec<usize>))> = groups.into_iter().collect();
+        let mut groups: Vec<(Group, ([f64; 8], [f64; 8], Vec<usize>))> = groups.into_iter().collect();
         groups.sort_by_key(|(group, (_, _, places))| (places.iter().max().copied(), group.0));
         for ((id, ..), (least, most, places)) in groups {
             let (low, high): (f64, f64) = (least.iter().sum(), most.iter().sum());

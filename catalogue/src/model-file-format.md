@@ -66,6 +66,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 - `start` `"individual"`, the default, starts each MU on entry; `"batch"` begins work once the Station is full, all finishing together, and takes no MU until it is completely empty again.
 - A finished MU waiting to leave keeps its place, and finished MUs leave earliest finished first. Work outranks blocking: a Station is blocked only when nothing is in work and a finished MU can't leave.
 - A Station with a process time of 0 is a dummy Station that passes MUs straight on; it can still fail.
+- `load_time` and `unload_time`, 0 by default and only for a Station of capacity 1, are handling, never part of `process_time`, which is the work alone: the Station is loading for its load time after it takes an MU in, then works on it, and once a successor takes the finished MU it is unloading for its unload time, that successor receiving it meanwhile, before the MU moves. An interruption makes loading wait, but unloading, like every transfer, always finishes. Loading and unloading are states of their own (`loading_share`, `unloading_share`).
 - `starting_mus` puts that many MUs in it at the start, at most its capacity: a full starting batch begins work at once, a part of one waits. Starting MUs are of the built-in MU class and have no work plan.
 - `process_time` can also differ by MU, as when/then lines (topic `rules`), and a work plan step can give its own (topic `mu_classes`). `detour` sends every MU it works on somewhere first (topic `mu_classes`).
 
@@ -145,6 +146,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 | `process_time` | Station | 0 | objects, rules |
 | `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | objects |
 | `start` | Station | `"individual"` | objects |
+| `load_time`, `unload_time` | Station of capacity 1 | 0 | objects |
 | `starting_mus` | Station, Buffer | 0 | objects |
 | `detour` | Station | none | mu_classes |
 | `dwelling_time` | Buffer | 0 | objects |
@@ -344,13 +346,14 @@ What a run measures for each object, named as the results store, `run_results`, 
 
 - **Every object:** `mus_in` and `mus_out`; the shares of time `working_share`, `blocked_share`, `idle_share`, `receiving_share`, `failed_share` and `paused_share`, from 0 to 1 in results and as percentages in lines; `failures`, how many; and `availability`, achieved. A stop by hand counts as failed.
 - **A Station with a capacity above 1, and a Conveyor:** working's three parts, which add up to it: `working_full_share` (every place in work, or a conveyor's start taken), `working_not_full_share` (working with room), `working_partly_blocked_share` (working while a finished MU can't leave).
+- **A Station with a load or unload time:** `loading_share` and `unloading_share`, which count as busy for the bottleneck.
 - **A Station working MUs with plans or detours:** `mus_on_plan`, those worked on for their step or detour, and `mus_off_plan`, those on their way somewhere else, which shows MUs going the wrong way.
 - **A Drain, and the model's Drains together:** `throughput_per_hour` and `mean_lead_time_s`, lead time being from leaving the Source to entering the Drain; `lead_time_s`, each MU's, for limits.
 - **A Buffer and a Conveyor:** `mean_mus`, `min_mus`, `max_mus` and `median_mus`, and their fill histogram, how long they held each number of MUs, which `run_results` gives for one named in `objects`. A Buffer with a limit also has `full_share`.
 - **A Conveyor:** `mean_length_taken_share` and `max_length_taken_share`, the length its MUs take, and `mean_crossing_time_s` and `max_crossing_time_s`, booking point to booking point.
 - **A cross conveyor:** `switching_share`, part of its working, and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right`.
-- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, and receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor is handing over.
-- **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
+- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, and `loading` and `unloading` for a Station's load and unload times.
+- **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full, loading or unloading, or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
 - **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
 
 ## User code

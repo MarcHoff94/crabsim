@@ -231,6 +231,9 @@ impl Picture {
                 // An MU a Station received while interrupted waits with all its work left.
                 object.work.push((mu_id, if object.is_interrupted() { duration } else { now + duration }));
             }
+            OccurrenceKind::Handling { at, loading, .. } => {
+                objects[at as usize].process = if loading { ProcessState::Loading } else { ProcessState::Unloading };
+            }
             OccurrenceKind::Reserved { object_id, mu_id } => {
                 let object = &mut objects[object_id as usize];
                 object.reserved.push(mu_id);

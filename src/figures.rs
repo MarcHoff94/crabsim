@@ -107,6 +107,8 @@ pub enum Figure {
     BlockedShare,
     IdleShare,
     ReceivingShare,
+    LoadingShare,
+    UnloadingShare,
     FailedShare,
     PausedShare,
     WorkingFullShare,
@@ -168,13 +170,15 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 38] = [
+    pub const ALL: [Figure; 40] = [
         MusIn,
         MusOut,
         WorkingShare,
         BlockedShare,
         IdleShare,
         ReceivingShare,
+        LoadingShare,
+        UnloadingShare,
         FailedShare,
         PausedShare,
         WorkingFullShare,
@@ -223,6 +227,8 @@ impl Figure {
             BlockedShare => "blocked_share",
             IdleShare => "idle_share",
             ReceivingShare => "receiving_share",
+            LoadingShare => "loading_share",
+            UnloadingShare => "unloading_share",
             FailedShare => "failed_share",
             PausedShare => "paused_share",
             WorkingFullShare => "working_full_share",
@@ -266,7 +272,9 @@ impl Figure {
             WorkingShare => "share of the time it was busy (a Buffer: holding), in three parts for a Station or Conveyor: full, not full and partly blocked",
             BlockedShare => "share of the time an MU that was ready couldn't leave",
             IdleShare => "share of the time it had nothing to do",
-            ReceivingShare => "share of the time it had a place reserved for an MU a conveyor was handing over, and nothing else going on",
+            ReceivingShare => "share of the time it had a place reserved for an MU a conveyor or a Station unloading was handing over, and nothing else going on",
+            LoadingShare => "share of the time a Station spent loading MUs, its load time before each MU's work",
+            UnloadingShare => "share of the time a Station spent unloading finished MUs to the successors that took them, its unload time",
             FailedShare => "share of the time it was failed or stopped by hand",
             PausedShare => "share of the time it was paused",
             WorkingFullShare => "share of the time it was busy with every place in work; for a Conveyor, with its start taken so that no MU could enter",
@@ -294,7 +302,7 @@ impl Figure {
             MusOutRight => "MUs out of its right side",
             Mus => "the MUs it holds; always: the most at any moment, for an upper limit",
             LeadTime => "each MU's time from leaving its Source to entering this Drain, as a limit; for the model, at every Drain",
-            State => "what it is doing: busy, holding, blocked, idle, receiving, failed, stopped or paused",
+            State => "what it is doing: busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused",
             MuClass => "the MU's class; always: each MU's as it enters an object, as a limit on which it takes",
             NextDestination => "where the MU goes next: its detour, or else its work plan's step",
             PlanStep => "the step of its work plan the MU is on, from 1",
@@ -306,7 +314,7 @@ impl Figure {
         match self {
             MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep => Unit::Count,
             MeanMus => Unit::Mus,
-            WorkingShare | BlockedShare | IdleShare | ReceivingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
+            WorkingShare | BlockedShare | IdleShare | ReceivingShare | LoadingShare | UnloadingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
             | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare => Unit::Share,
             ThroughputPerHour => Unit::PerHour,
             MeanLeadTime | MeanCrossingTime | MaxCrossingTime | LeadTime => Unit::Time,
@@ -330,7 +338,7 @@ impl Figure {
             ThroughputPerHour | MeanLeadTime | LeadTime => DRAIN,
             MeanMus | MinMus | MaxMus | MedianMus => FILL_KINDS,
             FullShare => &[ObjectKind::Buffer],
-            MusOnPlan | MusOffPlan => STATION,
+            MusOnPlan | MusOffPlan | LoadingShare | UnloadingShare => STATION,
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
@@ -386,6 +394,8 @@ impl Figure {
             BlockedShare => share(statistics.time_blocked),
             IdleShare => share(statistics.time_idle),
             ReceivingShare => share(statistics.time_receiving),
+            LoadingShare => share(statistics.time_loading),
+            UnloadingShare => share(statistics.time_unloading),
             FailedShare => share(statistics.time_failed),
             PausedShare => share(statistics.time_paused),
             WorkingFullShare => share(statistics.time_busy_full()),
@@ -452,6 +462,8 @@ impl Figure {
             BlockedShare => share(a.time_blocked, b.time_blocked),
             IdleShare => share(a.time_idle, b.time_idle),
             ReceivingShare => share(a.time_receiving, b.time_receiving),
+            LoadingShare => share(a.time_loading, b.time_loading),
+            UnloadingShare => share(a.time_unloading, b.time_unloading),
             FailedShare => share(a.time_failed, b.time_failed),
             PausedShare => share(a.time_paused, b.time_paused),
             WorkingFullShare => share(a.time_busy_full(), b.time_busy_full()),
@@ -575,7 +587,8 @@ fn mean_time(total: SimTime, count: u64) -> f64 {
 }
 
 /// What the object is doing at its state's time, by the name of one of the model file's states:
-/// busy, holding (a Buffer's busy), blocked, idle, receiving, failed, stopped or paused.
+/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, failed, stopped
+/// or paused.
 pub fn state_name(object: &ObjectState) -> &'static str {
     match object.interrupted {
         Some(Interruption::Failed) => return "failed",
@@ -589,6 +602,8 @@ pub fn state_name(object: &ObjectState) -> &'static str {
         ProcessState::Blocked => "blocked",
         ProcessState::Idle => "idle",
         ProcessState::Receiving => "receiving",
+        ProcessState::Loading => "loading",
+        ProcessState::Unloading => "unloading",
     }
 }
 

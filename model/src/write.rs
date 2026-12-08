@@ -234,6 +234,12 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(start) = attributes.start {
         fields.insert("start".into(), json!(crate::start_name(start)));
     }
+    if let Some(load_time) = attributes.load_time {
+        fields.insert("load_time".into(), time(load_time));
+    }
+    if let Some(unload_time) = attributes.unload_time {
+        fields.insert("unload_time".into(), time(unload_time));
+    }
     if let Some(dwelling_time) = attributes.dwelling_time {
         fields.insert("dwelling_time".into(), time(dwelling_time));
     }

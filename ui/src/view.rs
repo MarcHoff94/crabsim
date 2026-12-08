@@ -153,8 +153,12 @@ pub enum Shade {
     /// A Buffer with MUs in it, none of which is kept from leaving.
     Holding,
     Blocked,
-    /// A place taken for an MU a conveyor is handing over.
+    /// A place taken for an MU a conveyor or a Station unloading is handing over.
     Receiving,
+    /// A Station taking an MU in, for its load time (ADR 0034).
+    Loading,
+    /// A Station handing a finished MU over, for its unload time (ADR 0034).
+    Unloading,
     Paused,
     Failed,
     Stopped,
@@ -687,6 +691,13 @@ impl Inspection {
                         ("  partly blocked", share(statistics.time_busy_partly_blocked)),
                     ]);
                 }
+                // Only a Station with a load or unload time ever loads or unloads (ADR 0034).
+                if statistics.time_loading > SimTime::ZERO {
+                    rows.push(("Loading", share(statistics.time_loading)));
+                }
+                if statistics.time_unloading > SimTime::ZERO {
+                    rows.push(("Unloading", share(statistics.time_unloading)));
+                }
                 rows.extend([("Blocked", share(statistics.time_blocked)), ("Idle", share(statistics.time_idle))]);
                 rows.extend(receiving);
                 // Only a Station that worked on MUs with somewhere to go counts them.
@@ -800,6 +811,9 @@ pub struct StationResult {
     pub paused: f64,
     /// Receiving an MU a conveyor hands over, with nothing else going on.
     pub receiving: f64,
+    /// Loading and unloading MUs, for its load and unload times (ADR 0034).
+    pub loading: f64,
+    pub unloading: f64,
     /// MUs it worked on for their plan's step or detour, and MUs it didn't (spec issue 148).
     pub on_plan: u64,
     pub off_plan: u64,
@@ -922,6 +936,8 @@ pub struct Results {
     pub with_capacity: bool,
     /// Some Station has been receiving, so the Stations' table has a column for it.
     pub with_receiving: bool,
+    /// Some Station has loaded or unloaded MUs, so the Stations' table has columns for them.
+    pub with_handling: bool,
     /// Some Station worked on MUs with somewhere to go, so the Stations' table counts them on and
     /// off plan.
     pub with_plans: bool,
@@ -1406,6 +1422,8 @@ impl ViewState {
                 ProcessState::Blocked => Shade::Blocked,
                 ProcessState::Idle => Shade::Idle,
                 ProcessState::Receiving => Shade::Receiving,
+                ProcessState::Loading => Shade::Loading,
+                ProcessState::Unloading => Shade::Unloading,
             },
         }
     }
@@ -1809,6 +1827,8 @@ impl ViewState {
                 ProcessState::Idle if object.kind == ObjectKind::Conveyor => "Empty",
                 ProcessState::Idle => "Idle",
                 ProcessState::Receiving => "Receiving",
+                ProcessState::Loading => "Loading",
+                ProcessState::Unloading => "Unloading",
             },
         };
         let blocked = pictured.filter(|pictured| pictured.process() == ProcessState::Blocked).map(|pictured| {
@@ -1922,6 +1942,8 @@ impl ViewState {
                 "idle_share" => share(statistics.time_idle),
                 "failed_share" => share(statistics.time_failed),
                 "receiving_share" => share(statistics.time_receiving),
+                "loading_share" => share(statistics.time_loading),
+                "unloading_share" => share(statistics.time_unloading),
                 "mus_in" => Some(statistics.mus_in as f64),
                 "mus_out" => Some(statistics.mus_out as f64),
                 _ => None,
@@ -1962,6 +1984,7 @@ impl ViewState {
         let mut crosses = Vec::new();
         let mut with_capacity = false;
         let mut with_receiving = false;
+        let mut with_handling = false;
         let mut with_plans = false;
         for object in &state.objects {
             let Some(view) = self.objects.get(object.id as usize) else { continue };
@@ -1978,7 +2001,9 @@ impl ViewState {
                 idle: share(statistics.time_idle),
                 failed: share(statistics.time_failed),
                 paused: share(statistics.time_paused),
+                handling: share(statistics.time_loading + statistics.time_unloading),
             });
+            with_handling |= statistics.time_loading + statistics.time_unloading > SimTime::ZERO;
             with_capacity |= view.kind == ObjectKind::Station && object.capacity.limit() > 1;
             with_receiving |= view.kind == ObjectKind::Station && statistics.time_receiving > SimTime::ZERO;
             let plan = object.plan.unwrap_or_default();
@@ -2022,6 +2047,8 @@ impl ViewState {
                     failed: share(statistics.time_failed),
                     paused: share(statistics.time_paused),
                     receiving: share(statistics.time_receiving),
+                    loading: share(statistics.time_loading),
+                    unloading: share(statistics.time_unloading),
                     on_plan: plan.on_plan,
                     off_plan: plan.off_plan,
                     intervals: intervals(),
@@ -2086,6 +2113,7 @@ impl ViewState {
             stations,
             with_capacity,
             with_receiving,
+            with_handling,
             with_plans,
             buffers,
             conveyors,
@@ -2224,6 +2252,8 @@ impl Shade {
             State::Stopped => Shade::Stopped,
             State::Paused => Shade::Paused,
             State::Receiving => Shade::Receiving,
+            State::Loading => Shade::Loading,
+            State::Unloading => Shade::Unloading,
         }
     }
 
@@ -2239,6 +2269,8 @@ impl Shade {
             Shade::Failed => State::Failed.label(),
             Shade::Stopped => State::Stopped.label(),
             Shade::Receiving => State::Receiving.label(),
+            Shade::Loading => State::Loading.label(),
+            Shade::Unloading => State::Unloading.label(),
         }
     }
 }
@@ -2257,6 +2289,10 @@ pub fn rgb(shade: Shade) -> [f32; 3] {
         Shade::Failed => [0.90, 0.15, 0.15],
         Shade::Stopped => [0.55, 0.08, 0.08],
         Shade::Receiving => [0.60, 0.45, 0.85],
+        // Greens beside Busy's, since handling is part of a Station's busy time: a lighter one
+        // loading, a darker one unloading (ADR 0034).
+        Shade::Loading => [0.62, 0.82, 0.30],
+        Shade::Unloading => [0.10, 0.45, 0.22],
     }
 }
 
@@ -2270,7 +2306,9 @@ fn doing(shade: Shade) -> &'static str {
         Shade::Paused => "is paused",
         Shade::Failed => "has failed",
         Shade::Stopped => "is stopped",
-        Shade::Receiving => "is receiving an MU from a conveyor",
+        Shade::Receiving => "is receiving an MU from a conveyor or a Station unloading",
+        Shade::Loading => "is loading an MU",
+        Shade::Unloading => "is unloading an MU",
     }
 }
 

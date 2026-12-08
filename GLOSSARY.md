@@ -236,7 +236,14 @@ One of a cross conveyor's four physical sides: front, back, left or right. Conne
 _Avoid_: Entrance, exit (a connection's place in an order)
 
 **Receiving**:
-What an object without geometry, such as a Station, is doing between accepting an MU from a conveyor and that MU's booking point arriving. It is a state of its own, with its own colour and share of time. Its place is taken from the acceptance. A transfer once begun always finishes, even if that object is interrupted meanwhile.
+What an object without geometry, such as a Station, is doing between accepting an MU from a conveyor and that MU's booking point arriving, or from a Station unloading and its unload time ending. It is a state of its own, with its own colour and share of time. Its place is taken from the acceptance. A transfer once begun always finishes, even if that object is interrupted meanwhile.
+
+**Load time**:
+How long a Station takes to take in each MU it is handed, such as a robot or a person putting it into the fixture, before its process time begins. The Station is **Loading** meanwhile, a state of its own with its own colour and share of time, which the likely bottleneck counts as busy. An interruption makes the loading wait.
+
+**Unload time**:
+How long a Station takes to hand a finished MU over, which begins only once a successor takes the MU: the Station is **Unloading** and the successor Receiving until it ends. A state of its own, with its own colour and share of time, which the likely bottleneck counts as busy. Like every transfer, once begun it always finishes. Handling, loading and unloading together, is never part of the process time, which is the work alone.
+_Avoid_: Handling time inside the process time
 
 **Reversible conveyor**:
 A conveyor whose direction can change during a run, its MUs slowing, stopping and moving back, and its two ends trading places as start and end.

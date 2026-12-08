@@ -1355,6 +1355,8 @@ impl Conveyor {
 			ProcessState::Blocked => MachineState::Blocked,
 			ProcessState::Idle => MachineState::Idle,
 			ProcessState::Receiving => MachineState::Receiving,
+			// Only a Station loads and unloads.
+			ProcessState::Loading | ProcessState::Unloading => unreachable!("a conveyor never loads or unloads"),
 		};
 		match self.interruptions.most_serious() {
 			None => machine,

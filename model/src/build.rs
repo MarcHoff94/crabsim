@@ -70,9 +70,16 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 let failures = failure_profile(attributes.failures.as_deref().and_then(<[_]>::first));
                 let starting = attributes.starting_mus.unwrap_or(0) as u32;
                 let capacity = attributes.capacity.map_or(1, crabsim::Capacity::limit);
+                let (load, unload) = (attributes.load_time.unwrap_or(SimTime::ZERO), attributes.unload_time.unwrap_or(SimTime::ZERO));
                 if starting == 1 && capacity == 1 {
                     next_mu += 1;
-                    description.add_station_holding(process_time, failures, next_mu - 1)
+                    let station = description.add_station_holding(process_time, failures, next_mu - 1);
+                    description.set_handling_times(station, load, unload);
+                    station
+                } else if capacity == 1 {
+                    let station = description.add_station(process_time, failures);
+                    description.set_handling_times(station, load, unload);
+                    station
                 } else {
                     let station = description.add_station(process_time, failures);
                     if capacity > 1 {

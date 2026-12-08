@@ -542,6 +542,8 @@ fn state_name(state: State) -> Option<StateName> {
         State::Blocked => StateName::Blocked,
         State::Idle => StateName::Idle,
         State::Receiving => StateName::Receiving,
+        State::Loading => StateName::Loading,
+        State::Unloading => StateName::Unloading,
         State::Failed | State::Stopped => StateName::Failed,
         State::Paused => StateName::Paused,
     })

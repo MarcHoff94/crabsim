@@ -255,6 +255,11 @@ pub enum ProcessState {
 	/// A place is reserved for an MU a conveyor is handing over, whose booking point hasn't
 	/// arrived yet (ADR 0023), and the object is doing nothing else.
 	Receiving,
+	/// A Station is taking the MU it holds in, for its load time, before working on it (ADR 0034).
+	Loading,
+	/// A Station is handing its finished MU over to the successor that took it, for its unload
+	/// time (ADR 0034).
+	Unloading,
 }
 pub trait EventInterface {
 	/// Prepares the object for a run and returns its first events. Called from the default state.
@@ -782,7 +787,7 @@ fn accepts_offered<T: SuccessorContainer + EventInterface + ?Sized>(obj: &T, suc
 /// `obj` read as the giver. Kept out of the move loop, so models without them pay one check.
 #[cold]
 #[inline(never)]
-fn enter_deciding_time_from<T: SuccessorContainer + EventInterface + ?Sized>(
+pub(crate) fn enter_deciding_time_from<T: SuccessorContainer + EventInterface + ?Sized>(
 	obj: &T,
 	others: &mut OtherObjects<'_>,
 	successor: u32,
@@ -995,8 +1000,9 @@ fn reserve_with_strategy<T: SuccessorContainer + EventInterface, S: Distribution
 		}
 	}
 	let (idx, succ_id) = chosen?;
-	// Its front crosses the end now, as the successor reserves a place (ADR 0023).
-	if context.has_hooks() {
+	// Its front crosses the end now, as the successor reserves a place (ADR 0023). A Station
+	// unloading hands its MU over whole at the end of its unload time.
+	if context.has_hooks() && obj.on_belt() {
 		front_crossed(obj, context, pred_id, succ_id);
 	}
 	others.get_mut(succ_id).reserve(mu_id, context);

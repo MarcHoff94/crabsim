@@ -1066,7 +1066,7 @@ impl Form {
                 }
                 Ok(json!({ "rules": lines, "default": time(0)? }))
             }
-            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" => time(0),
+            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" | "load_time" | "unload_time" => time(0),
             "starting_mus" => whole(0).map(|n| json!(n)),
             // Automatic is no value at all, which a model file says by leaving it out.
             "histogram_bar_width" if text(0).is_empty() || text(0).eq_ignore_ascii_case("automatic") => Ok(Value::Null),

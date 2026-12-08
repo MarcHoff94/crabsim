@@ -439,6 +439,12 @@ pub struct AttributesFile {
     pub capacity: Option<CapacityFile>,
     /// Station: when it begins work on its MUs. Individual by default.
     pub start: Option<StartFile>,
+    /// Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0
+    /// by default.
+    pub load_time: Option<Time>,
+    /// Station of capacity 1: how long it takes to unload each finished MU once a successor takes
+    /// it, the successor receiving it meanwhile. 0 by default.
+    pub unload_time: Option<Time>,
     /// Buffer: how long each MU stays before it may leave, counted from its own entry. 0 by
     /// default.
     pub dwelling_time: Option<Time>,
@@ -865,9 +871,16 @@ pub struct StateNotesFile {
     /// Any object.
     #[schemars(length(min = 1))]
     pub paused: Option<String>,
-    /// Station, Buffer, Drain: a place reserved for an MU a conveyor is handing over.
+    /// Station, Buffer, Drain: a place reserved for an MU a conveyor or a Station unloading is
+    /// handing over.
     #[schemars(length(min = 1))]
     pub receiving: Option<String>,
+    /// Station: taking an MU in, for its load time.
+    #[schemars(length(min = 1))]
+    pub loading: Option<String>,
+    /// Station: handing a finished MU over, for its unload time.
+    #[schemars(length(min = 1))]
+    pub unloading: Option<String>,
 }
 
 /// Failure profiles: a list of named ones, which are independent of each other, or, as older files

@@ -164,6 +164,7 @@ fn a_blocked_cross_conveyor_is_no_more_full_for_the_bottleneck_than_a_blocked_st
         idle: 1.0 - working - blocked,
         failed: 0.0,
         paused: 0.0,
+        handling: 0.0,
     };
     // Blocked, what limits it lies after it (#231).
     let objects = [shares("Mill", "Station", 0.6, 0.0), shares("Cross", "CrossConveyor", 0.4, 0.5)];

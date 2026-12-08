@@ -1249,7 +1249,7 @@ fn line_completions(typed: &str, model: &Model, names: &Names) -> Vec<String> {
         let kept = format!("{instance}.");
         for state in ["state now = ", "state now != "] {
             if let Some(typed) = after.strip_prefix(state) {
-                let states = ["busy", "blocked", "idle", "receiving", "failed", "paused"].iter().map(|state| format!("{state} ")).collect();
+                let states = ["busy", "blocked", "idle", "receiving", "loading", "unloading", "failed", "paused"].iter().map(|state| format!("{state} ")).collect();
                 return offer(states, &format!("{kept}{state}"), typed);
             }
         }

@@ -8,7 +8,7 @@ use crabsim_catalogue::bottleneck::{likely_bottleneck, Shares};
 use serde_json::json;
 
 fn station(name: &str, working: f64, blocked: f64, idle: f64, failed: f64) -> Shares {
-    Shares { name: name.into(), built_in: "Station".into(), working, working_full: working, blocked, idle, failed, paused: 0.0 }
+    Shares { name: name.into(), built_in: "Station".into(), working, working_full: working, blocked, idle, failed, paused: 0.0, handling: 0.0 }
 }
 
 fn connections(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -18,12 +18,12 @@ fn connections(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 #[test]
 fn the_likely_bottleneck_is_the_station_busy_or_stopped_most_with_its_neighbours_as_evidence() {
     let objects = vec![
-        Shares { name: "In".into(), built_in: "Source".into(), working: 0.2, working_full: 0.2, blocked: 0.8, idle: 0.0, failed: 0.0, paused: 0.0 },
+        Shares { name: "In".into(), built_in: "Source".into(), working: 0.2, working_full: 0.2, blocked: 0.8, idle: 0.0, failed: 0.0, paused: 0.0, handling: 0.0 },
         station("Saw", 0.30, 0.65, 0.05, 0.0),
         // Less working than Saw, but failed much of the time: what limits the line.
         station("Press", 0.60, 0.0, 0.05, 0.35),
         station("Pack", 0.25, 0.0, 0.75, 0.0),
-        Shares { name: "Out".into(), built_in: "Drain".into(), working: 0.0, working_full: 0.0, blocked: 0.0, idle: 1.0, failed: 0.0, paused: 0.0 },
+        Shares { name: "Out".into(), built_in: "Drain".into(), working: 0.0, working_full: 0.0, blocked: 0.0, idle: 1.0, failed: 0.0, paused: 0.0, handling: 0.0 },
     ];
     let edges = connections(&[("In", "Saw"), ("Saw", "Press"), ("Press", "Pack"), ("Pack", "Out")]);
     let found = likely_bottleneck(&objects, &edges).expect("Stations ran");
@@ -50,7 +50,7 @@ fn a_station_with_capacity_working_with_free_places_is_not_the_likely_bottleneck
 
 #[test]
 fn without_stations_there_is_no_likely_bottleneck() {
-    let objects = vec![Shares { name: "In".into(), built_in: "Source".into(), working: 1.0, working_full: 1.0, blocked: 0.0, idle: 0.0, failed: 0.0, paused: 0.0 }];
+    let objects = vec![Shares { name: "In".into(), built_in: "Source".into(), working: 1.0, working_full: 1.0, blocked: 0.0, idle: 0.0, failed: 0.0, paused: 0.0, handling: 0.0 }];
     assert!(likely_bottleneck(&objects, &[]).is_none());
 }
 

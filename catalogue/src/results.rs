@@ -17,7 +17,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 }
 
 /// Every statistic the store keeps, in the order results show them.
-pub const STATISTICS: [&str; 31] = [
+pub const STATISTICS: [&str; 33] = [
     "mus_in",
     "mus_out",
     "working_share",
@@ -27,6 +27,8 @@ pub const STATISTICS: [&str; 31] = [
     "blocked_share",
     "idle_share",
     "receiving_share",
+    "loading_share",
+    "unloading_share",
     "failed_share",
     "paused_share",
     "failures",
@@ -178,7 +180,7 @@ pub struct ObjectResults {
     /// Why it's in these results.
     pub why: Vec<Why>,
     /// By statistic: mus_in, mus_out, working_share, blocked_share, idle_share, failed_share,
-    /// paused_share, receiving_share, failures, availability, for Drains throughput_per_hour and
+    /// paused_share, receiving_share, failures, availability, for Stations loading_share and unloading_share, for Drains throughput_per_hour and
     /// mean_lead_time_s, for Buffers and Conveyors mean_mus, min_mus, max_mus and median_mus, for Buffers full_share, and for Conveyors working_full_share, working_not_full_share, working_partly_blocked_share, mean_length_taken_share, max_length_taken_share, mean_crossing_time_s and max_crossing_time_s, for CrossConveyors switching_share (part of working_share) and mus_out_front, mus_out_back, mus_out_left and mus_out_right,
     /// named as in the store. Shares and availability are from 0 to 1, times in seconds. A figure
     /// that is 0 in every observation is left out.

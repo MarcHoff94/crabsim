@@ -673,7 +673,8 @@ mod tests {
 		assert!(size_of::<MultiStation>() <= size_of::<SingleStation>(), "{} bytes", size_of::<MultiStation>());
 		// 1,280 until a SingleStation's failure profile moved into its boxed `Interruptions`,
 		// 1,080 until a Buffer's fill keeper was boxed, and 584 until the statistics kept time
-		// receiving from a conveyor (spec issue 133): a Buffer is the largest object.
-		assert_eq!(size_of::<ModelObject>(), 592);
+		// receiving from a conveyor (spec issue 133), and 592 until they kept time loading and
+		// unloading (ADR 0034): a Buffer is the largest object.
+		assert_eq!(size_of::<ModelObject>(), 608);
 	}
 }

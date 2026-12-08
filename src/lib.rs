@@ -39,4 +39,4 @@ pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIM
 pub use crate::hooks::{CallKind, Decision, Hook, HookCall, HookError, HookFunction, Hooks, Lifecycle, ObjectHooks, Refusal, TriggerPoint, Triggers};
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};
 pub use crate::time::SimTime;
-pub use crate::decisions::{Answer, DecidedBy, Made, Read, Readout, RecordedDecision};
+pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

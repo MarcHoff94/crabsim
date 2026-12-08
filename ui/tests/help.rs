@@ -13,7 +13,7 @@ use serde_json::json;
 #[test]
 fn the_help_lists_the_states_an_objects_type_can_be_in_each_with_what_it_means() {
     let station: Vec<&str> = states(ObjectKind::Station, None).iter().map(|help| help.state.label()).collect();
-    assert_eq!(station, ["Busy", "Blocked", "Idle", "Receiving", "Failed", "Stopped", "Paused"]);
+    assert_eq!(station, ["Busy", "Loading", "Unloading", "Blocked", "Idle", "Receiving", "Failed", "Stopped", "Paused"]);
     let source: Vec<State> = states(ObjectKind::Source, None).iter().map(|help| help.state).collect();
     assert_eq!(source, [State::Busy, State::Blocked, State::Failed, State::Stopped, State::Paused], "every object can be interrupted");
     let drain: Vec<State> = states(ObjectKind::Drain, None).iter().map(|help| help.state).collect();
@@ -35,7 +35,7 @@ fn the_models_own_notes_sit_beside_crabsims_meaning_never_instead_of_it() {
     let help = states(ObjectKind::Station, Some(&notes));
     let blocked = help.iter().find(|help| help.state == State::Blocked).unwrap();
     assert_eq!(blocked.note.as_deref(), Some("waits for the conveyor to clear"));
-    assert_eq!(blocked.meaning, states(ObjectKind::Station, None)[1].meaning);
+    assert_eq!(blocked.meaning, states(ObjectKind::Station, None).iter().find(|help| help.state == State::Blocked).unwrap().meaning);
     assert!(help.iter().filter(|help| help.state != State::Blocked).all(|help| help.note.is_none()));
 }
 

@@ -386,6 +386,7 @@ impl EventInterface for Buffer {
             belt: None,
             positions: Vec::new(),
             cross: None,
+            table: None,
         }
     }
     fn get_object_id(&self) -> &u32 {

@@ -29,6 +29,11 @@ pub enum OccurrenceKind {
     /// to the successor that reserved a place for it, which takes it after `duration`, its
     /// `MuMoved` (ADR 0034).
     Handling { mu_id: u32, at: u32, loading: bool, duration: SimTime },
+    /// An Indexing table began to index: every place moves on together, done after `duration`, when
+    /// it records `Indexed` (ADR 0034).
+    Indexing { object_id: u32, duration: SimTime },
+    /// An Indexing table has indexed: every MU on it is one place further on.
+    Indexed { object_id: u32 },
     Blocked { object_id: u32 },
     Unblocked { object_id: u32 },
     /// The object reserved a place for the MU `mu_id`, which a conveyor is handing over, and is
@@ -70,6 +75,8 @@ pub enum OccurrenceType {
     Reserved,
     MotionPlanned,
     Handling,
+    Indexing,
+    Indexed,
     /// A decision of the decision record, which `Recording::ALL` leaves out.
     Decided,
 }
@@ -91,6 +98,8 @@ impl OccurrenceKind {
             OccurrenceKind::MotionPlanned { .. } => OccurrenceType::MotionPlanned,
             OccurrenceKind::Decided { .. } => OccurrenceType::Decided,
             OccurrenceKind::Handling { .. } => OccurrenceType::Handling,
+            OccurrenceKind::Indexing { .. } => OccurrenceType::Indexing,
+            OccurrenceKind::Indexed { .. } => OccurrenceType::Indexed,
         }
     }
 }
@@ -276,6 +285,19 @@ pub struct ObjectState {
     /// A cross conveyor's own figures: its switching time and the MUs out of each side (spec issue
     /// 148). `None` for every other object, which then allocates nothing for it.
     pub cross: Option<Box<crate::materialflow_objects::CrossStatistics>>,
+    /// An Indexing table's places and the MU on each (ADR 0034). Only an Indexing table has it.
+    pub table: Option<Box<TableState>>,
+}
+
+/// An Indexing table's places as they are now (ADR 0034): the MU on each, from place 1, where
+/// MUs are loaded and unloaded, and whether the table is indexing, its places moving on together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableState {
+    pub places: Vec<Option<u32>>,
+    /// Counted from 0.
+    pub load_place: u16,
+    pub unload_place: u16,
+    pub indexing: bool,
 }
 
 /// Where an MU on a conveyor is at a state's time and how it moves (ADR 0022).

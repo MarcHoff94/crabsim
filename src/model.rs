@@ -9,7 +9,7 @@ use crate::distribution::{DistributionRule, Ranking};
 use crate::flows::{DestinationId, FailureProfile, MoveableUnit, MuKindId, NO_DESTINATION};
 use crate::routing::{PlanStep, Routing};
 use crate::materialflow_objects::cross::Cross;
-use crate::materialflow_objects::{Buffer, Conveyor, Drain, ModelObject, MultiStation, Side, SingleStation, Source, StartMode};
+use crate::materialflow_objects::{Buffer, Conveyor, Drain, Indexing, ModelObject, MultiStation, Side, SingleStation, Source, StartMode};
 use crate::materialflow_objects::ExitStrategy;
 use crate::random_numbers::Distribution;
 use crate::report::{Capacity, ObjectKind};
@@ -287,6 +287,7 @@ impl ModelDescription {
         let failures = object.failure_profiles().to_vec();
         let (proc_time, succ, mus, detour, handling) = match object {
             ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().copied().collect(), station.detour, station.handling_times()),
+            ModelObject::MultiStation(station) if station.indexing().is_some() => panic!("object {id} is an Indexing table, whose places are its capacity"),
             ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.to_vec(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
             _ => panic!("object {id} is not a Station"),
         };
@@ -304,6 +305,12 @@ impl ModelDescription {
         };
         object.set_failure_profiles(failures);
         self.set_detour(id, detour);
+    }
+
+    /// An Indexing table (ADR 0034): a Station with places that move on together, each with its own
+    /// process time, MUs loaded at one place and unloaded at another. It reports as a Station.
+    pub fn add_indexing_table(&mut self, indexing: Indexing, failures: FailureProfile) -> u32 {
+        self.add(ModelObject::MultiStation(MultiStation::indexing_table(self.next_id(), failures, indexing)))
     }
 
     /// Gives a Station of capacity 1 a load time and an unload time (ADR 0034): it loads each MU it

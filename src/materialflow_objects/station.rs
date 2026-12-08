@@ -597,6 +597,7 @@ impl EventInterface for SingleStation {
 			belt: None,
 			positions: Vec::new(),
 			cross: None,
+			table: None,
 		}
 	}
 	fn get_object_id(&self) -> &u32 {

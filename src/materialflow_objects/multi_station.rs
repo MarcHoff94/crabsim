@@ -10,7 +10,7 @@ use crate::flows::{
 };
 use super::interruptions::{Interruptible, Interruptions};
 use crate::materialflow_objects::OtherObjects;
-use crate::report::{Capacity, ObjectKind, ObjectState, OccurrenceKind, WorkLeft};
+use crate::report::{Capacity, ObjectKind, ObjectState, OccurrenceKind, TableState, WorkLeft};
 use crate::statistics::{MachineState, StatisticsKeeper};
 use crate::routing::{Arrival, PlanCounts};
 use crate::flows::{DestinationId, NO_DESTINATION};
@@ -49,6 +49,65 @@ struct Place {
 	/// (ADR 0026), or else the time the Station's time rules gave it at entry (ADR 0030).
 	/// Otherwise the Station's process time when its work starts.
 	step_time: Option<SimTime>,
+	/// On an Indexing table, the place it is on, counted from 0, and how often the table has
+	/// indexed since it was loaded (ADR 0034). 0 on any other Station.
+	position: u16,
+	steps: u16,
+}
+
+/// What makes a Station with capacity an Indexing table (ADR 0034): its places, each with its own
+/// process time, moving on together, MUs loaded at one place and unloaded at another. It indexes
+/// once every place's work is done, its unload place is empty and its load place filled, or with
+/// the load place empty if no MU came, a gap going round. An empty table waits for an MU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Indexing {
+	/// Each place's process time, from place 1; 0 for a place that only carries.
+	pub times: Box<[SimTime]>,
+	/// Counted from 0.
+	pub load: u16,
+	pub unload: u16,
+	pub index_time: SimTime,
+	phase: Phase,
+	/// A check whether it can index is queued at the current time.
+	check_queued: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+	Dwelling,
+	/// Indexing, done at this time.
+	Indexing(SimTime),
+	/// Indexing, stopped with this much left.
+	Stopped(SimTime),
+}
+
+/// The MU ids of an Indexing table's own exits, which no MU has: checking whether it can index, and
+/// indexing done.
+const INDEX_CHECK: u32 = u32::MAX - 1;
+const INDEXED: u32 = u32::MAX;
+
+impl Indexing {
+	pub fn new(times: Vec<SimTime>, load: u16, unload: u16, index_time: SimTime) -> Indexing {
+		assert!(!times.is_empty() && usize::from(load) < times.len() && usize::from(unload) < times.len(), "an Indexing table has places, and loads and unloads at one of them");
+		Indexing { times: times.into_boxed_slice(), load, unload, index_time, phase: Phase::Dwelling, check_queued: false }
+	}
+
+	fn places(&self) -> u16 {
+		self.times.len() as u16
+	}
+
+	/// How often it indexes from loading an MU to unloading it: once round for the same place.
+	fn due_after(&self) -> u16 {
+		match (self.unload + self.places() - self.load) % self.places() {
+			0 => self.places(),
+			steps => steps,
+		}
+	}
+
+	/// Its dwell time, the longest place time, which with the index time is its cycle.
+	pub fn dwell_time(&self) -> SimTime {
+		self.times.iter().copied().max().unwrap_or(SimTime::ZERO)
+	}
 }
 
 #[derive(Clone)]
@@ -57,7 +116,6 @@ pub struct MultiStation {
 	pub proc_time: SimTime,
 	/// The process time in the default state. Reset returns `proc_time` to it.
 	pub configured_proc_time: SimTime,
-	pub capacity: u64,
 	pub start: StartMode,
 	/// Its failures and pauses (ADR 0020), whose failure profile is boxed.
 	pub interruptions: Interruptions,
@@ -85,6 +143,8 @@ pub struct MultiStation {
 	pub detour: DestinationId,
 	/// MUs worked on for their plan and off it, since statistics began.
 	plan: PlanCounts,
+	/// What makes it an Indexing table, if it is one (ADR 0034).
+	indexing: Option<Box<Indexing>>,
 }
 
 impl MultiStation {
@@ -93,7 +153,6 @@ impl MultiStation {
 			base: BaseObject { object_id, random_seed: 0 },
 			proc_time,
 			configured_proc_time: proc_time,
-			capacity,
 			start,
 			interruptions: Interruptions::new(Some(failure_profile)),
 			starting_mus: Box::default(),
@@ -109,7 +168,25 @@ impl MultiStation {
 			statistics: StatisticsKeeper::new(capacity),
 			detour: NO_DESTINATION,
 			plan: PlanCounts::default(),
+			indexing: None,
 		}
+	}
+
+	/// An Indexing table (ADR 0034): a Station with one place for each of `indexing`'s.
+	pub fn indexing_table(object_id: u32, failure_profile: FailureProfile, indexing: Indexing) -> MultiStation {
+		let mut table = MultiStation::new(object_id, SimTime::ZERO, failure_profile, u64::from(indexing.places()), StartMode::Individual);
+		table.indexing = Some(Box::new(indexing));
+		table
+	}
+
+	/// How many MUs it holds at most, which its statistics keep.
+	pub fn capacity(&self) -> u64 {
+		self.statistics.capacity()
+	}
+
+	/// What makes it an Indexing table, if it is one.
+	pub fn indexing(&self) -> Option<&Indexing> {
+		self.indexing.as_deref()
 	}
 
 	/// Sets the MUs it holds in its default state, by id, in the order they count as entered. More
@@ -117,7 +194,7 @@ impl MultiStation {
 	pub fn set_starting_mus(&mut self, mus: Vec<u32>) {
 		self.places = mus
 			.iter()
-			.map(|&id| Place { mu: MoveableUnit::starting(id), work: Work::Waiting, step_time: None })
+			.map(|&id| Place { mu: MoveableUnit::starting(id), work: Work::Waiting, step_time: None, position: 0, steps: 0 })
 			.collect();
 		self.starting_mus = mus.into_boxed_slice();
 	}
@@ -131,6 +208,10 @@ impl MultiStation {
 	}
 
 	fn in_work(&self) -> usize {
+		// An Indexing table indexing moves every MU on it.
+		if self.indexing.as_ref().is_some_and(|indexing| indexing.phase != Phase::Dwelling) {
+			return self.places.len();
+		}
 		self.places.iter().filter(|place| matches!(place.work, Work::At(_) | Work::Interrupted(_))).count()
 	}
 
@@ -153,7 +234,7 @@ impl MultiStation {
 		match self.interruptions.most_serious() {
 			None if in_work == 0 => MachineState::of(None, &self.process_state()),
 			None if self.waiting => MachineState::BusyPartlyBlocked,
-			None if in_work as u64 >= self.capacity => MachineState::Busy,
+			None if in_work as u64 >= self.capacity() => MachineState::Busy,
 			None => MachineState::BusyNotFull,
 			stopped => MachineState::of(stopped, &ProcessState::Idle),
 		}
@@ -163,9 +244,13 @@ impl MultiStation {
 		EventTemplate { eventtype: EventType::MUExit(ExitTicket { mu_id, stop_count: self.stop_count }), exec_time: after, object_id: self.base.object_id }
 	}
 
-	/// How long the place at `at` is worked on: its step's time, or the Station's own.
+	/// How long the place at `at` is worked on: its step's time, or the Station's own, or on an
+	/// Indexing table the time of the place it is on.
 	fn duration(&self, at: usize) -> SimTime {
-		self.places[at].step_time.unwrap_or(self.proc_time)
+		match &self.indexing {
+			Some(indexing) => indexing.times[usize::from(self.places[at].position)],
+			None => self.places[at].step_time.unwrap_or(self.proc_time),
+		}
 	}
 
 	/// Begins work on the place at `at`, and returns its exit.
@@ -182,7 +267,7 @@ impl MultiStation {
 	/// one's exit. MUs whose work plan steps give them times of their own finish at those times,
 	/// each later finish time with an exit of its own, scheduled here.
 	fn start_batch_if_full(&mut self, context: &mut EventContext) -> Option<EventTemplate> {
-		if self.start != StartMode::Batch || self.held() < self.capacity || self.batch_closed {
+		if self.start != StartMode::Batch || self.held() < self.capacity() || self.batch_closed {
 			return None;
 		}
 		self.batch_closed = true;
@@ -217,6 +302,9 @@ impl MultiStation {
 
 	fn handle_event(&mut self, context: &mut EventContext, eventtype: &EventType, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
 		match *eventtype {
+			EventType::MUExit(ExitTicket { mu_id: INDEX_CHECK | INDEXED, .. }) if self.indexing.is_some() => {
+				self.table_event(eventtype, context, others)
+			}
 			EventType::MUExit(ticket) => {
 				if self.is_interrupted() || ticket.stop_count != self.stop_count {
 					return Ok(());
@@ -351,8 +439,12 @@ impl MultiStation {
 		Ok(())
 	}
 
-	/// The finished MU it passes on next: earliest finished first, ties by entry order.
+	/// The finished MU it passes on next: earliest finished first, ties by entry order. On an
+	/// Indexing table only the one at its unload place that has gone round to it.
 	fn offered(&self) -> Option<usize> {
+		if let Some(indexing) = &self.indexing {
+			return self.places.iter().position(|place| place.position == indexing.unload && place.steps == indexing.due_after() && matches!(place.work, Work::ReadySince(_)));
+		}
 		let mut best: Option<(usize, SimTime)> = None;
 		for (at, place) in self.places.iter().enumerate() {
 			if let Work::ReadySince(since) = place.work {
@@ -367,6 +459,12 @@ impl MultiStation {
 	/// The first interruption of a stop freezes the work, of every MU in work at once.
 	fn freeze_work(&mut self, context: &mut EventContext) {
 		let mut froze = false;
+		if let Some(indexing) = self.indexing.as_deref_mut() {
+			if let Phase::Indexing(done) = indexing.phase {
+				indexing.phase = Phase::Stopped(done.saturating_sub(context.time));
+				froze = true;
+			}
+		}
 		for place in &mut self.places {
 			if let Work::At(done) = place.work {
 				place.work = Work::Interrupted(done.saturating_sub(context.time));
@@ -399,6 +497,12 @@ impl MultiStation {
 		for (left, mu_id) in exits {
 			context.schedule(self.exit_event(mu_id, left));
 		}
+		if let Some(indexing) = self.indexing.as_deref_mut() {
+			if let Phase::Stopped(left) = indexing.phase {
+				indexing.phase = Phase::Indexing(context.time + left);
+				context.schedule(self.exit_event(INDEXED, left));
+			}
+		}
 		if finished {
 			// An interrupted Station released nothing, so it tries afresh, as a SingleStation does,
 			// keeping its place wherever it is listed.
@@ -415,9 +519,121 @@ impl MultiStation {
 	}
 }
 
+impl MultiStation {
+	/// Loads the MU at an Indexing table's load place, where it is worked on for that place's time
+	/// (ADR 0034). A work plan step's or the time rules' own time doesn't apply: each place has
+	/// its own.
+	#[cold]
+	#[inline(never)]
+	fn load_table(&mut self, mut mu: MoveableUnit, arrival: Arrival, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+		let was_blocked = self.process_state() == ProcessState::Blocked;
+		self.incoming = self.incoming.saturating_sub(1);
+		self.plan.count(arrival);
+		if self.detour != NO_DESTINATION {
+			mu.detour = self.detour;
+		}
+		let load = self.indexing.as_ref().map_or(0, |indexing| indexing.load);
+		self.places.push(Place { mu, work: Work::Waiting, step_time: None, position: load, steps: 0 });
+		self.statistics.count_mu_in();
+		let exit = self.start_work(self.places.len() - 1, context);
+		if self.is_interrupted() {
+			self.freeze_work(context);
+		}
+		self.report_blocking(was_blocked, context);
+		self.consider_indexing(context);
+		self.update_statistics(context.time);
+		Ok(Some(exit))
+	}
+
+	/// Whether an Indexing table could index now, but for an MU still to come to its load place:
+	/// not stopped, holding an MU, every place's work done, none reserved, and its unload place
+	/// empty of an MU that has gone round to it.
+	fn could_index(&self) -> bool {
+		let Some(indexing) = &self.indexing else { return false };
+		indexing.phase == Phase::Dwelling
+			&& !self.is_interrupted()
+			&& !self.places.is_empty()
+			&& self.incoming == 0
+			&& self.places.iter().all(|place| matches!(place.work, Work::ReadySince(_)))
+			&& !self.places.iter().any(|place| place.position == indexing.unload && place.steps == indexing.due_after())
+	}
+
+	/// Queues a check whether an Indexing table can index, once it could: as an ordinary event at
+	/// this time, so the retries to predecessors waiting for its load place, which go before
+	/// ordinary events, have come first.
+	fn consider_indexing(&mut self, context: &mut EventContext) {
+		if !self.could_index() {
+			return;
+		}
+		let Some(indexing) = self.indexing.as_deref_mut() else { return };
+		if !indexing.check_queued {
+			indexing.check_queued = true;
+			context.schedule(self.exit_event(INDEX_CHECK, SimTime::ZERO));
+		}
+	}
+
+	/// An Indexing table's own events: the check whether it can index, which it does even with its
+	/// load place empty, since no MU came for it, and indexing done, when every MU moves on a place
+	/// and its work there begins.
+	#[cold]
+	#[inline(never)]
+	fn table_event(&mut self, eventtype: &EventType, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
+		let EventType::MUExit(ticket) = *eventtype else { return Ok(()) };
+		let object_id = self.base.object_id;
+		if ticket.mu_id == INDEX_CHECK {
+			if let Some(indexing) = self.indexing.as_deref_mut() {
+				indexing.check_queued = false;
+			}
+			if !self.could_index() {
+				return Ok(());
+			}
+			let indexing = self.indexing.as_deref_mut().expect("an Indexing table");
+			let duration = indexing.index_time;
+			indexing.phase = Phase::Indexing(context.time + duration);
+			context.record(OccurrenceKind::Indexing { object_id, duration });
+			context.schedule(self.exit_event(INDEXED, duration));
+			return Ok(());
+		}
+		if self.is_interrupted() || ticket.stop_count != self.stop_count {
+			return Ok(());
+		}
+		let indexing = self.indexing.as_deref_mut().expect("an Indexing table");
+		if !matches!(indexing.phase, Phase::Indexing(_)) {
+			return Ok(());
+		}
+		indexing.phase = Phase::Dwelling;
+		let places = indexing.places();
+		for place in &mut self.places {
+			place.position = (place.position + 1) % places;
+			place.steps = place.steps.saturating_add(1);
+		}
+		context.record(OccurrenceKind::Indexed { object_id });
+		// Each MU's work at its new place begins, one exit for each finish time.
+		let mut exits: Vec<SimTime> = Vec::new();
+		for at in 0..self.places.len() {
+			let exit = self.start_work(at, context);
+			if !exits.contains(&exit.exec_time) {
+				exits.push(exit.exec_time);
+				context.schedule(exit);
+			}
+		}
+		if self.is_entrance_allowed() {
+			retries_for_blocked(&mut self.blockedlist, object_id, context);
+		}
+		let _ = others;
+		Ok(())
+	}
+}
+
 impl MaterialFlow for MultiStation {
 	fn is_entrance_allowed(&self) -> bool {
-		!self.is_interrupted() && !self.batch_closed && self.held() + u64::from(self.incoming) < self.capacity
+		if let Some(indexing) = &self.indexing {
+			return !self.is_interrupted()
+				&& indexing.phase == Phase::Dwelling
+				&& self.incoming == 0
+				&& !self.places.iter().any(|place| place.position == indexing.load);
+		}
+		!self.is_interrupted() && !self.batch_closed && self.held() + u64::from(self.incoming) < self.capacity()
 	}
 	fn is_exit_allowed(&self) -> bool {
 		self.waiting && !self.is_interrupted()
@@ -450,6 +666,9 @@ impl MultiStation {
 	#[inline(always)]
 	pub(crate) fn take_in(&mut self, mut mu: MoveableUnit, arrival: Arrival, decided: Option<SimTime>, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
 		log::info!("MU {} entered Station {}", mu.id, self.base.object_id);
+		if self.indexing.is_some() {
+			return self.load_table(mu, arrival, context);
+		}
 		let was_blocked = self.process_state() == ProcessState::Blocked;
 		// An MU it was receiving takes its reserved place.
 		self.incoming = self.incoming.saturating_sub(1);
@@ -463,7 +682,7 @@ impl MultiStation {
 			Arrival::OnPlan(Some(time)) => Some(time),
 			_ => decided,
 		};
-		self.places.push(Place { mu, work: Work::Waiting, step_time });
+		self.places.push(Place { mu, work: Work::Waiting, step_time, position: 0, steps: 0 });
 		self.statistics.count_mu_in();
 		let exit = match self.start {
 			StartMode::Individual => Some(self.start_work(self.places.len() - 1, context)),
@@ -502,6 +721,9 @@ impl EventInterface for MultiStation {
 	}
 	fn execute_event(&mut self, context: &mut EventContext, eventtype: &EventType, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
 		let outcome = self.handle_event(context, eventtype, others);
+		if self.indexing.is_some() {
+			self.consider_indexing(context);
+		}
 		self.update_statistics(context.time);
 		outcome
 	}
@@ -517,6 +739,10 @@ impl EventInterface for MultiStation {
 		self.blockedlist.clear();
 		self.statistics.reset();
 		self.plan = PlanCounts::default();
+		if let Some(indexing) = self.indexing.as_deref_mut() {
+			indexing.phase = Phase::Dwelling;
+			indexing.check_queued = false;
+		}
 	}
 	fn clear_statistics(&mut self, now: SimTime) {
 		self.interruptions.clear_statistics(now, &self.statistics);
@@ -546,7 +772,7 @@ impl EventInterface for MultiStation {
 			work,
 			blocked_predecessors: waiting_ids(&self.blockedlist),
 			successors: self.succ.clone(),
-			capacity: Capacity::Limited(self.capacity),
+			capacity: Capacity::Limited(self.capacity()),
 			process_time: Some(self.proc_time),
 			configured_process_time: Some(self.configured_proc_time),
 			statistics: self.statistics.read(now),
@@ -555,6 +781,13 @@ impl EventInterface for MultiStation {
 			belt: None,
 			positions: Vec::new(),
 			cross: None,
+			table: self.indexing.as_ref().map(|indexing| {
+				let mut places = vec![None; usize::from(indexing.places())];
+				for place in &self.places {
+					places[usize::from(place.position)] = Some(place.mu.id);
+				}
+				Box::new(TableState { places, load_place: indexing.load, unload_place: indexing.unload, indexing: indexing.phase != Phase::Dwelling })
+			}),
 		}
 	}
 	fn get_object_id(&self) -> &u32 {
@@ -680,7 +913,8 @@ mod tests {
 		// 1,080 until a Buffer's fill keeper was boxed, and 584 until the statistics kept time
 		// receiving from a conveyor (spec issue 133): a Buffer is the largest object. The
 		// statistics' time loading and unloading (ADR 0034) took the room of a Buffer's histogram
-		// bar width, which its boxed fill keeper holds.
+		// bar width, which its boxed fill keeper holds, and an Indexing table's boxed places the
+		// room of a Station with capacity's own copy of its capacity, which its statistics keep.
 		assert_eq!(size_of::<ModelObject>(), 592);
 	}
 }

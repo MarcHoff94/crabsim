@@ -1575,6 +1575,7 @@ impl EventInterface for Conveyor {
 			fill: Some(Box::new(fill)),
 			belt: Some(Box::new(belt)),
 			cross: self.cross.as_ref().map(|cross| Box::new(cross.statistics.read(now))),
+			table: None,
 			positions: (0..self.belt.len())
 				.map(|at| BeltPosition {
 					mu_id: self.belt[at].mu.id,

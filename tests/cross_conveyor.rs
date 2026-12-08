@@ -394,6 +394,33 @@ fn a_cross_conveyor_is_busy_from_an_mu_touching_it_until_its_rear_has_left() {
 }
 
 #[test]
+fn a_cross_conveyor_is_blocked_while_the_rear_of_an_mu_it_handed_over_stands_on_it() {
+    // An outfeed of 1 m before a Station working 1,000 s: once the Station has its MU, the next
+    // stands at the outfeed's end and the one after it closes up behind, 0.2 m of it still over
+    // the cross conveyor, as in the seat-line trial (#231).
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(1));
+    let cross = model.add_cross_conveyor(0.6, 0.6, 0.5);
+    let out = model.add_conveyor(1.0, 0.6, 0.5);
+    let slow = station(&mut model, 1_000);
+    let drain = model.add_drain();
+    model.connect_at(source, None, cross, Some(Side::Back));
+    model.connect_at(cross, Some(Side::Front), out, None);
+    model.connect(out, slow);
+    model.connect(slow, drain);
+
+    let (run, _) = run_until(&model, secs(500));
+
+    let state = run.state();
+    let crossing = object(&state, cross);
+    assert!(crossing.positions.is_empty(), "nothing of its own: {:?}, outfeed {:?}", crossing.positions, object(&state, out).positions);
+    assert_eq!(crossing.process, ProcessState::Blocked);
+    // Busy for the first two MUs crossing it, a few seconds, then blocked to the end.
+    assert!(crossing.statistics.time_busy < secs(10), "{:?}", crossing.statistics);
+    assert!(crossing.statistics.time_blocked > secs(490), "{:?}", crossing.statistics);
+}
+
+#[test]
 fn a_turned_mu_lies_crosswise_on_the_next_conveyor() {
     let (model, _, cross, out, drain) = belts(secs(100), true);
 

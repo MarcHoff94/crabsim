@@ -67,7 +67,7 @@ pub fn meaning(kind: ObjectKind, state: State) -> &'static str {
         (ObjectKind::Conveyor, State::Stopped) => "Stopped by hand, until someone ends it. Every MU on it stands, and it takes and passes on none. It counts as a failure in the statistics.",
         (ObjectKind::Conveyor, State::Paused) => "Paused until someone resumes it. Every MU on it stands, and it takes and passes on none.",
         (ObjectKind::CrossConveyor, State::Busy) => "An MU is crossing it, standing at its centre for the switch time to turn, or it is releasing after a turned MU: it holds one MU at a time, so none other can enter.",
-        (ObjectKind::CrossConveyor, State::Blocked) => "Its MU stands at the side it leaves by, waiting for what is there to take it.",
+        (ObjectKind::CrossConveyor, State::Blocked) => "Its MU stands at the side it leaves by, waiting for what is there to take it, or the rear of an MU it handed over stands on it, held up by what comes after.",
         (ObjectKind::CrossConveyor, State::Idle) => "Empty: no MU is on it or partly over it, and it is ready for the next.",
         (ObjectKind::CrossConveyor, State::Failed) => "Interrupted by a random failure until its repair is done. Its MU stands, its switch time and release time wait, and it takes and passes on none.",
         (ObjectKind::CrossConveyor, State::Stopped) => "Stopped by hand, until someone ends it. Its MU stands, its switch time and release time wait, and it takes and passes on none. It counts as a failure in the statistics.",

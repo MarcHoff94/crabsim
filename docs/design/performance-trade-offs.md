@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A cross conveyor held up by a standing rear is blocked (2026-12-08, issue 231)
+- **Chosen:** each replan of a cross conveyor notes whether, holding no MU of its own, the rear of the MU it handed over stands on it (`Cross::held_up`, a bool in the boxed `Cross`, so no object grows), and `process_state` reads it. Nothing else on the per-event path changed, and no event is added: the conveyor after it already wakes it whenever its straddling MU moves differently.
+- **Cost:** none measurable. Cross line, a year, 5 repetitions per round in the container, alternating: this branch 8.95 and 9.05 M events/s, `master` 9.02 and 9.17, the same 303,778,559 events and MUs left; the difference is within the container's noise. The flow doesn't change, only the statistics: on the seat-line trial both Drains count the same MUs as before.
+- **Decided by** the owner (fix the statistics and the rule), measured by Claude.
+
 ### A Station's statistics update inlined again, the slowdowns profiled (2026-12-07, issue 204)
 - **Chosen:** `#[inline(always)]` on `SingleStation::update_statistics`, which was inlined into the Station's event handler and entry until PR 135 (spec issue 133's PR 2) and has been a call since, from every event and every entry.
 - **How it was found:** callgrind (`--cache-sim=yes --branch-sim=yes`), on a throwaway example that runs a demo model 30 simulated days, built at `b6f9804` (before PR 135), `f15c194` (PR 135), `1d879a0` (before PR 1a, #158), `5b64f96` (PR 1a) and `master` (e23d9e8), in instructions: demo 973.9M, 1,006.8M (+3.4%), 1,040.6M, 1,066.3M (+2.5%), 1,091.3M; buffered line 3,437.7M, 3,498.8M (+1.8%), 3,621.5M, 3,690.0M (+1.9%), 3,784.0M. Simulated instruction-cache misses are a few thousand in every build, so code layout in the instruction cache isn't it; simulated branch mispredicts rose with each (PR 135: demo 7.82M to 8.69M, mostly indirect; PR 1a: 9.03M to 10.52M, mostly conditional), which would cost more wall time than the instructions alone, but valgrind's predictor is too simple to say where.

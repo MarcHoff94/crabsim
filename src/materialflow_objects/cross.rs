@@ -126,6 +126,9 @@ pub struct Cross {
 	pub(crate) release: Option<Timer>,
 	/// The MU handed over last turned, so the release time follows once it has left.
 	pub(crate) turned_last: bool,
+	/// Holding no MU of its own, the rear of the one it handed over stands on it: what keeps it
+	/// from taking the next lies after it, so it is blocked rather than busy (#231).
+	pub(crate) held_up: bool,
 	pub(crate) statistics: CrossKeeper,
 }
 
@@ -196,6 +199,7 @@ impl Cross {
 			switch: None,
 			release: None,
 			turned_last: false,
+			held_up: false,
 			statistics: CrossKeeper::default(),
 		}
 	}
@@ -269,6 +273,7 @@ impl Cross {
 		self.switch = None;
 		self.release = None;
 		self.turned_last = false;
+		self.held_up = false;
 		self.statistics = CrossKeeper::default();
 	}
 

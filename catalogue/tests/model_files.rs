@@ -543,6 +543,7 @@ fn no_model_operation_reaches_outside_the_models_folder() {
         absolute,
         "/secret.json".to_string(),
         "C:secret.json".to_string(),
+        "small.json:stream".to_string(),
     ];
     for path in &escapes {
         for (name, input) in every_operation_on(path) {

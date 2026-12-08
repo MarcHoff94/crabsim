@@ -153,7 +153,7 @@ fn a_run_stores_a_cross_conveyors_switching_and_the_mus_out_of_each_side() {
 }
 
 #[test]
-fn a_blocked_cross_conveyor_counts_as_full_for_the_bottleneck() {
+fn a_blocked_cross_conveyor_is_no_more_full_for_the_bottleneck_than_a_blocked_station() {
     use crabsim_catalogue::bottleneck::{likely_bottleneck, Shares};
     let shares = |name: &str, built_in: &str, working: f64, blocked: f64| Shares {
         name: name.into(),
@@ -165,10 +165,14 @@ fn a_blocked_cross_conveyor_counts_as_full_for_the_bottleneck() {
         failed: 0.0,
         paused: 0.0,
     };
-    let objects = [shares("Mill", "Station", 0.6, 0.0), shares("Cross", "CrossConveyor", 0.4, 0.3)];
+    // Blocked, what limits it lies after it (#231).
+    let objects = [shares("Mill", "Station", 0.6, 0.0), shares("Cross", "CrossConveyor", 0.4, 0.5)];
     let found = likely_bottleneck(&objects, &[]).unwrap();
+    assert_eq!(found.instance, "Mill");
+    let busier = [shares("Mill", "Station", 0.6, 0.0), shares("Cross", "CrossConveyor", 0.7, 0.2)];
+    let found = likely_bottleneck(&busier, &[]).unwrap();
     assert_eq!(found.instance, "Cross");
-    assert!((found.full_or_interrupted_share - 0.7).abs() < 1e-9);
+    assert!((found.full_or_interrupted_share - 0.7).abs() < 1e-9, "busy is full for a cross conveyor");
     let station = [shares("Mill", "Station", 0.6, 0.0), shares("Saw", "Station", 0.4, 0.3)];
     assert_eq!(likely_bottleneck(&station, &[]).unwrap().instance, "Mill", "a Station's blocked time isn't full");
 }

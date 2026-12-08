@@ -142,6 +142,9 @@ fn relative_path(path: &str) -> Result<PathBuf, OperationError> {
     for part in given.components() {
         match part {
             Component::Normal(name) if is_crabsim_folder(name) => return Err(outside(path)),
+            // A name with `:` is a drive (`C:model.json`) or a stream (`line.json:x`) on Windows,
+            // and can't be made there, so it is refused on every system alike (#203).
+            Component::Normal(name) if name.to_string_lossy().contains(':') => return Err(outside(path)),
             Component::Normal(name) => relative.push(name),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Err(outside(path)),

@@ -2023,6 +2023,35 @@ fn attaching_needs_a_connection_a_conveyor_and_a_place() {
 }
 
 #[test]
+fn a_conveyor_end_away_from_its_neighbour_is_warned_of_on_its_connection() {
+    // Nothing in the attach line meets: each warning is on its connection, by how far.
+    let connection_warnings = |model: &crabsim_model::Model| -> Vec<(String, String)> {
+        model.warnings().into_iter().filter(|w| w.pointer.starts_with("/connections/")).map(|w| (w.pointer, w.message)).collect()
+    };
+    let mut model = attach_line();
+    let warned = connection_warnings(&model);
+    let pointers: Vec<&str> = warned.iter().map(|(pointer, _)| pointer.as_str()).collect();
+    // In > Feed, Feed > Lift (once, from Feed's end) and Lift > Mill; Mill > Out has no conveyor.
+    assert_eq!(pointers, ["/connections/0", "/connections/1", "/connections/2"], "{warned:#?}");
+    assert!(warned[0].1.contains("its start doesn't meet `In`") && warned[0].1.contains("In is 2.69 m from where it would meet this end") && warned[0].1.contains("1.00 m lower"), "{}", warned[0].1);
+    assert!(warned[1].1.contains("its end doesn't meet `Lift`") && warned[1].1.contains("from Lift's start"), "{}", warned[1].1);
+    // Attached, they meet, and nothing is said.
+    for (a, b) in [(0, 1), (2, 1), (3, 2)] {
+        let placement = model.attach_placement(a, b).unwrap();
+        model.place(a, placement);
+    }
+    assert_eq!(connection_warnings(&model), [], "attached");
+    // The window's fits say the same, the start's first.
+    let fits: Vec<String> = model.end_fits(2).iter().map(|fit| fit.describe()).collect();
+    assert_eq!(fits, ["Start: meets Feed", "End: meets Mill"]);
+    // A Station turned against the way MUs go takes them all the same: the window says it is
+    // turned, and nothing is warned of.
+    model.instances[3].attributes.dimensions.as_mut().unwrap().rotation_degrees += 90.0;
+    assert!(model.end_fits(2)[1].describe().contains("turned 90°"), "{:?}", model.end_fits(2));
+    assert_eq!(connection_warnings(&model), [], "turned");
+}
+
+#[test]
 fn a_backward_conveyor_attaches_by_where_its_mus_enter_and_leave() {
     let mut model = attach_line();
     model.instances[2].attributes.direction = Some(crabsim_model::Direction::Backward);

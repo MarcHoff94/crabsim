@@ -737,6 +737,12 @@ impl Workspace {
         shapes_of(&self.model)
     }
 
+    /// How each conveyor's ends sit against its neighbours (issue 242), by id, as its object
+    /// window says: the model's own geometry, which `validate_model` warns of too.
+    pub fn end_fits(&self) -> Vec<(u32, Vec<crabsim_model::EndFit>)> {
+        (0..self.model.instances.len()).map(|index| (index as u32, self.model.end_fits(index))).filter(|(_, fits)| !fits.is_empty()).collect()
+    }
+
     /// Each cross conveyor's exits as the view labels them (spec issue 148): by id, each side's
     /// destinations as the open model names them, inherited ones included.
     pub fn exit_lists(&self) -> Vec<(u32, Vec<(Side, Vec<String>)>)> {

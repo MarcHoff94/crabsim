@@ -178,6 +178,7 @@ fn a_conveyors_end_meets_a_cross_conveyor_at_the_middle_of_the_side_its_connecti
     let shown = |workspace: &Workspace, name: &str| {
         let mut view = ViewState::new(workspace.description());
         view.set_shapes(workspace.shapes());
+        view.set_end_fits(workspace.end_fits());
         view.end_fits(id_of(workspace, name)).iter().map(|fit| fit.describe()).collect::<Vec<_>>()
     };
     // The Spur leaves the Fork's left side heading up, as the example lays it.

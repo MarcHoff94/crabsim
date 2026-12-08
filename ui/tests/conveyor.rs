@@ -232,6 +232,7 @@ fn curved_at(millis: u64, out: (f64, f64, f64)) -> Watched {
     let description = model.to_description();
     let mut view = ViewState::new(&description);
     view.set_shapes(crabsim_ui::workspace::shapes_of(&model));
+    view.set_end_fits((0..model.instances.len()).map(|index| (index as u32, model.end_fits(index))).collect());
     let clock = FakeClock::default();
     let session = LiveSession::new(move || description.build(0), clock.clone());
     let mut watched = Watched { session, clock, view };

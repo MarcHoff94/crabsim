@@ -16,7 +16,7 @@ mod tables;
 use clap::{Args, Parser, Subcommand};
 use crabsim::time::{format_time_exact, parse_time};
 use crabsim::{ModelDescription, ObjectKind, ObjectStatistics, RunState, SimTime};
-use crabsim_catalogue::{Catalogue, OperationError, Settings, Source};
+use crabsim_catalogue::{Catalogue, OperationError, OutOfDate, Settings, Source};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -499,10 +499,15 @@ impl AnswerArg {
 fn main() -> ExitCode {
     let _ = env_logger::try_init();
     let opts = Opts::parse();
+    // Said before anything runs, so a person or an agent with a shell sees it (issue 228).
+    let out_of_date = OutOfDate::now();
+    if let Some(warning) = out_of_date.as_ref().map(staleness) {
+        eprintln!("{warning}");
+    }
     let outcome = match opts.command {
         None => return single_run(&opts.single),
         Some(Command::Operations { name, json, agent }) => return operations(name.as_deref(), json, agent.is_some()),
-        Some(Command::Call { models, agent, operation, input }) => return call(&models, agent, &operation, input.as_deref()),
+        Some(Command::Call { models, agent, operation, input }) => return call(&models, agent, &operation, input.as_deref(), out_of_date.as_ref()),
         Some(Command::Status { models, path }) => catalogue(&models).and_then(|catalogue| {
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
@@ -816,9 +821,25 @@ fn without_byte_order_mark(text: &str) -> &str {
 
 /// One operation as JSON in and out, for agents with a shell, as the user or, with `agent`, as
 /// that agent. Waits for the runs it started, which would be cancelled when the process ends.
-fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input: Option<&str>) -> ExitCode {
+/// What to say when this crabsim was built from another commit than its source checkout is at now.
+fn staleness(out_of_date: &OutOfDate) -> String {
+    format!("{} Rebuild it with `cargo build --release -p crabsim-cli`.", out_of_date.warning("crabsim"))
+}
+
+/// Runs one operation and prints its output or error as JSON. As an agent, an out-of-date build
+/// also says so in the JSON, as `out_of_date`, since an agent may not read stderr.
+fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input: Option<&str>, out_of_date: Option<&OutOfDate>) -> ExitCode {
+    let as_agent = agent.is_some();
+    let warned = |mut json: Value| {
+        if as_agent
+            && let (Some(out_of_date), Some(object)) = (out_of_date, json.as_object_mut())
+        {
+            object.insert("out_of_date".to_string(), json!(staleness(out_of_date)));
+        }
+        json
+    };
     let fail = |error: OperationError| {
-        println!("{}", serde_json::to_string_pretty(&error.to_json()).expect("JSON"));
+        println!("{}", serde_json::to_string_pretty(&warned(error.to_json())).expect("JSON"));
         ExitCode::FAILURE
     };
     let text = match input {
@@ -845,7 +866,7 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
     let outcome = catalogue.call(operation, input);
     let code = match outcome {
         Ok(output) => {
-            println!("{}", serde_json::to_string_pretty(&output).expect("JSON"));
+            println!("{}", serde_json::to_string_pretty(&warned(output)).expect("JSON"));
             ExitCode::SUCCESS
         }
         Err(error) => fail(error),

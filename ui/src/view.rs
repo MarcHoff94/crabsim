@@ -347,6 +347,8 @@ const FALLBACK_SPACING: f64 = 3.0;
 pub const LIT_FOR: Duration = Duration::from_millis(2500);
 
 pub struct ViewState {
+    /// How each conveyor's ends sit against its neighbours, by id (issue 242).
+    end_fits: Vec<(u32, Vec<EndFit>)>,
     /// Objects an agent changed, each with when it stops being lit (spec issue 174, PR 2).
     lit: Vec<(u32, Duration)>,
     objects: Vec<ObjectView>,
@@ -412,62 +414,9 @@ impl Deletion {
     }
 }
 
-/// How one end of a conveyor sits against a neighbour connected there: where the neighbour is
-/// against where attaching would put it. Nothing requires them to meet.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EndFit {
-    /// Whether it is the conveyor's start, where its MUs enter, rather than its end.
-    pub start: bool,
-    pub neighbour: String,
-    /// Whether the neighbour is a conveyor, met end to start, rather than an object without
-    /// geometry, met centre half its length past the end.
-    pub neighbour_is_conveyor: bool,
-    /// How far apart, in metres on the floor.
-    pub apart: f64,
-    /// How far the neighbour is turned against the way MUs pass between them, in degrees, in
-    /// (-180, 180].
-    pub turned: f64,
-    /// How much higher the neighbour is, in metres, negative lower.
-    pub higher: f64,
-    /// Where the neighbour is a cross conveyor, the side of it met.
-    pub side: Option<Side>,
-}
-
-impl EndFit {
-    /// Whether they meet, to the centimetre and the degree.
-    pub fn meets(&self) -> bool {
-        self.apart < 0.005 && self.turned.abs() < 0.5 && self.higher.abs() < 0.005
-    }
-
-    /// One line saying it, such as "Start: 0.30 m from Feed's end, turned 10°, 0.50 m higher", or
-    /// for an object without geometry "End: Mill is 0.30 m from where it would meet this end".
-    pub fn describe(&self) -> String {
-        let end = if self.start { "Start" } else { "End" };
-        if self.meets() {
-            return format!("{end}: meets {}", self.neighbour);
-        }
-        let first = match (self.neighbour_is_conveyor, self.start) {
-            _ if self.side.is_some() => format!("{:.2} m from the middle of {}'s {} side", self.apart, self.neighbour, self.side.expect("given").name()),
-            (true, true) => format!("{:.2} m from {}'s end", self.apart, self.neighbour),
-            (true, false) => format!("{:.2} m from {}'s start", self.apart, self.neighbour),
-            (false, _) => format!("{} is {:.2} m from where it would meet this end", self.neighbour, self.apart),
-        };
-        let mut parts = vec![first];
-        if self.turned.abs() >= 0.5 {
-            parts.push(format!("turned {:.0}°", self.turned));
-        }
-        if self.higher.abs() >= 0.005 {
-            parts.push(format!("{:.2} m {}", self.higher.abs(), if self.higher > 0.0 { "higher" } else { "lower" }));
-        }
-        format!("{end}: {}", parts.join(", "))
-    }
-}
-
-/// Degrees in (-180, 180].
-fn turn_between(from: f64, to: f64) -> f64 {
-    let turned = (to - from).rem_euclid(360.0);
-    if turned > 180.0 { turned - 360.0 } else { turned }
-}
+/// How one end of a conveyor sits against a neighbour connected there, as the model works it
+/// out (`crabsim_model::Model::end_fits`), which `validate_model` warns of too (issue 242).
+pub use crabsim_model::EndFit;
 
 /// How far `point` is from the segment from `start` to `end`.
 fn distance_to_segment(point: Point, start: Point, end: Point) -> f64 {
@@ -1048,6 +997,7 @@ impl ViewState {
         }
         place_connections(&objects, &mut connections);
         ViewState {
+            end_fits: Vec::new(),
             objects,
             connections,
             mu_kinds: model.mu_kinds().to_vec(),
@@ -1079,75 +1029,16 @@ impl ViewState {
     }
 
     /// How each end of the conveyor `id` sits against each neighbour connected there, its
-    /// predecessors at its start and its successors at its end. Empty for anything else.
+    /// predecessors at its start and its successors at its end, as `set_end_fits` gave them.
+    /// Empty for anything else.
     pub fn end_fits(&self, id: u32) -> Vec<EndFit> {
-        let Some(object) = self.objects.get(id as usize) else { return Vec::new() };
-        let Some(((start, start_heading), (end, end_heading))) = object.ends() else { return Vec::new() };
-        let shape = object.shape.as_ref().expect("a conveyor with ends has a shape");
-        let (start_z, end_z) = (shape.points.first().map_or(0.0, |point| point.z), shape.points.last().map_or(0.0, |point| point.z));
-        let mut fits = Vec::new();
-        for connection in &self.connections {
-            let at_start = connection.to == id;
-            if !(at_start || connection.from == id) || connection.from == connection.to {
-                continue;
-            }
-            let other = &self.objects[(if at_start { connection.from } else { connection.to }) as usize];
-            let (here, heading, z) = if at_start { (start, start_heading, start_z) } else { (end, end_heading, end_z) };
-            let fit = match other.ends() {
-                // A conveyor meets end to start, heading the same way.
-                Some(((other_start, other_start_heading), (other_end, other_end_heading))) => {
-                    let other_shape = other.shape.as_ref().expect("a conveyor with ends has a shape");
-                    let (there, there_heading, there_z) = if at_start {
-                        (other_end, other_end_heading, other_shape.points.last().map_or(0.0, |point| point.z))
-                    } else {
-                        (other_start, other_start_heading, other_shape.points.first().map_or(0.0, |point| point.z))
-                    };
-                    EndFit {
-                        start: at_start,
-                        neighbour: other.name.clone(),
-                        neighbour_is_conveyor: true,
-                        apart: ((there.x - here.x).powi(2) + (there.y - here.y).powi(2)).sqrt(),
-                        turned: turn_between(heading, there_heading),
-                        higher: there_z - z,
-                        side: None,
-                    }
-                }
-                // A cross conveyor meets at the middle of the side the connection names, MUs
-                // heading out of it by an exit side and into it by an entry side.
-                None if other.sides.is_some() && (if at_start { connection.from_side } else { connection.to_side }).is_some() => {
-                    let side = (if at_start { connection.from_side } else { connection.to_side }).expect("given");
-                    let out = other.rotation_degrees + side_heading(side);
-                    EndFit {
-                        start: at_start,
-                        neighbour: other.name.clone(),
-                        neighbour_is_conveyor: false,
-                        apart: distance(other.side_middle(side), here),
-                        turned: turn_between(heading, if at_start { out } else { out + 180.0 }),
-                        higher: other.z - z,
-                        side: Some(side),
-                    }
-                }
-                // Anything else meets with its centre half its length past the end, or before the
-                // start, turned the way MUs go.
-                None => {
-                    let (sin, cos) = heading.to_radians().sin_cos();
-                    let reach = if at_start { -other.length / 2.0 } else { other.length / 2.0 };
-                    let wanted = Point { x: here.x + cos * reach, y: here.y + sin * reach };
-                    EndFit {
-                        start: at_start,
-                        neighbour: other.name.clone(),
-                        neighbour_is_conveyor: false,
-                        apart: ((other.centre.x - wanted.x).powi(2) + (other.centre.y - wanted.y).powi(2)).sqrt(),
-                        turned: turn_between(heading, other.rotation_degrees),
-                        higher: other.z - z,
-                        side: None,
-                    }
-                }
-            };
-            fits.push(fit);
-        }
-        fits.sort_by_key(|fit| !fit.start);
-        fits
+        self.end_fits.iter().find(|(of, _)| *of == id).map(|(_, fits)| fits.clone()).unwrap_or_default()
+    }
+
+    /// How each conveyor's ends sit against its neighbours, by id, as the model file places them
+    /// (`Workspace::end_fits`), for its object window.
+    pub fn set_end_fits(&mut self, fits: Vec<(u32, Vec<EndFit>)>) {
+        self.end_fits = fits;
     }
 
     /// Draws each conveyor named along its path, as the model file lays it, rather than straight

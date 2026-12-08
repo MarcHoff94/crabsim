@@ -154,6 +154,7 @@ fn main() {
     let mut view = ViewState::new(workspace.description());
     view.set_shapes(workspace.shapes());
     view.set_exit_lists(workspace.exit_lists());
+    view.set_end_fits(workspace.end_fits());
     let session = workspace.session(WallClock::new());
     session.set_speed(DEFAULT_SPEED).expect("a positive speed");
     let seed_text = workspace.seed().to_string();
@@ -2655,6 +2656,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     let mut view = ViewState::with_settings_of(ui.workspace.description(), &ui.view);
     view.set_shapes(ui.workspace.shapes());
     view.set_exit_lists(ui.workspace.exit_lists());
+    view.set_end_fits(ui.workspace.end_fits());
     // The same model, reloaded or with another seed, keeps the object selected, found by its name.
     if !new_model {
         // Everything selected stays selected, found by name, unless an undo or redo says what it

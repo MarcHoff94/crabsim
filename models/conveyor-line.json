@@ -27,7 +27,7 @@
       "class": "Source",
       "stream": 0,
       "position": {
-        "x": 0.0,
+        "x": 1.0,
         "y": 0.0
       },
       "attributes": {
@@ -58,7 +58,7 @@
       "class": "Station",
       "stream": 2,
       "position": {
-        "x": 13.5,
+        "x": 12.5,
         "y": 0.0
       },
       "attributes": {
@@ -70,7 +70,7 @@
       "class": "Buffer",
       "stream": 3,
       "position": {
-        "x": 17.5,
+        "x": 18.0,
         "y": 0.0
       },
       "attributes": {
@@ -112,7 +112,7 @@
       "class": "Drain",
       "stream": 6,
       "position": {
-        "x": 29.0,
+        "x": 27.5,
         "y": 0.0
       }
     }

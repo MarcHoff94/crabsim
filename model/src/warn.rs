@@ -124,6 +124,7 @@ impl Model {
             }
         }
         warnings.extend(self.overlap_warnings());
+        warnings.extend(self.end_warnings());
         warnings.extend(self.request_warnings());
         warnings.extend(self.reference_warnings());
         warnings.extend(self.expectation_bounds());
@@ -131,8 +132,10 @@ impl Model {
     }
 
     /// Warns about validation-stage expectations that a run with randomness would hardly meet as
-    /// written: `=` without a tolerance, which only that exact value meets in every observation,
-    /// and a reference figure, an `=` with a tolerance, that doesn't say where it came from.
+    /// written: `=` without a tolerance, which only that exact value meets in every observation;
+    /// a bound, `>=`, `<=`, `>` or `<`, which is a target rather than a figure measured on the real
+    /// line, so meeting it validates nothing (issue 229); and a reference figure, an `=` with a
+    /// tolerance, that doesn't say where it came from.
     fn reference_warnings(&self) -> Vec<Problem> {
         let mut warnings = Vec::new();
         for line in self.lines() {
@@ -147,6 +150,14 @@ impl Model {
                 warnings.push(warn(
                     "/text",
                     "at the validation stage, `=` without a tolerance is met only by exactly that value in every observation: give the reference figure its tolerance, such as `± 3%`".into(),
+                ));
+            } else if numeric && matches!(check.comparison, crate::expect::Comparison::AtLeast | crate::expect::Comparison::AtMost | crate::expect::Comparison::Above | crate::expect::Comparison::Below) {
+                warnings.push(warn(
+                    "/text",
+                    format!(
+                        "at the validation stage, a line compares the model with the real line, and a bound with `{}` is a target, so meeting it doesn't validate the model: write a reference figure measured on the real line, `=` with a tolerance and its `source`, such as `= 4100/d ± 3%`, or move the line to verification",
+                        check.comparison.written()
+                    ),
                 ));
             } else if check.tolerance.is_some() && expectation.source.as_deref().is_none_or(|source| source.trim().is_empty()) {
                 warnings.push(warn("", "a reference figure says where it came from in its `source`, such as the line's MES for October".into()));

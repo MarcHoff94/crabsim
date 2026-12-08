@@ -190,6 +190,10 @@ impl Model {
         if !routes.contains(&true) && !built_in.contains(&"CrossConveyor") {
             return None;
         }
+        // User code may send an MU to any successor (ADR 0029), as the analysis takes it.
+        let coded: Vec<bool> = (0..count)
+            .map(|i| matches!(self.resolve(i).expect("checked").attributes.distribution, Some(DistributionStrategy::Code(_))))
+            .collect();
         let mut arrivals: Vec<std::collections::HashSet<Option<String>>> = vec![std::collections::HashSet::new(); count];
         // A cross conveyor's exits, as the successor at each of its exit sides, the side and the
         // names that side lists, and the side each predecessor comes in by.
@@ -279,7 +283,7 @@ impl Model {
             }
             // A cross conveyor turns an MU towards the exits whose lists take where it goes, and
             // otherwise sends it straight on, by whichever exit is across from where it came in.
-            if built_in[at] == "CrossConveyor" {
+            if built_in[at] == "CrossConveyor" && !coded[at] {
                 let going = next(step, &detour);
                 let takes = |names: &Vec<String>| {
                     going.as_deref().is_some_and(|going| names.iter().any(|name| (0..count).any(|i| members[going][i] && members.get(name.as_str()).is_some_and(|is| is[i]))))
@@ -332,7 +336,9 @@ impl Model {
             let going = members(going);
             listed.iter().filter(|(side, _)| exits.contains(side)).flat_map(|(_, names)| names).any(|name| members(name).iter().any(|i| going.contains(i)))
         };
-        let some_go_straight = arrivals.is_none_or(|arrivals| arrivals.iter().any(|going| going.as_deref().is_none_or(|going| !taken(going))));
+        // Code chooses its exit itself (ADR 0029), whatever its exits list.
+        let coded = matches!(resolved.attributes.distribution, Some(DistributionStrategy::Code(_)));
+        let some_go_straight = !coded && arrivals.is_none_or(|arrivals| arrivals.iter().any(|going| going.as_deref().is_none_or(|going| !taken(going))));
         for side in entries.iter().filter(|side| some_go_straight && !exits.contains(&side.opposite())) {
             warn(
                 format!("/instances/{index}"),

@@ -227,6 +227,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
             deterministic: stage == CheckStage::Verification,
             label: Some(stage.name().to_string()),
             check: Some(CheckPart { stage, number, change, judged }),
+            code_log: false,
         };
         let id = launch_run(catalogue, &key, prepared, launch)?;
         number = number.or_else(|| crate::jobs::run_number(&id).ok());

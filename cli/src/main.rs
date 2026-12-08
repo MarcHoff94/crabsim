@@ -906,6 +906,10 @@ fn run(catalogue: &Catalogue, input: Value) -> Result<bool, OperationError> {
     };
     let results = catalogue.call("run_results", json!({ "run": id, "min_max": true }))?;
     print!("{}", tables::results(&results));
+    let performance = catalogue.call("get_performance", json!({ "run": id }))?;
+    if let Some(functions) = performance["functions"].as_array() {
+        print!("{}", tables::code_performance(functions, performance["code_share"].as_f64().unwrap_or(0.0)));
+    }
     Ok(status["state"] == "done")
 }
 
@@ -1015,6 +1019,25 @@ fn single_run(opts: &SingleRun) -> ExitCode {
         wall.as_secs_f64(),
         events as f64 / wall.as_secs_f64().max(f64::MIN_POSITIVE) / 1e6
     );
+    if let Some(code) = run.hooks().and_then(|hooks| hooks.as_any()).and_then(|any| any.downcast_ref::<crabsim_model::crabsim_code::Code>()) {
+        let functions: Vec<Value> = code
+            .performance()
+            .iter()
+            .map(|found| {
+                let wall = found.figures.wall.as_secs_f64();
+                json!({
+                    "function": found.function,
+                    "object": found.object.and_then(|id| model.name(id)),
+                    "calls": found.figures.calls,
+                    "fuel": found.figures.fuel,
+                    "wall_time_s": wall,
+                    "mean_call_us": wall / found.figures.calls.max(1) as f64 * 1e6,
+                })
+            })
+            .collect();
+        let code_wall: f64 = functions.iter().filter_map(|function| function["wall_time_s"].as_f64()).sum();
+        print!("{}", tables::code_performance(&functions, code_wall / wall.as_secs_f64().max(f64::MIN_POSITIVE)));
+    }
     match outcome {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {

@@ -258,20 +258,24 @@ impl Instance {
         copy
     }
 
-    /// Calls a hook function with the call passed as four numbers, and returns its answer.
-    pub(crate) fn call(&mut self, function: usize, host: &mut Host<'_, '_>, args: (i32, i32, i32, i32)) -> Result<i32, String> {
+    /// Calls a hook function with the call passed as four numbers, and returns its answer and the
+    /// fuel it burnt.
+    pub(crate) fn call(&mut self, function: usize, host: &mut Host<'_, '_>, args: (i32, i32, i32, i32)) -> (Result<i32, String>, u64) {
         let data = self.store.data_mut();
         data.host = host as *mut Host<'_, '_> as *mut ();
         data.failed = None;
         data.refused_memory = false;
-        self.store.set_fuel(self.fuel).map_err(|error| error.to_string())?;
+        if let Err(error) = self.store.set_fuel(self.fuel) {
+            return (Err(error.to_string()), 0);
+        }
         let outcome = self.functions[function].call(&mut self.store, args);
+        let burnt = self.fuel - self.store.get_fuel().unwrap_or(0);
         for (global, value) in self.globals.iter().zip(&mut self.global_values) {
             *value = global.get(&mut self.store);
         }
         let data = self.store.data_mut();
         data.host = std::ptr::null_mut();
-        outcome.map_err(|error| {
+        let outcome = outcome.map_err(|error| {
             if let Some(message) = data.failed.take() {
                 format!("panicked: {message}")
             } else if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
@@ -283,7 +287,8 @@ impl Instance {
             } else {
                 format!("{error:#}")
             }
-        })
+        });
+        (outcome, burnt)
     }
 }
 

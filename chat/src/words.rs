@@ -81,6 +81,12 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             };
             same(format!("Read {about} in {run}"))
         }
+        "get_performance" => same(format!("Read how fast {run} ran")),
+        "get_code" => match (input["module"].as_str(), input["file"].as_str()) {
+            (Some(module), Some(file)) => same(format!("Read {module}'s {file}")),
+            (Some(module), None) => same(format!("Read code module {module}")),
+            _ => same("Read the code modules".to_string()),
+        },
         "compare_runs" => same(format!("Compared {} with {}", text(input, "a"), text(input, "b"))),
         "query_results" => same("Queried the results store".to_string()),
         "list_macros" => same("Read the macros".to_string()),

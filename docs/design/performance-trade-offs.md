@@ -16,6 +16,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Counting code's calls, PR 3a (2026-12-08, spec issue 156)
+- **Chosen:** every hook function's calls, fuel and wall time kept per object in the run's `Code` (`CallFigures`), for `get_performance` and the store's `performance` table. Calls and fuel are counted on every call. Wall time is read on one call in 16 (`TIMED_EVERY`, the first included) and scaled to the calls.
+- **Cost on models without code: none.** Nothing on the engine's path changed; `Hooks::as_any` is read once after a run.
+- **Cost a call:** about 98 instructions more, on top of about 900 in `Code::call` (callgrind, the calls benchmark for 2 days, its scenarios 3 times each: `Code::call` inclusive 164.6 M on `master`, 182.6 M with the counting, over about 183,000 calls; the whole benchmark +0.8%). Wall time in the container was too noisy to settle it: best of 3 alternating with `master`, the calls benchmark's events per second were 0 to 19% lower per scenario, and a build reading the clock around every call was about 20% lower on `pass`.
+- **Tried first, and dropped:** reading the clock around every call, which made a call that does little about 20% slower in wall time.
+- **Decided by** Claude while building.
+
 ### A cross conveyor held up by a standing rear is blocked (2026-12-08, issue 231)
 - **Chosen:** each replan of a cross conveyor notes whether, holding no MU of its own, the rear of the MU it handed over stands on it (`Cross::held_up`, a bool in the boxed `Cross`, so no object grows), and `process_state` reads it. Nothing else on the per-event path changed, and no event is added: the conveyor after it already wakes it whenever its straddling MU moves differently.
 - **Cost:** none measurable. Cross line, a year, 5 repetitions per round in the container, alternating: this branch 8.95 and 9.05 M events/s, `master` 9.02 and 9.17, the same 303,778,559 events and MUs left; the difference is within the container's noise. The flow doesn't change, only the statistics: on the seat-line trial both Drains count the same MUs as before.

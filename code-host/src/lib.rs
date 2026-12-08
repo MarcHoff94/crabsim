@@ -18,6 +18,7 @@ use crabsim::{HookRun, ModelDescription, ObjectKind, SimTime, TriggerPoint};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use host::Host;
 
@@ -327,6 +328,8 @@ pub struct LogLine {
     pub object: Option<String>,
     /// `<module>.<function>`.
     pub function: String,
+    /// The SHA-256 of the module that logged it, so the line names exactly the code that ran.
+    pub module_hash: String,
     pub message: String,
 }
 
@@ -350,18 +353,69 @@ pub struct Options {
     pub log: Option<LogSink>,
     /// The MU class of each MU kind, by its id, for code reading an MU's class.
     pub mu_classes: Vec<String>,
+    /// How many log lines each run keeps for `Code::take_log`, counting those beyond. None by
+    /// default.
+    pub keep_log: usize,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new() }
+        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), keep_log: 0 }
     }
 }
 
 impl std::fmt::Debug for Options {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Options").field("fuel_per_call", &self.fuel_per_call).field("memory_limit", &self.memory_limit).field("log", &self.log.is_some()).finish()
+        f.debug_struct("Options").field("fuel_per_call", &self.fuel_per_call).field("memory_limit", &self.memory_limit).field("log", &self.log.is_some()).field("keep_log", &self.keep_log).finish()
     }
+}
+
+/// The log lines a run kept, and how many more it didn't (`Options::keep_log`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptLog {
+    pub lines: Vec<LogLine>,
+    pub dropped: u64,
+}
+
+/// How a hook function's calls went at one object: how many, the fuel they burnt (WebAssembly
+/// instructions, the same on every machine, none natively) and the wall time they took, the
+/// actions they made through crabsim included. The wall time is worked out from every
+/// `TIMED_EVERY`th call, the first included: reading the clock around every call made a call
+/// that does little about 20% slower.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallFigures {
+    pub calls: u64,
+    pub fuel: u64,
+    pub wall: Duration,
+}
+
+/// One call in this many is timed.
+pub const TIMED_EVERY: u64 = 16;
+
+/// The calls timed so far and the wall time they took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Timed {
+    figures: CallFigures,
+    timed: u64,
+}
+
+impl Timed {
+    fn figures(&self) -> CallFigures {
+        let mut figures = self.figures;
+        if self.timed > 0 {
+            figures.wall = figures.wall.mul_f64(figures.calls as f64 / self.timed as f64);
+        }
+        figures
+    }
+}
+
+/// A hook function's figures at one object, or at none for the model's hooks and timers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionFigures {
+    /// `<module>.<function>`.
+    pub function: String,
+    pub object: Option<u32>,
+    pub figures: CallFigures,
 }
 
 /// What every copy of a run's code shares: the library, the bound functions and the model.
@@ -385,6 +439,10 @@ pub struct Code {
     instances: Vec<Option<Instance>>,
     /// Each object's random numbers for code, made the first time code asks.
     random: Vec<Option<u64>>,
+    /// By `HookFunction`, then by the call's object id plus one, 0 for none: fixed in size, so
+    /// they stay flat over a long run. A function's list is made at its first call.
+    figures: Vec<Vec<Timed>>,
+    kept: KeptLog,
 }
 
 enum Instance {
@@ -430,7 +488,25 @@ impl Code {
             }
         }
         let shared = Shared { library, bindings, names, by_name, kinds, successors, predecessors, options };
-        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize] })
+        let figures = vec![Vec::new(); shared.bindings.len()];
+        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize], figures, kept: KeptLog::default() })
+    }
+
+    /// How each hook function's calls went at each object, in the order of the functions and
+    /// then the objects, the model's own hooks and timers first.
+    pub fn performance(&self) -> Vec<FunctionFigures> {
+        let mut found = Vec::new();
+        for (binding, by_object) in self.shared.bindings.iter().zip(&self.figures) {
+            for (at, figures) in by_object.iter().enumerate().filter(|(_, timed)| timed.figures.calls > 0) {
+                found.push(FunctionFigures { function: binding.name.clone(), object: at.checked_sub(1).map(|id| id as u32), figures: figures.figures() });
+            }
+        }
+        found
+    }
+
+    /// Takes the log lines kept since last taken (`Options::keep_log`).
+    pub fn take_log(&mut self) -> KeptLog {
+        std::mem::take(&mut self.kept)
     }
 
     /// The modules the code uses, with their hashes.
@@ -486,13 +562,31 @@ impl Hooks for Code {
         let shared = self.shared.clone();
         let binding = &shared.bindings[call.function as usize];
         let args = encode(call);
-        let mut host = Host::new(run, &shared, binding, call, &mut self.random);
+        let objects = self.random.len();
+        let mut host = Host::new(run, &shared, binding, call, &mut self.random, &mut self.kept);
         let instance = self.instances[binding.module].as_mut().expect("every bound module has an instance");
-        let answer = match instance {
-            Instance::Wasm(instance) => instance.call(binding.function, &mut host, args),
-            Instance::Native(instance) => instance.call(binding.function, &mut host, args),
+        let by_object = &mut self.figures[call.function as usize];
+        if by_object.is_empty() {
+            *by_object = vec![Timed::default(); objects + 1];
         }
-        .map_err(|message| HookError(format!("{}: {message}", binding.name)))?;
+        let at = match &call.kind {
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => *object as usize + 1,
+            CallKind::Timer { .. } | CallKind::Lifecycle(_) => 0,
+        };
+        let timing = by_object[at].figures.calls.is_multiple_of(TIMED_EVERY);
+        let started = timing.then(Instant::now);
+        let (answer, fuel) = match instance {
+            Instance::Wasm(instance) => instance.call(binding.function, &mut host, args),
+            Instance::Native(instance) => (instance.call(binding.function, &mut host, args), 0),
+        };
+        let timed = &mut self.figures[call.function as usize][at];
+        if let Some(started) = started {
+            timed.figures.wall += started.elapsed();
+            timed.timed += 1;
+        }
+        timed.figures.calls += 1;
+        timed.figures.fuel += fuel;
+        let answer = answer.map_err(|message| HookError(format!("{}: {message}", binding.name)))?;
         if !matches!(call.kind, CallKind::Distribution { .. }) {
             return Ok(None);
         }
@@ -511,10 +605,27 @@ impl Hooks for Code {
             }
         }
         self.random.iter_mut().for_each(|random| *random = None);
+        // A run after Reset is measured afresh. Its log lines stay until taken, the hook's before
+        // Reset among them.
+        self.figures.iter_mut().for_each(Vec::clear);
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn clone_hooks(&self) -> Box<dyn Hooks> {
-        Box::new(Code { shared: self.shared.clone(), instances: self.instances.iter().map(|instance| instance.as_ref().map(Instance::duplicate)).collect(), random: self.random.clone() })
+        Box::new(Code {
+            shared: self.shared.clone(),
+            instances: self.instances.iter().map(|instance| instance.as_ref().map(Instance::duplicate)).collect(),
+            random: self.random.clone(),
+            figures: self.figures.clone(),
+            kept: self.kept.clone(),
+        })
     }
 }
 

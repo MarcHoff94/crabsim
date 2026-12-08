@@ -189,6 +189,17 @@ impl SimulationRun {
         self.hooks = Some(hooks);
     }
 
+    /// The run's user code, if it has any, for reading what the code kept, such as its
+    /// performance figures or its log lines.
+    pub fn hooks(&self) -> Option<&dyn Hooks> {
+        self.hooks.as_deref()
+    }
+
+    /// The same, to take what the code kept.
+    pub fn hooks_mut(&mut self) -> Option<&mut (dyn Hooks + 'static)> {
+        self.hooks.as_deref_mut()
+    }
+
     /// A context for a run in its default state: new MU ids come after the highest starting MU's,
     /// and it knows where each starting MU is.
     fn default_context(&self) -> EventContext {

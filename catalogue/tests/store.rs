@@ -10,7 +10,7 @@ use serde_json::json;
 fn a_new_store_has_the_documented_tables() {
     let setup = Setup::new("tables");
     let tables = setup.ok("query_results", json!({ "sql": "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name" }));
-    assert_eq!(tables["rows"], json!([["expectation_values"], ["failure_profiles"], ["histograms"], ["observations"], ["runs"], ["statistics"], ["violations"]]));
+    assert_eq!(tables["rows"], json!([["code_modules"], ["expectation_values"], ["failure_profiles"], ["histograms"], ["log_lines"], ["observations"], ["performance"], ["runs"], ["statistics"], ["violations"]]));
     let columns = |table: &str| {
         let info = setup.ok("query_results", json!({ "sql": format!("SELECT name FROM pragma_table_xinfo('{table}') ORDER BY cid") }));
         info["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().unwrap().to_string()).collect::<Vec<_>>()
@@ -35,7 +35,10 @@ fn a_new_store_has_the_documented_tables() {
     assert!(query.description.contains(crabsim_catalogue::RESULTS_TABLES_FILE), "{}", query.description);
     let path = crabsim_catalogue::write_results_tables(setup.catalogue.folder()).unwrap();
     let tables = std::fs::read_to_string(&path).unwrap();
-    for table in ["runs", "observations", "statistics", "histograms", "failure_profiles", "expectation_values", "violations"] {
+    assert_eq!(columns("code_modules"), ["run", "module", "hash"]);
+    assert_eq!(columns("performance"), ["run", "observation", "part", "function", "object", "events", "simulated_s", "calls", "fuel", "wall_time_s"]);
+    assert_eq!(columns("log_lines"), ["run", "observation", "time_s", "object", "function", "module_hash", "message"]);
+    for table in ["runs", "observations", "statistics", "histograms", "failure_profiles", "expectation_values", "violations", "code_modules", "performance", "log_lines"] {
         let section = tables.split(&format!("\n## {table}\n")).nth(1).unwrap_or_else(|| panic!("no section for {table}"));
         let section = section.split("\n## ").next().unwrap();
         for column in columns(table) {

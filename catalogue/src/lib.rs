@@ -23,6 +23,7 @@ pub mod commands;
 pub mod macros;
 mod agreeing;
 mod answers;
+mod code;
 mod compare;
 mod decisions;
 mod edit;

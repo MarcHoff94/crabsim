@@ -182,6 +182,15 @@ pub trait Hooks: Send + Sync {
     fn clear(&mut self);
     /// A copy for a checkpoint, which continues exactly as this one would.
     fn clone_hooks(&self) -> Box<dyn Hooks>;
+    /// The code itself, for a caller that knows its type and reads what it kept, such as how
+    /// long its calls took or what it logged. Never asked during a run.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+    /// The same, to take what it kept.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 impl Clone for Box<dyn Hooks> {

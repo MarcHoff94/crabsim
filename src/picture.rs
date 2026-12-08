@@ -102,6 +102,7 @@ impl Picture {
             SessionOutput::ShownTime(time) => self.shown = *time,
             SessionOutput::Occurrences(_) => self.pending.clear(),
             SessionOutput::Status(_)
+            | SessionOutput::LogLines(_)
             | SessionOutput::Error(_)
             | SessionOutput::StepBackTarget { .. } => {}
         }

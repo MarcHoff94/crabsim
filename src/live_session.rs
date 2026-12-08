@@ -28,7 +28,7 @@ use std::{
 
 /// What a session records while it computes: every occurrence, and the decision record (ADR 0030),
 /// so a view shows what rules and code decided for an MU.
-const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided);
+const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided).with(crate::report::OccurrenceType::Logged);
 
 /// How long a running session waits for a command before it looks at the clock again.
 const TICK: Duration = Duration::from_millis(16);
@@ -139,6 +139,10 @@ pub enum SessionOutput {
     /// The decision record's decisions (ADR 0030) that the `Decided` occurrences of the next
     /// `Occurrences` stand for, in their order: sent just before it, only when rules or code decided.
     Decisions(Vec<crate::decisions::RecordedDecision>),
+    /// User code's log lines, sent as they are computed, ahead of shown time (ADR 0029): a log
+    /// window shows those after shown time greyed, and drops those after the time a full state
+    /// goes back to. Lines computed to reach an earlier time again are not sent twice.
+    LogLines(Vec<crate::hooks::LoggedLine>),
     /// Long stretches can pass with no occurrences, and shown time still moves.
     ShownTime(SimTime),
     State(RunState),
@@ -248,6 +252,7 @@ enum Command {
     SetResetKeepsChanges(bool),
     SetEndTime(Option<SimTime>),
     SetAnimation(bool),
+    SetLogWhileRacing(bool),
     GoTo(SimTime),
     RequestState,
     Intervene(Action),
@@ -354,6 +359,12 @@ impl LiveSession {
     /// computed. Turned on, it animates from where the run is.
     pub fn set_animation(&self, on: bool) -> Result<(), SessionError> {
         self.send(Command::SetAnimation(on))
+    }
+
+    /// Whether user code's log lines are kept while racing with animation off, as for an open
+    /// log window. Off by default, since racing otherwise records nothing.
+    pub fn set_log_while_racing(&self, on: bool) -> Result<(), SessionError> {
+        self.send(Command::SetLogWhileRacing(on))
     }
 
     /// Goes to `to`. An earlier time, or shown time, goes back there. A later one advances to it
@@ -614,6 +625,8 @@ struct SessionThread<'a, C> {
     commands: Receiver<Command>,
     outbox: &'a mut Outbox,
     settings: SessionSettings,
+    /// Whether a race keeps code's log lines (`set_log_while_racing`).
+    log_while_racing: bool,
     speed: f64,
     /// Present while the session is advancing, and absent while it is halted.
     pace: Option<Pace>,
@@ -660,6 +673,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             commands,
             outbox,
             settings,
+            log_while_racing: false,
             speed: 1.0,
             pace: None,
             waiting_since: None,
@@ -737,7 +751,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     /// How a run records: everything, except while racing.
     fn recording(&self) -> Recording {
-        if self.racing() { Recording::NOTHING } else { SHOWN }
+        if self.racing() { self.racing_recording() } else { SHOWN }
+    }
+
+    /// What a race records: nothing, or code's log lines alone while asked for them.
+    fn racing_recording(&self) -> Recording {
+        if self.log_while_racing { Recording::only(&[crate::report::OccurrenceType::Logged]) } else { Recording::NOTHING }
     }
 
     fn do_some_work(&mut self) {
@@ -785,6 +804,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Command::SetResetKeepsChanges(keep) => self.settings.reset_keeps_changes = keep,
             Command::SetEndTime(end) => self.set_end_time(end),
             Command::SetAnimation(on) => self.set_animation(on),
+            Command::SetLogWhileRacing(on) => {
+                self.log_while_racing = on;
+                if self.racing() {
+                    self.run.set_recording(self.racing_recording());
+                }
+            }
             Command::GoTo(to) => self.go_to(to),
             Command::StepForward => {
                 if let Some(end) = self.at_end() {
@@ -833,6 +858,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             match self.run.init() {
                 Ok(occurrences) => {
                     let decisions = self.run.take_decisions();
+                    self.send_log_lines();
                     self.observe_occurrences(occurrences, decisions);
                     self.observe(SessionOutput::State(self.run.state()));
                 }
@@ -1010,7 +1036,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             return;
         }
         self.shown = to;
-        self.run.set_recording(Recording::NOTHING);
+        self.run.set_recording(self.racing_recording());
         self.race_state_sent = None;
         self.report_shown_time();
         if let Some(stop) = self.stop_at().filter(|&stop| self.shown >= stop) {
@@ -1047,6 +1073,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Err(panic) => resume_unwind(panic),
         };
         self.shown = self.shown.max(self.run.time());
+        self.send_log_lines();
         match raced {
             Err(error) => {
                 self.pace = None;
@@ -1352,6 +1379,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Buffers occurrences by instant, each instant with the decisions its `Decided` occurrences
     /// stand for, which the run gives beside them.
     fn buffer_occurrences(&mut self, occurrences: Vec<Occurrence>) {
+        self.send_log_lines();
         let mut decisions = self.run.take_decisions().into_iter();
         for occurrence in occurrences {
             let decided = matches!(occurrence.kind, crate::report::OccurrenceKind::Decided { .. });
@@ -1576,6 +1604,14 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if self.status != status {
             self.status = status;
             self.observe(SessionOutput::Status(status));
+        }
+    }
+
+    /// Sends the log lines computed since last sent, if any.
+    fn send_log_lines(&mut self) {
+        let lines = self.run.take_log_lines();
+        if !lines.is_empty() {
+            self.observe(SessionOutput::LogLines(lines));
         }
     }
 

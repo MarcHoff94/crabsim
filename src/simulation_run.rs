@@ -536,6 +536,12 @@ impl SimulationRun {
         self.context.take_decisions()
     }
 
+    /// User code's log lines since they were last taken, in the order they were logged. A run
+    /// keeps them only while its recording names `OccurrenceType::Logged`.
+    pub fn take_log_lines(&mut self) -> Vec<crate::hooks::LoggedLine> {
+        self.context.take_log_lines()
+    }
+
     /// The object holding the MU, if it is in the run: where it was made, moved last, or held from
     /// Init. A table every move writes keeps it (`MuLocations`), so this costs no search.
     pub fn location_of(&self, mu: u32) -> Option<u32> {
@@ -824,6 +830,19 @@ impl HookRun<'_> {
 
     pub fn object(&self, id: u32) -> Option<&ModelObject> {
         self.run.objects.get(id as usize)
+    }
+
+    /// Whether the run keeps log lines (`log`), so code's host builds one only when needed.
+    pub fn keeps_log_lines(&self) -> bool {
+        self.run.context.keeps_log_lines()
+    }
+
+    /// Keeps a line the code logged, at the time now, while the run keeps them.
+    pub fn log(&mut self, object: Option<u32>, function: &str, message: &str) {
+        if self.run.context.keeps_log_lines() {
+            let line = crate::hooks::LoggedLine { time: self.run.time, object, function: function.to_string(), message: message.to_string() };
+            self.run.context.keep_log_line(line);
+        }
     }
 
     /// The run's seed, from which code's random numbers come, as every object's do (ADR 0012).

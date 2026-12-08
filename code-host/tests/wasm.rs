@@ -381,3 +381,47 @@ fn parameters_are_checked_against_the_function() {
     assert!(library.bind("routes.every_nth", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("there is no code module `routes`"));
 }
 
+
+/// A clock standing still: the tests below only race, which reads no clock.
+struct Still;
+
+impl crabsim::Clock for Still {
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+/// A live session's log window: code's lines arrive as computed, racing too while asked for,
+/// and going back drops those after the time gone to, which computing again sends anew.
+#[test]
+fn a_live_session_sends_code_log_lines_and_going_back_drops_the_later_ones() {
+    let session = {
+        let mut fork = fork_model();
+        give_code(&mut fork.model, library_with("routing", common::routing()), &[("routing.report", json!({"drain": "Drain", "every": "1:00:00"}))], Options::default());
+        fork.model.set_lifecycle_hook(Lifecycle::AfterInit, Some(0));
+        crabsim::LiveSession::new(move || fork.model.build(0), Still)
+    };
+    let mut log = crabsim::code_log::CodeLog::default();
+    let look = |log: &mut crabsim::code_log::CodeLog| {
+        session.sync().unwrap();
+        session.outputs().try_iter().for_each(|output| log.observe(&output));
+        log.lines().map(|line| line.time).collect::<Vec<_>>()
+    };
+    session.set_animation(false).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    assert_eq!(look(&mut log), [secs(0)], "racing keeps no lines unless asked, Init's aside");
+
+    session.reset().unwrap();
+    assert!(look(&mut log).is_empty(), "Reset drops them all");
+    session.set_log_while_racing(true).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    assert_eq!(look(&mut log), [secs(0), secs(3600), secs(7200), secs(10800)]);
+    assert_eq!(log.shown_count(), 4);
+    let first = log.lines().next().unwrap();
+    assert_eq!((first.function.as_str(), first.object, first.message.as_str()), ("routing.report", None, "Drain has taken 0 MUs"));
+
+    session.go_to(secs(5400)).unwrap();
+    assert_eq!(look(&mut log), [secs(0), secs(3600)], "going back drops the lines after it");
+    session.go_to(secs(3 * 3600)).unwrap();
+    assert_eq!(look(&mut log), [secs(0), secs(3600), secs(7200), secs(10800)], "computed again, they come again, once");
+}

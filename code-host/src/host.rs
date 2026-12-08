@@ -324,13 +324,21 @@ impl<'h, 'r> Host<'h, 'r> {
     /// Logs a line, with the time, the hook's object and its function.
     pub fn log(&mut self, message: &str) {
         let keeps = self.shared.options.keep_log > 0;
+        let shown = self.run.keeps_log_lines();
+        if self.shared.options.log.is_none() && !keeps && !shown {
+            return;
+        }
+        let at = match &self.call.kind {
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            _ => None,
+        };
+        if shown {
+            self.run.log(at, &self.binding.name, message);
+        }
         if self.shared.options.log.is_none() && !keeps {
             return;
         }
-        let object = match &self.call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => self.object_name(*object).map(str::to_string),
-            _ => None,
-        };
+        let object = at.and_then(|object| self.object_name(object)).map(str::to_string);
         let module = &self.shared.library.modules[self.binding.module];
         let line = LogLine {
             time: self.run.time(),

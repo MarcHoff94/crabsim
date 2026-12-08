@@ -10,6 +10,7 @@
 //! hooks keeps exactly its events and their order.
 
 use crate::flows::MoveableUnit;
+use crate::time::SimTime;
 
 /// Which of the code's functions a hook runs: an opaque number the code's host gives out. The
 /// engine only passes it back.
@@ -161,6 +162,18 @@ pub enum Decision {
 /// User code failed: its own message, such as a panic's. The run ends with `RunError::Hook`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookError(pub String);
+
+/// A line user code logged, kept by a run whose recording names `OccurrenceType::Logged`, for a
+/// live session's log window (`SimulationRun::take_log_lines`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedLine {
+    pub time: SimTime,
+    /// The object of the call that logged it: none for the model's hooks and timers.
+    pub object: Option<u32>,
+    /// `<module>.<function>`.
+    pub function: String,
+    pub message: String,
+}
 
 /// Why the run refused an action, which the code is told and may act on.
 #[derive(Debug, Clone, PartialEq, Eq)]

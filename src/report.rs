@@ -67,6 +67,10 @@ pub enum OccurrenceType {
     MotionPlanned,
     /// A decision of the decision record, which `Recording::ALL` leaves out.
     Decided,
+    /// User code's log lines (ADR 0029), which are no occurrences: a run keeps them beside the
+    /// occurrences, for `SimulationRun::take_log_lines`, only while its recording names this.
+    /// `Recording::ALL` leaves it out.
+    Logged,
 }
 
 impl OccurrenceKind {
@@ -96,9 +100,9 @@ pub struct Recording(u16);
 
 impl Recording {
     pub const NOTHING: Recording = Recording(0);
-    /// Every occurrence of the material flow: all but the decision record's, which a run keeps
-    /// only when asked for them by name (`with`).
-    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u16));
+    /// Every occurrence of the material flow: all but the decision record's and code's log lines,
+    /// which a run keeps only when asked for them by name (`with`).
+    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u16 | 1 << OccurrenceType::Logged as u16));
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
         Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u16))

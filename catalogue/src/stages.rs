@@ -291,6 +291,10 @@ pub struct StageCheck {
     pub settings: Settings,
     /// In a few words, such as "met by run-4, not checked since change 12".
     pub summary: String,
+    /// crabsim's own notes on its latest check's runs, never verdicts (ADR 0030): a gridlock,
+    /// objects stuck for good in a cycle. They change no stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::findings::Finding>,
 }
 
 /// A line as the status gives it: an agreed expectation, or a draft of a request.
@@ -494,7 +498,15 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 summary
             }
         };
+        let findings = match &checks.finished {
+            Some(finished) => {
+                let store = catalogue.store()?;
+                crate::findings::of_runs(store.connection(), &finished.runs)?
+            }
+            None => Vec::new(),
+        };
         let check = StageCheck {
+            findings,
             passed,
             runs: checks.finished.as_ref().map(|finished| finished.runs.clone()).unwrap_or_default(),
             running: checks.running.clone(),
@@ -708,6 +720,9 @@ pub enum NextKind {
     ChangeModel,
     /// Verified, with nothing to validate: add randomness and reference figures.
     AddValidation,
+    /// The `stage`'s latest check found a gridlock: objects stuck for good in a cycle, as its
+    /// `findings` say. Every line may be met, but the model is probably wrong.
+    Gridlock,
     /// Every agreed line is met, and the model is validated.
     Done,
 }
@@ -883,7 +898,19 @@ fn next_step(
             } else {
                 format!("change the model until {} {is} met, or change {it} if it can't be", ids(&failing))
             };
+            let next = match check.findings.first() {
+                Some(finding) => format!("{next}. Its check found a {}", finding.says),
+                None => next,
+            };
             return Some((next, NextStep::of(NextKind::ChangeModel, Whose::Anyone).at(stage).lines(&failing)));
+        }
+        if let Some(finding) = check.findings.first() {
+            let next = format!(
+                "every {} line is met, but its check found a {}. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to",
+                stage.name(),
+                finding.says
+            );
+            return Some((next, NextStep::of(NextKind::Gridlock, Whose::Anyone).at(stage)));
         }
         None
     };

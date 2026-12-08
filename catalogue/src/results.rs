@@ -283,6 +283,10 @@ pub struct RunResultsOutput {
     /// their end, in the model's order. Left out for a model without any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expectations: Vec<crate::expectations::ExpectationResults>,
+    /// crabsim's own notes on the run, never verdicts (ADR 0030): a gridlock, objects stuck for
+    /// good in a cycle, with when it began and the MUs held. Left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::findings::Finding>,
 }
 
 // --- run_results ---
@@ -311,7 +315,7 @@ pub struct RunResultsInput {
 
 impl Operation for RunResults {
     const NAME: &'static str = "run_results";
-    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default a short summary whatever the model's size or number of observations: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest (highest working share, where a bottleneck is), the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. For full precision, comparing runs, or anything else, use query_results.";
+    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default a short summary whatever the model's size or number of observations: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest (highest working share, where a bottleneck is), the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. `findings` are crabsim's own notes, never verdicts: a gridlock, objects stuck for good in a cycle at an observation's end, with the MUs they hold and when it began. For full precision, comparing runs, or anything else, use query_results.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = RunResultsInput;
     type Output = RunResultsOutput;
@@ -433,6 +437,7 @@ impl Operation for RunResults {
         }
 
         let expectations = crate::expectations::verdicts(connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
+        let findings = crate::findings::of_runs(connection, std::slice::from_ref(&id))?;
         Ok(RunResultsOutput {
             run: id,
             label,
@@ -455,6 +460,7 @@ impl Operation for RunResults {
             failed_observations,
             observation_runs,
             expectations,
+            findings,
             objects,
         })
     }
@@ -658,6 +664,9 @@ impl Operation for ForgetRun {
         transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
+        transaction.execute("DELETE FROM expectation_values WHERE run = ?1", [&input.run])?;
+        transaction.execute("DELETE FROM violations WHERE run = ?1", [&input.run])?;
+        transaction.execute("DELETE FROM findings WHERE run = ?1", [&input.run])?;
         transaction.commit()?;
         Ok(ForgetRunOutput { forgotten: input.run })
     }

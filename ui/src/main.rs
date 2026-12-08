@@ -4640,6 +4640,19 @@ fn statistics_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
     chosen
 }
 
+/// What a gridlock is, worded for the user.
+const GRIDLOCK_HOVER: &str = "crabsim's own note, not a verdict: these objects are each blocked by the next in a cycle, all full and none interrupted, so nothing in it can move again. Such as two flows through shared cross conveyors. A buffer in the cycle, or keeping the flows apart, frees it.";
+
+/// MUs by id, as "MU 4 and MU 7".
+fn mus_words(mus: &[u32]) -> String {
+    let named: Vec<String> = mus.iter().map(|mu| format!("MU {mu}")).collect();
+    match named.as_slice() {
+        [] => "nothing".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Results)>, sort: &mut SortBy) -> Option<Chosen> {
     let Some((at, results)) = results else {
         ui.label(egui::RichText::new("Start the model, or go to a time such as 8:00:00, and its results show here.").weak());
@@ -4699,6 +4712,24 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
         }
     });
     ui.add_space(8.0);
+
+    // A finding comes first: everything below may read as fine while a cycle is stuck for good.
+    for gridlock in &results.gridlocks {
+        ui.horizontal_wrapped(|row| {
+            row.colored_label(NOTE_COLOUR, "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
+            for (id, name) in &gridlock.objects {
+                pick(row, *id, name, &mut chosen);
+                row.label(">");
+            }
+            if let Some((id, name)) = gridlock.objects.first() {
+                pick(row, *id, name, &mut chosen);
+            }
+            row.colored_label(NOTE_COLOUR, format!("each wait for the next for good, holding {}.", mus_words(&gridlock.mus)));
+        });
+    }
+    if !results.gridlocks.is_empty() {
+        ui.add_space(8.0);
+    }
 
     ui.label(egui::RichText::new("Likely bottleneck").strong()).on_hover_text(crabsim_catalogue::bottleneck::RULE);
     match &results.bottleneck {
@@ -5380,6 +5411,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         ui.indent(("stage check", stage), |inside| {
             let faint = inside.visuals().weak_text_color();
             prose_in(inside, &latest, faint);
+            for finding in &check.findings {
+                prose_in(inside, &format!("Gridlock: {}", finding.says), NOTE_COLOUR).on_hover_text(GRIDLOCK_HOVER);
+            }
         });
         let wanted = state.take_field_wish(&format!("stage {stage}"));
         if let Some((at, edit)) = state.settings.as_mut().filter(|(at, _)| at == stage) {

@@ -69,6 +69,16 @@ The first moment each limit with `always` was broken in an observation.
 - `value`
 - `class` and `step`: for a limit on which MUs an object takes, the MU's class and its current step as it entered, `'none'` without one, NULL otherwise
 
+## findings
+
+crabsim's own notes on an observation, never verdicts (ADR 0030): a gridlock, objects stuck for good in a cycle at its end, each blocked by the next, all full and none interrupted.
+
+- `run`, `observation`
+- `kind`: `'gridlock'`
+- `objects`: the objects in the cycle as a JSON list of names, each waiting for the next and the last for the first
+- `mus`: the MUs they held as a JSON list of ids, as get_decisions takes them
+- `began_s`: simulated seconds since Init when it began, the last time an MU moved into or out of them or one finished its work
+
 ## histograms
 
 How long each Buffer or Conveyor held each number of MUs, one row per bar with any time.

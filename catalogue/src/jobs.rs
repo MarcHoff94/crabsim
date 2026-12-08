@@ -367,6 +367,8 @@ pub(crate) struct Outcome {
     pub state: crabsim::RunState,
     /// Each expectation's values, in the order of the plan's.
     pub observed: Vec<crabsim_model::expect::Observed>,
+    /// The gridlocks at its end, each with when it began (spec issue 253).
+    pub gridlocks: Vec<crabsim::findings::Gridlock>,
 }
 
 /// Runs observation `k` of `plan` from Init to its end, in chunks, reporting progress and
@@ -430,7 +432,13 @@ fn observe(shared: &Shared, plan: &Plan, k: u32) -> Option<Outcome> {
             observed[at].violation = violation;
         }
     }
-    Some(Outcome { seed, events: run.events_processed(), wall: started.elapsed(), error, state, observed })
+    // A gridlock is read from the end state, and only one found runs again, to find when it began.
+    let mut gridlocks = Vec::new();
+    if error.is_none() {
+        gridlocks = crabsim::findings::gridlocks(&state);
+        crabsim::findings::when_began(&plan.model, seed, plan.deterministic, plan.warm_up, plan.warm_up + plan.length, &mut gridlocks);
+    }
+    Some(Outcome { seed, events: run.events_processed(), wall: started.elapsed(), error, state, observed, gridlocks })
 }
 
 /// Advances `run` to `until` in chunks, asking `reached` after each whether to go on. `Ok(false)`
@@ -485,6 +493,13 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
                     insert_bar.execute(params![plan.id, k, info.name, from as i64, to.map(|to| to as i64), time.as_secs_f64()])?;
                 }
             }
+        }
+        let mut insert_finding = transaction.prepare("INSERT INTO findings (run, observation, kind, objects, mus, began_s) VALUES (?1, ?2, 'gridlock', ?3, ?4, ?5)")?;
+        for gridlock in &outcome.gridlocks {
+            let objects: Vec<&str> = gridlock.objects.iter().map(|&id| plan.objects[id as usize].name.as_str()).collect();
+            let objects = serde_json::to_string(&objects).expect("names are text");
+            let mus = serde_json::to_string(&gridlock.mus).expect("ids are numbers");
+            insert_finding.execute(params![plan.id, k, objects, mus, gridlock.began.map(SimTime::as_secs_f64)])?;
         }
         let mut insert_value = transaction.prepare("INSERT INTO expectation_values (run, observation, expectation, object, value) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         let mut insert_violation = transaction

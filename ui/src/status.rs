@@ -83,6 +83,17 @@ pub struct StageCheck {
     pub checked_at: Option<String>,
     /// How the stage's checks run, where a line doesn't say otherwise.
     pub settings: CheckSettings,
+    /// crabsim's own notes on the latest check, never verdicts: gridlocks (spec issue 253).
+    pub findings: Vec<FindingLine>,
+}
+
+/// A finding of a check as the Status window shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FindingLine {
+    /// The objects in the cycle, each waiting for the next.
+    pub objects: Vec<String>,
+    /// crabsim's sentence about it.
+    pub says: String,
 }
 
 /// An answer or a note in a request's thread.
@@ -469,6 +480,10 @@ impl Status {
             runs: texts(&check["runs"]),
             checked_at: optional(&check["checked_at"]),
             settings: CheckSettings::from_json(&check["settings"]),
+            findings: check["findings"]
+                .as_array()
+                .map(|findings| findings.iter().map(|finding| FindingLine { objects: texts(&finding["objects"]), says: text(&finding["says"]) }).collect())
+                .unwrap_or_default(),
         };
         let step = &status["next_step"];
         Status {
@@ -623,6 +638,10 @@ impl Status {
             "change_model" => format!("Change the model until {} {is} met, or change {it} if {} can't be.", listed(&step.lines), if step.lines.len() == 1 { "it" } else { "they" }),
             "add_validation" => {
                 "Verified. To validate it, add randomness, such as failures, and reference figures from the real line: lines at the validation stage with a tolerance and their source, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`.".to_string()
+            }
+            "gridlock" => {
+                let cycle = self.check_of(stage).findings.first().map(|finding| finding.objects.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                format!("Every {stage} line is met, but its check found {cycle} stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to.")
             }
             "done" => "Nothing: every agreed line is met, and the model is validated.".to_string(),
             // A kind this window doesn't know yet: crabsim's own sentence.

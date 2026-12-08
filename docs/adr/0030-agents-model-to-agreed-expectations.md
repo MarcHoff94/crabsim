@@ -192,3 +192,12 @@ Decided with the owner in a grilling session of three rounds (spec issue 253), a
 - **Gridlock is the only finding:** a cycle of objects at an observation's end, each blocked by the next, all full and none interrupted, with when it began found by running that observation again. Nothing runs per event for it.
 - **No starvation finding:** a Source blocked throughout, an object no MU entered and an MU class never reaching a Drain were dropped. A rework station gets nothing at verification, carriers and AGVs never reach a Drain, and agents work starvation out themselves. Where an object must get MUs, that is a line the user agrees.
 - **The decision record covers the built-in strategies too,** round robin, weighted, by destination and a cross conveyor's exit, kept only while a run keeps the record, as rules' decisions are. Off, it may cost one check per move only within ±2% on the benchmark; otherwise the move path is compiled twice, so off costs nothing.
+
+## Amended on 2026-12-08, in the design round on variants and sizing
+
+Decided with the owner in a grilling session of four rounds (spec issue 255), after an agent in a trial wrote 14 requests with station floors worked out by hand from the output and the cycle time, which went stale whenever either changed.
+
+- **A line for stations needed:** `Weld.count = needed for 60/h, 30% Frame ± 2%`, met when the model has exactly as many stations of class Weld as the line's rate needs. The rate is the line's own, not a Drain's.
+- **Needed follows the mix written in the line:** the rate times the mix's mean process time, divided by capacity, rounded up. Failures don't count; a user who wants them counted writes a line about it.
+- **The mix drifting is the line not met:** a run judging it counts the classes entering those stations, through the watches limits on entering MUs use, and the verdict names both mixes when a share is off by more than the tolerance, 5 percentage points by default. When input data changes, the line may have to change too, and the model must say so. Nothing is checked before a run; an on-demand check works out the mix the model sends without running it.
+- **In an experiment of variants,** each variant's agreed lines are judged over the experiment's settings rather than each line's own, so the variants stay comparable. Stage checks keep the lines' own settings.

@@ -55,7 +55,9 @@ pub struct SingleStation {
 	pub stop_count: u32,
 	/// Its failures and pauses (ADR 0020).
 	pub interruptions: Interruptions,
-	pub starting_content: Option<MoveableUnit>,
+	/// The id of the MU it holds in its default state, a starting MU. An id rather than the MU,
+	/// which made room for its handling times (ADR 0034): every object takes the largest's size.
+	pub starting_content: Option<u32>,
 	pub content: Option<MoveableUnit>,
 	pub succ: Vec<u32>,
 	pub succ_pointer: usize,
@@ -90,7 +92,7 @@ impl SingleStation {
 			finish: Finish::Unknown,
 			stop_count: 0,
 			interruptions: Interruptions::new(Some(failure_profile)),
-			starting_content: content.clone(),
+			starting_content: content.as_ref().map(|mu| mu.id),
 			content,
 			succ,
 			succ_pointer: 0,
@@ -546,7 +548,7 @@ impl EventInterface for SingleStation {
 	}
 	fn reset(&mut self) {
 		self.proc_time = self.configured_proc_time;
-		self.content = self.starting_content.clone();
+		self.content = self.starting_content.map(MoveableUnit::starting);
 		self.finish = Finish::Unknown;
 		self.stop_count = 0;
 		self.succ_pointer = 0;

@@ -286,8 +286,8 @@ impl ModelDescription {
         let object = self.objects.get_mut(id as usize).unwrap_or_else(|| panic!("object {id} is not in the model"));
         let failures = object.failure_profiles().to_vec();
         let (proc_time, succ, mus, detour, handling) = match object {
-            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().map(|mu| mu.id).collect(), station.detour, station.handling_times()),
-            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.clone(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
+            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().copied().collect(), station.detour, station.handling_times()),
+            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.to_vec(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
             _ => panic!("object {id} is not a Station"),
         };
         assert!(capacity == 1 || handling == (SimTime::ZERO, SimTime::ZERO), "only a Station of capacity 1 has load and unload times");
@@ -330,7 +330,7 @@ impl ModelDescription {
                 general.interruptions.set_failure_profiles(station.interruptions.failure_profiles().to_vec());
                 general.succ = station.succ.clone();
                 general.detour = station.detour;
-                general.set_starting_mus(station.starting_content.iter().map(|mu| mu.id).collect());
+                general.set_starting_mus(station.starting_content.iter().copied().collect());
                 *object = ModelObject::MultiStation(general);
             }
         }
@@ -351,8 +351,8 @@ impl ModelDescription {
             Some(ModelObject::MultiStation(station)) => station.set_starting_mus(mus.to_vec()),
             Some(ModelObject::Station(station)) => {
                 assert!(mus.len() <= 1, "a Station of capacity 1 holds one MU at most");
-                station.starting_content = mus.first().map(|&mu_id| MoveableUnit::starting(mu_id));
-                station.content = station.starting_content.clone();
+                station.starting_content = mus.first().copied();
+                station.content = station.starting_content.map(MoveableUnit::starting);
             }
             Some(_) => panic!("object {id} can't hold starting MUs"),
             None => panic!("object {id} is not in the model"),

@@ -62,7 +62,9 @@ pub struct MultiStation {
 	/// Its failures and pauses (ADR 0020), whose failure profile is boxed.
 	pub interruptions: Interruptions,
 	/// The MUs it holds in its default state, in the order they count as entered.
-	pub starting_mus: Vec<u32>,
+	/// A boxed slice rather than a `Vec`, which kept it smaller than a Buffer once the statistics
+	/// kept time loading and unloading (ADR 0034): every object takes the largest's size.
+	pub starting_mus: Box<[u32]>,
 	/// In the order they came in, which breaks ties between MUs that finished at once.
 	places: Vec<Place>,
 	/// Bumped by every stop, so an exit scheduled before it is known to be stale.
@@ -94,7 +96,7 @@ impl MultiStation {
 			capacity,
 			start,
 			interruptions: Interruptions::new(Some(failure_profile)),
-			starting_mus: Vec::new(),
+			starting_mus: Box::default(),
 			places: Vec::new(),
 			stop_count: 0,
 			batch_closed: false,
@@ -117,7 +119,7 @@ impl MultiStation {
 			.iter()
 			.map(|&id| Place { mu: MoveableUnit::starting(id), work: Work::Waiting, step_time: None })
 			.collect();
-		self.starting_mus = mus;
+		self.starting_mus = mus.into_boxed_slice();
 	}
 
 	pub fn is_interrupted(&self) -> bool {
@@ -505,7 +507,7 @@ impl EventInterface for MultiStation {
 	}
 	fn reset(&mut self) {
 		self.proc_time = self.configured_proc_time;
-		self.set_starting_mus(self.starting_mus.clone());
+		self.set_starting_mus(self.starting_mus.to_vec());
 		self.stop_count = 0;
 		self.batch_closed = false;
 		self.waiting = false;
@@ -668,13 +670,17 @@ mod tests {
 
 	#[test]
 	fn a_station_with_capacity_is_no_larger_than_a_single_station() {
-		// Every object in a run takes the size of the largest, so a Station with capacity mustn't
-		// grow every object, and the statistics' new fields mustn't grow a SingleStation.
-		assert!(size_of::<MultiStation>() <= size_of::<SingleStation>(), "{} bytes", size_of::<MultiStation>());
+		// Every object in a run takes the size of the largest, so neither kind of Station may grow
+		// every object: a Buffer is the largest. A SingleStation keeps its starting MU as an id
+		// since it has handling times (ADR 0034), which made it smaller than a Station with
+		// capacity.
+		assert!(size_of::<MultiStation>() <= size_of::<super::super::Buffer>(), "{} bytes", size_of::<MultiStation>());
+		assert!(size_of::<SingleStation>() <= size_of::<super::super::Buffer>(), "{} bytes", size_of::<SingleStation>());
 		// 1,280 until a SingleStation's failure profile moved into its boxed `Interruptions`,
 		// 1,080 until a Buffer's fill keeper was boxed, and 584 until the statistics kept time
-		// receiving from a conveyor (spec issue 133), and 592 until they kept time loading and
-		// unloading (ADR 0034): a Buffer is the largest object.
-		assert_eq!(size_of::<ModelObject>(), 608);
+		// receiving from a conveyor (spec issue 133): a Buffer is the largest object. The
+		// statistics' time loading and unloading (ADR 0034) took the room of a Buffer's histogram
+		// bar width, which its boxed fill keeper holds.
+		assert_eq!(size_of::<ModelObject>(), 592);
 	}
 }

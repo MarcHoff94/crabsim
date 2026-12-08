@@ -23,7 +23,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 const RANKING_LENGTH: usize = 5;
 
 /// What the rule says, for anyone reading its answer.
-pub const RULE: &str = "The likely bottleneck is the Station or Conveyor busy and full or interrupted (failed, stopped or paused) the largest share of the time: a Station with a capacity above 1 counts only the time every place was in work, not time working with free places or while a finished MU couldn't leave, and a Conveyor only the time it moved MUs with its start taken, so that no MU could enter, not time moving with room at its start or while the MU at its end waited for a successor, and a CrossConveyor all the time it held an MU, moving, switching or waiting at a side. It is likely, not certain: what is upstream of a bottleneck is mostly blocked and what is downstream mostly idle, waiting for MUs, so check its neighbours, and settle it by running the model with it faster and comparing the runs.";
+pub const RULE: &str = "The likely bottleneck is the Station or Conveyor busy and full or interrupted (failed, stopped or paused) the largest share of the time: a Station with a capacity above 1 counts only the time every place was in work, not time working with free places or while a finished MU couldn't leave, and a Conveyor only the time it moved MUs with its start taken, so that no MU could enter, not time moving with room at its start or while the MU at its end waited for a successor, and a CrossConveyor all the time it moved or switched an MU, but not while one waited for what comes after it. It is likely, not certain: what is upstream of a bottleneck is mostly blocked and what is downstream mostly idle, waiting for MUs, so check its neighbours, and settle it by running the model with it faster and comparing the runs.";
 
 /// One object's shares of the time measured, from 0 to 1, for judging the bottleneck.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,11 +42,10 @@ pub struct Shares {
 
 impl Shares {
     /// Busy and full, or interrupted: the share of time it worked at its limit or was kept from it.
-    /// A cross conveyor holds one MU at a time, so its MU standing at a side that can't take it
-    /// counts as full too (spec issue 148).
+    /// Blocked time never counts, a cross conveyor's no more than a Station's: what holds it up
+    /// lies after it (#231).
     pub fn full_or_interrupted(&self) -> f64 {
-        let blocked = if self.built_in == "CrossConveyor" { self.blocked } else { 0.0 };
-        self.working_full + blocked + self.failed + self.paused
+        self.working_full + self.failed + self.paused
     }
 }
 

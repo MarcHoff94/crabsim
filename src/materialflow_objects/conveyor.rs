@@ -543,6 +543,10 @@ impl Conveyor {
 		let mut lead = self.lead(others, now);
 		if self.cross.is_some() {
 			lead = self.cross_lead(had_lead, lead, now);
+			let held_up = self.belt.is_empty() && lead.is_some_and(|lead| lead.speed == 0.0);
+			if let Some(cross) = self.cross.as_deref_mut() {
+				cross.held_up = held_up;
+			}
 		}
 		let (closes_up, tail) = self.settle(lead, others, context);
 		self.short_until = tail.and_then(|(rear, speed)| self.short_until(rear, speed, now));
@@ -1270,9 +1274,15 @@ impl Conveyor {
 	fn process_state(&self) -> ProcessState {
 		// Switching, or releasing after a turned MU, a cross conveyor is busy with nothing moving,
 		// and so it is while an MU moves over it that belongs to a conveyor beside it: one coming in
-		// that it has reserved the space for, or one it handed over whose rear is still on it.
-		if self.cross.as_ref().is_some_and(|cross| cross.switching()) || (self.cross.is_some() && self.belt.is_empty() && (self.reserved_by.is_some() || self.led_by.is_some())) {
-			return ProcessState::Processing;
+		// that it has reserved the space for, or one it handed over whose rear is still on it. While
+		// that rear stands, it is blocked: what holds it up lies after it (#231).
+		if let Some(cross) = self.cross.as_deref() {
+			if cross.switching() {
+				return ProcessState::Processing;
+			}
+			if self.belt.is_empty() && (self.reserved_by.is_some() || self.led_by.is_some()) {
+				return if cross.held_up { ProcessState::Blocked } else { ProcessState::Processing };
+			}
 		}
 		if self.belt.is_empty() {
 			ProcessState::Idle

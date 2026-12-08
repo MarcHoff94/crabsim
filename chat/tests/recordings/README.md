@@ -15,4 +15,6 @@ the same way. `login.acp`, for PR 3, has Claude's adapter's logins as 0.113.0 wo
 that can run a terminal, read from its source in npm's cache; `no-login.acp` now asks for its login
 through `authenticate`. `copilot-login.acp` has GitHub Copilot 1.0.117's answer to crabsim's
 `initialize` as it gave it when run by hand on 2026-12-01, its login offered the older way, with a
-refused session written by hand, since it was logged in.
+refused session written by hand, since it was logged in. `earlier.acp` and `resumed.acp`, for PR 5, were written by hand from
+`@agentclientprotocol/claude-agent-acp` 0.115.0's source in npm: its sessions listed, loaded with
+their history replayed, or resumed.

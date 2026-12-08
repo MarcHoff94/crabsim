@@ -7772,6 +7772,15 @@ enum ChatAsk {
     /// Ends the conversation and shows the agents to choose from.
     ChangeAgent,
     ReadRegistry,
+    /// The header's Conversations button: the earlier conversations across the chat, or back.
+    Conversations,
+    /// Folds the conversations sidebar to a strip, or opens it again.
+    Fold,
+    /// Opens an earlier conversation, by the agent's id (spec issue 174, PR 5).
+    OpenEarlier(String),
+    NewConversation,
+    /// Shows more earlier conversations, asking the agent for its next page if needed.
+    MoreConversations,
 }
 
 /// Opens the chat: the first time, its agent starts (ADR 0031).
@@ -7869,6 +7878,30 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             ui.chat.consent = None;
         }
         ChatAsk::ReadRegistry => ui.workspace.chat_agent_mut().read_registry(true),
+        ChatAsk::Conversations => ui.chat.toggle_list(),
+        ChatAsk::Fold => ui.chat.fold(),
+        ChatAsk::OpenEarlier(id) => {
+            // Refused only while the agent works, which the list shows.
+            if ui.workspace.chat_mut().is_some_and(|chat| chat.open_earlier(&id).is_ok()) {
+                ui.chat.chose_conversation();
+                ui.chat.want_keyboard();
+            }
+        }
+        ChatAsk::NewConversation => {
+            if ui.workspace.chat_mut().is_some_and(|chat| chat.new_conversation().is_ok()) {
+                ui.chat.chose_conversation();
+                ui.chat.want_keyboard();
+            }
+        }
+        ChatAsk::MoreConversations => {
+            let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
+            ui.chat.listed = shown + crabsim_ui::chat::LISTED;
+            if let Some(chat) = ui.workspace.chat_mut()
+                && chat.conversation().earlier().len() < shown + crabsim_ui::chat::LISTED
+            {
+                chat.list_more();
+            }
+        }
         asked => {
             let Some(chat) = ui.workspace.chat_mut() else { return };
             match asked {
@@ -7985,12 +8018,21 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     let header = conversation.header();
     let working = conversation.working();
     let ended = matches!(conversation.phase(), Phase::Ended(_));
+    // Another conversation shows: what was kept by an entry's place goes.
+    state.follow(conversation.generation());
     panel.add_space(4.0);
     panel.horizontal(|row| {
         let name = header.agent.clone().unwrap_or_else(|| "Starting the agent".to_string());
         row.strong(name).on_hover_text(format!("Started with: {}", workspace.agent_line()));
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             where_the_chat_shows(row, state, &mut asked);
+            if conversation.lists_earlier() {
+                let across = state.list() == crabsim_ui::chat::List::Across;
+                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one" };
+                if row.selectable_label(across, "Conversations").on_hover_text(hover).clicked() {
+                    asked = Some(ChatAsk::Conversations);
+                }
+            }
             if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
                 asked = Some(ChatAsk::ChangeAgent);
             }
@@ -8051,6 +8093,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
     });
     panel.separator();
+    let lists = conversation.lists_earlier();
+    if lists && state.list() == crabsim_ui::chat::List::Side {
+        conversations_sidebar(panel, conversation, state, &mut asked);
+    }
     egui::Panel::bottom("chat field").show(panel, |foot| {
         foot.add_space(4.0);
         for waiting in conversation.queued() {
@@ -8161,11 +8207,28 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         });
         foot.add_space(4.0);
     });
+    if lists && state.list() == crabsim_ui::chat::List::Across {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |list| conversations_list(list, conversation, state, false, &mut asked));
+        return asked;
+    }
     egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(panel, |list| {
+        // A new conversation offers to carry on the latest, until the user writes (spec issue 174, PR 5).
+        if let Some(latest) = conversation.carry_on() {
+            let ago = latest.ago(unix_now()).map(|ago| format!(", {ago}")).unwrap_or_default();
+            let button = egui::Button::new(format!("Carry on: {}{ago}", latest.name())).truncate();
+            if list.add_sized([list.available_width(), 0.0], button).on_hover_text(format!("Opens “{}” again, with what was said in it, to carry it on", latest.name())).clicked() {
+                asked = Some(ChatAsk::OpenEarlier(latest.id.clone()));
+            }
+        }
         for (at, entry) in conversation.entries().iter().enumerate() {
             chat_entry(list, at, entry, markdown, state, &mut asked);
         }
-        if *conversation.phase() == Phase::Starting {
+        if conversation.loading() {
+            list.horizontal(|row| {
+                spinner(row);
+                row.weak("Loading the conversation");
+            });
+        } else if *conversation.phase() == Phase::Starting {
             // Wrapped: the agent's command line, with its paths, is often wider than the chat.
             list.horizontal(|row| {
                 spinner(row);
@@ -8174,6 +8237,73 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
     });
     asked
+}
+
+/// Seconds since 1970, for how long ago a conversation was last active.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+}
+
+/// The conversations sidebar's width, and its strip's when folded.
+const SIDEBAR_WIDTH: f32 = 160.0;
+const SIDEBAR_FOLDED: f32 = 26.0;
+
+/// The conversations in a sidebar at the chat's right edge, beside the conversation, folding to a
+/// strip (spec issue 174, PR 5).
+fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &mut ChatPanel, asked: &mut Option<ChatAsk>) {
+    let width = if state.folded() { SIDEBAR_FOLDED } else { SIDEBAR_WIDTH };
+    egui::Panel::right("conversations sidebar").resizable(false).exact_size(width).show(panel, |side| {
+        if state.folded() {
+            if side.button("\u{2039}").on_hover_text("Shows the conversations").clicked() {
+                *asked = Some(ChatAsk::Fold);
+            }
+            return;
+        }
+        side.horizontal(|row| {
+            row.strong("Conversations");
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                if row.small_button("\u{203a}").on_hover_text("Folds the conversations away, the chat taking the width").clicked() {
+                    *asked = Some(ChatAsk::Fold);
+                }
+            });
+        });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(side, |list| conversations_list(list, conversation, state, true, asked));
+    });
+}
+
+/// New conversation, the open one marked, then the earlier ones newest first, each a click away
+/// while the agent waits: across the chat, with when each was last active, or in the sidebar.
+fn conversations_list(list: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &ChatPanel, narrow: bool, asked: &mut Option<ChatAsk>) {
+    let free = conversation.can_switch();
+    let busy = "Wait for the agent's turn to end, or stop it";
+    let new = list.add_enabled(free, egui::Button::new("New conversation")).on_hover_text("Starts a new conversation with the same agent").on_disabled_hover_text(busy);
+    if new.clicked() {
+        *asked = Some(ChatAsk::NewConversation);
+    }
+    list.add_space(4.0);
+    let now = unix_now();
+    let open = conversation.header().title.clone().unwrap_or_else(|| "This conversation".to_string());
+    let width = list.available_width();
+    list.add_sized([width, 0.0], egui::Button::selectable(true, open.clone()).truncate()).on_hover_text(format!("{open}\n\nThe one open"));
+    let earlier = conversation.earlier();
+    let shown = state.listed.max(crabsim_ui::chat::LISTED);
+    for one in earlier.iter().take(shown) {
+        let name = one.name();
+        let ago = one.ago(now).unwrap_or_default();
+        let text = if narrow || ago.is_empty() { name.clone() } else { format!("{name} · {ago}") };
+        let hover = if ago.is_empty() { name.clone() } else { format!("{name}\n\nLast active {ago}") };
+        let button = egui::Button::selectable(false, text).truncate();
+        let clicked = list.add_enabled_ui(free, |inside| inside.add_sized([width, 0.0], button).on_hover_text(&hover).on_disabled_hover_text(busy).clicked()).inner;
+        if clicked {
+            *asked = Some(ChatAsk::OpenEarlier(one.id.clone()));
+        }
+    }
+    if (earlier.len() > shown || conversation.more_earlier()) && list.button("More").on_hover_text("Shows earlier ones").clicked() {
+        *asked = Some(ChatAsk::MoreConversations);
+    }
+    if earlier.is_empty() && !conversation.more_earlier() {
+        list.weak("No earlier conversations in this models folder yet");
+    }
 }
 
 /// Starts a new row of a wrapping `row` unless a combo box showing `text` fits on this one. egui
@@ -9355,6 +9485,73 @@ mod tests {
         }
         problems.dedup();
         problems
+    }
+
+    /// The earlier conversations (spec issue 174, PR 5) can be read across the chat, as the sidebar
+    /// beside a loaded conversation and folded, with Carry on at the top of a new one.
+    #[test]
+    fn the_conversations_can_be_read_across_the_chat_in_the_sidebar_and_folded() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-conversations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/earlier.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let until = |workspace: &mut Workspace, done: &dyn Fn(&crabsim_chat::Conversation) -> bool| {
+            while !done(workspace.chat().unwrap().conversation()) {
+                assert!(std::time::Instant::now() < deadline);
+                workspace.poll_chat();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut workspace, &|conversation| conversation.earlier().len() == 2);
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
+            let mut texts = String::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    chat_side_panel(root, workspace, &[], panel, &mut markdown);
+                    inspector_panel(root, |panel| panel.label("Status"));
+                });
+                texts = drawn_text(&output);
+            }
+            texts
+        };
+        let mut panel = ChatPanel::default();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Carry on: Stator line simulation model"), "{drawn}");
+        assert!(drawn.contains("Conversations"), "the header's button");
+        assert!(unreadable_frames(&workspace, &mut panel, "new").is_empty());
+        panel.toggle_list();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("New conversation") && drawn.contains("A conversation of 2 Dec 2026"), "{drawn}");
+        assert!(!drawn.contains("Carry on"), "the list takes the conversation's place");
+        let problems = unreadable_frames(&workspace, &mut panel, "across");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        workspace.chat_mut().unwrap().list_more();
+        until(&mut workspace, &|conversation| conversation.earlier().len() == 3);
+        workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+        panel.chose_conversation();
+        until(&mut workspace, &|conversation| !conversation.loading());
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Build the stator line") && drawn.contains("A conversation of 2 Dec 2026"), "the conversation and the sidebar: {drawn}");
+        let problems = unreadable_frames(&workspace, &mut panel, "sidebar");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        panel.fold();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(!drawn.contains("A conversation of 2 Dec 2026"), "folded to a strip");
+        assert!(unreadable_frames(&workspace, &mut panel, "folded").is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

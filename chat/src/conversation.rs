@@ -177,6 +177,22 @@ fn listed(names: &[String]) -> String {
 }
 
 impl Attached {
+    /// What `said` wrote, read back, as an earlier conversation replays it: none for other text.
+    pub fn read(said: &str) -> Option<Attached> {
+        let has = said.strip_prefix("[crabsim] In crabsim's window the user has ")?.strip_suffix('.')?;
+        let names = |list: &str| -> Vec<String> {
+            let (rest, last) = list.rsplit_once(" and ").unwrap_or(("", list));
+            rest.split(", ").filter(|name| !name.is_empty()).chain([last]).map(str::to_string).collect()
+        };
+        if let Some((model, selected)) = has.split_once(" open, with ") {
+            return Some(Attached { model: Some(model.to_string()), objects: names(selected.strip_suffix(" selected")?) });
+        }
+        if let Some(model) = has.strip_suffix(" open") {
+            return Some(Attached { model: Some(model.to_string()), objects: Vec::new() });
+        }
+        Some(Attached { model: None, objects: names(has.strip_suffix(" selected")?) })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.model.is_none() && self.objects.is_empty()
     }
@@ -312,6 +328,107 @@ enum Asked {
     Prompt,
     SetMode { before: Option<String> },
     SetSetting { id: String, before: String },
+    /// A page of the earlier conversations: the first, or the next after `cursor`.
+    List { more: bool },
+    /// An earlier conversation, its history replayed, or only resumed.
+    Load { earlier: Earlier },
+    Resume { earlier: Earlier },
+}
+
+/// An earlier conversation the agent keeps, which the chat can open again (spec issue 174, PR 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    /// The agent's id for it.
+    pub id: String,
+    /// The agent's title, if it gave one.
+    pub title: Option<String>,
+    /// When it was last active, as the agent gives it (ISO 8601).
+    pub updated_at: Option<String>,
+}
+
+impl Earlier {
+    /// Its name in the list: the agent's title, or, where the agent named it by crabsim's note,
+    /// as Claude's adapter does a conversation it hasn't titled, the day it was last active.
+    pub fn name(&self) -> String {
+        match self.title.as_deref().map(str::trim) {
+            Some(title) if !title.is_empty() && !title.starts_with("[crabsim]") => title.to_string(),
+            _ => match self.updated_at.as_deref().and_then(seconds_of) {
+                Some(seconds) => format!("A conversation of {}", day_of(seconds)),
+                None => "An earlier conversation".to_string(),
+            },
+        }
+    }
+
+    /// How long ago it was last active, at `now` in seconds since 1970: "just now", "5 min ago",
+    /// "2 h ago", "6 d ago", or the day for one over a month ago.
+    pub fn ago(&self, now: i64) -> Option<String> {
+        let then = seconds_of(self.updated_at.as_deref()?)?;
+        let past = (now - then).max(0);
+        Some(match past {
+            0..60 => "just now".to_string(),
+            60..3600 => format!("{} min ago", past / 60),
+            3600..86_400 => format!("{} h ago", past / 3600),
+            86_400..2_592_000 => format!("{} d ago", past / 86_400),
+            _ => day_of(then),
+        })
+    }
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// The day of `seconds` since 1970, in UTC, such as "2 Dec 2026".
+fn day_of(seconds: i64) -> String {
+    let (year, month, day) = civil_of(seconds.div_euclid(86_400));
+    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+}
+
+/// The year, month and day of `days` since 1970 (Howard Hinnant's algorithm).
+fn civil_of(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// The days since 1970 of a day.
+fn days_of(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// An ISO 8601 time, such as `2026-12-08T18:00:00.000Z` or with an offset, in seconds since 1970.
+fn seconds_of(text: &str) -> Option<i64> {
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let rest = text.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            let hours = rest.get(1..3)?.parse::<i64>().ok()?;
+            let minutes = rest.get(rest.len() - 2..)?.parse::<i64>().ok()?;
+            sign * (hours * 3600 + minutes * 60)
+        }
+    };
+    Some(days_of(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// What the agent offers for earlier conversations.
+#[derive(Debug, Clone, Copy, Default)]
+struct Offers {
+    list: bool,
+    load: bool,
+    resume: bool,
 }
 
 /// One conversation.
@@ -360,6 +477,21 @@ pub struct Conversation {
     logins: Vec<Login>,
     /// The login card whose login runs, by its place in `entries`.
     logging_in: Option<usize>,
+    /// What the agent offers for earlier conversations (spec issue 174, PR 5).
+    offers: Offers,
+    /// The earlier conversations listed so far, the open one among them, and the cursor of the
+    /// next page if the agent has one.
+    earlier: Vec<Earlier>,
+    cursor: Option<String>,
+    /// An earlier conversation is being opened.
+    opening: bool,
+    /// The conversation has shown nothing of the user's or the agent's: a new one.
+    fresh: bool,
+    /// Counts the conversations shown, so the window forgets what it kept of the last.
+    generation: u64,
+    /// The message the last replayed user's words came in, and what went with it.
+    replayed: Option<String>,
+    replayed_attached: Attached,
 }
 
 fn text_of(value: &Value) -> String {
@@ -441,6 +573,14 @@ impl Conversation {
             told: Vec::new(),
             logins: Vec::new(),
             logging_in: None,
+            offers: Offers::default(),
+            earlier: Vec::new(),
+            cursor: None,
+            opening: false,
+            fresh: true,
+            generation: 0,
+            replayed: None,
+            replayed_attached: Attached::default(),
         };
         conversation.request(
             "initialize",
@@ -573,6 +713,7 @@ impl Conversation {
         }
         blocks.push(json!({ "type": "text", "text": text }));
         self.entries.push(entry);
+        self.fresh = false;
         let id = self.request("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Asked::Prompt);
         self.prompts.insert(id);
         self.phase = Phase::Working;
@@ -652,9 +793,15 @@ impl Conversation {
     /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
         let models = self.setup.models.display().to_string();
-        let server = json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] });
+        let server = self.server();
         self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
         self.phase = Phase::Starting;
+    }
+
+    /// `crabsim-mcp` on the models folder, as the agent is to start it.
+    fn server(&self) -> Value {
+        let models = self.setup.models.display().to_string();
+        json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] })
     }
 
     /// Shows the agent's logins on a card: for its session, which opens once the user logged in,
@@ -763,6 +910,14 @@ impl Conversation {
                     }
                     self.turn_ended(id);
                 }
+                Asked::Load { earlier } | Asked::Resume { earlier } => {
+                    self.opening = false;
+                    self.replayed = None;
+                    self.reset();
+                    self.info(format!("The agent couldn't open “{}”: {}. This is a new conversation.", earlier.name(), said.trim_end_matches('.')));
+                    self.open_session();
+                }
+                Asked::List { .. } => {}
                 Asked::SetMode { before } => {
                     self.header.mode = before;
                     self.info(format!("The agent didn't switch its mode: {said}"));
@@ -789,28 +944,39 @@ impl Conversation {
                     self.info(format!("The agent speaks protocol version {}; crabsim speaks {PROTOCOL_VERSION}", result["protocolVersion"]));
                 }
                 self.logins = result["authMethods"].as_array().map(|methods| methods.iter().filter_map(Login::read).collect()).unwrap_or_default();
+                let capabilities = &result["agentCapabilities"];
+                let session = &capabilities["sessionCapabilities"];
+                self.offers = Offers { list: session["list"].is_object(), load: capabilities["loadSession"] == true, resume: session["resume"].is_object() };
                 self.open_session();
             }
             Asked::Authenticate => self.login_ended(Ok(())),
             Asked::NewSession => {
                 self.session = result["sessionId"].as_str().map(str::to_string);
-                self.header.modes = items(&result["modes"]["availableModes"], "id");
-                self.header.mode = result["modes"]["currentModeId"].as_str().map(str::to_string);
-                self.read_settings(&result["configOptions"]);
-                // The older way of offering models, where the agent gives no setting for them.
-                if !self.header.settings.iter().any(|setting| setting.category == "model") && result["models"].is_object() {
-                    let models = &result["models"];
-                    self.header.settings.push(Setting {
-                        id: "model".to_string(),
-                        name: "Model".to_string(),
-                        category: "model".to_string(),
-                        current: text_of(&models["currentModelId"]),
-                        items: items(&models["availableModels"], "modelId"),
-                        legacy_model: true,
-                    });
+                self.opened(result);
+            }
+            Asked::Load { earlier } | Asked::Resume { earlier } => {
+                self.opening = false;
+                self.replayed = None;
+                self.session = Some(earlier.id.clone());
+                if self.header.title.is_none() {
+                    self.header.title = Some(earlier.name());
                 }
-                self.phase = Phase::Ready;
-                self.send_queued();
+                if !self.offers.load {
+                    self.info(format!("Carrying on “{}”: the agent remembers it, and the chat shows what follows", earlier.name()));
+                }
+                // Its requests are read for their cards, as at the end of a turn.
+                self.reading = true;
+                self.opened(result);
+            }
+            Asked::List { more } => {
+                let found = result["sessions"].as_array().into_iter().flatten().filter_map(|session| {
+                    Some(Earlier { id: session["sessionId"].as_str()?.to_string(), title: session["title"].as_str().map(str::to_string), updated_at: session["updatedAt"].as_str().map(str::to_string) })
+                });
+                if !more {
+                    self.earlier.clear();
+                }
+                self.earlier.extend(found);
+                self.cursor = result["nextCursor"].as_str().map(str::to_string);
             }
             Asked::Prompt => {
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
@@ -826,6 +992,31 @@ impl Conversation {
             Asked::SetMode { .. } => {}
             Asked::SetSetting { .. } => self.read_settings(&result["configOptions"]),
         }
+    }
+
+    /// A session opened, new or earlier: the agent's modes and settings as it gives them, then the
+    /// earlier conversations listed again and what waited for it sent.
+    fn opened(&mut self, result: &Value) {
+        if result["modes"].is_object() {
+            self.header.modes = items(&result["modes"]["availableModes"], "id");
+            self.header.mode = result["modes"]["currentModeId"].as_str().map(str::to_string);
+        }
+        self.read_settings(&result["configOptions"]);
+        // The older way of offering models, where the agent gives no setting for them.
+        if !self.header.settings.iter().any(|setting| setting.category == "model") && result["models"].is_object() {
+            let models = &result["models"];
+            self.header.settings.push(Setting {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                category: "model".to_string(),
+                current: text_of(&models["currentModelId"]),
+                items: items(&models["availableModels"], "modelId"),
+                legacy_model: true,
+            });
+        }
+        self.phase = Phase::Ready;
+        self.list_earlier(false);
+        self.send_queued();
     }
 
     fn read_settings(&mut self, options: &Value) {
@@ -854,6 +1045,8 @@ impl Conversation {
             self.cancelling = false;
             self.reading = true;
             self.delivery = true;
+            // Its title may have changed, and when it was last active has.
+            self.list_earlier(false);
             self.send_queued();
         }
     }
@@ -946,14 +1139,19 @@ impl Conversation {
             "session_info_update" => {
                 if let Some(title) = update["title"].as_str() {
                     self.header.title = Some(title.to_string());
+                    let open = self.session.clone();
+                    if let Some(earlier) = self.earlier.iter_mut().find(|earlier| Some(&earlier.id) == open.as_ref()) {
+                        earlier.title = Some(title.to_string());
+                    }
                 }
             }
+            // The user's own messages come back only while an earlier conversation is loaded.
+            "user_message_chunk" if self.opening => self.user_chunk(update),
             "usage_update" => {
                 let cost = update["cost"]["amount"].as_f64().map(|amount| format!("{amount:.2} {}", update["cost"]["currency"].as_str().unwrap_or_default()).trim().to_string());
                 self.header.context = Some(Context { used: update["used"].as_u64().unwrap_or(0), size: update["size"].as_u64().unwrap_or(0), cost });
             }
-            // The user's own messages come back only when a session is loaded, and others are
-            // what this client doesn't show.
+            // What this client doesn't show.
             _ => {}
         }
     }
@@ -1044,6 +1242,159 @@ impl Conversation {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Earlier conversations (spec issue 174, PR 5): listed from the agent's own, newest first, and
+/// opened again, loaded with their history where the agent replays it, and otherwise resumed.
+impl Conversation {
+    /// Whether the agent lists earlier conversations and can open one.
+    pub fn lists_earlier(&self) -> bool {
+        self.offers.list && (self.offers.load || self.offers.resume)
+    }
+
+    /// The earlier conversations listed so far, newest first, without the open one.
+    pub fn earlier(&self) -> Vec<&Earlier> {
+        self.earlier.iter().filter(|earlier| Some(&earlier.id) != self.session.as_ref()).collect()
+    }
+
+    /// Whether the agent has more earlier conversations than listed.
+    pub fn more_earlier(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// Lists the next page of earlier conversations.
+    pub fn list_more(&mut self) {
+        self.list_earlier(true);
+    }
+
+    fn list_earlier(&mut self, more: bool) {
+        if !self.lists_earlier() {
+            return;
+        }
+        let mut params = json!({ "cwd": self.setup.models.display().to_string() });
+        if more {
+            let Some(cursor) = self.cursor.clone() else { return };
+            params["cursor"] = json!(cursor);
+        }
+        self.request("session/list", params, Asked::List { more });
+    }
+
+    /// The latest earlier conversation, offered to carry on while this one is new.
+    pub fn carry_on(&self) -> Option<&Earlier> {
+        if !self.fresh || self.phase != Phase::Ready {
+            return None;
+        }
+        self.earlier().into_iter().next()
+    }
+
+    /// Whether another conversation may be opened now: not while the agent works or one opens.
+    pub fn can_switch(&self) -> bool {
+        self.phase == Phase::Ready && !self.opening
+    }
+
+    /// An earlier conversation is being opened.
+    pub fn loading(&self) -> bool {
+        self.opening
+    }
+
+    /// Counts the conversations shown: it changes as another opens, so the window forgets what it
+    /// kept by an entry's place, such as a comment typed on a card.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn switching(&self) -> Result<(), String> {
+        if self.can_switch() { Ok(()) } else { Err("Wait for the agent's turn to end, or stop it".to_string()) }
+    }
+
+    /// Opens the earlier conversation `id`, as it was: its history replayed where the agent does
+    /// that, and otherwise carried on from here.
+    pub fn open_earlier(&mut self, id: &str) -> Result<(), String> {
+        if !self.lists_earlier() {
+            return Err("The agent can't open earlier conversations".to_string());
+        }
+        self.switching()?;
+        let earlier = self.earlier.iter().find(|earlier| earlier.id == id).cloned().ok_or_else(|| format!("There's no conversation {id}"))?;
+        self.reset();
+        self.note_sent = true;
+        self.fresh = false;
+        self.opening = true;
+        self.header.title = Some(earlier.name());
+        let models = self.setup.models.display().to_string();
+        let params = json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.server()] });
+        if self.offers.load {
+            self.request("session/load", params, Asked::Load { earlier });
+        } else {
+            self.request("session/resume", params, Asked::Resume { earlier });
+        }
+        self.phase = Phase::Starting;
+        Ok(())
+    }
+
+    /// Starts a new conversation with the same agent.
+    pub fn new_conversation(&mut self) -> Result<(), String> {
+        self.switching()?;
+        self.reset();
+        self.open_session();
+        Ok(())
+    }
+
+    /// Forgets what the conversation showed, for another.
+    fn reset(&mut self) {
+        self.entries = vec![Entry::Note(NOTE.to_string())];
+        self.tools.clear();
+        self.prompts.clear();
+        self.queued.clear();
+        self.queued_attached = Attached::default();
+        self.note_sent = false;
+        self.cancelling = false;
+        self.allowed.clear();
+        self.told.clear();
+        self.logging_in = None;
+        self.session = None;
+        self.header.title = None;
+        self.header.context = None;
+        self.fresh = true;
+        self.generation += 1;
+    }
+
+    /// A text block of the user's from a conversation being loaded: crabsim's note is left out,
+    /// what crabsim said went with it goes back to its chips, and crabsim's own messages show as
+    /// crabsim's.
+    fn user_chunk(&mut self, update: &Value) {
+        let text = block_text(&update["content"]);
+        let message = update["messageId"].as_str().map(str::to_string);
+        let same = message.is_some() && message == self.replayed;
+        if !same {
+            self.replayed_attached = Attached::default();
+        }
+        self.replayed = message;
+        let text = text.strip_prefix(NOTE).unwrap_or(&text).trim();
+        if text.is_empty() || text.starts_with("[crabsim] You are in the chat inside crabsim's window") {
+            return;
+        }
+        if let Some(attached) = Attached::read(text) {
+            self.replayed_attached = attached;
+            return;
+        }
+        if text.starts_with("[crabsim]") {
+            match self.entries.last_mut() {
+                Some(Entry::Crabsim(so_far)) if same => {
+                    so_far.push_str("\n\n");
+                    so_far.push_str(text);
+                }
+                _ => self.entries.push(Entry::Crabsim(text.to_string())),
+            }
+            return;
+        }
+        match self.entries.last_mut() {
+            Some(Entry::User { text: so_far, .. }) if same => {
+                so_far.push_str("\n\n");
+                so_far.push_str(text);
+            }
+            _ => self.entries.push(Entry::User { text: text.to_string(), steered: false, attached: self.replayed_attached.clone() }),
         }
     }
 }

@@ -430,6 +430,26 @@ impl Chat {
         self.flush();
     }
 
+    /// Opens the earlier conversation `id` (`Conversation::open_earlier`).
+    pub fn open_earlier(&mut self, id: &str) -> Result<(), String> {
+        let opened = self.conversation.open_earlier(id);
+        self.flush();
+        opened
+    }
+
+    /// Starts a new conversation with the same agent (`Conversation::new_conversation`).
+    pub fn new_conversation(&mut self) -> Result<(), String> {
+        let opened = self.conversation.new_conversation();
+        self.flush();
+        opened
+    }
+
+    /// Lists the next page of earlier conversations.
+    pub fn list_more(&mut self) {
+        self.conversation.list_more();
+        self.flush();
+    }
+
     pub fn set_mode(&mut self, mode: &str) {
         self.conversation.set_mode(mode);
         self.flush();

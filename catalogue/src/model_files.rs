@@ -520,9 +520,26 @@ const EXAMPLE: &str = r#"{
 /// agent reads a topic at a time through `model_file_format`, or searches as a file in `.crabsim`.
 const DOCUMENT: &str = include_str!("model-file-format.md");
 
-/// The document's file in the models folder's `.crabsim`, and the JSON Schema's beside it.
-pub const FORMAT_DOCUMENT_FILE: &str = "model-file-format.md";
+/// The folder in the models folder's `.crabsim` holding the document as files (spec issue 258):
+/// `index.md`, the overview, and a file per topic, `<topic>.md`. The JSON Schema is beside it.
+pub const FORMAT_FOLDER: &str = "format";
+pub const FORMAT_INDEX_FILE: &str = "index.md";
 pub const FORMAT_SCHEMA_FILE: &str = "model-file.schema.json";
+
+/// The one file the document was before it was split, removed where an older crabsim wrote it.
+const OLD_DOCUMENT_FILE: &str = "model-file-format.md";
+
+/// The example module the `code` topic shows whole, crabsim's own, which its tests build.
+const CODE_EXAMPLE: &str = include_str!("../../code-examples/routing/src/lib.rs");
+
+/// The commit the `code` topic's links and dependency point at: the one this crabsim was built
+/// from, or `master` for a build outside git.
+pub(crate) fn pinned_commit() -> &'static str {
+    match crate::BUILD.trim_end_matches("-dirty") {
+        "unknown" => "master",
+        commit => commit,
+    }
+}
 
 /// The document's topics: the name `model_file_format` takes, the section's heading, and what it
 /// covers, in the document's order.
@@ -534,7 +551,7 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
     ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
     ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
-    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, and what code can do"),
+    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
     ("changes", "Changes through edit_model", "every kind of change edit_model makes, with its fields; batches, refusals, expected_hash and streams"),
 ];
 
@@ -542,9 +559,14 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
 /// `\n` whatever git checked out: with `core.autocrlf` on Windows the file has `\r\n`, which
 /// `include_str!` keeps, and finding a topic's section would panic.
 pub(crate) fn format_document() -> String {
-    let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}`, {heading}: {about}.")).collect();
+    let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}` (`{name}.md`), {heading}: {about}.")).collect();
     let example = crabsim_model::load(EXAMPLE).expect("the example is a valid model").save();
-    DOCUMENT.replace("\r\n", "\n").replacen("{topics}", &topics.join("\n"), 1).replacen("{example}", example.trim_end(), 1)
+    DOCUMENT
+        .replace("\r\n", "\n")
+        .replacen("{topics}", &topics.join("\n"), 1)
+        .replacen("{example}", example.trim_end(), 1)
+        .replacen("{code_example}", CODE_EXAMPLE.replace("\r\n", "\n").trim_end(), 1)
+        .replace("{build}", pinned_commit())
 }
 
 /// The overview, or a topic's section, of the whole document.
@@ -559,15 +581,25 @@ fn format_part(document: &str, topic: Option<&str>) -> String {
     }
 }
 
-/// Writes the document and the JSON Schema into the models folder's `.crabsim`, each only when it
-/// is missing or differs, as from another build, and gives their paths, for an agent that searches
-/// files rather than calling an operation. Written to a temporary file first and renamed, so a
-/// reader never sees half of one.
+/// Writes the document as files into the models folder's `.crabsim/format/`, the overview as
+/// `index.md` and each topic as `<topic>.md`, the same text `model_file_format` gives, and the
+/// JSON Schema beside that folder, each only when it is missing or differs, as from another build,
+/// and gives the index's path and the schema's, for an agent that reads files rather than calling
+/// an operation (spec issue 258). Written to a temporary file first and renamed, so a reader never
+/// sees half of one.
 pub fn write_format_files(folder: &ModelsFolder) -> std::io::Result<(PathBuf, PathBuf)> {
     let directory = folder.crabsim_folder();
-    std::fs::create_dir_all(&directory)?;
+    let format = directory.join(FORMAT_FOLDER);
+    std::fs::create_dir_all(&format)?;
+    let document = format_document();
+    let index = write_if_different(&format, FORMAT_INDEX_FILE, &(format_part(&document, None) + "\n"))?;
+    for (topic, _, _) in FORMAT_TOPICS {
+        write_if_different(&format, &format!("{topic}.md"), &(format_part(&document, Some(topic)) + "\n"))?;
+    }
+    // One file read whole was what cost agents most (issue 58), so the old one goes.
+    let _ = std::fs::remove_file(directory.join(OLD_DOCUMENT_FILE));
     let schema = serde_json::to_string_pretty(&crabsim_model::schema::schema()).expect("a schema is JSON") + "\n";
-    Ok((write_if_different(&directory, FORMAT_DOCUMENT_FILE, &format_document())?, write_if_different(&directory, FORMAT_SCHEMA_FILE, &schema)?))
+    Ok((index, write_if_different(&directory, FORMAT_SCHEMA_FILE, &schema)?))
 }
 
 /// Writes `text` as the file `name` in `directory` if it is missing or differs, through a
@@ -630,11 +662,10 @@ pub struct ModelFileFormatOutput {
     pub text: String,
     /// Every topic, with what it covers.
     pub topics: Vec<FormatTopic>,
-    /// The whole document, the overview and every topic as `## ` sections, as a file in the
-    /// models folder's `.crabsim`, for an agent that searches files. Left out if it couldn't be
-    /// written.
+    /// The overview as a file, `.crabsim/format/index.md`, with each topic a file beside it,
+    /// named `<topic>.md`, for an agent that reads files. Left out if they couldn't be written.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document: Option<String>,
+    pub index: Option<String>,
     /// The model file's JSON Schema as a file beside it, for checking a file against it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -642,7 +673,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `document` is the whole document as a file, the topics as `## ` sections, which an agent with file tools can search instead, and `schema` the JSON Schema beside it. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code and writing a module) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;
@@ -660,7 +691,7 @@ impl Operation for ModelFileFormat {
             topic: topic.unwrap_or(OVERVIEW).to_string(),
             text: format_part(&document, topic),
             topics: FORMAT_TOPICS.iter().map(|(name, _, about)| FormatTopic { name: name.to_string(), about: about.to_string() }).collect(),
-            document: files.as_ref().map(|(document, _)| document.display().to_string()),
+            index: files.as_ref().map(|(index, _)| index.display().to_string()),
             schema: files.as_ref().map(|(_, schema)| schema.display().to_string()),
         })
     }

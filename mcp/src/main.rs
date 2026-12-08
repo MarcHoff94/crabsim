@@ -44,7 +44,7 @@ fn timeout(typed: &str) -> Result<std::time::Duration, String> {
 
 /// What a harness shows its agent about the server as a whole.
 const INSTRUCTIONS: &str = "crabsim is a discrete-event material-flow simulator. Models are JSON files in one models folder, named by their path inside it. \
-How models are written and how their objects behave is the model file format, in an overview and nine topics: model_file_format gives the overview, and one topic with `topic`. \
+How models are written and how their objects behave is the model file format, in an overview and nine topics: model_file_format gives the overview, and one topic with `topic`, such as `code` for writing a module. \
 To understand a model, start with describe_model, a summary whose size doesn't grow with the model, then narrow down with query_model (neighbours, upstream, downstream, paths, subgraph_around, find_instances, class_tree) rather than reading the whole file. \
 Typical work: list_models and describe_model, get_attributes to see an object's values and where they come from, edit_model to change a model with a batch of changes, or write_model for a new one; then start_run, poll run_status until it's done, and read run_results. \
 Every run's results stay in a results store, which query_results reads with SQL to compare runs and models. \
@@ -128,7 +128,7 @@ impl Server {
         };
         // The format as a file an agent with file tools searches without a call (issue 58).
         let instructions = match crabsim_catalogue::write_format_files(catalogue.folder()) {
-            Ok((document, _)) => format!("{instructions} The whole format is also the file {}, its topics as `## ` sections, for searching with your own tools.", document.display()),
+            Ok((index, _)) => format!("{instructions} The format is also files: the overview {}, naming each topic's file beside it, so read only the topic you need.", index.display()),
             Err(error) => {
                 eprintln!("the model file format couldn't be written into the models folder's .crabsim: {error}");
                 instructions

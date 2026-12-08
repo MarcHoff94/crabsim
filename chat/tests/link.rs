@@ -147,6 +147,6 @@ fn the_agent_and_its_crabsim_mcp_go_by_one_name() {
     let args = conversation.mcp_server()["args"].clone();
     let note = conversation.note();
     let drafts = std::env::temp_dir().join(".crabsim").join("drafts").join("claude-code");
-    assert!(note.starts_with(crabsim_chat::NOTE) && note.contains(&drafts.display().to_string()) && note.contains("scratch copy"), "{note}");
+    assert!(note.starts_with(crabsim_chat::NOTE) && note.contains(&drafts.display().to_string()) && note.contains("scratch copy") && note.contains(".crabsim/format"), "{note}");
     assert_eq!(args.as_array().unwrap()[2..], [serde_json::json!("--agent"), serde_json::json!("claude-code")], "{args}");
 }

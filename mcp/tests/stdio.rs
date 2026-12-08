@@ -50,8 +50,8 @@ impl Server {
         let instructions = initialised["instructions"].as_str().unwrap_or_default();
         assert!(instructions.contains("get_status") && instructions.contains("Verify"), "the process is described: {instructions}");
         // The model file format as a file an agent searches without a call (issue 58).
-        let document = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("model-file-format.md");
-        assert!(document.is_file() && instructions.contains("model-file-format.md"), "the format is a file the instructions name: {instructions}");
+        let index = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("format").join("index.md");
+        assert!(index.is_file() && instructions.contains(&index.display().to_string()), "the format's index is a file the instructions name: {instructions}");
         let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
         assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
         // Its own drafts folder, by the name it gave, and how to use it (spec issue 251).

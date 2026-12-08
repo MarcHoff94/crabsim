@@ -657,7 +657,8 @@ impl Conversation {
     pub fn note(&self) -> String {
         match &self.agent_name {
             Some(name) => format!(
-                "{NOTE} Your drafts folder is {}: generate a model or a batch with a script if you like, save it there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you.",
+                "{NOTE} The model file format is files in {}: index.md, the overview, names each topic's file, so read only the one you need. Your drafts folder is {}: generate a model or a batch with a script if you like, save it there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you.",
+                self.setup.models.join(crabsim_catalogue::CRABSIM_FOLDER).join(crabsim_catalogue::FORMAT_FOLDER).display(),
                 crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display()
             ),
             None => NOTE.to_string(),

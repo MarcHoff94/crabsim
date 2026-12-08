@@ -72,9 +72,14 @@ impl Server {
     }
 
     fn spawn(models: &Models) -> Server {
+        Server::spawn_with(models, &[])
+    }
+
+    fn spawn_with(models: &Models, more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp"))
             .arg("--models")
             .arg(&models.0)
+            .args(more)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -226,6 +231,27 @@ fn a_client_that_names_itself_in_each_request_is_shown_by_that_name() {
     let mut server = Server::start_without_initialize(&models, "claude-code");
     let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "claude-code", "{claimed}");
+}
+
+/// crabsim's chat names the agent with `--agent`, the name it sets in the agent's `CRABSIM_AGENT`,
+/// so the CLI in the agent's shell finds this process as the same agent (ADR 0033).
+#[test]
+fn a_name_given_with_agent_stays_whatever_the_harness_says() {
+    let models = Models::new("named");
+    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let mut server = Server::spawn_with(&models, &["--agent", "copilot-cli"]);
+    server.meta = Some(json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "something-else", "version": "1" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }));
+    server.request("server/discover", json!({}));
+    let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
+    assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "copilot-cli", "{claimed}");
+    let processes = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("processes");
+    let named: Vec<String> = std::fs::read_dir(processes).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "agent")).map(|entry| std::fs::read_to_string(entry.path()).unwrap()).collect();
+    assert_eq!(named, ["copilot-cli"], "the process is noted as the agent its CLI finds");
+    assert!(std::fs::canonicalize(&models.0).unwrap().join(".crabsim/drafts/copilot-cli").is_dir(), "its drafts folder is made");
 }
 
 #[test]

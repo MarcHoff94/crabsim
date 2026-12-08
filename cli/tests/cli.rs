@@ -6,8 +6,21 @@ use crabsim::time::parse_time;
 use crabsim::{demo, SimTime};
 use std::process::{Command, Output};
 
+/// The binary as a person's shell runs it: without the variables that make it an agent's
+/// (ADR 0033), which the shell running these tests may set.
+fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crabsim"));
+    command.env_remove("CRABSIM_AGENT").env_remove("CLAUDECODE");
+    command
+}
+
 fn crabsim(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_crabsim")).args(args).output().expect("the binary runs")
+    binary().args(args).output().expect("the binary runs")
+}
+
+/// The binary in an agent's shell, with `vars` set.
+fn in_agents_shell(vars: &[(&str, &str)], args: &[&str]) -> Output {
+    binary().envs(vars.iter().copied()).args(args).output().expect("the binary runs")
 }
 
 fn stdout(output: &Output) -> String {
@@ -248,7 +261,7 @@ fn a_run_whose_process_was_killed_is_interrupted() {
         }
     }
     let mut child = Killed(
-        Command::new(env!("CARGO_BIN_EXE_crabsim"))
+        binary()
         .args(["run", "--models", models.arg(), "--model", "demo.json", "--length", "36500d", "--observations", "2"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -276,7 +289,7 @@ fn a_run_whose_process_was_killed_is_interrupted() {
 
 fn crabsim_with_stdin(args: &[&str], input: &str) -> Output {
     use std::io::Write;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim"))
+    let mut child = binary()
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -863,4 +876,75 @@ fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.contains("it can't be met: at most"), "{status}");
     assert!(status.contains("Next: crabsim works out that fast, which r1 proposes, can't be met as the model is"), "{status}");
+}
+
+// ---------- In an agent's shell (ADR 0033) ----------
+
+fn json_of(output: &Output) -> serde_json::Value {
+    serde_json::from_str(&stdout(output)).unwrap_or_else(|error| panic!("{error}: {}", stdout(output)))
+}
+
+/// A folder whose demo crabsim saved, so changing it needs only a claim.
+fn adopted(name: &str) -> Models {
+    let models = Models::new(name);
+    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
+    models
+}
+
+#[test]
+fn in_an_agents_shell_the_cli_acts_as_that_agent() {
+    let models = adopted("shell-agent");
+    let changes = models.0.join("slower.changes");
+    std::fs::write(&changes, SLOWER).unwrap();
+    for vars in [&[("CLAUDECODE", "1")][..], &[("CRABSIM_AGENT", "copilot")][..]] {
+        // Without a claim, an agent's change is refused where the user's goes through.
+        let edited = in_agents_shell(vars, &["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+        assert!(!edited.status.success(), "{vars:?}: {edited:?}");
+        assert!(stderr(&edited).contains("claim"), "{vars:?}: {}", stderr(&edited));
+    }
+    let claimed = in_agents_shell(&[("CRABSIM_AGENT", "copilot")], &["call", "--models", models.arg(), "claim_model", r#"{"path": "demo.json", "goal": "try", "doing": "trying"}"#]);
+    assert!(claimed.status.success(), "{claimed:?}");
+    let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let editors = catalogue.call("get_editors", serde_json::json!({ "path": "demo.json" })).unwrap();
+    assert!(editors.to_string().contains("copilot"), "the claim is copilot's: {editors}");
+}
+
+#[test]
+fn as_user_makes_the_cli_the_user_in_an_agents_shell() {
+    let models = adopted("shell-as-user");
+    let edited = binary().env("CLAUDECODE", "1").args(["edit", "--models", models.arg(), "demo.json", "-", "--as-user"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let edited = {
+        use std::io::Write;
+        let mut edited = edited;
+        edited.stdin.take().unwrap().write_all(SLOWER.as_bytes()).unwrap();
+        edited.wait_with_output().unwrap()
+    };
+    assert!(edited.status.success(), "{edited:?}");
+    // The user's own operations are refused to the agent, saying how a person acts as the user.
+    let editors = in_agents_shell(&[("CLAUDECODE", "1")], &["editors", "block", "--models", models.arg(), "someone"]);
+    assert!(!editors.status.success());
+    assert!(stderr(&editors).contains("--as-user"), "{}", stderr(&editors));
+}
+
+#[test]
+fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
+    let models = adopted("shell-joined");
+    let mcp = agent(&models);
+    mcp.set_client_name("claude-code");
+    mcp.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a faster line", "doing": "tuning" })).unwrap();
+    // The claim is the MCP process's, and the CLI shares it.
+    let edited = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "edit_model", &format!(r#"{{"path": "demo.json", "changes": {SLOWER}}}"#)]);
+    assert!(edited.status.success(), "{edited:?}");
+    let history = mcp.call("get_history", serde_json::json!({ "path": "demo.json" })).unwrap();
+    let authors: Vec<String> = history["entries"].as_array().unwrap().iter().map(|change| change["author"].to_string()).collect();
+    assert!(authors.first().is_some_and(|by| by.contains("claude-code")), "{history}");
+    // The MCP agent undoes the change as its own.
+    mcp.call("undo_model", serde_json::json!({ "path": "demo.json" })).unwrap_or_else(|error| panic!("the change is the MCP agent's own: {error}"));
+
+    // With two processes of the name, the CLI is an agent of its own, without the claim.
+    let second = agent(&models);
+    second.set_client_name("claude-code");
+    let refused = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "edit_model", &format!(r#"{{"path": "demo.json", "changes": {SLOWER}}}"#)]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_ne!(json_of(&refused)["kind"], "invalid_input", "refused for the claim: {}", stdout(&refused));
 }

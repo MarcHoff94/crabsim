@@ -625,9 +625,11 @@ impl Operation for ForgetRun {
             let who = catalogue.who()?;
             let found: Option<(Option<String>, Option<String>)> =
                 catalogue.store()?.connection().query_row("SELECT process, agent FROM runs WHERE number = ?1", [number], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            // An agent over MCP and its CLI of the same name are one agent (ADR 0033), so their
+            // runs share the name the agent column records.
             let own = |(process, agent): &(Option<String>, Option<String>)| match catalogue.source() {
                 crate::Source::CliAgent => agent.as_deref() == Some(who.as_str()),
-                _ => process.as_deref() == Some(catalogue.process_id()),
+                _ => process.as_deref() == Some(catalogue.process_id()) || agent.as_deref() == Some(who.as_str()),
             };
             if let Some(found) = found
                 && !own(&found)

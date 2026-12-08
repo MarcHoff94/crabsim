@@ -33,6 +33,11 @@ use std::time::{Duration, Instant};
 struct Opts {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Act as the user in an agent's shell, for a person typing there. Without it, the CLI run
+    /// from an agent's shell (`CRABSIM_AGENT`, or Claude Code's `CLAUDECODE`) acts as that agent
+    /// (ADR 0033).
+    #[arg(long, global = true)]
+    as_user: bool,
     #[command(flatten)]
     single: SingleRun,
 }
@@ -496,9 +501,27 @@ impl AnswerArg {
     }
 }
 
+/// The agent whose shell the CLI runs in, which it acts as unless told `--as-user` (ADR 0033):
+/// `CRABSIM_AGENT`, which crabsim's chat sets for the agent it starts, else a harness's own
+/// variable, Claude Code's `CLAUDECODE=1` read as `claude-code`.
+fn shell_agent(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(name) = var("CRABSIM_AGENT").map(|name| name.trim().to_string()).filter(|name| !name.is_empty()) {
+        return Some(name);
+    }
+    var("CLAUDECODE").filter(|value| value.trim() == "1").map(|_| "claude-code".to_string())
+}
+
+/// The agent the CLI acts as for every command but `call --agent`, `None` for the user.
+static SHELL_AGENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn acting_agent() -> Option<String> {
+    SHELL_AGENT.get().cloned().flatten()
+}
+
 fn main() -> ExitCode {
     let _ = env_logger::try_init();
     let opts = Opts::parse();
+    let _ = SHELL_AGENT.set(if opts.as_user { None } else { shell_agent(|name| std::env::var(name).ok()) });
     // Said before anything runs, so a person or an agent with a shell sees it (issue 228).
     let out_of_date = OutOfDate::now();
     if let Some(warning) = out_of_date.as_ref().map(staleness) {
@@ -507,7 +530,7 @@ fn main() -> ExitCode {
     let outcome = match opts.command {
         None => return single_run(&opts.single),
         Some(Command::Operations { name, json, agent }) => return operations(name.as_deref(), json, agent.is_some()),
-        Some(Command::Call { models, agent, operation, input }) => return call(&models, agent, &operation, input.as_deref(), out_of_date.as_ref()),
+        Some(Command::Call { models, agent, operation, input }) => return call(&models, agent.or_else(acting_agent), &operation, input.as_deref(), out_of_date.as_ref()),
         Some(Command::Status { models, path }) => catalogue(&models).and_then(|catalogue| {
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
@@ -681,9 +704,20 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", as_user_hint(error.to_string()));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A refusal of the user's own operation in an agent's shell, with how a person typing there acts
+/// as the user.
+fn as_user_hint(message: String) -> String {
+    match acting_agent() {
+        Some(agent) if message.contains("only for the user") => {
+            format!("{message}\nThis is {agent}'s shell, so crabsim acts as that agent here. A person typing here gives --as-user")
+        }
+        _ => message,
     }
 }
 
@@ -790,8 +824,12 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     Ok(true)
 }
 
+/// The catalogue on `models` as the user, or in an agent's shell as that agent (ADR 0033).
 fn catalogue(models: &std::path::Path) -> Result<Catalogue, OperationError> {
-    Catalogue::open(Settings::new(models, Source::Cli))
+    let agent = acting_agent();
+    let mut settings = Settings::new(models, if agent.is_some() { Source::CliAgent } else { Source::Cli });
+    settings.agent = agent;
+    Catalogue::open(settings)
 }
 
 /// The catalogue's operations: a line each, one in full as JSON, or every one in full.
@@ -838,7 +876,8 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
         }
         json
     };
-    let fail = |error: OperationError| {
+    let fail = |mut error: OperationError| {
+        error.message = as_user_hint(error.message);
         println!("{}", serde_json::to_string_pretty(&warned(error.to_json())).expect("JSON"));
         ExitCode::FAILURE
     };
@@ -1162,4 +1201,19 @@ fn take_over_hint(mut error: OperationError) -> OperationError {
         error.message += ". Or give --take-over to make this one change while the agent keeps its right";
     }
     error
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::shell_agent;
+
+    #[test]
+    fn crabsims_own_variable_names_the_agent_before_a_harnesss() {
+        let vars = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string());
+        assert_eq!(shell_agent(vars(&[("CRABSIM_AGENT", "copilot"), ("CLAUDECODE", "1")])), Some("copilot".to_string()));
+        assert_eq!(shell_agent(vars(&[("CLAUDECODE", "1")])), Some("claude-code".to_string()));
+        assert_eq!(shell_agent(vars(&[("CLAUDECODE", "0")])), None);
+        assert_eq!(shell_agent(vars(&[("CRABSIM_AGENT", "  ")])), None, "an empty name is no agent");
+        assert_eq!(shell_agent(vars(&[])), None, "a person's shell");
+    }
 }

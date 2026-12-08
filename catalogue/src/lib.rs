@@ -364,6 +364,9 @@ pub struct Catalogue {
     client_name: Mutex<String>,
     /// An agent through the CLI's name, which makes it the same agent from command to command.
     agent_name: Option<String>,
+    /// For an agent through the CLI, the lock id of the one MCP process of its name holding the
+    /// models folder as it opened, whose claims, history and runs it shares (ADR 0033).
+    joined: Option<String>,
     /// For the user: changes go through even while an agent holds the right, which keeps it.
     take_over: std::sync::atomic::AtomicBool,
     /// The change history, opened on first use.
@@ -395,6 +398,12 @@ impl Catalogue {
         if let Some(name) = &agent_name {
             let _ = std::fs::create_dir_all(folder.drafts_folder(name));
         }
+        // The one MCP process of the same name is the same agent; with none or several, the CLI
+        // agent is `cli:<name>` (ADR 0033).
+        let joined = agent_name.as_deref().and_then(|name| match process::agents_named(&folder.crabsim_folder(), name).as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        });
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
         let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
         Ok(Catalogue {
@@ -406,6 +415,7 @@ impl Catalogue {
             edit_timeout: settings.edit_timeout,
             client_name: Mutex::new(agent_name.clone().unwrap_or_else(|| "an agent".to_string())),
             agent_name,
+            joined,
             take_over: std::sync::atomic::AtomicBool::new(false),
             history: Mutex::new(None),
             history_limits: (settings.history_changes, settings.history_bytes),
@@ -459,6 +469,12 @@ impl Catalogue {
         let mut client_name = self.client_name.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *client_name != name && !self.source.is_user() {
             let _ = std::fs::create_dir_all(self.folder.drafts_folder(name));
+            // So the CLI in this agent's shell finds this process as the same agent (ADR 0033).
+            if self.source == Source::Mcp
+                && let Ok(id) = self.process_lock()
+            {
+                process::note_agent(&self.folder.crabsim_folder(), id, name);
+            }
         }
         *client_name = name.to_string();
     }
@@ -494,11 +510,18 @@ impl Catalogue {
         self.edit_timeout
     }
 
+    /// For an agent through the CLI, the lock id of the MCP process it is one agent with, if any
+    /// (ADR 0033).
+    pub fn joined_process(&self) -> Option<&str> {
+        self.joined.as_deref()
+    }
+
     /// Who this catalogue is as an agent, for claims, the change history and macros: its process
     /// lock's id over MCP, where one process is one agent, or `cli:<name>` through the CLI, where
     /// each command is a process of its own. `None` for the user.
     pub(crate) fn agent_key(&self) -> Result<Option<String>, OperationError> {
         Ok(match (self.source, &self.agent_name) {
+            (Source::CliAgent, _) if self.joined.is_some() => self.joined.clone(),
             (Source::CliAgent, Some(name)) => Some(format!("{CLI_AGENT_PREFIX}{name}")),
             (Source::Mcp, _) => Some(self.process_lock()?.to_string()),
             _ => None,
@@ -509,6 +532,7 @@ impl Catalogue {
     /// agent over MCP that hasn't taken one has claimed nothing in this process.
     pub(crate) fn known_agent_key(&self) -> Option<String> {
         match (self.source, &self.agent_name) {
+            (Source::CliAgent, _) if self.joined.is_some() => self.joined.clone(),
             (Source::CliAgent, Some(name)) => Some(format!("{CLI_AGENT_PREFIX}{name}")),
             (Source::Mcp, _) => self.process.get().map(|lock| lock.id().to_string()),
             _ => None,

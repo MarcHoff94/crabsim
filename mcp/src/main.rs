@@ -30,6 +30,10 @@ struct Opts {
     /// unused, such as `10min`, `600s` or `10:00`.
     #[arg(long, default_value = "10:00", value_parser = timeout)]
     edit_timeout: std::time::Duration,
+    /// The name this agent goes by, in place of the one its harness gives, as crabsim's chat
+    /// sets it in the agent's `CRABSIM_AGENT`, so the CLI in its shell is the same agent (ADR 0033).
+    #[arg(long)]
+    agent: Option<String>,
 }
 
 fn timeout(typed: &str) -> Result<std::time::Duration, String> {
@@ -48,6 +52,8 @@ Starting a session on a model, call get_status first: it gives the model's stage
 
 struct Server {
     catalogue: Arc<Catalogue>,
+    /// The name was given with `--agent`, so the harness's doesn't replace it.
+    named: bool,
     tools: Vec<Tool>,
     /// The instructions for agents, with a warning first when this build is out of date.
     instructions: String,
@@ -65,7 +71,10 @@ fn staleness(out_of_date: Option<OutOfDate>) -> Option<String> {
 }
 
 impl Server {
-    fn new(catalogue: Catalogue) -> Server {
+    fn new(catalogue: Catalogue, agent: Option<&str>) -> Server {
+        if let Some(name) = agent {
+            catalogue.set_client_name(name);
+        }
         // The user's own operations, such as revoking an agent's claim, are never offered to an
         // agent (ADR 0011, ADR 0013).
         let tools = catalogue
@@ -108,7 +117,7 @@ impl Server {
             }
         };
         let instructions = format!("{instructions} {}", crabsim_catalogue::PROCESS);
-        Server { catalogue: Arc::new(catalogue), tools, instructions }
+        Server { catalogue: Arc::new(catalogue), named: agent.is_some(), tools, instructions }
     }
 }
 
@@ -134,7 +143,9 @@ impl ServerHandler for Server {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         // The harness's name, from this request's `_meta` where a client sends it there and never
         // sends `initialize` (MCP 2026-07-28, as Claude Code does), or else from `initialize`.
-        if let Some(client) = context.client_info() {
+        if !self.named
+            && let Some(client) = context.client_info()
+        {
             self.catalogue.set_client_name(&client.name);
         }
         let catalogue = Arc::clone(&self.catalogue);
@@ -167,7 +178,7 @@ fn main() -> ExitCode {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime starts");
     let served = runtime.block_on(async {
-        let service = Server::new(catalogue).serve(rmcp::transport::stdio()).await?;
+        let service = Server::new(catalogue, opts.agent.as_deref()).serve(rmcp::transport::stdio()).await?;
         service.waiting().await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     });

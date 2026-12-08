@@ -318,6 +318,9 @@ enum Asked {
 #[derive(Debug)]
 pub struct Conversation {
     setup: Setup,
+    /// The name the agent goes by, given to the `crabsim-mcp` it starts (ADR 0033): set for an
+    /// agent crabsim started, so it is the name in the agent's `CRABSIM_AGENT`.
+    agent_name: Option<String>,
     next_id: u64,
     asked: HashMap<u64, Asked>,
     outbox: Vec<Value>,
@@ -415,6 +418,7 @@ impl Conversation {
     pub fn new(setup: Setup) -> Conversation {
         let mut conversation = Conversation {
             setup,
+            agent_name: None,
             next_id: 1,
             asked: HashMap::new(),
             outbox: Vec::new(),
@@ -642,6 +646,22 @@ impl Conversation {
         }
     }
 
+    /// The name the agent goes by, which the `crabsim-mcp` it starts is told with `--agent`, so it
+    /// is the agent its shell's CLI acts as (ADR 0033).
+    pub fn set_agent_name(&mut self, name: &str) {
+        self.agent_name = Some(name.to_string());
+    }
+
+    /// The `crabsim-mcp` the agent starts, as `session/new` gives it.
+    pub fn mcp_server(&self) -> Value {
+        let models = self.setup.models.display().to_string();
+        let mut args = vec![json!("--models"), json!(models)];
+        if let Some(name) = &self.agent_name {
+            args.extend([json!("--agent"), json!(name)]);
+        }
+        json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": args, "env": [] })
+    }
+
     /// The models folder, the agent's working directory.
     pub fn models(&self) -> &std::path::Path {
         &self.setup.models
@@ -652,7 +672,7 @@ impl Conversation {
     /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
         let models = self.setup.models.display().to_string();
-        let server = json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] });
+        let server = self.mcp_server();
         self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
         self.phase = Phase::Starting;
     }

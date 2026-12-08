@@ -129,3 +129,19 @@ fn dropping_the_chat_ends_the_agent() {
     assert!(started.elapsed() < Duration::from_secs(2), "it ended on its stdin closing, not by being killed");
     let _ = std::fs::remove_dir_all(&models);
 }
+
+/// The agent crabsim starts and the `crabsim-mcp` it starts go by one name, which the CLI in the
+/// agent's shell acts as (ADR 0033).
+#[test]
+fn the_agent_and_its_crabsim_mcp_go_by_one_name() {
+    let claude = AgentCommand::claude();
+    assert_eq!(claude.agent_name(), "claude-code");
+    assert_eq!(AgentCommand::parse("C:/agents/copilot/copilot.exe --acp").unwrap().agent_name(), "copilot-cli");
+    assert_eq!(AgentCommand::parse("/usr/local/bin/Gemini --experimental-acp").unwrap().agent_name(), "gemini");
+    let started = claude.started();
+    assert_eq!(started.env.iter().filter(|(key, _)| key == "CRABSIM_AGENT").collect::<Vec<_>>(), [&("CRABSIM_AGENT".to_string(), "claude-code".to_string())]);
+    let mut conversation = crabsim_chat::Conversation::new(setup(&std::env::temp_dir()));
+    conversation.set_agent_name(&claude.agent_name());
+    let args = conversation.mcp_server()["args"].clone();
+    assert_eq!(args.as_array().unwrap()[2..], [serde_json::json!("--agent"), serde_json::json!("claude-code")], "{args}");
+}

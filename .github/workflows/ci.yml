@@ -26,10 +26,8 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # Known failure on Linux, skipped until it's decided:
-      # #203, `C:secret.json` is a drive-relative path only on Windows.
       - name: cargo test
-        run: cargo test --no-fail-fast -- --skip no_model_operation_reaches_outside_the_models_folder
+        run: cargo test --no-fail-fast
       - name: cargo test -p crabsim-mcp
         run: cargo test -p crabsim-mcp
 

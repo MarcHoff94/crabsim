@@ -994,7 +994,6 @@ The grilling session ended here on 2026-11-07, with nothing left open.
 
 ## Known problems
 
-- **One catalogue test fails on Linux** (#203, the owner's to decide): `no_model_operation_reaches_outside_the_models_folder` expects `C:secret.json` to leave the models folder, which it does on Windows but which is a plain relative name on Linux, so `validate_model` answers `not_found`. The owner's PCs run Windows, where it passes.
 - **In a Linux cloud container,** the UI needs `libasound2-dev` and `libudev-dev` to build, and trying the window needs `Xvfb`, `mesa-vulkan-drivers`, `libvulkan1`, `libxkbcommon-x11-0` and `xdotool`: all installed by hand with `apt-get` on 2026-11-28, so a new container lacks them. The benchmark's wall times vary by a few percent between runs of one build there, so compare branch and `master` alternating, several times, and check instruction counts with `valgrind --tool=cachegrind`.
 - **A harness runs whatever `crabsim-mcp.exe` it was pointed at,** and nothing at the root rebuilds it. On 2026-11-21 the trials in `C:\Users\marcu\projects\crabsim_trials` still ran a build from 2026-11-15, whose `model_file_format` said Buffers didn't work, so an agent optimising a model placed none. Since #131 the server compares its build's commit with its checkout's at startup and warns agents and stderr when they differ. Rebuild it with `cargo build --release -p crabsim-mcp` after pulling, with every harness using it closed, since Windows won't replace a running .exe.
 - **Two slowdowns, profiled** (#204): models without hooks are 4 to 8% slower since spec issue 156's PR 1a, accepted for now (what was tried is under "User code (PR 1a)"), and models without conveyors 2 to 4% since PR 135. On 2026-12-07 callgrind against the commits before each found PR 135 had stopped `SingleStation::update_statistics` being inlined, now `#[inline(always)]` (demo −1.8% of instructions, buffered line −1.0%), and PR 1a made `SingleStation::pass_on` a call of its own, which inlining made worse; instruction-cache misses are negligible in every build, simulated mispredicts rose with each. The rest is spread thin. The numbers are in `docs/design/performance-trade-offs.md`; the owner's first PC should confirm the wall time with the benchmark.
@@ -1080,7 +1079,7 @@ Done on 2026-11-07: the wiki was rewritten against today's code, with four pages
 
 **What needs the owner:**
 - design rounds: #58, next, #198 and phase 5's;
-- deciding #203 (refusing `C:secret.json` everywhere is recommended, so a models folder behaves the same on every system) and #208;
+- deciding #208;
 - the trials listed in #211.
 
 Later, with no phase yet: #209, undo's later parts, and #210, a small language for scripting model changes.

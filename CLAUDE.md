@@ -43,7 +43,7 @@ cargo test -p crabsim-model --test schema -- --ignored write_the_schema_file
 cargo test
 
 # What CI runs on every PR and on master (.github/workflows/ci.yml); the formatting check only warns for now
-cargo test --no-fail-fast -- --skip no_model_operation_reaches_outside_the_models_folder
+cargo test --no-fail-fast
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 

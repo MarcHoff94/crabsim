@@ -135,8 +135,11 @@ impl Link {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (sender, incoming) = channel();
-        pump(stdout, sender.clone(), waker.clone(), Incoming::Line, true);
-        pump(stderr, sender, waker, Incoming::Stderr, false);
+        // The stderr pump's end, which the stdout pump waits for before saying the agent closed, so
+        // what the agent said as it ended is there to say why: stdout can close first.
+        let (stderr_done, stderr_ended) = channel::<()>();
+        pump(stdout, sender.clone(), waker.clone(), Incoming::Line, Some(stderr_ended), None);
+        pump(stderr, sender, waker, Incoming::Stderr, None, Some(stderr_done));
         Ok(Link { writer: Box::new(stdin), incoming: Mutex::new(incoming), child: Some(child) })
     }
 
@@ -214,8 +217,12 @@ impl Drop for Link {
     }
 }
 
-fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, waker: Waker, wrap: fn(String) -> Incoming, closes: bool) {
+/// Reads lines from `from` on a thread of its own. With `closes`, once `from` ends it waits for
+/// the other pump to end, a moment at most, and then sends `Incoming::Closed`; `ended` is dropped
+/// as this pump ends, telling the other.
+fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, waker: Waker, wrap: fn(String) -> Incoming, closes: Option<Receiver<()>>, ended: Option<Sender<()>>) {
     std::thread::spawn(move || {
+        let _ended = ended;
         for line in BufReader::new(from).lines() {
             let Ok(line) = line else { break };
             if sender.send(wrap(line)).is_err() {
@@ -223,7 +230,10 @@ fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, wak
             }
             waker();
         }
-        if closes {
+        if let Some(other) = closes {
+            // Disconnected once the other pump ends; a process that left stderr open to a child
+            // of its own is waited for no longer than this.
+            let _ = other.recv_timeout(Duration::from_secs(1));
             let _ = sender.send(Incoming::Closed);
             waker();
         }

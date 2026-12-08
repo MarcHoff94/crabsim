@@ -263,7 +263,7 @@ fn main() {
             chat,
             markdown: egui_commonmark::CommonMarkCache::default(),
             waker: None,
-            lit_clock: std::time::Instant::now(),
+            clock: std::time::Instant::now(),
             main_wanted: false,
             remembered_file,
         })
@@ -915,9 +915,11 @@ struct Ui {
     markdown: egui_commonmark::CommonMarkCache,
     /// Wakes an idle window when the agent sends something, set on the first frame.
     waker: Option<Waker>,
-    /// The clock objects an agent changed are lit by: Bevy's real time is the last frame's for the
-    /// first frames after an idle spell.
-    lit_clock: std::time::Instant,
+    /// The window's own clock, which every wall time the view state is given reads: Bevy's
+    /// `Time<Real>` is the instant the render world finished the frame before, so for the first
+    /// frame after an idle spell it is seconds old, and a settle or a light timed from it would
+    /// begin that much early (issue 205).
+    clock: std::time::Instant,
     /// Esc in the popped-out chat's field: the main window comes to the front, the keys the canvas's.
     main_wanted: bool,
     /// Where crabsim remembers the chat between windows, in its own folder for the user, if it has one.
@@ -1251,8 +1253,8 @@ fn stamp_of(path: &std::path::Path) -> Option<(u64, Option<std::time::SystemTime
 
 /// Notices that the open model file changed. With no run in progress the window uses the new
 /// model at once, and otherwise it says that Reset will.
-fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<WatchedFile>, time: Res<Time<Real>>) {
-    let wall = time.elapsed();
+fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<WatchedFile>) {
+    let wall = ui.clock.elapsed();
     let ui = &mut *ui;
     {
         let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).collect();
@@ -1266,9 +1268,7 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
             // What an agent's change touched lights up for a moment (spec issue 174, PR 2).
             let touched = ui.workspace.apply_pending();
             replace_session(ui, &session, false, wall);
-            // Timed by the window's own clock: after an idle spell Bevy's real time is the last
-            // frame's, seconds old, for the first frames.
-            ui.view.light_up(&touched, ui.lit_clock.elapsed());
+            ui.view.light_up(&touched, ui.clock.elapsed());
             // Nothing else wakes an idle window while the light fades, and egui's delayed repaint
             // doesn't either: the event loop is woken for each frame, as the chat's agent wakes it.
             if !touched.is_empty() && let Some(waker) = ui.waker.clone() {
@@ -1422,8 +1422,8 @@ fn rebuild_scene(
 }
 
 /// Reads every output waiting, every frame: past a backlog the session stops releasing.
-fn drain_session(session: Res<Session>, mut ui: ResMut<Ui>, time: Res<Time<Real>>) {
-    let wall = time.elapsed();
+fn drain_session(session: Res<Session>, mut ui: ResMut<Ui>) {
+    let wall = ui.clock.elapsed();
     let session = session.0.lock().expect("the session lock is never poisoned");
     for output in session.outputs().try_iter() {
         ui.view.observe(&output, wall);
@@ -1454,7 +1454,6 @@ fn canvas_input(
     window: Single<&Window, With<PrimaryWindow>>,
     scene: Res<Scene>,
     mut transforms: Query<&mut Transform>,
-    time: Res<Time<Real>>,
 ) {
     let Some(canvas) = ui.canvas else { return };
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
@@ -1535,7 +1534,7 @@ fn canvas_input(
         ui.boxing = None;
         let to = ui.pointer_floor.and_then(|at| ui.view.object_at(at)).filter(|&to| to != from);
         if let (Some(to), Some(pointer)) = (to, ui.pointer_floor) {
-            ui.view.commanded(time.elapsed());
+            ui.view.commanded(ui.clock.elapsed());
             let names = |id: u32| ui.view.objects()[id as usize].name.clone();
             // At a cross conveyor, the free side nearest where it was let go: on the one let go
             // over, and on the one dragged from, the side facing it.
@@ -1554,7 +1553,7 @@ fn canvas_input(
         && let Some(moving) = ui.moving.take().filter(|moving| moving.dragged)
     {
         ui.press = None;
-        ui.view.commanded(time.elapsed());
+        ui.view.commanded(ui.clock.elapsed());
         save_move(ui, &scene, &mut transforms, moving, false);
     }
     if buttons.just_released(MouseButton::Left)
@@ -1577,7 +1576,7 @@ fn canvas_input(
                 Some(id) => {
                     ui.view.select(Some(id));
                     // A second click on the same object soon after opens its window.
-                    let now = time.elapsed();
+                    let now = ui.clock.elapsed();
                     if ui.last_click.is_some_and(|(last, at)| last == id && now.saturating_sub(at) < DOUBLE_CLICK) {
                         open_window(ui, id);
                         ui.last_click = None;
@@ -1695,8 +1694,8 @@ fn place_camera(
 }
 
 /// Asks the session for a full state when the view wants one for the inspector.
-fn request_details(session: Res<Session>, mut ui: ResMut<Ui>, time: Res<Time<Real>>) {
-    let wall = time.elapsed();
+fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
+    let wall = ui.clock.elapsed();
     if ui.view.wants_state(wall) {
         let sent = session.0.lock().expect("the session lock is never poisoned").request_state();
         ui.view.state_requested(wall);
@@ -1795,7 +1794,7 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
         gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.25)), HANDLE_COLOUR);
     }
     // What an agent changed, lit for a moment and fading.
-    for (id, left) in ui.view.lit(ui.lit_clock.elapsed()) {
+    for (id, left) in ui.view.lit(ui.clock.elapsed()) {
         if let Some(object) = ui.view.objects().get(id as usize) {
             let outline = object.outline(0.45);
             gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.22)), LIT.with_alpha(left));
@@ -1854,7 +1853,7 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     }
 }
 
-fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, time: Res<Time<Real>>, proxy: Res<EventLoopProxyWrapper>) -> Result {
+fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, proxy: Res<EventLoopProxyWrapper>) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     if ui.waker.is_none() {
         let proxy = (**proxy).clone();
@@ -1873,7 +1872,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()),
     );
     let ui = &mut *ui;
-    let wall = time.elapsed();
+    let wall = ui.clock.elapsed();
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
     // dialog is open. Keys are taken before anything is drawn, so egui's own handling of Tab,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
@@ -7710,8 +7709,8 @@ fn cap_frames(mut frames: Local<Frames>) {
 /// Draws a steady stream of frames while anything can change, and otherwise only on input, so a
 /// halted window costs nothing. Asking for vsync didn't cap the frame rate on the owner's PC, so
 /// the stream is capped here, and input still draws a frame at once.
-fn pace_frames(ui: Res<Ui>, time: Res<Time<Real>>, mut winit: ResMut<WinitSettings>, mut streaming: Local<bool>) {
-    let wanted = ui.view.wants_frames(time.elapsed());
+fn pace_frames(ui: Res<Ui>, mut winit: ResMut<WinitSettings>, mut streaming: Local<bool>) {
+    let wanted = ui.view.wants_frames(ui.clock.elapsed());
     if wanted != *streaming {
         *streaming = wanted;
         *winit = if wanted {
@@ -8786,6 +8785,30 @@ mod tests {
             root.label("crabsim");
         });
         assert_eq!((redraws, repaint), (0, Repaint::Never), "nothing moving asks for nothing");
+    }
+
+    /// Bevy's real time is the instant the render world finished the frame before, so the first
+    /// frame after an idle spell reads a time as old as the spell (issue 205). Every wall time the
+    /// view state is given reads the window's own clock instead, `Ui::clock`.
+    #[test]
+    fn bevys_real_time_lags_by_the_idle_spell_on_the_first_frame_after_it() {
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin);
+        let (sender, receiver) = bevy::time::create_time_channels();
+        app.insert_resource(receiver);
+        let clock = std::time::Instant::now();
+        sender.0.send(bevy::platform::time::Instant::now()).unwrap();
+        app.update();
+        let first = app.world().resource::<Time<Real>>().elapsed();
+        // The render world sends the time as it finishes a frame; the window then idles.
+        sender.0.send(bevy::platform::time::Instant::now()).unwrap();
+        let idle = Duration::from_millis(300);
+        std::thread::sleep(idle);
+        let woken = clock.elapsed();
+        app.update();
+        let real = app.world().resource::<Time<Real>>().elapsed();
+        assert!(real < first + idle / 3, "Bevy's real time is still that of the frame before the idle spell: {real:?} after {first:?}");
+        assert!(woken >= idle, "the window's own clock has moved on by the spell: {woken:?}");
     }
 
     /// Runs frames of a window 1000 by 600 with only the inspector panel, holding `contents`, and

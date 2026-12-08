@@ -23,7 +23,7 @@ const AUTH_REQUIRED: i64 = -32000;
 /// What crabsim tells the agent about the chat, with the user's first message, and shows folded
 /// at the top of the conversation, so nothing reaches the agent unseen. The process stays in
 /// `crabsim-mcp`'s instructions, the same for agents inside and outside crabsim.
-pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim].";
+pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim]. The user can send messages while you work, which reach you inside your turn: answer each one in your next message to the user, even when it needs nothing done.";
 
 /// How the conversation is set up.
 #[derive(Debug, Clone)]

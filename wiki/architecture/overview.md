@@ -22,15 +22,19 @@ crabsim is a Cargo workspace:
 | `crabsim-cli` | `cli/` | The headless CLI, binary `crabsim`, and people's front-end on the catalogue |
 | `crabsim-mcp` | `mcp/` | The MCP server over stdio, binary `crabsim-mcp`, agents' front-end on the catalogue |
 | `crabsim-ui` | `ui/` | The UI, a Bevy application (ADR 0006) |
+| `crabsim-code` | `code-host/` | The host for user code: WebAssembly modules run in wasmtime, implementing the engine's `Hooks` (ADR 0029) |
+| `crabsim-guest` | `guest/` | The bindings user code is written with, for `wasm32-unknown-unknown` or natively |
+| `crabsim-chat` | `chat/` | The window's chat: an Agent Client Protocol client hosting an existing agent, which reaches crabsim through `crabsim-mcp` (ADR 0031) |
 
-The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio.
+The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio. The chat is one, since it brings neither. `code-examples/` and `code-host/tests/modules/` hold code modules, each a workspace of its own.
 
 ## Layers
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  Front-ends                                                  │
-│  headless CLI (cli/) · MCP server (mcp/) · UI (ui/)          │
+│  headless CLI (cli/) · MCP server (mcp/) · UI (ui/),         │
+│  whose chat (chat/) hosts an agent using the MCP server      │
 ├──────────────────────────────────────────────────────────────┤
 │  Operation catalogue (catalogue/): operations, jobs, store   │
 ├──────────────────────────────────────────────────────────────┤
@@ -45,11 +49,12 @@ The UI and the MCP server aren't default members, so `cargo test` and `cargo ben
 │  clock, recording, statistics                                │
 ├──────────────────────────────────────────────────────────────┤
 │  Material-flow objects                                       │
-│  enum ModelObject { Source, Station, Buffer, Drain }         │
+│  enum ModelObject { Source, Station, MultiStation, Buffer,   │
+│                     Drain, Conveyor }                        │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-A run with nothing attached is a headless run: build, Init, advance, read the state. The live session and views are optional layers that cost nothing when absent.
+User code reaches a run only through the engine's `Hooks` trait, which `crabsim-code` implements, so the engine depends on no WebAssembly. A run with nothing attached is a headless run: build, Init, advance, read the state. The live session and views are optional layers that cost nothing when absent.
 
 ## Building and running a model
 
@@ -59,9 +64,11 @@ crabsim_model::load(text)       a model file, or every problem in it
 
 ModelDescription::new()         or in code
 
-  add_source / add_station / add_buffer / add_drain → ids
-  connect(from, to)
+  add_source / add_station / add_buffer / add_drain
+  add_conveyor / add_cross_conveyor → ids
+  connect(from, to), connect_at(from, to, side) for a cross conveyor's side
   build(seed) → SimulationRun
+  build_deterministic(seed) → a run without failures, for verification
 
 run.init()          t = 0, every object's init in id order, first events queued
 run.advance_to(t)   process events up to and including t, clock left at t
@@ -92,12 +99,20 @@ Drain::process_mu_entrance       MuLeft with lead time, exit statistics
 ```
 src/
   lib.rs              public API, re-exports
-  demo.rs             the demo model, with names and positions
-  model.rs            ModelDescription, Position, Dimensions
+  demo.rs             the demo model and the buffered, conveyor and cross lines
+  model.rs            ModelDescription, Position, Dimensions, MU kinds
   simulation_run.rs   SimulationRun
   event.rs            EventType, EventTemplate, ScheduledEvent, EventContext, ExitTicket
-  report.rs           Occurrence, Recording, ObjectState, RunState, StopCause
-  statistics.rs       StatisticsKeeper, ObjectStatistics
+  report.rs           Occurrence, Recording, ObjectState, RunState
+  statistics.rs       StatisticsKeeper, ObjectStatistics, fill and belt statistics
+  figures.rs          Figure: the one vocabulary of figures
+  locations.rs        MuLocations: which object holds each MU
+  routing.rs          work plans and destinations
+  distribution.rs     distribution strategies: round robin, weighted, by destination
+  rules.rs            when/then lines for distribution and process times
+  watch.rs            limits on which MUs an object takes
+  decisions.rs        the decision record
+  hooks.rs            the Hooks trait user code is reached through
   live_session.rs     LiveSession, SessionOutput, checkpoints and replay
   picture.rs          Picture
   time.rs             SimTime, format_time, parse_time
@@ -105,26 +120,42 @@ src/
   random_numbers.rs   Distribution, DistributionSampler
   materialflow_objects/
     model_object.rs   ModelObject, OtherObjects
-    flows.rs          traits, MoveableUnit, FailureProfile, movement helpers
-    source.rs · station.rs · buffer.rs · drain.rs
+    flows.rs          traits, MoveableUnit, movement helpers
+    interruptions.rs  Interruptions, failure profiles, Interruptible
+    source.rs · station.rs · multi_station.rs · buffer.rs · drain.rs
+    conveyor.rs · cross.rs
 model/src/
   lib.rs              Model, Instance, Attributes, Problem, load
   read.rs · check.rs  reading the JSON, then checking what it means
   write.rs · build.rs canonical saving, building a ModelDescription
+  warn.rs · overlap.rs · bounds.rs  warnings, overlapping objects, what can't be met
+  path.rs             a conveyor's path
+  rules.rs · code.rs  rule lines and code hooks in a file
+  expect.rs · agree.rs expectations, requests and stages
+  decisions.rs        the decision record in words
   schema.rs           the published JSON Schema, generated with schemars
 catalogue/src/
   lib.rs              Catalogue, Operation, operations() and call()
   folder.rs           the models folder and its scope rules
-  model_files.rs      validate, list, read, write, copy, delete
-  jobs.rs · results.rs runs as jobs, reading results
+  model_files.rs      validate, list, read, write, copy, delete, the format document
+  edit.rs · commands.rs  edit_model, and the command language
+  editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
+  jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
+  stages.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
   store.rs            the SQLite results store, query_results
+  graph.rs · export.rs  describe_model, query_model, export_model
 cli/src/main.rs       the headless CLI and its subcommands
 mcp/src/main.rs       the MCP server
+chat/src/             the ACP client: conversation, permissions, registry, install
+code-host/src/        Code, Library, Host, the wasmtime host
+guest/src/            the bindings for user code
 models/demo.json      the demo model as a file, and model-file.schema.json its schema
 ui/src/
   main.rs             Bevy and egui, drawing what the view state says
   view.rs             the view state, plain Rust
-  camera.rs · marks.rs
+  workspace.rs        the models folder through the catalogue, the open model
+  inspector.rs · status.rs · keys.rs · paths.rs · history.rs · chat.rs · agents.rs
+  camera.rs · marks.rs · pace.rs
 ```
 
 ## Code references

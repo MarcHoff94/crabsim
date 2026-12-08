@@ -19,8 +19,8 @@ A `SimulationRun` holds a priority queue (`BinaryHeap<ScheduledEvent>`) of futur
 1. Pop the earliest event from the queue.
 2. Move the clock to its time.
 3. Hand it to the object it names, by id, with an `EventContext` (the time, a place to record occurrences, new MU ids) and `OtherObjects` (every other object, by id).
-4. The object returns zero or more `EventTemplate`s, each due `exec_time` from now.
-5. Queue them at `now + exec_time`.
+4. The object schedules what follows through `EventContext::schedule`: zero or more `EventTemplate`s, each due `exec_time` from now.
+5. The run moves them into the queue at `now + exec_time`, in the order they were scheduled, then makes any calls of user code the event noted.
 
 No time passes inside step 3, so a move between objects takes no simulation time. A run advances only when asked: one event (`step`), up to a time (`advance_to`), or a number of events. It has no end time of its own.
 

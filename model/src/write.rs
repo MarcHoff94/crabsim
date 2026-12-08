@@ -23,9 +23,15 @@ pub(crate) fn write(model: &Model) -> String {
     if !model.connections.is_empty() {
         // The list's order means nothing, so it is saved in one: by the place of the instance each
         // leaves, then by exit, which reads as each object's exits in turn.
-        let place = |name: &str| model.instances.iter().position(|instance| instance.name == name).unwrap_or(usize::MAX);
+        // Each instance's place looked up once, not per comparison, and the names borrowed: on
+        // 6,006 objects the sort took half of an edit_model call before (issue 106).
+        let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(model.instances.len());
+        for (index, instance) in model.instances.iter().enumerate() {
+            places.entry(instance.name.as_str()).or_insert(index);
+        }
+        let place = |name: &str| places.get(name).copied().unwrap_or(usize::MAX);
         let mut connections: Vec<&Connection> = model.connections.iter().collect();
-        connections.sort_by_key(|c| (place(&c.from), c.from.clone(), c.exit, place(&c.to), c.to.clone(), c.entrance));
+        connections.sort_by_cached_key(|c| (place(&c.from), c.from.as_str(), c.exit, place(&c.to), c.to.as_str(), c.entrance));
         file.insert("connections".into(), Value::Array(connections.into_iter().map(connection).collect()));
     }
     if !model.hooks.is_empty() {

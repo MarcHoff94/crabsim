@@ -68,6 +68,13 @@ fn the_note_tells_the_agent_that_the_user_answers_on_cards_and_crabsim_sends_the
 }
 
 #[test]
+fn the_note_asks_the_agent_to_answer_each_message_sent_while_it_worked() {
+    // Issue 233: an agent read a steered message, never answered it, and the user asked again.
+    assert!(NOTE.contains("while you work"), "{NOTE}");
+    assert!(NOTE.contains("answer each one"), "{NOTE}");
+}
+
+#[test]
 fn a_request_of_the_agents_is_a_card_and_its_answer_reaches_the_agent_once() {
     let (mut conversation, mut replay) = replay("requests.acp");
     replay.exchange(&mut conversation).unwrap();

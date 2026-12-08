@@ -459,8 +459,8 @@ A `SimulationRun` holds a priority queue (`BinaryHeap<ScheduledEvent>`) of futur
 1. Pop the earliest event from the queue.
 2. Move the clock to its time.
 3. Hand it to the object it names, by id, with an `EventContext` (the time, a place to record occurrences, new MU ids) and `OtherObjects` (every other object, by id).
-4. The object returns zero or more `EventTemplate`s, each due `exec_time` from now.
-5. Queue them at `now + exec_time`.
+4. The object schedules what follows through `EventContext::schedule`: zero or more `EventTemplate`s, each due `exec_time` from now.
+5. The run moves them into the queue at `now + exec_time`, in the order they were scheduled, then makes any calls of user code the event noted.
 
 No time passes inside step 3, so a move between objects takes no simulation time. A run advances only when asked: one event (`step`), up to a time (`advance_to`), or a number of events. It has no end time of its own.
 
@@ -506,12 +506,14 @@ A model is made of material-flow objects, each standing for a real thing. MUs fl
 
 | Object | Role | State |
 |---|---|---|
-| Source | Creates an MU every interval and pushes it on | Works |
-| Station | Works on one MU for its process time, then pushes it on. Can fail, be paused or be forced to fail | Works |
-| Buffer | Holds MUs up to a capacity | Known to be broken, so models don't use it yet |
-| Drain | Takes MUs out of the model and keeps exit statistics | Works |
+| Source | Creates an MU of its MU class every interval and pushes it on | `SingleStation` aside, every type below can fail, be stopped by hand or be paused |
+| Station | Works on an MU for its process time, then pushes it on. With a capacity above 1 it works on several at once (`MultiStation`), starting each on entry or all once full | |
+| Buffer | Holds MUs up to a capacity or without limit, each for a dwelling time, and passes them on first in, first out or last in, first out | |
+| Drain | Takes MUs out of the model and keeps exit statistics | |
+| Conveyor | Carries MUs along its path at its speed, accumulating or not; its MUs take room on it, so a successor reserves a place and is Receiving until one arrives | |
+| Cross conveyor | A conveyor of four sides that lets one MU in at a time and turns it out at the side its next destination lists | |
 
-"Station" means only the processing type. Station capacity above 1, Buffer's dwelling time and stops on objects other than Stations are agreed but not built. See the handoff.
+Every type can be interrupted (ADR 0020): random failures from its failure profiles, stops by hand and pauses. See [Material Flow Objects](../architecture/material-flow-objects.md) and [Conveyors](../architecture/conveyors.md).
 
 ## Building a model
 
@@ -521,6 +523,7 @@ Models are built through `ModelDescription`:
 let mut model = ModelDescription::new();
 let source = model.add_source(SimTime::from_secs(5));
 let station = model.add_station(SimTime::from_secs(10), failures);
+// also add_buffer, add_conveyor, add_cross_conveyor, set_station_capacity, ...
 let drain = model.add_drain();
 model.connect(source, station);
 model.connect(station, drain);
@@ -531,7 +534,8 @@ let mut run = model.build(seed);
 - `connect(from, to)` adds `to` as the next successor of `from`. Successors are tried in the order they were connected.
 - One description builds any number of runs, each with its own seed.
 - It also holds each object's name, position and dimensions, for views. `build` leaves them behind, so they can't change a result.
-- It doesn't validate connections yet. It refuses a successor on a Drain and ids not in the model, but an edge into a Source or from an object to itself panics while running.
+- It holds the model's MU kinds (an MU's footprint and booking point) and work plans, and each object's distribution strategy, rules and hooks.
+- `connect` refuses, panicking as it is made, a successor on a Drain, an edge into a Source, a self-loop and an id not in the model. It doesn't validate the rest of a model's connections; model files are checked by `crabsim-model` before they are built.
 
 ## Topology
 
@@ -544,17 +548,18 @@ Source → Station 1 → Station 2 → Station 3 → ... → Drain
 
 ## Moves
 
-crabsim uses **push**: when an object is done with its MU, it offers it to its successors. `try_to_move_to_successor` tries them **round-robin** from `succ_pointer`, which moves to one past the chosen successor after a move. If every successor refuses, the object becomes `Blocked` and keeps its MU.
+crabsim uses **push**: when an object is done with its MU, it offers it to its successors. `try_to_move_to_successor` tries them in the order its **distribution strategy** gives (ADR 0016): round robin from `succ_pointer` by default, which moves to one past the chosen successor after a move; weighted, ranking the successors by a weight; by destination, only the successors from which the MU's next destination can be reached (ADR 0025); when/then rules (ADR 0030); or user code's distribution hook (ADR 0029). If every successor refuses, the object becomes `Blocked` and keeps its MU.
 
-A move takes no simulation time: the MU is in its new object at once.
+A move between objects without geometry takes no simulation time: the MU is in its new object at once. Onto or off a conveyor, the MU travels, and the object taking it reserves a place and is Receiving meanwhile (ADR 0023).
 
-**Planned, not built:** pull, set on the receiving object; an exit strategy, which picks which MU leaves; and a distribution strategy, which picks which successor gets it. `DistributionStrategy` in `flows.rs` is a start on the second.
+A Buffer's exit strategy picks which MU leaves. Pull, set on the receiving object, isn't built.
 
 ## Code references
 
 - `ModelDescription` — `src/model.rs`
-- `try_to_move_to_successor`, `DistributionStrategy`, `RoundRobinStrategy` — `src/materialflow_objects/flows.rs`
-- `Source`, `SingleStation`, `Buffer`, `Drain` — `src/materialflow_objects/`
+- `try_to_move_to_successor`, `Distributing`, `DistributionStrategy`, `RoundRobinStrategy` — `src/materialflow_objects/flows.rs`
+- `DistributionRule`, rankings — `src/distribution.rs`; rules — `src/rules.rs`
+- `Source`, `SingleStation`, `MultiStation`, `Buffer`, `Drain`, `Conveyor` — `src/materialflow_objects/`
 - The demo model — `src/demo.rs`
 </script>
 
@@ -616,7 +621,7 @@ MU ids are unique across the whole run. The run hands them out through `EventCon
 
 ## Per-MU data
 
-Nothing is kept per MU unless the run records occurrences (ADR 0004). A headless run records nothing by default, so its memory stays flat however long it runs. Tests that check order read `MuLeft` occurrences from a run with recording on.
+Nothing is kept per MU that has left unless the run records occurrences (ADR 0004). For the MUs still in it, the run keeps which object holds each (`MuLocations`, `location_of`), a window over the ids from the oldest still in the run, so its memory follows the MUs in the model rather than the run's length. A headless run records nothing by default, so its memory stays flat however long it runs. Tests that check order read `MuLeft` occurrences from a run with recording on.
 
 ## Code references
 
@@ -625,6 +630,7 @@ Nothing is kept per MU unless the run records occurrences (ADR 0004). A headless
 - `Routing`, `PlanStep` — `src/routing.rs`
 - `Source::create_mu` — `src/materialflow_objects/source.rs`
 - `EventContext::new_mu_id` — `src/event.rs`
+- `MuLocations` — `src/locations.rs`
 - `Drain::process_mu_entrance` — `src/materialflow_objects/drain.rs`
 </script>
 
@@ -648,7 +654,7 @@ An object finishing with its MU has no guarantee of a free successor: the succes
 
 ### 1. A move is tried (MUExit)
 
-When a Station's process time is up, its `MUExit` fires and it calls `try_to_move_to_successor`. That walks the successors round-robin from `succ_pointer` and asks each `is_entrance_allowed()`.
+When a Station's process time is up, its `MUExit` fires and it calls `try_to_move_to_successor`. That walks the successors in the order its distribution strategy gives, round robin from `succ_pointer` by default, and asks each `is_entrance_allowed()` (and, for an object whose geometry counts, such as a conveyor, `accepts` the MU offered).
 
 ### 2. Every successor refuses: Blocked
 
@@ -664,7 +670,7 @@ When an object's MU moves on, or it comes back from a stop with room, it calls `
 
 ### 4. The retry
 
-The predecessor checks `is_exit_allowed()` first. If it is working on an MU, or is stopped, the retry does nothing: a working MU moves through the normal `MUExit` later. Otherwise `retry_move_to_successor` offers the MU to the successor named by `from`, and only that one.
+The predecessor checks `is_exit_allowed()` first. If it is working on an MU, the retry does nothing: a working MU moves through the normal `MUExit` later. If it is interrupted, the retry is answered as refused, so it keeps its place in the line and its MU keeps the ready time it had (spec issue 122). Otherwise `retry_move_to_successor` offers the MU to the successor named by `from`, and only that one.
 
 ## Why two event types
 
@@ -677,11 +683,12 @@ Keeping them apart lets a retry that reaches a busy object be ignored, and lets 
 
 ## The retry rule
 
-A `blockedlist` holds the predecessors waiting for an object, longest-waiting first, each listed once:
+A `blockedlist` holds the predecessors waiting for an object, each listed once as a `Waiting` with the time the MU it offered became ready to leave. The line is ordered by that time, longest ready first, and those ready at the same instant in the order they joined (ADR 0018):
 
-- `list_blocked` leaves a predecessor that is already listed in its place. `retries_for_blocked` empties the list into retries in that order, and a retry that is refused lists its predecessor again.
-- When a predecessor's MU moves, `try_to_move_to_successor` removes it from all its successors' lists, so it can't keep a place from an earlier wait.
-- An object that is empty when a retry arrives does nothing, because it has nothing to wait with.
+- `list_blocked` inserts a predecessor by its MU's time and leaves one that is already listed in its place.
+- `retries_for_blocked` sends a retry to everyone in the line, in order, and marks each entry as retried. The entry stays in the line, marked, while its retry is on its way: a retry that is refused puts its predecessor back in the place it had, with its own time in that line. An entry whose retry came to nothing, because its predecessor no longer waits, is dropped at the next round.
+- When a predecessor's MU moves, `try_to_move_to_successor` calls `relist_blocked` at all its successors: it gives up its place, and if it has another MU ready, as a Buffer can, it waits on in the same lines by that MU's time.
+- An object that is empty when a retry arrives does nothing, because it has nothing to wait with. A Buffer answers a retry only while it is blocked. A last in, first out Buffer keeps the place of the MU it was first refused with.
 
 Without the first of these, each refused retry added another entry until one release fired over a million retries at one instant, which tripped `ZERO_TIME_EVENT_LIMIT` in long runs.
 
@@ -689,23 +696,22 @@ Two more things stop anything reaching a free successor ahead of those waiting f
 
 - At one simulation time, retries run before all other events, so an MU finishing at the instant a successor frees up goes behind those already waiting.
 - A retry names the successor that sent it, and the predecessor tries only that one. Any other successor with room has sent retries of its own.
+- A conveyor's room comes between events, when an MU's rear clears its start, so while any predecessor waits in its line it takes an MU only from one answering its retry (`waiting_ahead_of`, ADR 0018 as amended 2026-11-29).
 
-A retry that finds its predecessor stopped is used up, so that predecessor lists itself again at the back after its repair. The owner may want it to keep its place: that's to decide when stops are built for every object type.
-
-All this serves today's push with one MU per object. Giving up a place on any move assumes the predecessor has no other MU waiting, so revisit it with Station capacity, the Buffer fix and exit strategies.
+With one MU per object this gives the order crabsim always had. A Buffer and a Station with a capacity above 1 hold several MUs, and wait on in the same lines by their next MU.
 
 ## Source and Drain
 
-A Source handles `BlockedRetry` too: once its MU has moved, it creates the next one at once. Its `is_exit_allowed` is always true, so with several successors a retry can move an MU before its interval ends. That's a known problem.
+A Source handles `BlockedRetry` too: once its MU has moved, it creates the next one at once. It answers a retry only while its MU's interval is over, so a retry from a successor it no longer waits for can't move the next MU early.
 
-A Drain's entrance is always open, so predecessors never wait for it, and it never sends retries.
+A Drain's entrance is open unless it is interrupted. Predecessors refused while it is interrupted wait in its line, and get retries when it is back.
 
 ## Code references
 
-- `try_to_move_to_successor`, `retry_move_to_successor`, `list_blocked`, `retries_for_blocked` — `src/materialflow_objects/flows.rs`
+- `try_to_move_to_successor`, `retry_move_to_successor`, `list_blocked`, `relist_blocked`, `retries_for_blocked`, `waiting_ahead_of` — `src/materialflow_objects/flows.rs`
 - `is_entrance_allowed`, `is_exit_allowed`, `BlockedRetry` handling — `src/materialflow_objects/station.rs` and `source.rs`
 - Retry order in the queue — `ScheduledEvent`'s `Ord` in `src/event.rs`
-- Tests in `tests/simulation_run.rs`: `a_station_blocks_when_no_successor_accepts`, `a_retry_while_the_predecessor_is_working_does_not_move_its_mu`, `the_longest_waiting_predecessor_retries_first`, `a_predecessor_refused_on_every_retry_is_listed_once`, `a_predecessor_that_moved_on_loses_its_place_in_the_queue`, `an_mu_finishing_as_a_successor_frees_up_goes_behind_those_already_waiting`, `a_retry_only_offers_the_successor_that_sent_it`
+- Tests in `tests/simulation_run.rs`: `a_station_blocks_when_no_successor_accepts`, `a_retry_while_the_predecessor_is_working_does_not_move_its_mu`, `the_longest_waiting_predecessor_retries_first`, `a_predecessor_refused_on_every_retry_is_listed_once`, `a_predecessor_that_moved_on_loses_its_place_in_the_queue`, `an_mu_finishing_as_a_successor_frees_up_goes_behind_those_already_waiting`, `a_retry_only_offers_the_successor_that_sent_it`, `an_interrupted_predecessor_keeps_its_place_in_line`
 </script>
 
 <script type="text/markdown" id="page-architecture-overview">
@@ -733,15 +739,19 @@ crabsim is a Cargo workspace:
 | `crabsim-cli` | `cli/` | The headless CLI, binary `crabsim`, and people's front-end on the catalogue |
 | `crabsim-mcp` | `mcp/` | The MCP server over stdio, binary `crabsim-mcp`, agents' front-end on the catalogue |
 | `crabsim-ui` | `ui/` | The UI, a Bevy application (ADR 0006) |
+| `crabsim-code` | `code-host/` | The host for user code: WebAssembly modules run in wasmtime, implementing the engine's `Hooks` (ADR 0029) |
+| `crabsim-guest` | `guest/` | The bindings user code is written with, for `wasm32-unknown-unknown` or natively |
+| `crabsim-chat` | `chat/` | The window's chat: an Agent Client Protocol client hosting an existing agent, which reaches crabsim through `crabsim-mcp` (ADR 0031) |
 
-The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio.
+The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio. The chat is one, since it brings neither. `code-examples/` and `code-host/tests/modules/` hold code modules, each a workspace of its own.
 
 ## Layers
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  Front-ends                                                  │
-│  headless CLI (cli/) · MCP server (mcp/) · UI (ui/)          │
+│  headless CLI (cli/) · MCP server (mcp/) · UI (ui/),         │
+│  whose chat (chat/) hosts an agent using the MCP server      │
 ├──────────────────────────────────────────────────────────────┤
 │  Operation catalogue (catalogue/): operations, jobs, store   │
 ├──────────────────────────────────────────────────────────────┤
@@ -756,11 +766,12 @@ The UI and the MCP server aren't default members, so `cargo test` and `cargo ben
 │  clock, recording, statistics                                │
 ├──────────────────────────────────────────────────────────────┤
 │  Material-flow objects                                       │
-│  enum ModelObject { Source, Station, Buffer, Drain }         │
+│  enum ModelObject { Source, Station, MultiStation, Buffer,   │
+│                     Drain, Conveyor }                        │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-A run with nothing attached is a headless run: build, Init, advance, read the state. The live session and views are optional layers that cost nothing when absent.
+User code reaches a run only through the engine's `Hooks` trait, which `crabsim-code` implements, so the engine depends on no WebAssembly. A run with nothing attached is a headless run: build, Init, advance, read the state. The live session and views are optional layers that cost nothing when absent.
 
 ## Building and running a model
 
@@ -770,9 +781,11 @@ crabsim_model::load(text)       a model file, or every problem in it
 
 ModelDescription::new()         or in code
 
-  add_source / add_station / add_buffer / add_drain → ids
-  connect(from, to)
+  add_source / add_station / add_buffer / add_drain
+  add_conveyor / add_cross_conveyor → ids
+  connect(from, to), connect_at(from, to, side) for a cross conveyor's side
   build(seed) → SimulationRun
+  build_deterministic(seed) → a run without failures, for verification
 
 run.init()          t = 0, every object's init in id order, first events queued
 run.advance_to(t)   process events up to and including t, clock left at t
@@ -803,12 +816,20 @@ Drain::process_mu_entrance       MuLeft with lead time, exit statistics
 ```
 src/
   lib.rs              public API, re-exports
-  demo.rs             the demo model, with names and positions
-  model.rs            ModelDescription, Position, Dimensions
+  demo.rs             the demo model and the buffered, conveyor and cross lines
+  model.rs            ModelDescription, Position, Dimensions, MU kinds
   simulation_run.rs   SimulationRun
   event.rs            EventType, EventTemplate, ScheduledEvent, EventContext, ExitTicket
-  report.rs           Occurrence, Recording, ObjectState, RunState, StopCause
-  statistics.rs       StatisticsKeeper, ObjectStatistics
+  report.rs           Occurrence, Recording, ObjectState, RunState
+  statistics.rs       StatisticsKeeper, ObjectStatistics, fill and belt statistics
+  figures.rs          Figure: the one vocabulary of figures
+  locations.rs        MuLocations: which object holds each MU
+  routing.rs          work plans and destinations
+  distribution.rs     distribution strategies: round robin, weighted, by destination
+  rules.rs            when/then lines for distribution and process times
+  watch.rs            limits on which MUs an object takes
+  decisions.rs        the decision record
+  hooks.rs            the Hooks trait user code is reached through
   live_session.rs     LiveSession, SessionOutput, checkpoints and replay
   picture.rs          Picture
   time.rs             SimTime, format_time, parse_time
@@ -816,26 +837,42 @@ src/
   random_numbers.rs   Distribution, DistributionSampler
   materialflow_objects/
     model_object.rs   ModelObject, OtherObjects
-    flows.rs          traits, MoveableUnit, FailureProfile, movement helpers
-    source.rs · station.rs · buffer.rs · drain.rs
+    flows.rs          traits, MoveableUnit, movement helpers
+    interruptions.rs  Interruptions, failure profiles, Interruptible
+    source.rs · station.rs · multi_station.rs · buffer.rs · drain.rs
+    conveyor.rs · cross.rs
 model/src/
   lib.rs              Model, Instance, Attributes, Problem, load
   read.rs · check.rs  reading the JSON, then checking what it means
   write.rs · build.rs canonical saving, building a ModelDescription
+  warn.rs · overlap.rs · bounds.rs  warnings, overlapping objects, what can't be met
+  path.rs             a conveyor's path
+  rules.rs · code.rs  rule lines and code hooks in a file
+  expect.rs · agree.rs expectations, requests and stages
+  decisions.rs        the decision record in words
   schema.rs           the published JSON Schema, generated with schemars
 catalogue/src/
   lib.rs              Catalogue, Operation, operations() and call()
   folder.rs           the models folder and its scope rules
-  model_files.rs      validate, list, read, write, copy, delete
-  jobs.rs · results.rs runs as jobs, reading results
+  model_files.rs      validate, list, read, write, copy, delete, the format document
+  edit.rs · commands.rs  edit_model, and the command language
+  editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
+  jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
+  stages.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
   store.rs            the SQLite results store, query_results
+  graph.rs · export.rs  describe_model, query_model, export_model
 cli/src/main.rs       the headless CLI and its subcommands
 mcp/src/main.rs       the MCP server
+chat/src/             the ACP client: conversation, permissions, registry, install
+code-host/src/        Code, Library, Host, the wasmtime host
+guest/src/            the bindings for user code
 models/demo.json      the demo model as a file, and model-file.schema.json its schema
 ui/src/
   main.rs             Bevy and egui, drawing what the view state says
   view.rs             the view state, plain Rust
-  camera.rs · marks.rs
+  workspace.rs        the models folder through the catalogue, the open model
+  inspector.rs · status.rs · keys.rs · paths.rs · history.rs · chat.rs · agents.rs
+  camera.rs · marks.rs · pace.rs
 ```
 
 ## Code references
@@ -871,10 +908,17 @@ pub struct SimulationRun {
     counted_time: SimTime,            // for the zero-time loop guard
     events_at_this_time: u64,
     seed: u64,
+    streams: Vec<u64>,                // each object's stream (ADR 0012)
+    rules: Vec<DistributionRule>,     // each object's distribution strategy (ADR 0016)
+    routing: Arc<Routing>,            // work plans and destinations
     initialised: bool,
     recording: Recording,
     statistics_since: SimTime,
+    hooks: Option<Box<dyn Hooks>>,    // user code, or none (ADR 0029)
+    period_end: SimTime,              // measuring periods: one comparison an event
+    stretch_next: SimTime,            // rules' `last` stretches: one comparison an event
     context: EventContext,
+    // and more: the hook table, measuring periods, watches, time rules, MU locations
 }
 ```
 
@@ -895,18 +939,23 @@ A `ScheduledEvent` is 32 bytes (time, seq, object id, event type), because it is
 | `set_process_time` | Changes a Station's process time from the next MU on, scheduling nothing |
 | `keep_changes_as_default` | Makes changed process times the default state, so Reset keeps them |
 | `clear_statistics` | Starts every object's statistics afresh, such as after a warm-up, and changes nothing else |
+| `set_measuring_period` | Measures in periods from when statistics begin, each period's figures one sample, reported in `RunState::periods` |
+| `watch` | Which MUs watched objects may take (ADR 0030), a setting Reset keeps; only runs judging expectations use it |
+| `location_of` | The object holding an MU, from a table every move writes (`src/locations.rs`) |
+| `take_decisions` | The decisions recorded since last taken, when the recording names them |
 | `set_recording` | Which occurrence kinds to keep from now on: `Recording::NOTHING` (the default), `ALL` (every occurrence of the material flow) or `only(&[...])`, and `with` one kind more, such as `Recording::ALL.with(OccurrenceType::Decided)` for the decision record, which `ALL` leaves out |
 
 Advancing before Init, or Init twice, returns an error rather than panicking. Splitting an advance up gives exactly the same result as advancing at once.
 
 ## Processing an event
 
-1. Count events at the next event's time. Past `ZERO_TIME_EVENT_LIMIT` the run returns `RunError::ZeroTimeLoop` and leaves the event queued, so it keeps refusing until Reset.
-2. Pop the event. The clock moves to its time.
-3. Split the objects around the one named, and call its `execute_event` with the `EventContext` and `OtherObjects`.
-4. Queue every returned `EventTemplate` at `now + exec_time`, with the next `seq`.
+1. Close a measuring period if the next event lies beyond it. Count events at the next event's time. Past `ZERO_TIME_EVENT_LIMIT` the run returns `RunError::ZeroTimeLoop` and leaves the event queued, so it keeps refusing until Reset; beyond `flows::TIME_LIMIT` (about 8,900 years) it returns `RunError::BeyondTimeLimit`.
+2. Pop the event. Roll the rules' stretches if it reaches the next boundary. The clock moves to its time.
+3. Split the objects around the one named, and call its `execute_event` with the `EventContext` and `OtherObjects`. The object schedules what follows through `EventContext::schedule`.
+4. Move the events scheduled into the queue at `now + exec_time`, each with the next `seq`. The list is handed back emptied, so scheduling allocates nothing once it has grown.
+5. If the event noted calls of user code, make them now, first noted first, each counting toward `ZERO_TIME_EVENT_LIMIT`.
 
-An event for an id not in the model returns `RunError::UnknownObject`, and an error from an object becomes `RunError::ObjectFailed`. An advance that fails returns `AdvanceFailure`, holding the error and everything recorded before it, so no caller loses occurrences.
+A `Timer` of user code is queued for no object and found by the same check. Any other event for an id not in the model returns `RunError::UnknownObject`, and an error from an object becomes `RunError::ObjectFailed`. An advance that fails returns `AdvanceFailure`, holding the error and everything recorded before it, so no caller loses occurrences.
 
 ## Order at one time
 
@@ -926,7 +975,8 @@ The heap can't cancel events. A Station's `MUExit` carries an `ExitTicket` with 
 
 ## Code references
 
-- `SimulationRun`, `BoundedAdvance`, `ZERO_TIME_EVENT_LIMIT` — `src/simulation_run.rs`
+- `SimulationRun`, `HookRun`, `ZERO_TIME_EVENT_LIMIT` — `src/simulation_run.rs`
+- `MuLocations` — `src/locations.rs`
 - `ScheduledEvent`, `EventContext`, `ExitTicket` — `src/event.rs`
 - `RunState`, `ObjectState`, `Recording` — `src/report.rs`
 - `RunError`, `AdvanceFailure` — `src/error.rs`
@@ -1024,7 +1074,7 @@ FailureProfile::new(
 )
 ```
 
-An object has a list of named, independent profiles (`set_failure_profiles`), each with its own stream and a time basis: simulation, working or processing time, checked lazily. The mean time between failures is `mttr_mean / (1/availability - 1)`, with the same distribution shape as the repair time. `availability = 1.0` makes the profile inactive. Each object's random numbers come from the run's seed and its stream (ADR 0012), and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL` and `ERLANG`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
+An object has a list of named, independent profiles (`set_failure_profiles`), each with its own stream and a time basis: simulation, working or processing time, checked lazily. The time between failures has a distribution of its own (`TimeBetweenFailures`, ADR 0032): exponential by default, with the mean `mttr_mean / (1/availability - 1)`, a constant or Erlang shape with that mean, or a `Given` distribution from whose mean the availability follows. `availability = 1.0` makes the profile inactive. Each object's random numbers come from the run's seed and its stream (ADR 0012), and `reseed` keeps each sampler's shape. Distributions are `CONSTANT`, `UNIFORM`, `NORMAL`, `ERLANG` and `EXPONENTIAL`. The demo uses availability 0.9 with an Erlang repair time (mean 60 s, k = 2).
 
 ## Buffer
 
@@ -1051,7 +1101,7 @@ A conveyor has geometry: its MUs take room along it, and the booking point decid
 ## Code references
 
 - `ModelObject`, `OtherObjects`, `on_the_object!` — `src/materialflow_objects/model_object.rs`
-- Traits, `MoveableUnit`, `FailureProfile`, `ProcessState` — `src/materialflow_objects/flows.rs`
+- Traits, `MoveableUnit`, `FailureProfile`, `TimeBetweenFailures`, `ProcessState` — `src/materialflow_objects/flows.rs`
 - `Interruptions`, `Interruptible` — `src/materialflow_objects/interruptions.rs`
 - `MultiStation` — `src/materialflow_objects/multi_station.rs`
 - `Conveyor`, `Cross` — `src/materialflow_objects/conveyor.rs`, `cross.rs`
@@ -1142,11 +1192,13 @@ A headless run needs none of this. A live session plays a run on a clock for som
 `LiveSession` (`src/live_session.rs`, ADR 0002) owns a thread on which a builder closure creates the whole run. It knows nothing about any UI technology.
 
 - **Read-ahead:** the run computes ahead as fast as it can into a bounded buffer of instants, and the clock releases what it computed. Everything the user sees follows **shown time**, while the run is at a later **computed time**. One thread alternates between computing a slice and releasing.
-- **Commands in:** `start`, `halt`, `reset`, `set_speed`, `set_time_mode`, `go_back`, `step_forward`, `step_back`, `locate_step_back`, `set_reset_keeps_changes`, `set_end_time`, `request_state`, `pause`, `resume`, `force_failure`, `end_forced_failure`, `set_process_time`, `clear_statistics`.
+- **Commands in:** `start`, `halt`, `reset`, `set_speed`, `set_time_mode`, `go_back`, `step_forward`, `step_back`, `locate_step_back`, `set_reset_keeps_changes`, `set_end_time`, `set_animation`, `go_to`, `request_state`, `pause`, `resume`, `stop_object`, `end_stop`, `set_process_time`, `clear_statistics`.
 - **Outputs out:** `Occurrences`, `Decisions` (the decision record's, just before the occurrences that stand for them), `ShownTime`, `State`, `Status`, `Error`, and `StepBackTarget`, which answers `locate_step_back` with where stepping back would go, changing nothing. A full state comes only at Init, after Reset, after going back and on request. A session records everything, because its observers rebuild what they show from occurrences.
 - **End time:** `set_end_time(Some(t))`, later than shown time, makes the session compute no further than `t` and halt there by itself, with everything at `t` done, as status `ReachedEnd`. Start and stepping forward are refused there (`AtEndTime`) until it moves later or is cleared, and stepping forward goes no further than it. It isn't an intervention: it isn't logged, and Reset and going back keep it, like the speed. Each computed slice stops at it, so it costs nothing per event.
+- **Animation off** (`set_animation(false)`): a session advancing races instead. It records nothing, ignores its speed and computes in slices as fast as the machine allows, to its end time or a time gone to, finishing each instant, with shown time following the run and a full state a few times a second and when it stops. Halted, it records again, so stepping and going back work as ever.
+- **Go to** (`go_to(t)`): goes back to an earlier time, or advances to a later one and halts there, as `Halted` rather than `ReachedEnd`: at the speed when animated, racing otherwise.
 - **Time modes:** `Continuous`, or `Skipping`, where no gap between instants takes longer than a set wall time (0.25 s to start with). Results don't depend on it.
-- **Interventions** (Pause, forced failure, a process time, clearing statistics) take effect at shown time and discard the computed future. They go in an intervention log, so the same seed and the same log give the same result.
+- **Interventions** (Pause, a stop by hand, a process time, clearing statistics) take effect at shown time and discard the computed future. They go in an intervention log, so the same seed and the same log give the same result.
 - **Backlog:** sending never blocks the session thread. Past `OUTPUT_BACKLOG_LIMIT` (256) unread outputs it stops releasing until they are read, keeps handling commands and drops nothing. A UI drains the channel every frame.
 - **Clock:** wall time comes from a `Clock`. Tests use a fake clock with `sync`, which blocks until the session has handled earlier commands and shown time has reached the clock.
 
@@ -1156,36 +1208,28 @@ A checkpoint is a clone of the run plus how much of the intervention log is in i
 
 ## Picture
 
-`Picture` (`src/picture.rs`) is what the user knows about a run at shown time. A UI feeds it every output in order through `observe`. A full state replaces it; occurrences then update each object's contents, process state, interruptions with when each began, and remaining time. Statistics and waiting predecessors come only from a full state. A live session records the decision record too, and the picture pairs each `Decided` occurrence with the next decision sent before it and keeps each MU's latest 20 decisions while the MU is in the run (`decisions_of`), each with where the MU went, dropping an MU's as it leaves and, on a full state, those after its time and of MUs no longer in the run. It holds nothing about drawing, so a 2D view, a 3D view and tests read the same thing.
+`Picture` (`src/picture.rs`) is what the user knows about a run at shown time. A UI feeds it every output in order through `observe`. A full state replaces it; occurrences then update each object's contents, process state, interruptions with when each began, the MUs it is receiving, each MU on a conveyor's motion (`ObjectPicture::motion`) and each MU in work with its own completion time, so a Station with capacity draws right. Statistics and waiting predecessors come only from a full state. A live session records the decision record too, and the picture pairs each `Decided` occurrence with the next decision sent before it and keeps each MU's latest 20 decisions while the MU is in the run (`decisions_of`), each with where the MU went, dropping an MU's as it leaves and, on a full state, those after its time and of MUs no longer in the run. It holds nothing about drawing, so a 2D view, a 3D view and tests read the same thing.
 
 ## UI
 
-`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). Started with `--models <folder>`, which is required, it lists the folder's model files and runs the one clicked. Until one is chosen the canvas is empty, and when the folder can't be opened or another window has it, a banner says why and nothing opens. It runs the model in a live session at 60 times real time and draws it in 2D, as flat meshes under an orthographic camera:
+`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). `CLAUDE.md`'s "UI" paragraph describes every part in detail; this is the map.
 
-- a "Models" panel listing the folder's model files, marking those with problems; a model that can't run shows `describe_model`'s summary and every problem instead, and the model open stays; one clicked while a run is in progress replaces it once confirmed,
-- instances a file leaves unplaced laid out by the window: in columns by the fewest connections from a Source when nothing is placed, or in a row below the placed ones, never saved,
-- the model's name, a seed (only before Init or after Reset, kept across models) and an end time in the top bar,
-- the folder reached only through the catalogue as `Source::Ui`, holding `.crabsim/user.lock`, and a banner when another window has the folder,
-- before Init or after Reset, every attribute of the selected instance in the inspector, with where its value comes from, changed in the model file through `edit_model` and each restored on its own; while an agent holds the file, "Change anyway" takes over for one change,
-- an Editing tab beside the inspector: who holds the open model, an agent's claim with its goal, what it's doing and its last activities, other files and blocked agents, with the user's controls, each checked against the latest state before it acts; a line under the top bar while an agent has a claim on the open model; taking the model from an agent asks first, and pauses its claim until released,
-- changes to the open model file picked up, such as an agent's edit: used at once with no run in progress, and otherwise a banner says Reset will; a file changed outside crabsim is marked, with an Adopt button; a halted window stays idle, woken by a thread only when the file's size or modified time changes,
+- **The folder:** started with `--models <folder>`, or without it on `crabsim-models` in the user's Documents, made on the first start with the demo in it. It reaches the folder only through the catalogue, as `Source::Ui`, holding `.crabsim/user.lock`, so a second window gets a banner and opens nothing. A Models panel lists the model files, marking those with problems, and a Classes panel shows the classes by inheritance, with the MU classes and the macros under them.
+- **Running:** the model clicked runs in a live session, at 60 times real time to start with, drawn in 2D as flat meshes under an orthographic camera: state colours, connections, names that shrink with the model, conveyors as bands with their paths, cross conveyors with their sides, MUs at their own footprint when zoomed in and slow enough to follow. The top bar has Init, Start, Halt, Reset (with Keep changes), stepping back and forward, Go to, Animate, speed, time mode, the seed, an end time and a measuring period. Each intervention leaves a mark on a strip under the top bar, and going back past one asks first.
+- **Object windows:** each instance can have a floating window of its own (`inspector.rs`), with its States, Now, Interventions, Statistics, Attributes and Actions; the docked Inspector tab sums up the selection. Before Init or after Reset every attribute is edited through `edit_model`, with where each value comes from.
+- **Building** with no run in progress: new models, classes dragged onto the canvas, connections dragged from a handle, moving, renaming, removing, making a class from an instance, a conveyor's path and attach, all as `edit_model` batches; refused ones while an agent holds the file offer "Change anyway".
+- **Keyboard** (`keys.rs`): vim-like keys for moving, selecting and running, `:` for the command language (`run_commands`), macros, and `u` and Ctrl+R for undo and redo through the change history (`history.rs`).
+- **Tabs and windows:** Paths (routes, weights and strategies drawn on the canvas, `paths.rs`), Agents (who holds which model, with the user's controls, and the model's history), a statistics window (throughput, lead time, the likely bottleneck, every Station's shares, intervals once measuring periods are complete), a Status window of its own on the system (stages, requests, what the model must do, `status.rs`), and the chat, docked or popped out, hosting an agent over ACP (`chat.rs`, `agents.rs`, `markdown.rs`).
+- **Pacing** (`pace.rs`): a halted window draws nothing once things settle, a running one at most about 60 frames a second; egui's delayed repaints wake the window through an `Alarm` thread. Every wall time the view state gets reads the window's own clock, since Bevy's `Time<Real>` is a frame old, seconds old after an idle spell.
 
-- state colours, connections, and names that shrink with the model,
-- pan and zoom, and a click to select,
-- Init, Start, Halt, Reset, stepping back and forward, going back to a typed time, speed on a logarithmic slider, and time mode,
-- a banner for errors,
-- an inspector with state, why an object is blocked or stopped, process times, waiting predecessors and statistics, plus Pause, forced failure and process time changes on Stations,
-- a mark for each intervention on a strip under the top bar; going back past one asks first, naming each it drops. Stepping back asks only on the step that drops one: if the view didn't see the instant it goes to, it halts and asks the session (`locate_step_back`) before deciding,
-- MUs drawn in the objects that hold them when zoomed in and slow enough to follow, and otherwise a count.
+Its logic is in plain Rust, tested without a window (`ui/tests/`, against a real live session on a fake clock and a real catalogue on a temporary folder):
 
-Its logic is in plain Rust, tested without a window:
-
-- `ui/src/workspace.rs` — what the window works on: the models folder through the catalogue, the model list, the model open and laid out, its problems, the seed, and sessions built from them. `check` is the one seam for noticing the open file changed: size and modified time first, then its hash.
-- `ui/src/editing.rs` — who holds each model file as the Editing tab shows it, the marker's text, and what changed between two readings.
-- `ui/src/attributes.rs` — the inspector's fields for each attribute, from a model file's value to text and back.
-- `ui/src/view.rs` — the view state: from the `ModelDescription`, the session's outputs and wall time, it works out what is drawn, which controls are offered and whether frames are needed. A halted window draws nothing once things settle.
-- `ui/src/camera.rs` — where the view looks and how close.
-- `ui/src/marks.rs` — the interventions made, mirroring the session's log.
+- `ui/src/workspace.rs` — what the window works on: the models folder through the catalogue, the model list, the model open and laid out, its problems, the seed, sessions built from them, and the building actions, each one `edit_model` batch. `check` is the one seam for noticing the open file changed.
+- `ui/src/view.rs` — the view state: from the `ModelDescription`, the session's outputs and wall time, it works out what is drawn, which controls are offered and whether frames are needed.
+- `ui/src/inspector.rs`, `attributes.rs`, `help.rs`, `decisions.rs` — object windows, their fields, what each state means, and an MU's decisions.
+- `ui/src/editing.rs`, `history.rs`, `status.rs` — claims, the change history and the Status window as the window shows them.
+- `ui/src/keys.rs`, `paths.rs`, `camera.rs`, `marks.rs`, `pace.rs` — the keyboard, the Paths tab, where the view looks, the interventions made, and how often the window draws.
+- `ui/src/chat.rs`, `agents.rs`, `markdown.rs`, `fetch.rs` — the chat panel, its agent, the agent's Markdown with objects linked, and fetching over HTTPS.
 - `ui/src/main.rs` — Bevy and egui, drawing only what the view state says. Panels are plain functions taking `&mut egui::Ui`.
 
 The rules from ADR 0006: the engine never depends on Bevy, Bevy's ECS stays in the UI crate, and the Picture has no Bevy types.
@@ -1212,30 +1256,42 @@ related:
 
 ## Why it exists
 
-crabsim is AI-native: anything a person can do, an agent can do through the same operations (ADR 0007). So every capability is defined once, in `crabsim-catalogue`, as an operation with a name, a description written for an agent, a typed input and a typed output. Front-ends only translate: the MCP server (`crabsim-mcp`) offers every operation as a tool, and the CLI (`crabsim`) offers them as subcommands for people. Neither has logic of its own, so they can't drift apart. The full design is in `docs/design/operation-catalogue.md`.
+crabsim is AI-native: anything a person can do, an agent can do through the same operations (ADR 0007). So every capability is defined once, in `crabsim-catalogue`, as an operation with a name, a description written for an agent, a typed input and a typed output. Front-ends only translate: the MCP server (`crabsim-mcp`) offers every operation but the user's own as a tool, the CLI (`crabsim`) offers them as subcommands for people and runs any one with `crabsim call`, and the window and its chat use the same catalogue. Neither has logic of its own, so they can't drift apart. The full design is in `docs/design/operation-catalogue.md`.
 
 ## Operations
 
-An operation implements `Operation`: `NAME`, `DESCRIPTION`, `EFFECT` (read-only, additive or destructive), an `Input` that deserialises and an `Output` that serialises, both deriving `schemars::JsonSchema`, and `run`. Front-ends use only two calls:
+An operation implements `Operation`: `NAME`, `DESCRIPTION`, `EFFECT` (read-only, additive or destructive), flags such as `USER_ONLY` (an agent is refused it) and `CHANGES_MODELS`, an `Input` that deserialises and an `Output` that serialises, both deriving `schemars::JsonSchema`, and `run`. Front-ends use only two calls:
 
 - `Catalogue::operations()`: every operation with its input and output JSON Schemas.
-- `Catalogue::call(name, json)`: runs one, giving JSON back, or an `OperationError` with a `kind` (`invalid_input`, `invalid_model`, `not_found`, `outside_models_folder`, `already_exists`, `run_error`), a message and, for an invalid model, every problem.
+- `Catalogue::call(name, json)`: runs one, giving JSON back, or an `OperationError` with a `kind` (such as `invalid_input`, `invalid_model`, `not_found`, `model_in_use`, `model_changed`, `changed_outside`, `conflict`, `agreed` or `cancelled`), a message and, for an invalid model, every problem. `call_cancellable` also says whether the caller has given up, which only a waiting operation looks at.
 
-A model inside an input is the model file's text, whose schema carries the model file's own schema as `contentSchema`, generated from `crabsim_model::schema`. Slice 1 has `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `start_run`, `run_status`, `cancel_run`, `run_results`, `query_results`, `label_run` and `forget_run`.
+A model inside an input is the model file's text, whose schema carries the model file's own schema as `contentSchema`, generated from `crabsim_model::schema`. `crabsim operations` lists them all. By group:
+
+| Group | Operations |
+|---|---|
+| Model files | `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `adopt_model`, `model_file_format`, `syntax` |
+| Changing a model | `edit_model`, `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`) |
+| Who may change it (ADR 0011, 0013) | `claim_model`, `release_model`, `get_editors`, and the user's `take_model`, `revoke_claim`, `block_agent`, `unblock_agent` |
+| History (ADR 0017) | `get_history`, `undo_model`, `redo_model` |
+| Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions` |
+| Expectations and requests (ADR 0030) | `list_figures`, `check_stage`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
+| Structure | `describe_model`, `query_model`, `export_model` |
+
+Every change to a model file goes through `edit.rs`'s or `model_files.rs`'s operations, which check the caller's claim (`editing.rs`), keep the change in the history (`history.rs`) and refuse an agent anything that would change what the user agreed (`agreeing.rs`).
 
 ## The models folder
 
-A catalogue is opened on one models folder, and that is all its operations touch: `.json` model files inside it and crabsim's own `.crabsim/` folder there. A folder holding a `Cargo.toml`, a `.git` or any `.rs` file is refused, so crabsim's own code can't be exposed by mistake. Every path must be relative, without `..`, and stay inside the folder after following links. Paths naming `.crabsim` are refused, and `list_models` doesn't follow links into folders.
+A catalogue is opened on one models folder, and that is all its operations touch: `.json` model files inside it and crabsim's own `.crabsim/` folder there. A folder holding a `Cargo.toml`, a `.git` or any `.rs` file outside its `code/` folder (where code modules' sources may sit) is refused, so crabsim's own code can't be exposed by mistake. Every path must be relative, without `..`, and stay inside the folder after following links. Paths naming `.crabsim` are refused, and `list_models` doesn't follow links into folders.
 
 ## Runs as jobs
 
-`start_run` reads and checks the model, keeps its canonical text and returns an id such as `run-3` at once. The observations run on a pool of one thread per core, started on the first run. Each thread runs one observation from Init to its end, in chunks of 100,000 events, recording the simulated time reached and checking the job's cancel flag between chunks. Jobs take turns: a freed thread takes the next observation of the next job in turn, so a quick run started during a long one doesn't wait for all of it.
+`start_run` reads and checks the model, builds it with its code from the folder's `code/`, keeps its canonical text and returns an id such as `run-3` at once. The observations run on a pool of one thread per core, started on the first run. Each thread runs one observation from Init to its end, in chunks of 100,000 events, recording the simulated time reached and checking the job's cancel flag between chunks. Jobs take turns: a freed thread takes the next observation of the next job in turn, so a quick run started during a long one doesn't wait for all of it.
 
-Observation *k* gets `splitmix64(seed + k)` (`observation_seed`), so the experiment's seed reproduces everything, and results don't depend on the number of threads. With a warm-up, the observation advances to it, clears statistics and advances on. A run error fails only its observation, which is recorded with the error and its simulated time and gives no figures.
+Observation *k* gets `splitmix64(seed + k)` (`observation_seed`), so the experiment's seed reproduces everything, and results don't depend on the number of threads. With a warm-up, the observation advances to it, clears statistics and advances on. A `deterministic` run builds the model without randomness (one observation by default), and each observation runs with its expectations' watches, stopping where the model's `last` stretches begin. A run error fails only its observation, which is recorded with the error and its simulated time and gives no figures.
 
 ## The results store
 
-`<models folder>/.crabsim/results.sqlite`, opened on first use in WAL mode, so a CLI and an MCP server can share it (ADR 0010). Tables `runs`, `observations` and a long, thin `statistics`, one row per figure, written once per observation at its end. `run_results` gives the mean, a 95% interval (Student's *t*), minimum and maximum over the observations, by default for every Drain and the 10 most blocked and 10 most failed objects. `query_results` runs one `SELECT` on a read-only connection with no attached databases, capped at 1,000 rows and 5 seconds.
+`<models folder>/.crabsim/results.sqlite`, opened on first use in WAL mode, so a CLI and an MCP server can share it (ADR 0010). Tables `runs`, `observations`, a long, thin `statistics` with one row per figure, `histograms`, `failure_profiles`, `expectation_values` and `violations`, written once per observation at its end; `catalogue/src/results-tables.md` describes them and is written into `.crabsim`. `run_results` gives, to 4 significant digits, a one-observation run's values alone, and otherwise the mean and a 95% interval (Student's *t*), with `min_max` the minimum and maximum, by default a small model whole, otherwise every Drain, the busiest, the most blocked and the clearly most failed, with the expectations' verdicts. `query_results` runs one `SELECT` on a read-only connection with no attached databases, capped at 1,000 rows and 5 seconds.
 
 ## Interrupted runs
 
@@ -1253,6 +1309,10 @@ Nothing here touches the per-event path: a run is built from a `ModelDescription
 - Model file operations — `catalogue/src/model_files.rs`
 - Jobs, the pool, `observation_seed` — `catalogue/src/jobs.rs`
 - `run_results`, `label_run`, `forget_run`, `STATISTICS` — `catalogue/src/results.rs`
+- `edit_model`, `get_attributes` — `catalogue/src/edit.rs`; the command language — `catalogue/src/commands.rs`
+- Claims — `catalogue/src/editing.rs`; history — `catalogue/src/history.rs`; agreeing — `catalogue/src/agreeing.rs`
+- Stages and `get_status` — `catalogue/src/stages.rs`; answers — `catalogue/src/answers.rs`
+- `describe_model`, `query_model` — `catalogue/src/graph.rs`; `export_model` — `catalogue/src/export.rs`
 - `Store`, `Store::sweep`, `query_results` — `catalogue/src/store.rs`
 - `ProcessLock`, `is_alive` — `catalogue/src/process.rs`
 - MCP server — `mcp/src/main.rs`; CLI subcommands — `cli/src/main.rs`, `cli/src/tables.rs`
@@ -1269,17 +1329,19 @@ related:
 
 # Running crabsim
 
-There are four ways to run a model: the headless CLI, experiments on a models folder through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI runs a model file or the built-in demo, and the UI runs the demo from `src/demo.rs`.
+There are four ways to run a model: the headless CLI, experiments on a models folder through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI and the UI run model files; `src/demo.rs` holds the demo in code for the engine's tests and the benchmark, and `models/demo.json` is the same model as a file.
 
 ## Headless CLI
 
-Runs the demo model with a seed for a simulated length, then prints each object's statistics, each Drain's throughput and mean lead time, and how many events it ran in how long.
+Runs the model file `--model` names, with a seed (0 by default) for a simulated length (a day by default), then prints each object's statistics, each Drain's throughput and mean lead time, each conveyor's and cross conveyor's own line, each expectation's verdict, and how many events it ran in how long.
 
 ```bash
-cargo run --release --bin crabsim
-cargo run --release --bin crabsim -- --seed 7 --length 365d
-cargo run --release --bin crabsim -- --model models/demo.json --length 30d
+cargo run --release --bin crabsim -- --model models/demo.json
+cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 365d
+cargo run --release --bin crabsim -- --model models/demo.json --length 8:00:00 --deterministic
 ```
+
+`--deterministic` runs it without randomness (no failures), as verification does. A model with user code runs with the modules in the `code/` folder beside it, and `--code-log <file>` writes the lines the code logs.
 
 An invalid model file prints every problem in it, one per line with where it is, and runs nothing. `models/demo.json` is the demo model as a file, and `docs/design/model-file.md` describes the format.
 
@@ -1296,7 +1358,7 @@ cargo run --release --bin crabsim -- results --models my-models run-1 --class St
 cargo run --release --bin crabsim -- query --models my-models "SELECT id, label, state FROM runs"
 ```
 
-Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. See [Operation Catalogue](../architecture/operation-catalogue.md).
+Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. More subcommands work on the folder: `status`, `answer` and `check` for where a model stands and its requests, `edit`, `attributes`, `history`, `undo` and `redo`, `editors`, `compare`, `figures`, `syntax`, `describe`, `validate`, `graph` and `export`. `crabsim operations` lists every operation, and `crabsim call --models <folder> [--agent <name>] <operation> '<json>'` runs any one, as the user or as that agent. See [Operation Catalogue](../architecture/operation-catalogue.md).
 
 ## MCP server
 
@@ -1304,21 +1366,22 @@ Each observation's seed is printed with its results, and `crabsim --model <file>
 cargo build --release -p crabsim-mcp
 ```
 
-Then point a harness at `target/release/crabsim-mcp` with `--models <folder>`, over stdio. Every operation is a tool.
+Then point a harness at `target/release/crabsim-mcp` with `--models <folder>`, over stdio. Every operation but the user's own is a tool. Nothing at the root rebuilds it, so rebuild it after pulling: a stale one warns in its instructions and on stderr.
 
 ## UI
 
 ```bash
-cargo run -p crabsim-ui --profile ui
+cargo run -p crabsim-ui --profile ui -- --models models
 ```
 
-The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
+Without `--models` it opens `crabsim-models` in the user's Documents, made with the demo on the first start. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
 
 ## In your own code
 
 ```rust
 let model = crabsim_model::load(&std::fs::read_to_string("models/demo.json")?).expect("a valid model");
 let mut run = model.to_description().build(seed);   // or crabsim::demo::model().build(seed)
+// a model with user code: model.to_description_in(folder, options)? builds it with its code from folder/code
 run.init()?;
 run.advance_to(SimTime::from_secs(86_400)).map_err(|failure| failure.error)?;
 let state = run.state();   // each object's ObjectState and statistics
@@ -1344,7 +1407,7 @@ The UI filters this logging out, because Bevy's logger would otherwise print it.
 cargo bench --bench reference
 ```
 
-About a minute. It runs a copy of the demo model and 429 copies side by side (6,006 objects), and reports events per second, simulated time per wall second and peak memory. The baseline is in `docs/design/first-profile.md`.
+About five minutes. It runs a copy of the demo model and 429 copies side by side (6,006 objects), the buffered line, the conveyor line, the cross line and a Buffer holding about 50,000 MUs, and reports events per second, simulated time per wall second and peak memory. `-- --scenario <name> --reps <n>` runs one scenario. The baseline is in `docs/design/first-profile.md`.
 </script>
 
 <script type="text/markdown" id="page-guides-adding-a-new-object-type">
@@ -1359,20 +1422,22 @@ related:
 
 # Adding a New Object Type
 
-How to add a new kind of material-flow object, such as a conveyor. Read [Material Flow Objects](../architecture/material-flow-objects.md) first, and check the agreed design in `docs/agents/handoff.md`: Station capacity, for example, is agreed as a setting on Station rather than a new type (ADR 0001).
+How to add a new kind of material-flow object, such as a lift. Read [Material Flow Objects](../architecture/material-flow-objects.md) and, for an object with geometry, [Conveyors](../architecture/conveyors.md) first, and check the agreed design in `docs/agents/handoff.md`: Station capacity, for example, is a setting on Station rather than a new type (ADR 0001), and a cross conveyor is a conveyor with a `Cross` part rather than a type of its own.
 
 ## 1. The struct
 
-Hold a `BaseObject`, everything the object does, and what Reset returns it to. Successors and waiting predecessors are ids. It must be `Clone`, because a clone of a run is a checkpoint.
+Hold a `BaseObject`, everything the object does, and what Reset returns it to. Successors and waiting predecessors are ids. It must be `Clone`, because a clone of a run is a checkpoint. Keep it small: every `ModelObject` takes the size of the largest (592 bytes, ADR 0005), so box what is large or rare, as `Conveyor` is boxed.
 
 ```rust
 #[derive(Clone)]
-pub struct Conveyor {
+pub struct Lift {
     pub base: BaseObject,
     pub succ: Vec<u32>,
     pub succ_pointer: usize,
-    pub blockedlist: Vec<u32>,
-    pub statistics: StatisticsKeeper,
+    distribution: Distributing,      // its distribution strategy's state
+    blockedlist: Vec<Waiting>,       // predecessors waiting, in order (ADR 0018)
+    interruptions: Interruptions,    // failures, stops by hand and pauses (ADR 0020)
+    statistics: StatisticsKeeper,
     // ...
 }
 ```
@@ -1380,59 +1445,72 @@ pub struct Conveyor {
 ## 2. EventInterface
 
 ```rust
-impl EventInterface for Conveyor {
+impl EventInterface for Lift {
     fn init(&mut self, context: &mut EventContext) -> Result<Vec<EventTemplate>, InitError> { ... }
     fn execute_event(
         &mut self,
         context: &mut EventContext,
         eventtype: &EventType,
         others: &mut OtherObjects<'_>,
-    ) -> Result<Option<Vec<EventTemplate>>, RunTimeError> {
-        let outcome = self.handle_event(context, eventtype, others);
+    ) -> Result<(), RunTimeError> {
+        if let Some(outcome) = self.handle_interruption(eventtype, context, others) {
+            self.update_statistics(context.time);
+            return outcome;
+        }
+        let outcome = self.handle_event(context, eventtype, others);   // schedules through context.schedule
         self.update_statistics(context.time);   // after everything it handles
         outcome
     }
     fn reset(&mut self) { ... }                  // every field back to the default state
     fn report(&self, now: SimTime) -> ObjectState { ... }
-    fn clear_statistics(&mut self, now: SimTime) { self.statistics.clear(now); }
+    fn clear_statistics(&mut self, now: SimTime) { ... }
     fn get_object_id(&self) -> &u32 { &self.base.object_id }
     fn set_object_id(&mut self, id: u32) { self.base.object_id = id; }
     fn set_random_seed(&mut self, seed: u64) { self.base.random_seed = seed; }
 }
 ```
 
-- Record what happens through `context.record(OccurrenceKind::...)`, and get new MU ids from `context.new_mu_id()`.
+- Schedule what follows through `context.schedule(EventTemplate { .. })`, in the order the queue should take them.
+- Record what happens through `context.record(OccurrenceKind::...)`, and get new MU ids from `context.new_mu_id()`. A move goes through `context.moved`, which also writes where the MU is and notes user code's hooks.
 - Reach other objects only through `others.get(id)` and `others.get_mut(id)`.
 - Return an error for an event the object doesn't handle.
 
-## 3. StopCtrl and MaterialFlow
+## 3. Interruptible and MaterialFlow
 
-`StopCtrl` is `todo!()` on every type today; stops work through events (see [Event Types](../reference/event-types.md)). For `MaterialFlow`:
+Every type is `Interruptible` (ADR 0020): it gives its `Interruptions`, statistics and id through `interruption_parts`, and says what stopping and resuming mean for it in `stop_began` and `stop_ended`; the provided `handle_interruption` does the rest. For `MaterialFlow`:
 
 ```rust
-impl MaterialFlow for Conveyor {
+impl MaterialFlow for Lift {
     fn is_entrance_allowed(&self) -> bool { ... }
     fn is_exit_allowed(&self) -> bool { ... }
-    fn process_mu_entrance(&mut self, mu: MoveableUnit, context: &mut EventContext)
+    fn process_mu_entrance(&mut self, mu: MoveableUnit, arrival: Arrival, context: &mut EventContext)
         -> Result<Option<EventTemplate>, MaterialflowError> { ... }
-    fn add_blocked(&mut self, id: u32) { list_blocked(&mut self.blockedlist, id); }
-    fn remove_blocked(&mut self, id: u32) { self.blockedlist.retain(|&listed| listed != id); }
-    fn notify_blocked_predecessors(&mut self) -> Result<Option<Vec<EventTemplate>>, MaterialflowError> {
-        Ok(retries_for_blocked(&mut self.blockedlist, self.base.object_id))
+    fn add_blocked(&mut self, id: u32, since: SimTime, answering_retry: bool) {
+        list_blocked(&mut self.blockedlist, id, since, answering_retry);
+    }
+    fn relist_blocked(&mut self, id: u32, next: Option<SimTime>) {
+        relist_blocked(&mut self.blockedlist, id, next);
+    }
+    fn notify_blocked_predecessors(&mut self, context: &mut EventContext) -> Result<(), MaterialflowError> {
+        retries_for_blocked(&mut self.blockedlist, self.base.object_id, context);
+        Ok(())
     }
 }
 ```
 
+An object whose geometry counts also implements `accepts` (does this MU fit now), `arriving`, `reserve` (a place for an MU a conveyor hands over, Receiving meanwhile, ADR 0023) and `wake_on_listing`. An MU enters through `ModelObject::enter`, which works out its `Arrival` against its work plan.
+
 ## 4. SuccessorContainer, if it has successors
 
-So that `try_to_move_to_successor` and `retry_move_to_successor` can move its MUs: `successors`, `succ_pointer`, `succ_pointer_mut`, `take_content(now)`, `clear_content_and_idle` and `statistics_mut`.
+So that `try_to_move_to_successor` and `retry_move_to_successor` can move its MUs: `successors`, `distribution_mut`, `succ_pointer`, `succ_pointer_mut`, `take_content(now)`, `offered_since`, `offered_kind`, `offered_mu`, `clear_content_and_idle` and `statistics_mut`.
 
 ## 5. Wire it in
 
 1. Expose it in `src/materialflow_objects/mod.rs`.
-2. Add a variant to `ModelObject` and to the `on_the_object!` macro in `src/materialflow_objects/model_object.rs`.
+2. Add a variant to `ModelObject` and to the `on_the_object!` macro in `src/materialflow_objects/model_object.rs`, and to `take_out` if user code may move MUs out of it.
 3. Add an `ObjectKind` variant, and handle it in `ModelDescription::kind` and `successors`, and in `Dimensions::default_for`.
 4. Add an `add_` method to `ModelDescription`, and include its successors in `connect` if it has any.
+5. Beyond the engine: its class in the model file (`crabsim-model`: reading, checking, saving, the schema and the format document), its figures (`src/figures.rs`), the results store, and how the window draws it.
 
 ## Rules to keep
 
@@ -1447,7 +1525,8 @@ So that `try_to_move_to_successor` and `retry_move_to_successor` can move its MU
 - Traits and helpers — `src/materialflow_objects/flows.rs`
 - `ModelObject`, `on_the_object!` — `src/materialflow_objects/model_object.rs`
 - `ModelDescription` — `src/model.rs`
-- A full example — `SingleStation` in `src/materialflow_objects/station.rs`
+- A full example — `SingleStation` in `src/materialflow_objects/station.rs`; one with geometry — `Conveyor` in `src/materialflow_objects/conveyor.rs`
+- `Interruptions`, `Interruptible` — `src/materialflow_objects/interruptions.rs`
 </script>
 
 <script type="text/markdown" id="page-guides-writing-tests">
@@ -1471,7 +1550,13 @@ Tests go through the engine's seams, never into an object's insides:
 | `model/tests/model_file.rs` | Model files: text in, a model, its problems or a run out. Validation tests feed broken files and check every problem comes back with its location |
 | `cli/tests/cli.rs` | The CLI's binary, end to end |
 | `src/` unit tests | What can't be seen from outside: a failure part way through an event (`RecordsThenFails`), and in `live_session.rs` the buffer limit and thinning |
-| `ui/tests/` | The UI's view state against a real live session on a fake clock, with no window |
+| `tests/*.rs` beside them | One feature each at the run's interface: `buffer`, `station_capacity`, `conveyor`, `cross_conveyor`, `work_plans`, `distribution`, `rules`, `time_rules`, `watches`, `decisions`, `figures`, `measuring_periods`, `hooks` (user code through Rust hooks) |
+| `model/tests/` | Model files beside `model_file.rs`: rules, expectations, requests, bounds, overlaps, code, and `schema.rs`, which keeps the published schema matching the reader |
+| `catalogue/tests/` | Operations called as JSON, the way an agent calls them, on temporary models folders, as the user (`Setup::new`) or as an agent (`Setup::agent`) |
+| `code-host/tests/wasm.rs` | User code's host, with modules from `code-host/tests/modules/` built for WebAssembly |
+| `chat/tests/` | The chat against recorded ACP sessions (`chat/tests/recordings/`) replayed by a fake agent: no Node, login or tokens |
+| `mcp/tests/stdio.rs` | The MCP server's binary, spoken to over JSON-RPC by hand, and its tool list's size |
+| `ui/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary folder, with no window. `ui/src/main.rs` has a few tests of Bevy and egui themselves |
 
 ## A run test
 
@@ -1507,6 +1592,7 @@ Use the fake clock: move it, then `sync`, which blocks until the session has han
 - **Check the test can fail.** Break the code on purpose and watch the test go red. This keeps finding tests that never exercised the rule they were named after.
 - **Reset tests:** every new field needs one. A same-seed replay can't detect events left over after Reset, because they land on the replay's own event times.
 - **No speed or timing assertions.** The benchmark measures speed. Tests check what can be observed, such as a headless run returning no occurrences.
+- **Re-run only what failed** while fixing it; `cargo test` at the root builds neither the UI nor the MCP server, which have their own commands in `CLAUDE.md`.
 - **Determinism:** the same seed gives identical results. `seq` order is load-bearing, so a refactor of scheduling must keep every occurrence identical; compare hashes of all occurrences and the final state against `master` before trusting it.
 
 ## Behaviours to keep
@@ -1652,14 +1738,33 @@ related:
 
 ## CLI
 
-Parsed by `clap` in `cli/src/main.rs`.
+Parsed by `clap` in `cli/src/main.rs`. Without a subcommand it runs one model file and prints its statistics:
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--model <FILE>` | the built-in demo | A model file to run. An invalid one prints every problem and runs nothing |
+| `--model <FILE>` | required | A model file to run. An invalid one prints every problem and runs nothing |
 | `--seed <N>` | `0` | Seed for the run's random numbers. The same seed gives the same results |
 | `--length <TIME>` | `1d` | Simulated length, as any time crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` (seconds), `1:30`, `8:00:00`, `30d 12:00:00`. Anything else is refused |
+| `--deterministic` | off | Runs without randomness, for verification: no object fails (ADR 0030) |
+| `--code-log <FILE>` | none | Writes the lines the model's code logs to this file |
 
+Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--models <FOLDER>`; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
+
+## MCP server
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--models <FOLDER>` | required | The models folder, the only place its operations touch. It must not hold source code |
+| `--edit-timeout <TIME>` | `10:00` | How long an agent's claim on a model file lasts unused |
+
+## UI
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--models <FOLDER>` | `crabsim-models` in Documents | The models folder, made with the demo in it the first time |
+| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the models folder |
+| `--mcp <FILE>` | the one built beside the window | The `crabsim-mcp` the chat's agent starts |
+| `--chat-log <FILE>` | none | Records the chat's session, which the chat's tests can replay |
 
 ## Environment
 
@@ -1693,7 +1798,7 @@ A session starts halted at speed 1. The UI sets 60 times real time.
 
 ## Code references
 
-- `Opts` — `cli/src/main.rs`
+- `Opts`, `SingleRun` — `cli/src/main.rs`; `Opts` — `mcp/src/main.rs`, `ui/src/main.rs`
 - `SessionSettings`, `TimeMode` — `src/live_session.rs`
 - Profiles — `Cargo.toml`
 </script>

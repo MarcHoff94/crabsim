@@ -55,7 +55,7 @@ MU ids are unique across the whole run. The run hands them out through `EventCon
 
 ## Per-MU data
 
-Nothing is kept per MU unless the run records occurrences (ADR 0004). A headless run records nothing by default, so its memory stays flat however long it runs. Tests that check order read `MuLeft` occurrences from a run with recording on.
+Nothing is kept per MU that has left unless the run records occurrences (ADR 0004). For the MUs still in it, the run keeps which object holds each (`MuLocations`, `location_of`), a window over the ids from the oldest still in the run, so its memory follows the MUs in the model rather than the run's length. A headless run records nothing by default, so its memory stays flat however long it runs. Tests that check order read `MuLeft` occurrences from a run with recording on.
 
 ## Code references
 
@@ -64,4 +64,5 @@ Nothing is kept per MU unless the run records occurrences (ADR 0004). A headless
 - `Routing`, `PlanStep` — `src/routing.rs`
 - `Source::create_mu` — `src/materialflow_objects/source.rs`
 - `EventContext::new_mu_id` — `src/event.rs`
+- `MuLocations` — `src/locations.rs`
 - `Drain::process_mu_entrance` — `src/materialflow_objects/drain.rs`

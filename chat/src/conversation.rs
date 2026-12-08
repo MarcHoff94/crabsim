@@ -569,7 +569,7 @@ impl Conversation {
         let Some(session) = self.session.clone() else { return };
         let mut blocks = Vec::new();
         if !self.note_sent && !is_command(&text) {
-            blocks.push(json!({ "type": "text", "text": NOTE }));
+            blocks.push(json!({ "type": "text", "text": self.note() }));
             self.note_sent = true;
         }
         if let Some(said) = said {
@@ -650,6 +650,18 @@ impl Conversation {
     /// is the agent its shell's CLI acts as (ADR 0033).
     pub fn set_agent_name(&mut self, name: &str) {
         self.agent_name = Some(name.to_string());
+    }
+
+    /// crabsim's note as the agent is sent it: `NOTE`, and for an agent crabsim started, where its
+    /// drafts folder is and how to use it (spec issue 251).
+    pub fn note(&self) -> String {
+        match &self.agent_name {
+            Some(name) => format!(
+                "{NOTE} Your drafts folder is {}: generate a model or a batch with a script if you like, save it there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you.",
+                crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display()
+            ),
+            None => NOTE.to_string(),
+        }
     }
 
     /// The `crabsim-mcp` the agent starts, as `session/new` gives it.

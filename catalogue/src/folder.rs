@@ -62,7 +62,7 @@ impl ModelsFolder {
     /// The drafts folder of the agent named `agent`, such as `claude-code`, which may not exist
     /// yet: `.crabsim/drafts/<agent>/`, the name made safe as a folder's.
     pub fn drafts_folder(&self, agent: &str) -> PathBuf {
-        self.crabsim_folder().join(DRAFTS_FOLDER).join(folder_name(agent))
+        drafts_folder_in(&self.root, agent)
     }
 
     /// The draft `file` in the drafts folder of `agent`, which must exist: `file` must be
@@ -199,9 +199,15 @@ fn relative_path(path: &str) -> Result<PathBuf, OperationError> {
     Ok(relative)
 }
 
+/// The drafts folder of the agent named `agent` in the models folder `models`, as
+/// `ModelsFolder::drafts_folder` gives it, for a front-end telling the agent where it is.
+pub fn drafts_folder_in(models: &Path, agent: &str) -> PathBuf {
+    models.join(CRABSIM_FOLDER).join(DRAFTS_FOLDER).join(folder_name(agent))
+}
+
 /// An agent's name as a folder's: letters, digits, `.`, `-` and `_` kept, anything else a `-`, so
 /// a name can't lead out of the drafts folder.
-fn folder_name(agent: &str) -> String {
+pub fn folder_name(agent: &str) -> String {
     let name: String = agent.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     let name = name.trim_matches('.');
     if name.is_empty() { "agent".to_string() } else { name.to_string() }

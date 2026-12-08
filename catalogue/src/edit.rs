@@ -1105,7 +1105,20 @@ impl Draft {
                 };
             }
             Change::AddExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
-                self.agreed_by_user("add")?;
+                if !self.user {
+                    // Shown the change that proposes it, filled from the line (spec issue 251).
+                    let mut draft = json!({ "text": text });
+                    for (field, value) in [("stage", &stage), ("assumptions", &assumptions), ("source", &source), ("length", &length), ("warm_up", &warm_up)] {
+                        if let Some(value) = value {
+                            draft[field] = json!(value);
+                        }
+                    }
+                    if let Some(observations) = observations {
+                        draft["observations"] = json!(observations);
+                    }
+                    let change = json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": [draft] });
+                    return Err(format!("{}. In this batch, instead: {change}", self.agreed_by_user("add").expect_err("refused to an agent")));
+                }
                 let ids = self.line_ids();
                 let id = match id {
                     Some(id) => {
@@ -1351,6 +1364,10 @@ pub struct EditModelOutput {
     /// What the changes removed beyond what they named: connections with an instance, and
     /// instances and classes with a class.
     pub also_removed: AlsoRemoved,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Operation for EditModel {
@@ -1415,6 +1432,7 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
     let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
     let by = draft.agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
+    let next = crate::agreeing::next_step(catalogue, &edited);
     let edited = edited.save();
     crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited))?;
     std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
@@ -1430,6 +1448,7 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         model_hash: hash(&edited),
         changes: count,
         also_removed: draft.also,
+        next,
     })
 }
 

@@ -281,6 +281,10 @@ pub struct WriteModelOutput {
     pub saved: Saved,
     /// Every problem in the model, empty if it's valid.
     pub problems: Vec<ModelProblem>,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Operation for WriteModel {
@@ -325,7 +329,8 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        Ok(WriteModelOutput { path: input.path, saved, problems })
+        let next = crate::agreeing::next_step(catalogue, &crabsim_model::load_what_can_be_read(&text).0);
+        Ok(WriteModelOutput { path: input.path, saved, problems, next })
     }
 }
 

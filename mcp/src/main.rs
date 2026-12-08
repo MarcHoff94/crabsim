@@ -9,7 +9,7 @@
 use clap::Parser;
 use crabsim_catalogue::{Catalogue, Effect, OutOfDate, Settings, Source};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
+    CallToolRequestParams, InitializeRequestParams, InitializeResult, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
@@ -50,10 +50,15 @@ Typical work: list_models and describe_model, get_attributes to see an object's 
 Every run's results stay in a results store, which query_results reads with SQL to compare runs and models. \
 Starting a session on a model, call get_status first: it gives the model's stage, the user's requests, every expectation's verdict and the next step.";
 
+/// What agents did around crabsim in the trials, and how to do it with it instead (spec issue 251).
+const WORKING_AROUND: &str = "Generate a model or a batch with a script if you like: save it in your drafts folder and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context and sending it again. A whole model written without `expectations`, `requests` and `stages` keeps the file's own. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you where crabsim knows your shell; elsewhere give it `call --agent <your name>`.";
+
 struct Server {
     catalogue: Arc<Catalogue>,
     /// The name was given with `--agent`, so the harness's doesn't replace it.
     named: bool,
+    /// The agent's name once known, from `--agent` or the harness, which names its drafts folder.
+    name: std::sync::Mutex<Option<String>>,
     tools: Vec<Tool>,
     /// The instructions for agents, with a warning first when this build is out of date.
     instructions: String,
@@ -71,6 +76,27 @@ fn staleness(out_of_date: Option<OutOfDate>) -> Option<String> {
 }
 
 impl Server {
+    /// The instructions, with the agent's drafts folder: its own path once its name is known, or
+    /// where it is.
+    fn instructions(&self) -> String {
+        let drafts = self.catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER);
+        let known = self.name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let folder = match (known, self.catalogue.drafts_folder()) {
+            (Some(_), Some(folder)) => format!("Your drafts folder is {}.", folder.display()),
+            _ => format!("Your drafts folder is {}{}<your name>, your name being the one your claims show.", drafts.display(), std::path::MAIN_SEPARATOR),
+        };
+        format!("{} {folder}", self.instructions)
+    }
+
+    /// The harness's name for the agent, unless `--agent` gave one.
+    fn name_from_harness(&self, name: &str) {
+        if self.named {
+            return;
+        }
+        self.catalogue.set_client_name(name);
+        *self.name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.to_string());
+    }
+
     fn new(catalogue: Catalogue, agent: Option<&str>) -> Server {
         if let Some(name) = agent {
             catalogue.set_client_name(name);
@@ -117,7 +143,8 @@ impl Server {
             }
         };
         let instructions = format!("{instructions} {}", crabsim_catalogue::PROCESS);
-        Server { catalogue: Arc::new(catalogue), named: agent.is_some(), tools, instructions }
+        let instructions = format!("{instructions} {WORKING_AROUND}");
+        Server { catalogue: Arc::new(catalogue), named: agent.is_some(), name: std::sync::Mutex::new(agent.map(str::to_string)), tools, instructions }
     }
 }
 
@@ -129,7 +156,14 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("crabsim", env!("CARGO_PKG_VERSION")))
-            .with_instructions(self.instructions.clone())
+            .with_instructions(self.instructions())
+    }
+
+    /// Learns the agent's name before answering, so the instructions name its drafts folder.
+    async fn initialize(&self, request: InitializeRequestParams, context: RequestContext<RoleServer>) -> Result<InitializeResult, ErrorData> {
+        self.name_from_harness(&request.client_info.name);
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 
     async fn list_tools(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
@@ -143,10 +177,8 @@ impl ServerHandler for Server {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         // The harness's name, from this request's `_meta` where a client sends it there and never
         // sends `initialize` (MCP 2026-07-28, as Claude Code does), or else from `initialize`.
-        if !self.named
-            && let Some(client) = context.client_info()
-        {
-            self.catalogue.set_client_name(&client.name);
+        if let Some(client) = context.client_info() {
+            self.name_from_harness(&client.name);
         }
         let catalogue = Arc::clone(&self.catalogue);
         let name = request.name.to_string();

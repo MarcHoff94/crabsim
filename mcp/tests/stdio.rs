@@ -54,6 +54,11 @@ impl Server {
         assert!(document.is_file() && instructions.contains("model-file-format.md"), "the format is a file the instructions name: {instructions}");
         let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
         assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
+        // Its own drafts folder, by the name it gave, and how to use it (spec issue 251).
+        let drafts = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("drafts").join("crabsim-test");
+        assert!(instructions.contains(&format!("Your drafts folder is {}.", drafts.display())), "{instructions}");
+        assert!(drafts.is_dir(), "made as the name became known");
+        assert!(instructions.contains("never in a scratch copy") && instructions.contains("`file`"), "{instructions}");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }

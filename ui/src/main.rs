@@ -1866,6 +1866,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
         ctx.request_repaint();
     }
+    // The runs the agent started, for their progress bars, read again each second while they go
+    // on (spec issue 174, PR 6).
+    let (runs_changed, runs_going) = ui.workspace.sync_runs(std::time::Instant::now());
+    if runs_changed {
+        ctx.request_repaint();
+    }
+    if runs_going {
+        ctx.request_repaint_after(crabsim_ui::workspace::RUN_READ_EVERY);
+    }
 
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -7781,6 +7790,12 @@ enum ChatAsk {
     NewConversation,
     /// Shows more earlier conversations, asking the agent for its next page if needed.
     MoreConversations,
+    /// The header's Context button, for an agent that lists no conversations: the sidebar or none.
+    Sidebar,
+    /// Folds the sidebar's Context section, or opens it.
+    FoldContext,
+    /// Asks the agent for its own breakdown of its context (spec issue 174, PR 6).
+    Breakdown,
 }
 
 /// Opens the chat: the first time, its agent starts (ADR 0031).
@@ -7879,6 +7894,8 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         }
         ChatAsk::ReadRegistry => ui.workspace.chat_agent_mut().read_registry(true),
         ChatAsk::Conversations => ui.chat.toggle_list(),
+        ChatAsk::Sidebar => ui.chat.toggle_sidebar(),
+        ChatAsk::FoldContext => ui.chat.fold_context(),
         ChatAsk::Fold => ui.chat.fold(),
         ChatAsk::OpenEarlier(id) => {
             // Refused only while the agent works, which the list shows.
@@ -7912,6 +7929,9 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                     let _ = chat.answer(at, choice);
                 }
                 ChatAsk::Mode(mode) => chat.set_mode(&mode),
+                ChatAsk::Breakdown => {
+                    let _ = chat.ask_breakdown();
+                }
                 ChatAsk::Setting(id, value) => chat.set_setting(&id, &value),
                 _ => {}
             }
@@ -8028,9 +8048,14 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             where_the_chat_shows(row, state, &mut asked);
             if conversation.lists_earlier() {
                 let across = state.list() == crabsim_ui::chat::List::Across;
-                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one" };
+                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one, with what fills the agent's context beside the conversation" };
                 if row.selectable_label(across, "Conversations").on_hover_text(hover).clicked() {
                     asked = Some(ChatAsk::Conversations);
+                }
+            } else if header.context.is_some() {
+                let side = state.list() == crabsim_ui::chat::List::Side;
+                if row.selectable_label(side, "Context").on_hover_text("What fills the agent's context, in a sidebar beside the conversation").clicked() {
+                    asked = Some(ChatAsk::Sidebar);
                 }
             }
             if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
@@ -8094,8 +8119,8 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     });
     panel.separator();
     let lists = conversation.lists_earlier();
-    if lists && state.list() == crabsim_ui::chat::List::Side {
-        conversations_sidebar(panel, conversation, state, &mut asked);
+    if state.list() == crabsim_ui::chat::List::Side && (lists || header.context.is_some()) {
+        conversations_sidebar(panel, conversation, state, markdown, &mut asked);
     }
     egui::Panel::bottom("chat field").show(panel, |foot| {
         foot.add_space(4.0);
@@ -8222,6 +8247,11 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
         for (at, entry) in conversation.entries().iter().enumerate() {
             chat_entry(list, at, entry, markdown, state, &mut asked);
+            if let ChatEntry::Tool(call) = entry
+                && !call.hidden
+            {
+                run_bars(list, workspace, call);
+            }
         }
         if conversation.loading() {
             list.horizontal(|row| {
@@ -8239,6 +8269,16 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     asked
 }
 
+/// A progress bar for each run a call of `start_run` or `check_stage` started, under its line, as
+/// the results store says it stands (spec issue 174, PR 6).
+fn run_bars(list: &mut egui::Ui, workspace: &Workspace, call: &crabsim_chat::ToolCall) {
+    for run in call.runs() {
+        let Some(progress) = workspace.run_progress(&run) else { continue };
+        let bar = egui::ProgressBar::new(progress.fraction()).text(progress.text(&run)).desired_width(list.available_width());
+        list.add(bar).on_hover_text("How the run stands in the results store; run_results gives its figures once it is done");
+    }
+}
+
 /// Seconds since 1970, for how long ago a conversation was last active.
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
@@ -8250,7 +8290,7 @@ const SIDEBAR_FOLDED: f32 = 26.0;
 
 /// The conversations in a sidebar at the chat's right edge, beside the conversation, folding to a
 /// strip (spec issue 174, PR 5).
-fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &mut ChatPanel, asked: &mut Option<ChatAsk>) {
+fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
     let width = if state.folded() { SIDEBAR_FOLDED } else { SIDEBAR_WIDTH };
     egui::Panel::right("conversations sidebar").resizable(false).exact_size(width).show(panel, |side| {
         if state.folded() {
@@ -8259,16 +8299,103 @@ fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conv
             }
             return;
         }
+        let lists = conversation.lists_earlier();
         side.horizontal(|row| {
-            row.strong("Conversations");
+            row.strong(if lists { "Conversations" } else { "Context" });
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                if row.small_button("\u{203a}").on_hover_text("Folds the conversations away, the chat taking the width").clicked() {
+                if row.small_button("\u{203a}").on_hover_text("Folds the sidebar away, the chat taking the width").clicked() {
                     *asked = Some(ChatAsk::Fold);
                 }
             });
         });
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(side, |list| conversations_list(list, conversation, state, true, asked));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(side, |list| {
+            if lists {
+                conversations_list(list, conversation, state, true, asked);
+                list.add_space(8.0);
+                list.separator();
+                let open = !state.context_folded();
+                let title = format!("{} Context", if open { "\u{25be}" } else { "\u{25b8}" });
+                if list.add(egui::Label::new(egui::RichText::new(title).strong()).sense(egui::Sense::click())).on_hover_text("What fills the agent's context now: folds or opens").clicked() {
+                    *asked = Some(ChatAsk::FoldContext);
+                }
+                if open {
+                    context_section(list, conversation, markdown, asked);
+                }
+            } else {
+                context_section(list, conversation, markdown, asked);
+            }
+        });
     });
+}
+
+/// Each part's colour in the Context section.
+fn context_colour(kind: crabsim_chat::ContextKind) -> egui::Color32 {
+    use crabsim_chat::ContextKind;
+    match kind {
+        ContextKind::CrabsimTools => egui::Color32::from_rgb(230, 140, 60),
+        ContextKind::CrabsimResults => egui::Color32::from_rgb(220, 190, 80),
+        ContextKind::AgentTools => egui::Color32::from_rgb(170, 120, 220),
+        ContextKind::Messages => egui::Color32::from_rgb(90, 150, 230),
+        ContextKind::Replies => egui::Color32::from_rgb(110, 190, 110),
+        ContextKind::AgentSetup => egui::Color32::from_rgb(150, 150, 150),
+    }
+}
+
+/// What fills the agent's context now (spec issue 174, PR 6): what the agent says it uses, as it
+/// gives it, then a bar of the parts crabsim works out from what passed through the chat, each in
+/// its colour, the estimated ones lighter and marked ≈, and the agent's own breakdown, asked
+/// between turns.
+fn context_section(list: &mut egui::Ui, conversation: &crabsim_chat::Conversation, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
+    let header = conversation.header();
+    let Some(context) = &header.context else {
+        list.weak("The agent hasn't said how much of its context it uses yet");
+        return;
+    };
+    list.label(context.text()).on_hover_text("As the agent says: exact");
+    let parts = conversation.context_parts(Workspace::tool_list_bytes());
+    let size = context.size.max(context.used).max(1) as f32;
+    let (rect, _) = list.allocate_exact_size(egui::vec2(list.available_width(), 12.0), egui::Sense::hover());
+    let painter = list.painter_at(rect);
+    painter.rect_filled(rect, 2.0, list.visuals().extreme_bg_color);
+    let mut left = rect.left();
+    for part in &parts {
+        let width = rect.width() * part.tokens as f32 / size;
+        let colour = context_colour(part.kind);
+        let colour = if part.estimated { colour.gamma_multiply(0.55) } else { colour };
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2((left + width).min(rect.right()), rect.bottom())), 0.0, colour);
+        left += width;
+    }
+    // What the agent says it uses, drawn solid around the parts.
+    let used = rect.width() * context.used as f32 / size;
+    painter.rect_stroke(egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + used, rect.bottom())), 2.0, egui::Stroke::new(1.0, list.visuals().strong_text_color()), egui::StrokeKind::Inside);
+    for part in &parts {
+        list.horizontal(|row| {
+            let (swatch, _) = row.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let colour = context_colour(part.kind);
+            row.painter().rect_filled(swatch, 2.0, if part.estimated { colour.gamma_multiply(0.55) } else { colour });
+            let amount = if part.estimated { format!("\u{2248}{}", crabsim_chat::conversation::thousands(part.tokens)) } else { crabsim_chat::conversation::thousands(part.tokens) };
+            let hover = if part.estimated { "Estimated by crabsim, about four bytes a token, from what passed through the chat" } else { "As the agent says" };
+            let hover = match part.kind {
+                crabsim_chat::ContextKind::CrabsimTools => format!("{hover}. crabsim's whole tool list and instructions: an agent that loads tools as it needs them, as Claude Code does, may hold less"),
+                crabsim_chat::ContextKind::AgentSetup => format!("{hover}: the rest of what the agent says it uses, its own system prompt, tools and memory"),
+                _ => hover.to_string(),
+            };
+            row.add(egui::Label::new(format!("{amount} {}", part.kind.name())).truncate()).on_hover_text(hover);
+        });
+    }
+    let button = list.add_enabled(conversation.can_ask_breakdown(), egui::Button::new("Exact breakdown"));
+    let button = button.on_hover_text("Asks the agent for its own breakdown, through its /context; it doesn't show in the conversation").on_disabled_hover_text("The agent gives it between turns, if it offers /context");
+    if button.clicked() {
+        *asked = Some(ChatAsk::Breakdown);
+    }
+    if conversation.breakdown_asked() {
+        list.horizontal(|row| {
+            spinner(row);
+            row.weak("Asking the agent");
+        });
+    } else if let Some(breakdown) = conversation.breakdown() {
+        egui_commonmark::CommonMarkViewer::new().show(list, markdown, breakdown);
+    }
 }
 
 /// New conversation, the open one marked, then the earlier ones newest first, each a click away
@@ -8440,18 +8567,26 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 inside.label(text);
             });
         }
-        ChatEntry::User { text, steered, attached } => {
+        ChatEntry::User { text, steered, attached, waits } => {
             list.add_space(6.0);
-            egui::Frame::new().fill(egui::Color32::from_rgb(40, 52, 72)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
+            // A message sent while the agent works shows dimmed until the agent takes it in (#233).
+            let fill = if *waits { egui::Color32::from_rgb(34, 38, 46) } else { egui::Color32::from_rgb(40, 52, 72) };
+            egui::Frame::new().fill(fill).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
                 inside.set_width(inside.available_width());
-                inside.label(text);
+                if *waits {
+                    inside.weak(text);
+                } else {
+                    inside.label(text);
+                }
                 let mut with: Vec<&str> = attached.model.iter().map(String::as_str).collect();
                 with.extend(attached.objects.iter().map(String::as_str));
                 if !with.is_empty() {
                     inside.weak(format!("with {}", with.join(", ")));
                 }
-                if *steered {
-                    inside.weak("into the agent's running turn");
+                if *waits {
+                    inside.weak("waiting for the agent").on_hover_text("Sent while the agent works: it shows plainly once the agent takes it in");
+                } else if *steered {
+                    inside.weak("taken into the agent's running turn");
                 }
             });
             list.add_space(4.0);
@@ -8474,7 +8609,8 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 crabsim_chat::ToolStatus::Completed => ("done", egui::Color32::from_rgb(110, 190, 110)),
                 crabsim_chat::ToolStatus::Failed => ("failed", egui::Color32::from_rgb(220, 90, 90)),
             };
-            let line = egui::RichText::new(format!("{}  ({mark})", call.line())).color(colour);
+            // Backticks in the agent's titles, such as Claude Code's, drawn as code (spec issue 174, PR 6).
+            let line = marked(list, &format!("{}  ({mark})", call.line()), colour);
             // Not a `CollapsingHeader`, whose title never wraps or shortens and so would widen the
             // chat: the line is cut short to the chat's width, all of it shown on hover.
             let id = list.make_persistent_id(("chat tool", &call.id));
@@ -9485,6 +9621,100 @@ mod tests {
         }
         problems.dedup();
         problems
+    }
+
+    /// A tool's title with backticks, as Claude Code words its own, draws them as code, the line
+    /// cut short to the chat (spec issue 174, PR 6).
+    #[test]
+    fn backticks_in_a_tool_title_are_drawn_as_code() {
+        let call = crabsim_chat::ToolCall {
+            id: "toolu_1".to_string(),
+            title: "Run `cargo test -p crabsim-chat`".to_string(),
+            kind: "execute".to_string(),
+            status: crabsim_chat::ToolStatus::Completed,
+            whose: crabsim_chat::Whose::Agent,
+            content: Vec::new(),
+            locations: Vec::new(),
+            input: serde_json::Value::Null,
+            output: serde_json::Value::Null,
+            hidden: false,
+            note: None,
+        };
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut panel = ChatPanel::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+        let output = ctx.run_ui(input, |root| {
+            let mut asked = None;
+            chat_entry(root, 0, &ChatEntry::Tool(call.clone()), &mut markdown, &mut panel, &mut asked);
+        });
+        let galley = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Text(text) if text.galley.job.text.starts_with("Run ") => Some(text.galley.clone()),
+            _ => None,
+        }).expect("the tool's line is drawn");
+        assert_eq!(galley.job.text, "Run cargo test -p crabsim-chat  (done)", "no backticks shown");
+        let families: Vec<&egui::FontFamily> = galley.job.sections.iter().map(|section| &section.format.font_id.family).collect();
+        assert_eq!(families, [&egui::FontFamily::Proportional, &egui::FontFamily::Monospace, &egui::FontFamily::Proportional], "the code a section of its own");
+    }
+
+    /// The Context section (spec issue 174, PR 6) can be read in the sidebar: what the agent says
+    /// it uses, each part estimated and marked so, and the agent's own breakdown once asked.
+    #[test]
+    fn the_context_section_can_be_read_with_its_estimates_marked() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/breakdown.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let until = |workspace: &mut Workspace, done: &dyn Fn(&crabsim_chat::Conversation) -> bool| {
+            while !done(workspace.chat().unwrap().conversation()) {
+                assert!(std::time::Instant::now() < deadline);
+                workspace.poll_chat();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready);
+        workspace.chat_mut().unwrap().send("Where does line.json stand?");
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready && conversation.header().context.is_some());
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
+            let mut texts = String::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    chat_side_panel(root, workspace, &[], panel, &mut markdown);
+                    inspector_panel(root, |panel| panel.label("Status"));
+                });
+                texts = drawn_text(&output);
+            }
+            texts
+        };
+        let mut panel = ChatPanel::default();
+        assert!(frame(&workspace, &mut panel).contains("Context"), "the header's button, for an agent that lists no conversations");
+        panel.toggle_sidebar();
+        let drawn = frame(&workspace, &mut panel);
+        for shown in ["Context 20k of 200k (10%)", "\u{2248}", "crabsim's tools", "the agent's own setup", "Exact breakdown"] {
+            assert!(drawn.contains(shown), "{shown:?} in {drawn}");
+        }
+        let problems = unreadable_frames(&workspace, &mut panel, "context");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        workspace.chat_mut().unwrap().ask_breakdown().unwrap();
+        until(&mut workspace, &|conversation| !conversation.breakdown_asked());
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Context Usage") && drawn.contains("MCP tools: 9k tokens"), "{drawn}");
+        let problems = unreadable_frames(&workspace, &mut panel, "breakdown");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The earlier conversations (spec issue 174, PR 5) can be read across the chat, as the sidebar

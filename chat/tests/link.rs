@@ -67,6 +67,14 @@ fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_rec
     assert!(why.starts_with("The agent ended (exit code 0)"), "{why}");
     assert!(chat.conversation().tool("toolu_02").is_some());
     assert!(woken.load(Ordering::Relaxed) > 0, "the link woke the window");
+    // Times are noted as comments (spec issue 174, PR 6): the first line, and again only once a
+    // second has passed, so a quick session has one.
+    let text = std::fs::read_to_string(&log).unwrap();
+    let stamps: Vec<&str> = text.lines().filter(|line| line.starts_with("# ")).collect();
+    assert_eq!(stamps.len(), 1, "{text}");
+    assert!(text.starts_with("# 20"), "{text}");
+    let stamp = stamps[0].trim_start_matches("# ");
+    assert_eq!(stamp.len(), "2026-12-08 21:16:52.123 +01:00".len(), "the local time to the millisecond, with its offset: {stamp}");
     // What was recorded replays.
     let recorded = Recording::read(&log).unwrap();
     assert!(recorded.steps.len() > 10, "{recorded:?}");

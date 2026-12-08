@@ -38,6 +38,8 @@ pub struct ChatPanel {
     list: List,
     /// The sidebar is folded to a strip.
     folded: bool,
+    /// The sidebar's Context section is folded (spec issue 174, PR 6).
+    context_folded: bool,
     /// How many earlier conversations the list shows.
     pub listed: usize,
     /// The conversation the window kept things for, by `Conversation::generation`.
@@ -189,13 +191,30 @@ impl ChatPanel {
     /// window was, and its sidebar. Not shown before it is opened, since its agent starts only then.
     pub fn with_remembered(remembered: Remembered) -> ChatPanel {
         let list = if remembered.sidebar.is_some() { List::Side } else { List::Hidden };
-        ChatPanel { out: remembered.out, place: remembered.place, list, folded: remembered.sidebar == Some(true), listed: LISTED, ..ChatPanel::default() }
+        ChatPanel { out: remembered.out, place: remembered.place, list, folded: remembered.sidebar == Some(true), context_folded: remembered.context_folded, listed: LISTED, ..ChatPanel::default() }
     }
 
     /// What crabsim remembers of the chat for the next window.
     pub fn remembered(&self) -> Remembered {
         let sidebar = (self.list != List::Hidden).then_some(self.folded);
-        Remembered { out: self.out, place: self.place.clone(), sidebar }
+        Remembered { out: self.out, place: self.place.clone(), sidebar, context_folded: self.context_folded }
+    }
+
+    /// The header's Context button, for an agent that lists no earlier conversations: the sidebar
+    /// with the Context section, or none.
+    pub fn toggle_sidebar(&mut self) {
+        self.list = if self.list == List::Side { List::Hidden } else { List::Side };
+        self.folded = false;
+    }
+
+    /// Whether the sidebar's Context section is folded.
+    pub fn context_folded(&self) -> bool {
+        self.context_folded
+    }
+
+    /// Folds the sidebar's Context section, or opens it again.
+    pub fn fold_context(&mut self) {
+        self.context_folded = !self.context_folded;
     }
 
     /// Where the earlier conversations show.
@@ -364,6 +383,8 @@ pub struct Remembered {
     pub place: Option<WindowPlace>,
     /// The conversations sidebar showed, folded or not (spec issue 174, PR 5).
     pub sidebar: Option<bool>,
+    /// The sidebar's Context section was folded (spec issue 174, PR 6).
+    pub context_folded: bool,
 }
 
 impl Remembered {
@@ -376,7 +397,8 @@ impl Remembered {
             Some("open") => Some(false),
             _ => None,
         };
-        Remembered { out: whole["chat"]["out"].as_bool().unwrap_or(false), place: place_in(&whole["chat"]), sidebar }
+        let context_folded = whole["chat"]["context"].as_str() == Some("folded");
+        Remembered { out: whole["chat"]["out"].as_bool().unwrap_or(false), place: place_in(&whole["chat"]), sidebar, context_folded }
     }
 
     /// Writes it into `file` as its `chat`, keeping whatever else the file holds.
@@ -385,6 +407,9 @@ impl Remembered {
         let mut chat = serde_json::json!({ "out": self.out });
         if let Some(folded) = self.sidebar {
             chat["sidebar"] = (if folded { "folded" } else { "open" }).into();
+        }
+        if self.context_folded {
+            chat["context"] = "folded".into();
         }
         if let Some(place) = &self.place {
             put_place(&mut chat, place);

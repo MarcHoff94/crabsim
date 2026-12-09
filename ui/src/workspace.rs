@@ -525,6 +525,15 @@ impl Workspace {
         ["expectation", "entering_mu"].iter().map(|kind| catalogue.call("syntax", json!({ "kind": kind })).map(|syntax| Syntax::from_json(&syntax)).map_err(|error| error.to_string())).collect()
     }
 
+    /// The mix the open model sends to the Stations of a needed line, by its id and text, in
+    /// words (spec issue 255), worked out without a run through `query_model`'s `mix`.
+    pub fn check_mix(&self, id: &str, text: &str) -> Result<Vec<String>, String> {
+        let check = crabsim_model::expect::Check::parse(text).map_err(|error| error.to_string())?;
+        let to = check.named().ok_or("the line names no class")?;
+        let answer = self.query(json!({ "kind": "mix", "to": to }))?;
+        Ok(crate::status::mix_words(&answer, id))
+    }
+
     /// How many of the open model's requests wait for the user's answer, from the model file as
     /// the window last read it, so the top bar says so without reading the status.
     pub fn waiting_for_user(&self) -> usize {

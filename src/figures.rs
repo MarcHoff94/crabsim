@@ -146,6 +146,9 @@ pub enum Figure {
     PlanStep,
     /// The MU's current step, by the class or instance it names (ADR 0030).
     Step,
+    /// How many instances a class of Stations has, for a "needed" line (spec issue 255): read from
+    /// the model, never from a run.
+    Count,
 }
 
 use Figure::*;
@@ -168,7 +171,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 38] = [
+    pub const ALL: [Figure; 39] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -207,6 +210,7 @@ impl Figure {
         NextDestination,
         PlanStep,
         Step,
+        Count,
     ];
 
     /// The figure called `name`.
@@ -255,6 +259,7 @@ impl Figure {
             NextDestination => "next_destination",
             PlanStep => "plan_step",
             Step => "step",
+            Count => "count",
         }
     }
 
@@ -298,13 +303,14 @@ impl Figure {
             MuClass => "the MU's class; always: each MU's as it enters an object, as a limit on which it takes",
             NextDestination => "where the MU goes next: its detour, or else its work plan's step",
             PlanStep => "the step of its work plan the MU is on, from 1",
+            Count => "how many instances a class of Stations has, only in a needed line, `Weld.count = needed for 60/h, 30% Frame`: met when it has exactly as many as the rate and mix need",
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
         }
     }
 
     pub fn unit(self) -> Unit {
         match self {
-            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep => Unit::Count,
+            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count => Unit::Count,
             MeanMus => Unit::Mus,
             WorkingShare | BlockedShare | IdleShare | ReceivingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
             | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare => Unit::Share,
@@ -330,7 +336,7 @@ impl Figure {
             ThroughputPerHour | MeanLeadTime | LeadTime => DRAIN,
             MeanMus | MinMus | MaxMus | MedianMus => FILL_KINDS,
             FullShare => &[ObjectKind::Buffer],
-            MusOnPlan | MusOffPlan => STATION,
+            MusOnPlan | MusOffPlan | Count => STATION,
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
@@ -356,7 +362,7 @@ impl Figure {
     /// The scopes it can be read over.
     pub fn scopes(self) -> &'static [ScopeKind] {
         match self {
-            MinMus | MaxMus | MedianMus | MaxLengthTakenShare | MaxCrossingTime => SINCE,
+            MinMus | MaxMus | MedianMus | MaxLengthTakenShare | MaxCrossingTime | Count => SINCE,
             Mus => NOW_AND_ALWAYS,
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
@@ -410,7 +416,7 @@ impl Figure {
             SwitchingShare => object.cross.as_ref().and_then(|cross| share(cross.time_switching)),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Count => None,
         }
     }
 
@@ -426,7 +432,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Count => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }

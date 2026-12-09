@@ -704,6 +704,11 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             ui.status_window.syntax = Some(ui.workspace.syntax());
             return;
         }
+        StatusAction::CheckMix { id, text } => {
+            let found = ui.workspace.check_mix(id, text);
+            ui.status_window.mixes.insert(id.clone(), found);
+            return;
+        }
     };
     match done {
         Ok(note) => {
@@ -5718,6 +5723,20 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                         ui.indent(("details", &line.id), |inside| {
                             for detail in line.details(&check.settings, check.checked_at.as_deref()) {
                                 prose(inside, &detail);
+                            }
+                            if crabsim_ui::status::is_needed_line(&line.text) {
+                                if inside.small_button("Check the mix").on_hover_text("Work out, without a run, the mix of MU classes the model sends to these Stations, and how many they need").clicked() {
+                                    acted = Some(StatusAction::CheckMix { id: line.id.clone(), text: line.text.clone() });
+                                }
+                                match state.mixes.get(&line.id) {
+                                    Some(Ok(words)) => words.iter().for_each(|said| {
+                                        prose(inside, said);
+                                    }),
+                                    Some(Err(error)) => {
+                                        inside.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+                                    }
+                                    None => {}
+                                }
                             }
                         });
                     }

@@ -843,6 +843,41 @@ pub struct DraftEdit {
     pub revised: Option<String>,
 }
 
+/// Whether a line is a "needed" line, which the mix check is offered for.
+pub fn is_needed_line(text: &str) -> bool {
+    crabsim_model::expect::Check::parse(text).is_ok_and(|check| check.is_needed())
+}
+
+/// What `query_model`'s `mix` found for the needed line `id`, in words for the Status window.
+pub fn mix_words(answer: &Value, id: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let to = answer["to"].as_str().unwrap_or_default();
+    let line = answer["lines"].as_array().into_iter().flatten().find(|line| line["id"] == id);
+    if let Some(line) = line {
+        words.push(format!("The line's mix: {}", text(&line["line_mix"])));
+        match line["model_mix"].as_str() {
+            Some(model) if line["drifts"] == true => words.push(format!("The model sends {model}: further from the line's than its tolerance, so a run won't meet it")),
+            Some(model) => words.push(format!("The model sends {model}: within the line's tolerance")),
+            None => {}
+        }
+        match (line["count"].as_u64(), line["needed"].as_u64()) {
+            (Some(count), Some(needed)) => words.push(format!("{to} has {count}, {needed} needed: {}", text(&line["working"]))),
+            _ => words.push(capitalised(&text(&line["working"]))),
+        }
+    }
+    if answer["settled"] != true {
+        let partly: Vec<String> = answer["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|source| source["reach"] == "sometimes" || (source["reach"] == "always" && source["per_hour"].is_null()))
+            .map(|source| text(&source["source"]))
+            .collect();
+        words.push(format!("Only a run tells the whole mix: {} send{} MUs elsewhere too, or as fast as they leave", partly.join(", "), if partly.len() == 1 { "s" } else { "" }));
+    }
+    words
+}
+
 /// What the user does in the Status window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatusAction {
@@ -864,6 +899,9 @@ pub enum StatusAction {
     Select(String),
     /// Shows the examples of lines `syntax` gives.
     Syntax,
+    /// Works out, without a run, the mix the model sends to a needed line's Stations, by the
+    /// line's id and text (spec issue 255).
+    CheckMix { id: String, text: String },
 }
 
 impl StatusAction {
@@ -931,6 +969,8 @@ pub struct StatusWindow {
     pub syntax: Option<Result<Vec<Syntax>, String>>,
     /// The lines typed, as checked against the model.
     pub checks: LineChecks,
+    /// For each needed line checked, by its id, what the mix check found, in words.
+    pub mixes: HashMap<String, Result<Vec<String>, String>>,
 }
 
 impl StatusWindow {

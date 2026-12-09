@@ -23,6 +23,7 @@ pub use agree::{Answer, Draft, Line, LinePlace, Request, RequestState, RunSettin
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
+pub mod needed;
 pub mod path;
 mod read;
 mod routes;

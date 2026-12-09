@@ -138,6 +138,7 @@ impl DecisionNames {
             Readout::Class(kind) => format!("class = {}", self.class(*kind)),
             Readout::Destination(destination) => format!("destination = {}", self.destination(*destination).unwrap_or_else(none)),
             Readout::Step(step) => format!("step = {}", self.destination(*step).unwrap_or_else(none)),
+            Readout::Orientation(crosswise) => format!("orientation = {}", if *crosswise { "crosswise" } else { "lengthwise" }),
             Readout::TimeOfDay(time) => format!("time of day = {}", crate::rules::time_of_day_text(*time)),
             Readout::State { object, state } => format!("{}.state now = {}", self.object(*object), state_word(*state)),
             Readout::Figure { object, figure, scope, value } => {

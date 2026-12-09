@@ -112,6 +112,8 @@ pub enum Readout {
     Destination(DestinationId),
     /// The MU's current step, `NO_DESTINATION` without one.
     Step(DestinationId),
+    /// How the MU lay, crosswise or not (ADR 0034).
+    Orientation(bool),
     /// The time of day from the run's start.
     TimeOfDay(SimTime),
     /// An object's state now, as the statistics keep it.

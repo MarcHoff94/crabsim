@@ -344,11 +344,11 @@ impl MaterialFlow for ModelObject {
 /// (`EventContext::decides_times`), so the rest keep `enter` as it was.
 #[cold]
 #[inline(never)]
-pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: MoveableUnit, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: MoveableUnit, crosswise: bool, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
     let decided = if context.records_decisions() {
-        decide_time_recorded(others, to, giver, &mu, context)
+        decide_time_recorded(others, to, giver, &mu, crosswise, context)
     } else {
-        context.time_rules(to).and_then(|times| times.decide(&mu, context.routing.next_destination(&mu), &crate::rules::Peers { others, giver }, context.time))
+        context.time_rules(to).and_then(|times| times.decide(&mu, context.routing.next_destination(&mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
     };
     others.get_mut(to).enter_timed(mu, decided, context)
 }
@@ -358,11 +358,11 @@ pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver:
 /// work plan step's own time, which wins over the lines.
 #[cold]
 #[inline(never)]
-fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: &MoveableUnit, context: &mut EventContext) -> Option<SimTime> {
+fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: &MoveableUnit, crosswise: bool, context: &mut EventContext) -> Option<SimTime> {
     use crate::decisions::{Answer, DecidedBy, Noting, RecordedDecision};
     let step = context.routing.next_destination(mu);
     let mut noting = Noting::default();
-    let (line, decided) = context.time_rules(to)?.decide_noting(mu, step, &crate::rules::Peers { others, giver }, context.time, &mut noting);
+    let (line, decided) = context.time_rules(to)?.decide_noting(mu, step, crosswise, &crate::rules::Peers { others, giver }, context.time, &mut noting);
     let mut arriving = mu.clone();
     let answer = match (context.routing.arrive(&mut arriving, to), decided) {
         (Arrival::OnPlan(Some(time)), _) => Answer::PlanStep(time),

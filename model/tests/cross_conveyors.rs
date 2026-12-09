@@ -302,3 +302,29 @@ fn an_exit_side_that_turns_is_read_saved_and_built_and_a_line_sees_how_mus_enter
     // A side listed twice is a problem where it's written.
     assert_problem(&fork(|file| file["instances"][1]["attributes"]["turns"] = json!(["left", "left"])), "/instances/1/attributes/turns/1", "twice");
 }
+
+#[test]
+fn a_rule_reads_how_the_mu_lies_on_the_conveyor_passing_it_on() {
+    // Out of the left side onto a belt that sends MUs lying crosswise to Turner, the rest to Spur.
+    let line = |turns: Value| {
+        fork(|file| {
+            file["instances"][1]["attributes"]["turns"] = turns;
+            file["instances"].as_array_mut().unwrap().extend([
+                json!({ "name": "Belt", "class": "Conveyor", "attributes": { "path": [{ "straight": 4 }], "distribution": { "rules": ["when orientation = crosswise then to Turner", "otherwise to Spur"], "default": "round_robin" } } }),
+                json!({ "name": "Turner", "class": "Drain" }),
+            ]);
+            file["connections"] = json!([
+                { "from": "In", "to": "Cross", "exit": 1, "entrance": 1, "to_side": "back" },
+                { "from": "Cross", "to": "Ahead", "exit": 1, "entrance": 1, "from_side": "front" },
+                { "from": "Cross", "to": "Belt", "exit": 2, "entrance": 1, "from_side": "left" },
+                { "from": "Belt", "to": "Spur", "exit": 1, "entrance": 1 },
+                { "from": "Belt", "to": "Turner", "exit": 2, "entrance": 1 }
+            ]);
+        })
+    };
+    let plain = load(&line(json!([]))).unwrap();
+    assert!(plain.save().contains("when orientation = crosswise then to Turner"));
+    assert!(!moves(&plain, 60, "Belt", "Turner").is_empty() && moves(&plain, 60, "Belt", "Spur").is_empty());
+    let turned = load(&line(json!(["left"]))).unwrap();
+    assert!(moves(&turned, 60, "Belt", "Turner").is_empty() && !moves(&turned, 60, "Belt", "Spur").is_empty());
+}

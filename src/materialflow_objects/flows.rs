@@ -796,7 +796,8 @@ pub(crate) fn enter_deciding_time_from<T: SuccessorContainer + EventInterface + 
 ) -> Result<Option<EventTemplate>, MaterialflowError> {
 	let (keeper, kind) = obj.statistics_and_kind();
 	let giver = crate::rules::Peer { id: *obj.get_object_id(), keeper, kind };
-	crate::materialflow_objects::model_object::enter_deciding_time(others, successor, giver, mu, context)
+	// An object without geometry passes its MUs on lengthwise; a conveyor enters its own.
+	crate::materialflow_objects::model_object::enter_deciding_time(others, successor, giver, mu, false, context)
 }
 
 /// Tells a successor whose geometry counts who hands it the MU entering now. Only the move loop's
@@ -1239,9 +1240,9 @@ fn move_by_rules(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mu
 		unreachable!("only an object with rules is moved by them")
 	};
 	let decided = if context.records_decisions() {
-		ruled.decide_recorded(&mu, destination, obj.successors(), others, context, *obj.get_object_id())
+		ruled.decide_recorded(&mu, destination, false, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(&mu, destination, obj.successors(), others, context.time)
+		ruled.decide(&mu, destination, false, obj.successors(), others, context.time)
 	};
 	let result = match decided {
 		crate::rules::Decided::Listed => match index {
@@ -1274,14 +1275,15 @@ fn move_by_rules(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mu
 fn reserve_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, context: &mut EventContext, others: &mut OtherObjects<'_>, mu_id: u32, index: Option<usize>) -> Option<u32> {
 	let mu = obj.offered_mu(context.time).cloned()?;
 	let destination = context.routing.next_destination(&mu);
+	let crosswise = obj.offered_crosswise();
 	let mut distribution = std::mem::take(obj.distribution_mut());
 	let Distributing::Rules(ruled) = &mut distribution else {
 		unreachable!("only an object with rules is moved by them")
 	};
 	let decided = if context.records_decisions() {
-		ruled.decide_recorded(&mu, destination, obj.successors(), others, context, *obj.get_object_id())
+		ruled.decide_recorded(&mu, destination, crosswise, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(&mu, destination, obj.successors(), others, context.time)
+		ruled.decide(&mu, destination, crosswise, obj.successors(), others, context.time)
 	};
 	let reserved = match decided {
 		crate::rules::Decided::Listed => match index {
@@ -1319,7 +1321,7 @@ pub enum RuleExit {
 /// its own strategy, by its exits' destinations.
 #[cold]
 #[inline(never)]
-pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, others: &OtherObjects<'_>, mu: &MoveableUnit, destination: DestinationId, offer: &dyn Fn(usize) -> Offer, context: &mut EventContext) -> RuleExit {
+pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, others: &OtherObjects<'_>, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, offer: &dyn Fn(usize) -> Offer, context: &mut EventContext) -> RuleExit {
 	let now = context.time;
 	let mut distribution = std::mem::take(obj.distribution_mut());
 	let Distributing::Rules(ruled) = &mut distribution else {
@@ -1327,9 +1329,9 @@ pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T,
 		return RuleExit::Builtin;
 	};
 	let decided = if context.records_decisions() {
-		ruled.decide_recorded(mu, destination, obj.successors(), others, context, *obj.get_object_id())
+		ruled.decide_recorded(mu, destination, crosswise, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(mu, destination, obj.successors(), others, now)
+		ruled.decide(mu, destination, crosswise, obj.successors(), others, now)
 	};
 	let mut pointer = obj.succ_pointer();
 	let successors = obj.successors();

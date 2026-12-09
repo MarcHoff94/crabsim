@@ -46,6 +46,9 @@ fn a_tables_run_is_stored_as_a_stations_and_it_can_be_the_bottleneck() {
     let out = setup.stored(&run, "Out");
     assert!((out[&1]["mus_in"] - 299.0).abs() <= 1.0, "{out:?}");
     assert!(rotor[&1]["working_share"] > 0.95, "{rotor:?}");
+    // Its cycles, each from one indexing's end to the next's.
+    assert_eq!(rotor[&1]["mean_cycle_time_s"], 12.0, "{rotor:?}");
+    assert_eq!(rotor[&1]["mean_dwell_time_s"], 10.0, "{rotor:?}");
     let found = setup.ok("find_bottleneck", json!({ "run": run }));
     assert_eq!(found["likely"]["instance"], "Rotor", "{found}");
 }
@@ -53,7 +56,22 @@ fn a_tables_run_is_stored_as_a_stations_and_it_can_be_the_bottleneck() {
 #[test]
 fn an_expectation_can_be_about_every_indexing_table() {
     let setup = setup("table_expectation");
-    setup.ok("edit_model", json!({ "path": "rotor.json", "changes": [{ "change": "add_expectation", "id": "busy", "text": "every IndexingTable.working_share since start >= 90%" }] }));
+    setup.ok(
+        "edit_model",
+        json!({ "path": "rotor.json", "changes": [
+            { "change": "add_expectation", "id": "busy", "text": "every IndexingTable.working_share since start >= 90%" },
+            { "change": "add_expectation", "id": "cycle", "text": "Rotor.mean_cycle_time_s since start <= 12s" },
+            { "change": "add_expectation", "id": "dwell", "text": "Rotor.mean_dwell_time_s last 10min >= 10s" },
+            { "change": "add_expectation", "id": "quick", "text": "Rotor.mean_cycle_time_s since start <= 11s" }
+        ] }),
+    );
     let checked = setup.ok("check_stage", json!({ "path": "rotor.json", "stage": "verification", "wait": 60, "full": true }));
-    assert!(checked.to_string().contains("\"met\""), "{checked}");
+    let verdict = |id: &str| checked["status"]["expectations"].as_array().unwrap().iter().find(|line| line["id"] == id).map(|line| line["verdict"].clone()).unwrap_or_else(|| panic!("{id} in {checked}"));
+    for id in ["busy", "cycle", "dwell"] {
+        assert_eq!(verdict(id), "met", "{id}: {checked}");
+    }
+    assert_eq!(verdict("quick"), "not_met", "{checked}");
+    // Only a table has them, though it reports as a Station.
+    let refused = setup.err("edit_model", json!({ "path": "rotor.json", "changes": [{ "change": "add_expectation", "text": "every Station.mean_cycle_time_s since start <= 12s" }] }));
+    assert!(refused.to_string().contains("a Station has no `mean_cycle_time_s`"), "{refused}");
 }

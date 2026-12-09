@@ -756,7 +756,7 @@ impl Conveyor {
 			}
 		}
 		others.get_mut(to).arriving(from, on.crosswise);
-		let entered = if context.decides_times() { self.enter_deciding_time(others, to, on.mu, context) } else { others.get_mut(to).enter(on.mu, context) };
+		let entered = if context.decides_times() { self.enter_deciding_time(others, to, on.mu, on.crosswise, context) } else { others.get_mut(to).enter(on.mu, context) };
 		if let Some(entered) = entered.map_err(|_| RunTimeError {})? {
 			context.schedule(entered);
 		}
@@ -767,10 +767,10 @@ impl Conveyor {
 	/// conveyor read as the giver.
 	#[cold]
 	#[inline(never)]
-	fn enter_deciding_time(&self, others: &mut OtherObjects<'_>, to: u32, mu: MoveableUnit, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+	fn enter_deciding_time(&self, others: &mut OtherObjects<'_>, to: u32, mu: MoveableUnit, crosswise: bool, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
 		let (keeper, kind) = self.statistics_and_kind();
 		let giver = crate::rules::Peer { id: self.base.object_id, keeper, kind };
-		crate::materialflow_objects::model_object::enter_deciding_time(others, to, giver, mu, context)
+		crate::materialflow_objects::model_object::enter_deciding_time(others, to, giver, mu, crosswise, context)
 	}
 
 	/// What user code needs as the MU is handed over: its answer goes with it, and into an object
@@ -1032,7 +1032,7 @@ impl Conveyor {
 			}
 			let (mu, from) = (mu.clone(), self.base.object_id);
 			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: leaves[exit] };
-			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, &offer, context) {
+			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, crosswise, &offer, context) {
 				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 				return;
 			}

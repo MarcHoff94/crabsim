@@ -104,6 +104,7 @@ The names in `statistics.statistic`:
 - for Buffers with a limit, `full_share`
 - for Conveyors, `mean_length_taken_share` and `max_length_taken_share` (the whole lengths of the MUs on it, over its length, from 0 to 1) and `mean_crossing_time_s` and `max_crossing_time_s` (from an MU's booking point crossing its start to crossing its end, the longest including the MU on it longest)
 - for Stations that worked on MUs with a work plan or a detour, `mus_on_plan` (worked on for their plan's step or their detour) and `mus_off_plan` (on their way somewhere else, which shows routing mistakes)
+- for IndexingTables, `mean_cycle_time_s` (from one indexing's end to the next's) and `mean_dwell_time_s` (the part of it standing before the indexing)
 - for CrossConveyors, `switching_share` (an MU standing at its centre to turn, or the release time after one, part of `working_share`) and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right` (MUs out of each side that had any)
 
 ## Functions

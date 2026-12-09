@@ -10,7 +10,7 @@ use crate::flows::{
 };
 use super::interruptions::{Interruptible, Interruptions};
 use crate::materialflow_objects::OtherObjects;
-use crate::report::{Capacity, ObjectKind, ObjectState, OccurrenceKind, TableState, WorkLeft};
+use crate::report::{Capacity, ObjectKind, ObjectState, OccurrenceKind, TableFigures, TableState, WorkLeft};
 use crate::statistics::{MachineState, StatisticsKeeper};
 use crate::routing::{Arrival, PlanCounts};
 use crate::flows::{DestinationId, NO_DESTINATION};
@@ -70,6 +70,11 @@ pub struct Indexing {
 	phase: Phase,
 	/// A check whether it can index is queued at the current time.
 	check_queued: bool,
+	/// When it last finished indexing since statistics began, where its next cycle is counted from,
+	/// and when its indexing now began.
+	last_indexed: Option<SimTime>,
+	began: SimTime,
+	figures: TableFigures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +94,17 @@ const INDEXED: u32 = u32::MAX;
 impl Indexing {
 	pub fn new(times: Vec<SimTime>, load: u16, unload: u16, index_time: SimTime) -> Indexing {
 		assert!(!times.is_empty() && usize::from(load) < times.len() && usize::from(unload) < times.len(), "an Indexing table has places, and loads and unloads at one of them");
-		Indexing { times: times.into_boxed_slice(), load, unload, index_time, phase: Phase::Dwelling, check_queued: false }
+		Indexing {
+			times: times.into_boxed_slice(),
+			load,
+			unload,
+			index_time,
+			phase: Phase::Dwelling,
+			check_queued: false,
+			last_indexed: None,
+			began: SimTime::ZERO,
+			figures: TableFigures::default(),
+		}
 	}
 
 	fn places(&self) -> u16 {
@@ -590,6 +605,7 @@ impl MultiStation {
 			let indexing = self.indexing.as_deref_mut().expect("an Indexing table");
 			let duration = indexing.index_time;
 			indexing.phase = Phase::Indexing(context.time + duration);
+			indexing.began = context.time;
 			context.record(OccurrenceKind::Indexing { object_id, duration });
 			context.schedule(self.exit_event(INDEXED, duration));
 			return Ok(());
@@ -602,6 +618,13 @@ impl MultiStation {
 			return Ok(());
 		}
 		indexing.phase = Phase::Dwelling;
+		// A cycle runs from one indexing's end to the next's, its dwell up to the indexing's start.
+		if let Some(last) = indexing.last_indexed {
+			indexing.figures.cycles += 1;
+			indexing.figures.time_cycling += context.time.saturating_sub(last);
+			indexing.figures.time_dwelling += indexing.began.saturating_sub(last);
+		}
+		indexing.last_indexed = Some(context.time);
 		let places = indexing.places();
 		for place in &mut self.places {
 			place.position = (place.position + 1) % places;
@@ -742,12 +765,20 @@ impl EventInterface for MultiStation {
 		if let Some(indexing) = self.indexing.as_deref_mut() {
 			indexing.phase = Phase::Dwelling;
 			indexing.check_queued = false;
+			indexing.last_indexed = None;
+			indexing.began = SimTime::ZERO;
+			indexing.figures = TableFigures::default();
 		}
 	}
 	fn clear_statistics(&mut self, now: SimTime) {
 		self.interruptions.clear_statistics(now, &self.statistics);
 		self.statistics.clear(now);
 		self.plan = PlanCounts::default();
+		// Cycles are counted afresh from the next indexing's end, so none straddles the clearing.
+		if let Some(indexing) = self.indexing.as_deref_mut() {
+			indexing.last_indexed = None;
+			indexing.figures = TableFigures::default();
+		}
 	}
 	fn report(&self, now: SimTime) -> ObjectState {
 		let work: Vec<WorkLeft> = self
@@ -786,7 +817,7 @@ impl EventInterface for MultiStation {
 				for place in &self.places {
 					places[usize::from(place.position)] = Some(place.mu.id);
 				}
-				Box::new(TableState { places, load_place: indexing.load, unload_place: indexing.unload, indexing: indexing.phase != Phase::Dwelling })
+				Box::new(TableState { places, load_place: indexing.load, unload_place: indexing.unload, indexing: indexing.phase != Phase::Dwelling, figures: indexing.figures })
 			}),
 		}
 	}

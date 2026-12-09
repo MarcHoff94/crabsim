@@ -122,7 +122,9 @@ fn the_picture_follows_the_table_as_the_run_does() {
         let state = run.state();
         let shown = picture.object(table).unwrap();
         assert_eq!(shown.process(), object(&state, table).process, "at {now:?}");
-        assert_eq!(shown.table(), object(&state, table).table.as_deref(), "at {now:?}");
+        // Its cycles are statistics, which only a full state brings.
+        let without_figures = |table: &crabsim::TableState| crabsim::TableState { figures: crabsim::TableFigures::default(), ..table.clone() };
+        assert_eq!(shown.table().map(without_figures), object(&state, table).table.as_deref().map(without_figures), "at {now:?}");
     }
 }
 
@@ -155,4 +157,39 @@ fn a_table_whose_unloaded_mu_cant_leave_waits_blocked_before_indexing_again() {
         .filter(|o| o.time > secs(39) && matches!(o.kind, OccurrenceKind::Indexing { .. }))
         .count();
     assert_eq!(indexing_after_39, 0, "it doesn't index while its unload place is taken");
+}
+
+#[test]
+fn a_tables_mean_cycle_and_dwell_are_counted_from_one_indexings_end_to_the_next() {
+    use crabsim::figures::Figure;
+    let (model, table, _) = line(1);
+    let (mut run, _) = run_to(&model, 100);
+    // Indexings end at 3 s, 15 s and every 12 s to 99 s: 8 cycles of 12 s, each standing 10 s.
+    let state = run.state();
+    let figures = object(&state, table).table.as_ref().unwrap().figures;
+    assert_eq!((figures.cycles, figures.time_cycling, figures.time_dwelling), (8, secs(96), secs(80)));
+    assert_eq!(Figure::MeanCycleTime.value(object(&state, table)), Some(12.0));
+    assert_eq!(Figure::MeanDwellTime.value(object(&state, table)), Some(10.0));
+    // Over the stretch from 50 s: the cycles ending at 63, 75, 87 and 99 s.
+    let (earlier_run, _) = run_to(&model, 50);
+    let earlier = earlier_run.state();
+    assert_eq!(Figure::MeanCycleTime.value_over(object(&earlier, table), object(&state, table)), Some(12.0));
+    // A Station that isn't a table has neither.
+    let mut plain = ModelDescription::new();
+    let source = plain.add_source(secs(1));
+    let station = plain.add_station(secs(1), never_fails());
+    let drain = plain.add_drain();
+    plain.connect(source, station);
+    plain.connect(station, drain);
+    let (plain_run, _) = run_to(&plain, 10);
+    assert_eq!(Figure::MeanCycleTime.value(object(&plain_run.state(), station)), None);
+    // Clearing statistics counts afresh from the next indexing's end, 111 s.
+    run.clear_statistics();
+    run.advance_to(secs(124)).unwrap();
+    let figures = object(&run.state(), table).table.as_ref().unwrap().figures;
+    assert_eq!((figures.cycles, figures.time_cycling), (1, secs(12)));
+    // Reset forgets them.
+    run.reset();
+    run.init().unwrap();
+    assert_eq!(object(&run.state(), table).table.as_ref().unwrap().figures, crabsim::TableFigures::default());
 }

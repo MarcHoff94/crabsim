@@ -298,6 +298,26 @@ pub struct TableState {
     pub load_place: u16,
     pub unload_place: u16,
     pub indexing: bool,
+    pub figures: TableFigures,
+}
+
+/// An Indexing table's cycles since statistics began (ADR 0034): each from one indexing's end to
+/// the next's, its dwell the part before that indexing began, so they add up over a stretch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableFigures {
+    pub cycles: u64,
+    pub time_cycling: SimTime,
+    pub time_dwelling: SimTime,
+}
+
+impl TableFigures {
+    pub fn mean_cycle(&self) -> Option<SimTime> {
+        (self.cycles > 0).then(|| SimTime::from_millis(self.time_cycling.as_millis() / self.cycles))
+    }
+
+    pub fn mean_dwell(&self) -> Option<SimTime> {
+        (self.cycles > 0).then(|| SimTime::from_millis(self.time_dwelling.as_millis() / self.cycles))
+    }
 }
 
 /// Where an MU on a conveyor is at a state's time and how it moves (ADR 0022).

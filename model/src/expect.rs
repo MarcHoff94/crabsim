@@ -800,6 +800,12 @@ pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
     })
 }
 
+/// Whether an object of the built-in class `built_in` has `figure`: an Indexing table's cycle and
+/// dwell only it, though it reports as a Station.
+pub fn has_figure(built_in: &str, figure: Figure) -> bool {
+    kind_of(built_in).is_some_and(|kind| figure.applies_to(kind)) && (!figure.of_table() || built_in == "IndexingTable")
+}
+
 // ---------- Against a model ----------
 
 /// An expectation bound to a valid model: its line and the instances it is about, by id.
@@ -904,8 +910,8 @@ impl Model {
         if check.on_entry() {
             return self.fits_entering(check, kind, built_in);
         }
-        if !check.figure.applies_to(kind) {
-            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.applies_to(kind)).map(|figure| figure.name()).collect();
+        if !has_figure(built_in, check.figure) {
+            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| has_figure(built_in, **figure)).map(|figure| figure.name()).collect();
             return Err(format!("{} {built_in} has no `{}`: its figures are {}", crate::article(built_in), check.figure.name(), names.join(", ")));
         }
         if check.is_limit() && !check.figure.limit_kept(kind, check.comparison.upper()) {

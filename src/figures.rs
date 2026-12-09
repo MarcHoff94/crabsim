@@ -134,6 +134,10 @@ pub enum Figure {
     MusOutBack,
     MusOutLeft,
     MusOutRight,
+    /// An Indexing table's mean time from one indexing's end to the next's (ADR 0034).
+    MeanCycleTime,
+    /// An Indexing table's mean time standing between indexings.
+    MeanDwellTime,
     /// The MUs an object holds.
     Mus,
     /// Each MU's lead time as it enters a Drain.
@@ -172,7 +176,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 41] = [
+    pub const ALL: [Figure; 43] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -206,6 +210,8 @@ impl Figure {
         MusOutBack,
         MusOutLeft,
         MusOutRight,
+        MeanCycleTime,
+        MeanDwellTime,
         Mus,
         LeadTime,
         State,
@@ -253,6 +259,8 @@ impl Figure {
             MeanCrossingTime => "mean_crossing_time_s",
             MaxCrossingTime => "max_crossing_time_s",
             SwitchingShare => "switching_share",
+            MeanCycleTime => "mean_cycle_time_s",
+            MeanDwellTime => "mean_dwell_time_s",
             MusOutFront => "mus_out_front",
             MusOutBack => "mus_out_back",
             MusOutLeft => "mus_out_left",
@@ -299,6 +307,8 @@ impl Figure {
             MaxLengthTakenShare => "the most share of its length its MUs took",
             MeanCrossingTime => "mean time from an MU's booking point crossing its start to crossing its end",
             MaxCrossingTime => "the longest crossing, including the MU on it longest",
+            MeanCycleTime => "an Indexing table's mean cycle: from one indexing's end to the next's, its dwell and its index time, longer than its slowest place's work while it waits for MUs or for its unload place to empty",
+            MeanDwellTime => "an Indexing table's mean time standing between indexings, while its places work",
             SwitchingShare => "share of the time an MU stood at its centre to turn, or the release time after one ran",
             MusOutFront => "MUs out of its front side",
             MusOutBack => "MUs out of its back side",
@@ -322,7 +332,7 @@ impl Figure {
             WorkingShare | BlockedShare | IdleShare | ReceivingShare | LoadingShare | UnloadingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
             | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare => Unit::Share,
             ThroughputPerHour => Unit::PerHour,
-            MeanLeadTime | MeanCrossingTime | MaxCrossingTime | LeadTime => Unit::Time,
+            MeanLeadTime | MeanCrossingTime | MaxCrossingTime | MeanCycleTime | MeanDwellTime | LeadTime => Unit::Time,
             State => Unit::State,
             MuClass | NextDestination | Step | Orientation => Unit::Name,
         }
@@ -343,12 +353,17 @@ impl Figure {
             ThroughputPerHour | MeanLeadTime | LeadTime => DRAIN,
             MeanMus | MinMus | MaxMus | MedianMus => FILL_KINDS,
             FullShare => &[ObjectKind::Buffer],
-            MusOnPlan | MusOffPlan | LoadingShare | UnloadingShare => STATION,
+            MusOnPlan | MusOffPlan | LoadingShare | UnloadingShare | MeanCycleTime | MeanDwellTime => STATION,
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
             MuClass | NextDestination | PlanStep | Step | Orientation => NONE,
         }
+    }
+
+    /// Whether only an Indexing table has it, which reports as a Station.
+    pub fn of_table(self) -> bool {
+        matches!(self, MeanCycleTime | MeanDwellTime)
     }
 
     pub fn applies_to(self, kind: ObjectKind) -> bool {
@@ -424,6 +439,8 @@ impl Figure {
             MeanCrossingTime => object.belt.as_ref().and_then(|belt| belt.crossing_mean()).map(SimTime::as_secs_f64),
             MaxCrossingTime => object.belt.as_ref().map(|belt| belt.crossing_max.as_secs_f64()),
             SwitchingShare => object.cross.as_ref().and_then(|cross| share(cross.time_switching)),
+            MeanCycleTime => object.table.as_ref().and_then(|table| table.figures.mean_cycle()).map(SimTime::as_secs_f64),
+            MeanDwellTime => object.table.as_ref().and_then(|table| table.figures.mean_dwell()).map(SimTime::as_secs_f64),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
             LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation => None,
@@ -501,6 +518,12 @@ impl Figure {
                 (crossings > 0).then(|| mean_time(difference(from.crossing_total, to.crossing_total), crossings))
             }
             SwitchingShare => share(earlier.cross.as_ref()?.time_switching, later.cross.as_ref()?.time_switching),
+            MeanCycleTime | MeanDwellTime => {
+                let (from, to) = (earlier.table.as_ref()?.figures, later.table.as_ref()?.figures);
+                let cycles = to.cycles.saturating_sub(from.cycles);
+                let (a, b) = if self == MeanCycleTime { (from.time_cycling, to.time_cycling) } else { (from.time_dwelling, to.time_dwelling) };
+                (cycles > 0).then(|| mean_time(difference(a, b), cycles))
+            }
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => {
                 let side = self.side().index();
                 count(earlier.cross.as_ref()?.mus_out[side], later.cross.as_ref()?.mus_out[side])

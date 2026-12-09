@@ -246,7 +246,7 @@ fn crabsim_remembers_whether_the_chat_was_out_and_where_its_window_was() {
     // Docked back, it says so, and keeps its window's place for when it pops out again.
     panel.dock();
     panel.remembered().write(&file).unwrap();
-    assert_eq!(Remembered::read(&file), Remembered { out: false, place: Some(place.clone()), sidebar: None });
+    assert_eq!(Remembered::read(&file), Remembered { out: false, place: Some(place.clone()), sidebar: None, context_folded: false });
     // The file keeps what else is in it.
     std::fs::write(&file, r#"{"main":{"x":1},"chat":{"out":true}}"#).unwrap();
     panel.remembered().write(&file).unwrap();
@@ -559,4 +559,48 @@ fn crabsim_remembers_the_conversations_sidebar_and_whether_it_was_folded() {
     panel.toggle_list();
     panel.remembered().write(&file).unwrap();
     assert_eq!(Remembered::read(&file).sidebar, Some(false));
+    // Its Context section folds on its own (spec issue 174, PR 6).
+    assert!(!panel.context_folded());
+    panel.fold_context();
+    panel.remembered().write(&file).unwrap();
+    assert!(ChatPanel::with_remembered(Remembered::read(&file)).context_folded());
+}
+
+// What the trials asked for (spec issue 174, PR 6).
+
+/// A run the agent started gets a progress bar, read from the results store through the window's
+/// own catalogue, and read no more once it is done.
+#[test]
+fn a_run_the_agent_started_shows_how_far_it_has_got() {
+    let folder = Folder::new("runs");
+    {
+        let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+        let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/demo.json")).unwrap();
+        user.call("write_model", serde_json::json!({ "path": "line.json", "text": demo })).unwrap();
+        let started = user.call("start_run", serde_json::json!({ "model": "line.json", "length": "1h", "observations": 2 })).unwrap();
+        assert_eq!(started["run"], "run-1");
+        user.wait_for_runs();
+    }
+    let (mut workspace, _started) = workspace(&folder, "run-progress.acp");
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
+    let now = Instant::now();
+    assert_eq!(workspace.sync_runs(now), (false, false), "no run yet");
+    workspace.chat_mut().unwrap().send("Run line.json for an hour, twice");
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| chat.conversation().tool("toolu_1").is_some_and(|call| !call.runs().is_empty()));
+    let (changed, going) = workspace.sync_runs(now);
+    assert!(changed);
+    let progress = workspace.run_progress("run-1").expect("read from the store").clone();
+    assert_eq!((progress.state.as_str(), progress.observations, progress.ended), ("done", 2, 2));
+    assert_eq!(progress.fraction(), 1.0);
+    assert_eq!(progress.text("run-1"), "run-1 done");
+    assert!(workspace.run_progress("run-9").is_none(), "a run the store doesn't know has no bar");
+    assert!(going, "run-9 may still turn up");
+    assert_eq!(workspace.sync_runs(now + Duration::from_secs(2)), (false, false), "read again, nothing changed, and an unknown run keeps no window drawing");
+    let mut running = progress.clone();
+    running.state = "running".to_string();
+    running.ended = 1;
+    assert_eq!(running.fraction(), 0.5);
+    assert_eq!(running.text("run-1"), "run-1: 1 of 2 observations ended");
 }

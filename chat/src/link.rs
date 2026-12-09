@@ -240,6 +240,9 @@ fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, wak
     });
 }
 
+/// How long after the time last noted in the log it is noted again.
+const STAMP_EVERY: Duration = Duration::from_secs(1);
+
 /// The last lines of the agent's stderr kept, to say why it ended.
 const STDERR_KEPT: usize = 12;
 
@@ -248,6 +251,8 @@ pub struct Chat {
     conversation: Conversation,
     link: Option<Link>,
     log: Option<std::fs::File>,
+    /// When the log last noted the time.
+    stamped: Option<Instant>,
     stderr: Vec<String>,
     command: Option<String>,
     /// The agent's command, which its terminal logins run with their own arguments.
@@ -263,7 +268,7 @@ impl Chat {
     /// that can't start is a conversation that ended, saying why.
     pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
         let link = Link::spawn(command, &setup.models, waker.clone());
-        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
+        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stamped: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
         if let Some(log) = log
             && let Err(error) = chat.record_to(log) {
                 chat.conversation.ended(format!("The chat's log {} can't be written: {error}", log.display()));
@@ -279,7 +284,7 @@ impl Chat {
 
     /// The conversation on a link given, such as a fake agent's.
     pub fn on(link: Link, setup: Setup) -> Chat {
-        let mut chat = Chat { conversation: Conversation::new(setup), link: Some(link), log: None, stderr: Vec::new(), command: None, agent: None, waker: None, login: None };
+        let mut chat = Chat { conversation: Conversation::new(setup), link: Some(link), log: None, stamped: None, stderr: Vec::new(), command: None, agent: None, waker: None, login: None };
         chat.flush();
         chat
     }
@@ -320,10 +325,16 @@ impl Chat {
         sent
     }
 
+    /// Writes `line` into the log, after the local time as a comment, to the millisecond with its
+    /// offset, when a second or more has passed since the last time noted (spec issue 174, PR 6):
+    /// a recording replays as it did, and a trial's log says when each thing happened.
     fn log(&mut self, line: String) {
-        if let Some(log) = self.log.as_mut() {
-            let _ = writeln!(log, "{line}");
+        let Some(log) = self.log.as_mut() else { return };
+        if self.stamped.is_none_or(|stamped| stamped.elapsed() >= STAMP_EVERY) {
+            self.stamped = Some(Instant::now());
+            let _ = writeln!(log, "# {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"));
         }
+        let _ = writeln!(log, "{line}");
     }
 
     /// Takes in what came from the agent and sends what the conversation has for it. Whether
@@ -442,6 +453,13 @@ impl Chat {
         let opened = self.conversation.new_conversation();
         self.flush();
         opened
+    }
+
+    /// Asks the agent for its own breakdown of its context (`Conversation::ask_breakdown`).
+    pub fn ask_breakdown(&mut self) -> Result<(), String> {
+        let asked = self.conversation.ask_breakdown();
+        self.flush();
+        asked
     }
 
     /// Lists the next page of earlier conversations.

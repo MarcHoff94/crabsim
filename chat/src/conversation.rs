@@ -127,6 +127,29 @@ impl ToolCall {
     }
 }
 
+impl ToolCall {
+    /// The runs a call of crabsim's `start_run` or `check_stage` started or gave, read from its
+    /// output, for their progress (spec issue 174, PR 6): `start_run`'s run and the runs verifying
+    /// the model first, `check_stage`'s runs.
+    pub fn runs(&self) -> Vec<String> {
+        let Whose::Crabsim { operation, .. } = &self.whose else { return Vec::new() };
+        if operation != "start_run" && operation != "check_stage" {
+            return Vec::new();
+        }
+        let outputs = std::iter::once(self.output.clone()).chain(self.content.iter().filter_map(|text| serde_json::from_str::<Value>(text).ok()));
+        for output in outputs.filter(Value::is_object) {
+            let mut runs: Vec<String> = output["run"].as_str().map(str::to_string).into_iter().collect();
+            for key in ["verifying", "runs"] {
+                runs.extend(output[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+            }
+            if !runs.is_empty() {
+                return runs;
+            }
+        }
+        Vec::new()
+    }
+}
+
 /// A step of the agent's plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
@@ -214,8 +237,9 @@ impl Attached {
 pub enum Entry {
     /// What crabsim tells the agent about the chat, folded at the top.
     Note(String),
-    /// The user's message, `steered` when it went into a running turn, with what went with it.
-    User { text: String, steered: bool, attached: Attached },
+    /// The user's message, `steered` when it went into a running turn, with what went with it;
+    /// `waits` while a steered message waits for the agent to take it in (spec issue 174, PR 6).
+    User { text: String, steered: bool, attached: Attached, waits: bool },
     /// The agent's message, in markdown, built up from its chunks.
     Agent { message: Option<String>, text: String },
     /// The agent's thinking, shown folded.
@@ -263,7 +287,8 @@ pub struct Context {
     pub cost: Option<String>,
 }
 
-fn thousands(tokens: u64) -> String {
+/// Tokens as the chat shows them: "45k", "1.0M".
+pub fn thousands(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         format!("{:.1}M", tokens as f64 / 1e6)
     } else if tokens >= 1000 {
@@ -445,6 +470,16 @@ pub struct Conversation {
     tools: HashMap<String, usize>,
     /// The prompts the agent hasn't answered, by id: while any is, it works.
     prompts: HashSet<u64>,
+    /// Each prompt's message, by its place in `entries`.
+    prompted: HashMap<u64, usize>,
+    /// The tool calls the agent asked a permission for, by id.
+    carded: HashSet<String>,
+    /// The mode crabsim last said ran a change of its own without a card, if it said so.
+    skipping: Option<Option<String>>,
+    /// The prompt asking the agent for its own breakdown of its context, while it runs, and the
+    /// breakdown it gave, shown in the Context section rather than the conversation.
+    breakdown_prompt: Option<u64>,
+    breakdown: Option<String>,
     queued: Vec<String>,
     /// What goes with the messages kept for the end of a turn: the latest's.
     queued_attached: Attached,
@@ -556,6 +591,11 @@ impl Conversation {
             entries: vec![Entry::Note(NOTE.to_string())],
             tools: HashMap::new(),
             prompts: HashSet::new(),
+            prompted: HashMap::new(),
+            carded: HashSet::new(),
+            skipping: None,
+            breakdown_prompt: None,
+            breakdown: None,
             queued: Vec::new(),
             queued_attached: Attached::default(),
             note_sent: false,
@@ -696,7 +736,7 @@ impl Conversation {
         // goes alone, and the note and what was attached wait for the next message.
         let attached = if is_command(&text) { Attached::default() } else { attached };
         let said = attached.said();
-        self.prompt_as(text.clone(), said, Entry::User { text, steered, attached });
+        self.prompt_as(text.clone(), said, Entry::User { text, steered, attached, waits: steered });
     }
 
     /// Sends `text` as a turn, or into the running one, after `said` if given, shown as `entry`;
@@ -716,6 +756,7 @@ impl Conversation {
         self.fresh = false;
         let id = self.request("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Asked::Prompt);
         self.prompts.insert(id);
+        self.prompted.insert(id, self.entries.len() - 1);
         self.phase = Phase::Working;
     }
 
@@ -873,7 +914,9 @@ impl Conversation {
                 permission.answer = Some("The agent ended".to_string());
             }
         }
-        self.prompts.clear();
+        for prompt in std::mem::take(&mut self.prompts) {
+            self.taken_in(prompt);
+        }
         self.cancelling = false;
         self.info(why.clone());
         self.phase = Phase::Ended(why);
@@ -1040,6 +1083,18 @@ impl Conversation {
 
     fn turn_ended(&mut self, prompt: u64) {
         self.prompts.remove(&prompt);
+        if self.breakdown_prompt == Some(prompt) {
+            self.breakdown_prompt = None;
+            if self.breakdown.is_none() {
+                self.breakdown = Some("The agent gave no breakdown.".to_string());
+            }
+        }
+        // A prompt answered while later ones wait means the agent takes in the next, as Claude's
+        // adapter does a message sent during its turn (spec issue 174, PR 6, #233).
+        self.taken_in(prompt);
+        if let Some(&next) = self.prompts.iter().min() {
+            self.taken_in(next);
+        }
         if self.prompts.is_empty() && self.phase == Phase::Working {
             self.phase = Phase::Ready;
             self.cancelling = false;
@@ -1048,6 +1103,13 @@ impl Conversation {
             // Its title may have changed, and when it was last active has.
             self.list_earlier(false);
             self.send_queued();
+        }
+    }
+
+    /// The agent took in the message of `prompt`, or ended it: it no longer waits.
+    fn taken_in(&mut self, prompt: u64) {
+        if let Some(Entry::User { waits, .. }) = self.prompted.get(&prompt).copied().and_then(|at| self.entries.get_mut(at)) {
+            *waits = false;
         }
     }
 
@@ -1074,7 +1136,8 @@ impl Conversation {
         }
         let call = &params["toolCall"];
         let tool_call = call["toolCallId"].as_str().map(str::to_string);
-        if tool_call.is_some() {
+        if let Some(id) = &tool_call {
+            self.carded.insert(id.clone());
             self.tool_update(call);
         }
         let known = tool_call.as_deref().and_then(|id| self.tool(id)).cloned();
@@ -1158,6 +1221,13 @@ impl Conversation {
 
     fn chunk(&mut self, thought: bool, update: &Value) {
         let text = block_text(&update["content"]);
+        // The agent's answer to crabsim asking for its breakdown goes to the Context section.
+        if self.breakdown_prompt.is_some() {
+            if !thought {
+                self.breakdown.get_or_insert_with(String::new).push_str(&text);
+            }
+            return;
+        }
         let message = update["messageId"].as_str().map(str::to_string);
         match self.entries.last_mut() {
             Some(Entry::Thought { message: last, text: so_far }) if thought && *last == message => so_far.push_str(&text),
@@ -1218,9 +1288,18 @@ impl Conversation {
             call.whose = permissions::whose(update, &operations);
         }
         call.hidden |= permissions::is_plumbing(update);
-        let Whose::Crabsim { operation, .. } = call.whose.clone() else { return };
-        let (status, input) = (call.status, call.input.clone());
+        let Whose::Crabsim { operation, read_only } = call.whose.clone() else { return };
+        let (status, input, line) = (call.status, call.input.clone(), call.line());
         self.noted(&id, &operation, status, &input);
+        // A change of crabsim's done with no card: the agent's own mode skipped asking, which crabsim
+        // says once, and again after the mode changes (spec issue 174, PR 6). Not while a loaded
+        // conversation replays, whose cards aren't sent again.
+        if status == ToolStatus::Completed && !read_only && !self.opening && !self.carded.contains(&id) && self.skipping.as_ref() != Some(&self.header.mode) {
+            self.skipping = Some(self.header.mode.clone());
+            let mode = self.header.mode.as_ref().map(|mode| self.header.modes.iter().find(|known| &known.value == mode).map_or_else(|| mode.clone(), |known| known.name.clone()));
+            let who = mode.map_or_else(|| "The agent".to_string(), |mode| format!("The agent's mode {mode}"));
+            self.info(format!("{who} ran a change of crabsim's without asking you: {line}. crabsim's changes stay guarded by claims, agreement and undo."));
+        }
     }
 
     /// Notes what a call of crabsim's operation says about the agent's requests: the files it
@@ -1243,6 +1322,116 @@ impl Conversation {
             }
             _ => {}
         }
+    }
+}
+
+/// A part of what fills the agent's context, for the Context section (spec issue 174, PR 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextPart {
+    pub kind: ContextKind,
+    pub tokens: u64,
+    /// Worked out by crabsim, about four bytes a token, rather than said by the agent.
+    pub estimated: bool,
+}
+
+/// What a part of the context is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContextKind {
+    /// crabsim's tools and instructions, as `crabsim-mcp` offers them.
+    CrabsimTools,
+    /// What crabsim's operations gave the agent, and what it sent them.
+    CrabsimResults,
+    /// The agent's own tools' calls and results.
+    AgentTools,
+    /// The user's messages, crabsim's note and crabsim's own turns.
+    Messages,
+    /// The agent's messages and thinking.
+    Replies,
+    /// The rest of what the agent says it uses: its own system prompt, tools and memory.
+    AgentSetup,
+}
+
+impl ContextKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ContextKind::CrabsimTools => "crabsim's tools",
+            ContextKind::CrabsimResults => "crabsim's results",
+            ContextKind::AgentTools => "the agent's own tools",
+            ContextKind::Messages => "your messages",
+            ContextKind::Replies => "the agent's replies",
+            ContextKind::AgentSetup => "the agent's own setup",
+        }
+    }
+}
+
+/// About four bytes a token, as for English text and JSON.
+pub fn tokens_of(bytes: usize) -> u64 {
+    (bytes as u64).div_ceil(4)
+}
+
+/// The Context section (spec issue 174, PR 6): what fills the agent's context, worked out live
+/// from what passes through the chat, and the agent's own breakdown when asked for.
+impl Conversation {
+    /// The parts of the agent's context, largest first among those crabsim sees, the agent's
+    /// own setup last, as the rest of what the agent says it uses: `tool_list` is the size in
+    /// bytes of crabsim's tool list and instructions.
+    pub fn context_parts(&self, tool_list: usize) -> Vec<ContextPart> {
+        let mut bytes: Vec<(ContextKind, usize)> = vec![(ContextKind::CrabsimTools, tool_list), (ContextKind::CrabsimResults, 0), (ContextKind::AgentTools, 0), (ContextKind::Messages, 0), (ContextKind::Replies, 0)];
+        let mut add = |kind: ContextKind, more: usize| {
+            if let Some((_, so_far)) = bytes.iter_mut().find(|(known, _)| *known == kind) {
+                *so_far += more;
+            }
+        };
+        for entry in &self.entries {
+            match entry {
+                Entry::Note(text) | Entry::Crabsim(text) => add(ContextKind::Messages, text.len()),
+                Entry::User { text, attached, .. } => add(ContextKind::Messages, text.len() + attached.said().map_or(0, |said| said.len())),
+                Entry::Agent { text, .. } | Entry::Thought { text, .. } => add(ContextKind::Replies, text.len()),
+                Entry::Tool(call) => {
+                    let size = call.content.iter().map(String::len).sum::<usize>() + if call.input.is_null() { 0 } else { call.input.to_string().len() } + if call.output.is_null() { 0 } else { call.output.to_string().len() };
+                    let kind = if matches!(call.whose, Whose::Crabsim { .. }) { ContextKind::CrabsimResults } else { ContextKind::AgentTools };
+                    add(kind, size);
+                }
+                _ => {}
+            }
+        }
+        let mut parts: Vec<ContextPart> = bytes.into_iter().map(|(kind, bytes)| ContextPart { kind, tokens: tokens_of(bytes), estimated: true }).collect();
+        if let Some(context) = &self.header.context {
+            let seen: u64 = parts.iter().map(|part| part.tokens).sum();
+            parts.push(ContextPart { kind: ContextKind::AgentSetup, tokens: context.used.saturating_sub(seen), estimated: true });
+        }
+        parts
+    }
+
+    /// Whether the agent can be asked for its own breakdown now: it offers `/context`, as Claude
+    /// Code does, and waits for the user.
+    pub fn can_ask_breakdown(&self) -> bool {
+        self.phase == Phase::Ready && self.breakdown_prompt.is_none() && self.header.commands.iter().any(|command| command.name == "context")
+    }
+
+    /// Asks the agent for its own breakdown of its context, through its `/context`, between turns:
+    /// its answer goes to the Context section, not the conversation.
+    pub fn ask_breakdown(&mut self) -> Result<(), String> {
+        if !self.can_ask_breakdown() {
+            return Err("The agent gives its breakdown only between turns, if it offers /context".to_string());
+        }
+        let Some(session) = self.session.clone() else { return Err("The agent has no session yet".to_string()) };
+        let id = self.request("session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "/context" }] }), Asked::Prompt);
+        self.prompts.insert(id);
+        self.breakdown_prompt = Some(id);
+        self.breakdown = None;
+        self.phase = Phase::Working;
+        Ok(())
+    }
+
+    /// The agent's own breakdown, as it last gave it, in its markdown.
+    pub fn breakdown(&self) -> Option<&str> {
+        self.breakdown.as_deref()
+    }
+
+    /// The agent is giving its breakdown.
+    pub fn breakdown_asked(&self) -> bool {
+        self.breakdown_prompt.is_some()
     }
 }
 
@@ -1346,6 +1535,11 @@ impl Conversation {
         self.entries = vec![Entry::Note(NOTE.to_string())];
         self.tools.clear();
         self.prompts.clear();
+        self.prompted.clear();
+        self.carded.clear();
+        self.skipping = None;
+        self.breakdown_prompt = None;
+        self.breakdown = None;
         self.queued.clear();
         self.queued_attached = Attached::default();
         self.note_sent = false;
@@ -1394,7 +1588,7 @@ impl Conversation {
                 so_far.push_str("\n\n");
                 so_far.push_str(text);
             }
-            _ => self.entries.push(Entry::User { text: text.to_string(), steered: false, attached: self.replayed_attached.clone() }),
+            _ => self.entries.push(Entry::User { text: text.to_string(), steered: false, attached: self.replayed_attached.clone(), waits: false }),
         }
     }
 }

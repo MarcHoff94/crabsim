@@ -102,3 +102,14 @@ The owner settled what the spec left open for resuming a conversation (user stor
 - **Removing earlier conversations** is not offered.
 - **Listing again:** the list is read again whenever a session opens and whenever a turn ends, since the agent titles a conversation after its first exchange and its time of last activity changes.
 
+## Amended while building PR 6 (2026-12-08)
+
+The same design round settled what the trials asked for, and building decided:
+
+- **The Context section,** in place of a Context button: in the chat's sidebar, under the conversations, folding on its own (remembered in `window.json`), or alone in the sidebar for an agent that lists no conversations, opened by the header's Context. It shows what the agent says it uses, exact, then a bar and a row for each part crabsim works out live from what passed through the chat: crabsim's tools and instructions (the whole list `crabsim-mcp` offers, more than an agent that loads tools as it needs them holds), crabsim's results, the agent's own tools, the user's messages with crabsim's note and turns, the agent's replies and thinking, and the agent's own setup as the rest of what it says it uses. Each has a colour of its own; estimated parts, about four bytes a token, are drawn lighter and marked ≈. Exact breakdown sends the agent's own `/context` between turns, for an agent that offers it, and shows its answer in the section, never in the conversation.
+- **Runs' progress:** a bar under each call of `start_run` and `check_stage` for each run its output names (`verifying` too), read by the window from the results store through `run_status` each second while it goes on and never once it is done; a run the store doesn't know is read again only on frames drawn anyway.
+- **The agent's mode skipping crabsim's cards:** when a changing operation of crabsim's completes with no permission asked for its call, crabsim says once, under it, that the agent's mode ran a change without asking and that crabsim's changes stay guarded by claims, agreement and undo; again after the mode changes. Not while a loaded conversation replays.
+- **Times in the log:** `--chat-log` writes the local time to the millisecond with its offset as a `#` line before a message a second or more after the last, so a recording replays as before. `crabsim-chat` gains `chrono` for it, already in the workspace through rmcp.
+- **Backticks in tool titles** are drawn as code, as the Status window draws crabsim's.
+- **A message sent while the agent works** (#233) shows dimmed, "waiting for the agent", until the agent takes it in: Claude's adapter answers the running prompt when it does, so crabsim marks the next prompt still open as taken; at the latest when its own prompt is answered. A message for an agent that doesn't steer waits in the field's foot as before.
+

@@ -973,3 +973,18 @@ fn skills_are_listed_and_installed_for_harnesses_started_by_hand() {
     let outside = skills(&["skills", "install", "--models", models.arg(), "--into", "../elsewhere"]);
     assert!(!outside.status.success(), "only inside the models folder");
 }
+
+#[test]
+fn debug_stops_before_a_hook_and_takes_one_letter_commands() {
+    let folder = folder_with_code("debug");
+    let input = "t {\"n\": 1, \"left\": \"Right\", \"right\": \"Left\"}\ns\n\nb hook=timer\nq\n";
+    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", "object=Fork,call=3"], input);
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains("stopped before routing.every_nth (distribution) at Fork"), "{printed}");
+    assert!(printed.contains("will routing.every_nth"), "{printed}");
+    assert!(printed.contains("answer to Left"), "the third MU goes left: {printed}");
+    assert!(printed.contains("tried routing.every_nth") && printed.contains("answer to Right"), "{printed}");
+    assert!(printed.contains("01:00:00  stopped before routing.report (timer)"), "{printed}");
+    assert!(printed.contains("does call again after 01:00:00 with 0"), "{printed}");
+}

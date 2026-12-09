@@ -435,7 +435,11 @@ impl SimulationRun {
     }
 
     fn make_calls(&mut self) -> Result<(), RunError> {
+        let mut hit = None;
         while let Some(call) = self.context.next_call() {
+            if hit.is_none() && self.context.breakpoints().iter().any(|breakpoint| breakpoint.holds_for(&call)) {
+                hit = Some(call.clone());
+            }
             self.count_at_this_time()?;
             let Some(mut hooks) = self.hooks.take() else {
                 continue;
@@ -460,7 +464,20 @@ impl SimulationRun {
                 self.deliver(*object, mu.id, decision, &call)?;
             }
         }
-        Ok(())
+        match hit {
+            Some(call) => {
+                let function = self.hooks.as_ref().and_then(|hooks| hooks.function_name(call.function));
+                Err(RunError::Breakpoint(Box::new(crate::hooks::BreakHit { call, time: self.time, function })))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Where the run stops when user code is called, every call made by the event that made it
+    /// done (`RunError::Breakpoint`). None by default. A clone keeps them, and Init and Reset drop
+    /// them.
+    pub fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
+        self.context.set_breakpoints(breakpoints);
     }
 
     /// Records a distribution hook's answer for the MU, with what the code read (the decision

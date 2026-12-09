@@ -36,7 +36,7 @@ pub use crate::model::{Dimensions, ModelDescription, MuKind, Position};
 pub use crate::picture::{ObjectPicture, Picture};
 pub use crate::report::{Capacity, ActiveInterruption, ObjectKind, ObjectState, Occurrence, OccurrenceKind, OccurrenceType, Recording, RunState, Interruption};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};
-pub use crate::hooks::{CallKind, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Refusal, TriggerPoint, Triggers};
+pub use crate::hooks::{BreakHit, Breakpoint, CallKind, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Refusal, TriggerPoint, Triggers};
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};
 pub use crate::time::SimTime;
 pub use crate::decisions::{Answer, DecidedBy, Made, Read, Readout, RecordedDecision};

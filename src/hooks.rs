@@ -175,6 +175,36 @@ pub struct HookFigures {
     pub wall: std::time::Duration,
 }
 
+/// Where a run stops when user code is called (spec issue 156, PR 4): on calls of one hook
+/// function, at one object, or both; neither is every call. Never the model's hooks around Init
+/// and Reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Breakpoint {
+    pub function: Option<HookFunction>,
+    pub object: Option<u32>,
+}
+
+impl Breakpoint {
+    /// Whether the run stops at this call.
+    pub fn holds_for(&self, call: &HookCall) -> bool {
+        let object = match &call.kind {
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            CallKind::Timer { .. } => None,
+            CallKind::Lifecycle(_) => return false,
+        };
+        self.function.is_none_or(|function| function == call.function) && self.object.is_none_or(|wanted| object == Some(wanted))
+    }
+}
+
+/// The call a run stopped at, after the event it came from and all its calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreakHit {
+    pub call: HookCall,
+    pub time: SimTime,
+    /// The function's name, `<module>.<function>`, as the code gives it.
+    pub function: Option<String>,
+}
+
 /// A line user code logged, kept by a run whose recording names `OccurrenceType::Logged`, for a
 /// live session's log window (`SimulationRun::take_log_lines`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +241,10 @@ pub trait Hooks: Send + Sync {
     /// window. None by default.
     fn figures(&self) -> Vec<HookFigures> {
         Vec::new()
+    }
+    /// A hook function's name, `<module>.<function>`, if the code knows it.
+    fn function_name(&self, _function: HookFunction) -> Option<String> {
+        None
     }
     /// The code itself, for a caller that knows its type and reads what it kept, such as how
     /// long its calls took or what it logged. Never asked during a run.

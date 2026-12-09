@@ -219,6 +219,7 @@ fn main() {
             statistics_open: false,
             log_open: false,
             performance_open: false,
+            breakpoints: Vec::new(),
             performance_asked: false,
             log_while_racing: false,
             confirm_building: None,
@@ -587,6 +588,21 @@ fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWind
     Ok(())
 }
 
+/// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12".
+fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit) -> (String, String, String) {
+    let _ = workspace;
+    let function = hit.function.clone().unwrap_or_else(|| "code".to_string());
+    let name = |id: u32| view.objects().get(id as usize).map_or_else(|| id.to_string(), |object| object.name.clone());
+    let (at, mu) = match &hit.call.kind {
+        crabsim::CallKind::Entry { object, mu, .. } => (format!(" on entry to {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Exit { object, mu, .. } => (format!(" on exit from {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
+        crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
+    };
+    (function, at, mu)
+}
+
 /// The schedule the Performance window's egui context runs in (spec issue 156, PR 4).
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct PerformanceWindowPass;
@@ -949,6 +965,8 @@ struct Ui {
     log_open: bool,
     /// Whether the Performance window is open.
     performance_open: bool,
+    /// Where user code halts the run: at objects, from their windows.
+    breakpoints: Vec<crabsim::Breakpoint>,
     /// Whether the session was told to report its performance.
     performance_asked: bool,
     /// Whether the session was told to keep log lines while racing, as for an open log window.
@@ -2185,6 +2203,26 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
+    if let Some(hit) = ui.view.break_hit() {
+        let (function, at, mu) = break_words(&ui.view, &ui.workspace, hit);
+        let mut next = false;
+        let banner = egui::Panel::top("breakpoint banner")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(110, 60, 20)).inner_margin(6.0))
+            .show(&mut root, |panel| {
+                panel.horizontal(|row| {
+                    let words = format!("Halted at a breakpoint at {}: {function}{at}{mu}.", format_time(hit.time));
+                    row.colored_label(egui::Color32::WHITE, words);
+                    next = row.button("Next hook").on_hover_text("Go on to the next call of any code, and halt there").clicked();
+                });
+            });
+        bottom_of_bars = banner.response.rect.bottom();
+        if next {
+            let sent = session.0.lock().expect("the session lock is never poisoned").next_hook();
+            if let Err(error) = sent {
+                ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+            }
+        }
+    }
     if let Some(error) = ui.view.error() {
         let banner = egui::Panel::top("error banner")
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(120, 25, 25)).inner_margin(6.0))
@@ -2811,6 +2849,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.log_while_racing = false;
     ui.performance_asked = false;
     if new_model {
+        ui.breakpoints.clear();
         ui.paths = ui.paths.for_another_model();
         ui.status_window.another_model();
     }
@@ -2851,7 +2890,8 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         .set_speed(view.speed())
         .and_then(|()| fresh.set_time_mode(view.time_mode()))
         .and_then(|()| fresh.set_end_time(view.end_time()))
-        .and_then(|()| fresh.set_animation(view.animate()));
+        .and_then(|()| fresh.set_animation(view.animate()))
+        .and_then(|()| fresh.set_breakpoints(ui.breakpoints.clone()));
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
     ui.pending = None;
@@ -4089,6 +4129,8 @@ enum WindowAsk {
     Rename(String),
     Remove,
     MakeClass,
+    /// Halt, or no longer halt, when user code is called at this object.
+    Breakpoint(bool),
 }
 
 /// Opens the window of the object with this id, or brings forward the one open.
@@ -4259,8 +4301,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         streams.iter().filter_map(|&stream| ctx.memory(|memory| memory.area_rect(window_id(stream))).map(|rect| (stream, rect.min))).collect();
     for stream in streams {
         let Some(id) = ui.view.id_of_stream(stream) else { continue };
-        let Ui { view, workspace, windows, .. } = &mut *ui;
+        let Ui { view, workspace, windows, breakpoints, .. } = &mut *ui;
         let Some(inspector) = windows.get_mut(stream) else { continue };
+        let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id)));
         let object = &view.objects()[id as usize];
         inspector.read(workspace, &object.name, help::built_in(object.kind));
         let inspection = view.inspection_of(id);
@@ -4292,7 +4335,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             .resizable(true)
             .vscroll(true)
             .show(ctx, |window| {
-                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running) {
+                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running, breakpoint) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -4313,6 +4356,16 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         ui.view.commanded(wall);
         match ask {
             WindowAsk::Intervention(intervention) => send_intervention(ui, session, id, intervention, wall),
+            WindowAsk::Breakpoint(on) => {
+                ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id));
+                if on {
+                    ui.breakpoints.push(crabsim::Breakpoint { function: None, object: Some(id) });
+                }
+                let sent = session.0.lock().expect("the session lock is never poisoned").set_breakpoints(ui.breakpoints.clone());
+                if let Err(error) = sent {
+                    ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+                }
+            }
             WindowAsk::Change(change, take_over) => {
                 let done = match &change {
                     AttributeChange::Set(attribute, value) => ui.workspace.set_attribute(&name, attribute, value.clone(), take_over),
@@ -4346,6 +4399,7 @@ fn object_window_contents(
     decisions: Option<&(u32, Vec<crabsim_ui::decisions::Shown>)>,
     editable: bool,
     running: bool,
+    breakpoint: Option<bool>,
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -4468,6 +4522,13 @@ fn object_window_contents(
         let toggled = {
             let process_time_text = &mut inspector.process_time_text;
             section_header(window, Section::Interventions, open, |section| {
+                // A breakpoint on its code, for a model with code, before a run too.
+                if let Some(mut on) = breakpoint {
+                    let hint = "Halt the run whenever its code is called, with the call done and the full state there. Next hook then goes on to the next call of any code";
+                    if section.checkbox(&mut on, "Halt when its code is called").on_hover_text(hint).changed() {
+                        asked.push(WindowAsk::Breakpoint(on));
+                    }
+                }
                 let Some(offered) = inspection.interventions else {
                     section.label("Interventions are offered during a run, from Init on.");
                     return;

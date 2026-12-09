@@ -598,6 +598,10 @@ impl Hooks for Code {
         }
     }
 
+    fn function_name(&self, function: crabsim::HookFunction) -> Option<String> {
+        self.shared.bindings.get(function as usize).map(|binding| binding.name.clone())
+    }
+
     fn figures(&self) -> Vec<crabsim::hooks::HookFigures> {
         self.performance()
             .into_iter()

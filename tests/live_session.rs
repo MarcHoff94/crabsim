@@ -125,7 +125,7 @@ impl Watched {
             match output {
                 SessionOutput::Occurrences(new) => self.unread.occurrences.extend(new),
                 SessionOutput::Decisions(new) => self.unread.decisions.extend(new),
-                SessionOutput::LogLines(_) | SessionOutput::Performance(_) => {}
+                SessionOutput::LogLines(_) | SessionOutput::Performance(_) | SessionOutput::Breakpoint(_) => {}
                 SessionOutput::ShownTime(shown) => {
                     self.unread.shown_times += 1;
                     self.shown = shown;

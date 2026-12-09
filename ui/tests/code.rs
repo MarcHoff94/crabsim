@@ -1,4 +1,4 @@
-//! The Performance window's figures from the session's reports.
+//! The window for user code: the Performance window's figures and a breakpoint halted at.
 
 use std::time::Duration;
 
@@ -32,4 +32,16 @@ fn going_back_starts_the_stretch_afresh() {
     view.observe(&report(1_000, 60, 60, 100, 10), Duration::from_secs(1));
     view.observe(&report(400, 20, 20, 150, 4), Duration::from_secs(2));
     assert!(view.rates().is_none(), "the earlier reports went with the future gone back over");
+}
+
+#[test]
+fn the_view_knows_the_breakpoint_halted_at_until_the_run_goes_on() {
+    use crabsim::hooks::{BreakHit, CallKind, HookCall};
+    use crabsim::{SessionOutput, SessionStatus};
+    let mut view = crabsim_ui::view::ViewState::new(&crabsim::demo::model());
+    let hit = BreakHit { call: HookCall { function: 0, kind: CallKind::Timer { data: 1 } }, time: SimTime::from_secs(5), function: Some("routing.report".into()) };
+    view.observe(&SessionOutput::Breakpoint(hit.clone()), Duration::ZERO);
+    assert_eq!(view.break_hit(), Some(&hit));
+    view.observe(&SessionOutput::Status(SessionStatus::Advancing), Duration::ZERO);
+    assert_eq!(view.break_hit(), None, "going on leaves it");
 }

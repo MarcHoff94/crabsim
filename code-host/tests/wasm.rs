@@ -409,21 +409,29 @@ fn a_live_session_sends_code_log_lines_and_going_back_drops_the_later_ones() {
     };
     session.set_animation(false).unwrap();
     session.go_to(secs(3 * 3600)).unwrap();
-    assert_eq!(look(&mut log), [secs(0)], "racing keeps no lines unless asked, Init's aside");
+    let times = look(&mut log);
+    assert_eq!(log.shown_count(), 1, "racing keeps no lines unless asked, Init's aside: {times:?}");
 
     session.reset().unwrap();
     assert!(look(&mut log).is_empty(), "Reset drops them all");
     session.set_log_while_racing(true).unwrap();
     session.go_to(secs(3 * 3600)).unwrap();
-    assert_eq!(look(&mut log), [secs(0), secs(3600), secs(7200), secs(10800)]);
+    let times = look(&mut log);
+    assert_eq!(&times[..4], [secs(0), secs(3600), secs(7200), secs(10800)]);
     assert_eq!(log.shown_count(), 4);
     let first = log.lines().next().unwrap();
     assert_eq!((first.function.as_str(), first.object, first.message.as_str()), ("routing.report", None, "Drain has taken 0 MUs"));
 
     session.go_to(secs(5400)).unwrap();
-    assert_eq!(look(&mut log), [secs(0), secs(3600)], "going back drops the lines after it");
+    let times = look(&mut log);
+    assert_eq!(log.shown_count(), 2, "going back drops the lines after it");
+    // Halted, the session may compute ahead again, sending the later lines anew, once each.
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice: {times:?}");
+    assert_eq!(&times[..2], [secs(0), secs(3600)]);
     session.go_to(secs(3 * 3600)).unwrap();
-    assert_eq!(look(&mut log), [secs(0), secs(3600), secs(7200), secs(10800)], "computed again, they come again, once");
+    let times = look(&mut log);
+    assert_eq!(&times[..4], [secs(0), secs(3600), secs(7200), secs(10800)], "computed again, they come again");
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice: {times:?}");
 }
 
 /// A live session reports how fast it computes while asked, with each hook function's calls.
@@ -451,4 +459,48 @@ fn a_live_session_reports_its_performance_with_codes_calls() {
     assert_eq!(last.code.len(), 1);
     assert_eq!(last.code[0].function, "routing.every_nth");
     assert!(last.code[0].calls > 0 && last.code[0].fuel > 0);
+}
+
+fn hits(session: &crabsim::LiveSession) -> (Vec<crabsim::BreakHit>, Option<crabsim::RunState>) {
+    session.sync().unwrap();
+    let mut hits = Vec::new();
+    let mut state = None;
+    for output in session.outputs().try_iter() {
+        match output {
+            crabsim::SessionOutput::Breakpoint(hit) => hits.push(hit),
+            crabsim::SessionOutput::State(now) => state = Some(now),
+            _ => {}
+        }
+    }
+    (hits, state)
+}
+
+/// A breakpoint on a hook halts a session at its call, with the full state there; the next hook
+/// halts at the next call of any; without breakpoints it goes on as ever.
+#[test]
+fn a_breakpoint_halts_the_session_at_a_hook_and_the_next_hook_after_it() {
+    let fork = every_third(library_with("routing", common::routing()));
+    let at_fork = fork.fork;
+    let session = crabsim::LiveSession::new(move || fork.model.build(0), Still);
+    session.set_animation(false).unwrap();
+    session.set_breakpoints(vec![crabsim::Breakpoint { function: None, object: Some(at_fork) }]).unwrap();
+    session.go_to(secs(3600)).unwrap();
+    let (first, state) = hits(&session);
+    assert_eq!(first.len(), 1, "halted at the first call");
+    let state = state.expect("the full state there");
+    assert_eq!(state.time, first[0].time);
+    assert!(first[0].time < secs(3600));
+    assert!(matches!(first[0].call.kind, crabsim::CallKind::Distribution { object, .. } if object == at_fork));
+
+    session.next_hook().unwrap();
+    let (second, _) = hits(&session);
+    assert_eq!(second.len(), 1, "halted at the next call");
+    assert!(second[0].time >= first[0].time);
+    assert_ne!(second[0].call, first[0].call);
+
+    session.set_breakpoints(Vec::new()).unwrap();
+    session.go_to(secs(3600)).unwrap();
+    let (none, state) = hits(&session);
+    assert!(none.is_empty());
+    assert_eq!(state.expect("a state at the end of the race").time, secs(3600));
 }

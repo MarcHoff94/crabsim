@@ -245,6 +245,17 @@ How long a Station takes to take in each MU it is handed, such as a robot or a p
 How long a Station takes to hand a finished MU over, which begins only once a successor takes the MU: the Station is **Unloading** and the successor Receiving until it ends. A state of its own, with its own colour and share of time, which the likely bottleneck counts as busy. Like every transfer, once begun it always finishes. Handling, loading and unloading together, is never part of the process time, which is the work alone.
 _Avoid_: Handling time inside the process time
 
+**Indexing table**:
+A machine whose places move on together, a place at each index, as a rotary table does: MUs are loaded at its load place, worked on at each place for that place's own process time, and unloaded at its unload place, which may be the load place, an MU then going once round. It indexes once every place's work is done, its unload place is empty and its load place filled, or with its load place empty if no MU waits, a gap going round. It is one machine, so a failure stops all of it. In a model it is the class `IndexingTable`, and it reports as a Station.
+_Avoid_: Station (of the table's places), rotary Station
+
+**Place**:
+One position on an Indexing table, holding at most one MU, with its own process time, 0 for a place that only carries. Counted from 1.
+_Avoid_: Station (crabsim's own object), nest
+
+**Index time**:
+How long an Indexing table takes to move its places on. **Dwell time** is its longest place time, and its **cycle** the dwell time and the index time: a full table passes on one MU a cycle.
+
 **Reversible conveyor**:
 A conveyor whose direction can change during a run, its MUs slowing, stopping and moving back, and its two ends trading places as start and end.
 

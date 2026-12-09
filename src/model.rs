@@ -313,6 +313,14 @@ impl ModelDescription {
         self.add(ModelObject::MultiStation(MultiStation::indexing_table(self.next_id(), failures, indexing)))
     }
 
+    /// What makes the object `id` an Indexing table, if it is one, for views and agents.
+    pub fn indexing(&self, id: u32) -> Option<&Indexing> {
+        match self.objects.get(id as usize) {
+            Some(ModelObject::MultiStation(station)) => station.indexing(),
+            _ => None,
+        }
+    }
+
     /// Gives a Station of capacity 1 a load time and an unload time (ADR 0034): it loads each MU it
     /// takes in for the load time before working on it, and unloads each finished MU for the
     /// unload time once a successor has taken it, that successor receiving it meanwhile. Both 0,

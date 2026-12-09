@@ -49,6 +49,28 @@ pub struct ObjectView {
     /// A cross conveyor's four sides, by `Side::index`: what each is for. Nothing for any other
     /// object.
     pub sides: Option<[SideUse; 4]>,
+    /// An Indexing table's places (ADR 0034), drawn round it. Nothing for any other object.
+    pub table: Option<TableLayout>,
+}
+
+/// An Indexing table's places as the view draws them: how many, and where it loads and unloads,
+/// each counted from 0. Place 1 is at the left, the places following it clockwise, the way the
+/// table turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableLayout {
+    pub places: u16,
+    pub load: u16,
+    pub unload: u16,
+}
+
+/// What a place of an Indexing table is for, as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceRole {
+    Load,
+    Unload,
+    /// Loaded and unloaded at the same place.
+    LoadAndUnload,
+    Work,
 }
 
 /// What a cross conveyor's side is for (spec issue 148): nothing, MUs coming in from `from`, or
@@ -993,6 +1015,7 @@ impl ViewState {
                     z: model.position(id).map_or(0.0, |position| position.z),
                     shape: (kind == ObjectKind::Conveyor).then(|| Shape::straight(size.length, size.width, size.rotation_degrees)),
                     sides: (kind == ObjectKind::CrossConveyor).then(Default::default),
+                    table: model.indexing(id).map(|indexing| TableLayout { places: indexing.times.len() as u16, load: indexing.load, unload: indexing.unload }),
                 }
             })
             .collect();
@@ -1113,6 +1136,30 @@ impl ViewState {
             }
         }
         arrows
+    }
+
+    /// Each Indexing table's ring: its centre and radius, on the floor.
+    pub fn table_rings(&self) -> Vec<(Point, f64)> {
+        self.objects.iter().filter(|object| object.table.is_some()).map(|object| (object.centre, object.table_radius())).collect()
+    }
+
+    /// Each place of every Indexing table: where it is, how big it is drawn and what it is for.
+    pub fn table_places(&self) -> Vec<(Point, f64, PlaceRole)> {
+        let mut places = Vec::new();
+        for object in &self.objects {
+            let Some(table) = object.table else { continue };
+            let size = object.place_radius(table.places);
+            for place in 0..table.places {
+                let role = match (place == table.load, place == table.unload) {
+                    (true, true) => PlaceRole::LoadAndUnload,
+                    (true, false) => PlaceRole::Load,
+                    (false, true) => PlaceRole::Unload,
+                    (false, false) => PlaceRole::Work,
+                };
+                places.push((object.place_spot(place, table.places), size, role));
+            }
+        }
+        places
     }
 
     /// The straight ways across each cross conveyor: from each entry side's middle to the
@@ -1562,6 +1609,18 @@ impl ViewState {
                     let (sin, cos) = heading.to_radians().sin_cos();
                     let local = Point { x: start.x + cos * centre, y: start.y + sin * centre };
                     markers.push(MuMarker { mu: motion.mu_id, holder: holder.id, at: holder.from_local(local), length, width, rotation_degrees: holder.rotation_degrees + heading });
+                }
+                continue;
+            }
+            // On an Indexing table each MU is on its place.
+            if let (Some(layout), Some(table)) = (holder.table, pictured.table()) {
+                let room = 2.0 * holder.place_radius(layout.places) * MU_FILL;
+                for (place, mu) in table.places.iter().enumerate() {
+                    let Some(mu) = *mu else { continue };
+                    let kind = size(mu);
+                    let scale = (room / kind.length).min(room / kind.width).min(1.0);
+                    let at = holder.place_spot(place as u16, layout.places);
+                    markers.push(MuMarker { mu, holder: holder.id, at, length: kind.length * scale, width: kind.width * scale, rotation_degrees: holder.rotation_degrees });
                 }
                 continue;
             }
@@ -2420,6 +2479,26 @@ impl ObjectView {
             return self.centre;
         }
         Point { x: self.centre.x + along.x * scale, y: self.centre.y + along.y * scale }
+    }
+
+    /// An Indexing table's radius: the circle within its footprint.
+    pub fn table_radius(&self) -> f64 {
+        self.length.min(self.width) / 2.0
+    }
+
+    /// Where an Indexing table's place is, of `places`: on a circle inside its ring, place 1 at
+    /// the left and the others following clockwise, turned with the table.
+    pub fn place_spot(&self, place: u16, places: u16) -> Point {
+        let radius = self.table_radius() - self.place_radius(places);
+        let angle = (180.0 - f64::from(place) * 360.0 / f64::from(places.max(1))).to_radians();
+        self.from_local(Point { x: radius * angle.cos(), y: radius * angle.sin() })
+    }
+
+    /// How big a place is drawn: as large as fits between its neighbours and inside the ring.
+    pub fn place_radius(&self, places: u16) -> f64 {
+        let outer = self.table_radius();
+        let apart = std::f64::consts::PI / f64::from(places.max(2));
+        (outer * apart.sin() / (1.0 + apart.sin())).min(outer / 3.0)
     }
 
     fn from_local(&self, local: Point) -> Point {

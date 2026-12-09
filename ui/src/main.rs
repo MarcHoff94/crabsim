@@ -1771,6 +1771,18 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
         let outline = object.outline(0.0);
         gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.05)), BELT_DIRECTION);
     }
+    // Each Indexing table as a ring, with its places round it, those it loads or unloads at ringed
+    // twice.
+    for (centre, radius) in ui.view.table_rings() {
+        gizmos.circle(Isometry3d::from_translation(Vec3::new(centre.x as f32, centre.y as f32, 0.05)), radius as f32, BELT_DIRECTION);
+    }
+    for (spot, radius, role) in ui.view.table_places() {
+        let at = Vec3::new(spot.x as f32, spot.y as f32, 0.05);
+        gizmos.circle(Isometry3d::from_translation(at), radius as f32, STRAIGHT_WAY);
+        if role != crabsim_ui::view::PlaceRole::Work {
+            gizmos.circle(Isometry3d::from_translation(at), (radius * 0.8) as f32, BELT_DIRECTION);
+        }
+    }
     for (start, end) in ui.view.straight_ways() {
         gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.04), Vec3::new(end.x as f32, end.y as f32, 0.04), STRAIGHT_WAY);
     }
@@ -6055,6 +6067,10 @@ fn attribute_label(attribute: &str) -> &str {
         "start" => "Start",
         "load_time" => "Load time",
         "unload_time" => "Unload time",
+        "places" => "Places",
+        "load_place" => "Load place",
+        "unload_place" => "Unload place",
+        "index_time" => "Index time",
         "dimensions" => "Dimensions",
         "description" => "Description",
         "state_notes" => "State notes",

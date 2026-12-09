@@ -813,3 +813,16 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
     let refused = workspace.set_attribute("P1", "process_time", json!({ "rules": ["otherwise soon"], "default": "0:30" }), false).unwrap_err();
     assert!(matches!(&refused, Refusal::Invalid(message) if message.contains("isn't a time")), "{refused:?}");
 }
+
+#[test]
+fn an_indexing_tables_places_are_one_field_of_times_and_go_round() {
+    let places = json!([{ "process_time": "0" }, { "process_time": "40s" }, { "process_time": "0:05" }]);
+    let mut form = crabsim_ui::attributes::Form::new("places", Some(&places));
+    assert_eq!(form.parts[0].text, "0, 40s, 0:05");
+    assert_eq!(form.value(), Ok(places.clone()));
+    assert_eq!(crabsim_ui::attributes::summary(&places), "0, 40s, 0:05");
+    form.parts[0].text = "0, soon".into();
+    assert!(form.value().unwrap_err().contains("`soon` isn't a time"));
+    let place = crabsim_ui::attributes::Form::new("unload_place", Some(&json!(3)));
+    assert_eq!(place.value(), Ok(json!(3)));
+}

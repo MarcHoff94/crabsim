@@ -138,3 +138,51 @@ fn an_agent_runs_variants_without_a_claim() {
     let table = setup.ok("experiment_table", json!({ "run": started["run"] }));
     assert_eq!(table["rows"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn a_sweep_runs_every_combination_of_its_values_as_a_variant() {
+    let setup = setup("variants-sweep");
+    let started = setup.ok(
+        "start_run",
+        json!({ "model": "line.json", "length": "2h", "observations": 2, "sweep": ["Mill.process_time 6s, 9s", "In.interval 8..12 step 2"] }),
+    );
+    setup.catalogue.wait_for_runs();
+    let labels: Vec<&str> = started["variants"].as_array().unwrap().iter().map(|variant| variant["label"].as_str().unwrap()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Mill.process_time 6s, In.interval 8",
+            "Mill.process_time 6s, In.interval 10",
+            "Mill.process_time 6s, In.interval 12",
+            "Mill.process_time 9s, In.interval 8",
+            "Mill.process_time 9s, In.interval 10",
+            "Mill.process_time 9s, In.interval 12"
+        ]
+    );
+    let table = setup.ok("experiment_table", json!({ "run": started["run"] }));
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[1]["commands"], "set Mill.process_time 6s; set In.interval 8");
+    // A Source every 8 s with a 6 s Mill passes more than one every 12 s.
+    let mean = |row: usize| rows[row]["figures"][0]["mean"].as_f64().unwrap();
+    assert!(mean(1) > mean(3), "{table}");
+}
+
+#[test]
+fn a_sweep_is_capped_and_refused_naming_its_line() {
+    let setup = setup("variants-sweep-cap");
+    let refused = |sweep: Value, observations: u32| setup.error("start_run", json!({ "model": "line.json", "length": "1h", "observations": observations, "sweep": sweep })).message;
+    let many = refused(json!(["Mill.process_time 1..100", "In.interval 1..100"]), 2);
+    assert!(many.contains("asks for 10000 variants, each of 2 observations"), "{many}");
+    let backwards = refused(json!(["Mill.process_time 10..1"]), 2);
+    assert!(backwards.contains("sweep/0") && backwards.contains("runs up"), "{backwards}");
+    let bare = refused(json!(["Mill.process_time"]), 2);
+    assert!(bare.contains("give the values"), "{bare}");
+    let unknown = refused(json!(["Lathe.process_time 5, 6"]), 2);
+    assert!(unknown.contains("Lathe"), "{unknown}");
+    // Just within the cap: 9 variants and the base, of 1,000 observations each.
+    let started = setup.ok("start_run", json!({ "model": "line.json", "length": "1s", "observations": 1000, "sweep": ["Mill.process_time 1..9"] }));
+    assert_eq!(started["variants"].as_array().unwrap().len(), 9);
+    setup.catalogue.wait_for_runs();
+    assert!(setup.error("start_run", json!({ "model": "line.json", "length": "1s", "observations": 1000, "sweep": ["Mill.process_time 1..10"] })).message.contains("asks for 10 variants"));
+}

@@ -603,6 +603,75 @@ pub struct StartRunInput {
     /// observations, grouped under this run as an experiment. Never saved.
     #[serde(default)]
     pub variants: Vec<VariantInput>,
+    /// Attributes swept over values, each `<name>.<attribute> <values>`: a list, such as
+    /// `Mill.process_time 50s, 55s, 60s`, or whole numbers `from..to`, with `step n` after if not
+    /// 1, such as `Buffer 1.capacity 1..10`. Every combination is a variant, labelled by its values.
+    #[serde(default)]
+    pub sweep: Vec<String>,
+}
+
+/// One swept attribute: its address and its values, as a command writes them.
+struct Swept {
+    address: String,
+    values: Vec<String>,
+}
+
+/// Reads a sweep's line, `<name>.<attribute> <values>`.
+fn swept(line: &str, place: usize) -> Result<Swept, OperationError> {
+    let refused = |why: &str| OperationError::invalid_input(format!("sweep/{place} (`{line}`): {why}"));
+    let line = line.trim();
+    // The address ends at the first space after its first dot, since names may hold spaces.
+    let dot = line.find('.').ok_or_else(|| refused("write it `<name>.<attribute> <values>`, such as `Buffer 1.capacity 1..10`"))?;
+    let space = line[dot..].find(' ').map(|at| dot + at).ok_or_else(|| refused("give the values after the attribute, such as `1..10` or `50s, 55s, 60s`"))?;
+    let (address, written) = (line[..space].to_string(), line[space..].trim());
+    let values: Vec<String> = if let Some((from, rest)) = written.split_once("..") {
+        let (to, step) = match rest.split_once("step") {
+            Some((to, step)) => (to.trim(), step.trim()),
+            None => (rest.trim(), "1"),
+        };
+        let number = |text: &str| text.trim().parse::<i64>().map_err(|_| refused("a range is of whole numbers, `from..to`, with `step n` after if not 1"));
+        let (from, to, step) = (number(from)?, number(to)?, number(step)?);
+        if step <= 0 || to < from {
+            return Err(refused("a range runs up, `from..to` with from no more than to and a step above 0"));
+        }
+        if (to - from) / step >= MAX_EXPERIMENT as i64 {
+            return Err(refused(&format!("that range has more than {MAX_EXPERIMENT} values")));
+        }
+        (0..).map(|k| from + k * step).take_while(|value| *value <= to).map(|value| value.to_string()).collect()
+    } else {
+        written.split(',').map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).collect()
+    };
+    if values.is_empty() {
+        return Err(refused("give at least one value"));
+    }
+    Ok(Swept { address, values })
+}
+
+/// Every combination of the sweep's values as a variant, after checking it makes at most
+/// `allowed` of them.
+fn sweep_variants(lines: &[String], allowed: u64, observations: u32) -> Result<Vec<VariantInput>, OperationError> {
+    let swept: Vec<Swept> = lines.iter().enumerate().map(|(place, line)| swept(line, place)).collect::<Result<_, _>>()?;
+    let count = swept.iter().try_fold(1u64, |count, swept| count.checked_mul(swept.values.len() as u64)).unwrap_or(u64::MAX);
+    if count > allowed {
+        return Err(OperationError::invalid_input(format!(
+            "the sweep asks for {count} variants, each of {observations} observations: at most {MAX_EXPERIMENT} observations in one experiment, the base and any other variants included"
+        )));
+    }
+    let mut variants = Vec::new();
+    let mut at = vec![0usize; swept.len()];
+    for _ in 0..count {
+        let values: Vec<String> = swept.iter().zip(&at).map(|(swept, &k)| format!("{} {}", swept.address, swept.values[k])).collect();
+        variants.push(VariantInput { label: values.join(", "), changes: Vec::new(), commands: Some(values.iter().map(|value| format!("set {value}")).collect::<Vec<_>>().join("; ")) });
+        // The last attribute changes fastest.
+        for place in (0..at.len()).rev() {
+            at[place] += 1;
+            if at[place] < swept[place].values.len() {
+                break;
+            }
+            at[place] = 0;
+        }
+    }
+    Ok(variants)
 }
 
 /// A variant of an experiment's model: changes applied to a copy of it, never saved.
@@ -806,7 +875,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
 
 impl Operation for StartRun {
     const NAME: &'static str = "start_run";
-    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the models folder: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Give `wait`, up to 60 seconds, to have a short run's end waited for, saving a call to run_status. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so a variant gets common random numbers with its original, and their difference has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide. `variants` runs variants beside it, needing no file or claim: each a label with edit_model `changes` and/or run_commands `commands` on a copy never saved, not touching expectations, requests or stages, its own run with the same seeds; at most 10,000 observations in all. experiment_table compares them.";
+    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the models folder: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Give `wait`, up to 60 seconds, to have a short run's end waited for, saving a call to run_status. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so a variant gets common random numbers with its original, and their difference has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide. `variants` runs variants beside it, needing no file or claim: each a label with edit_model `changes` and/or run_commands `commands` on a copy never saved, not touching expectations, requests or stages, its own run with the same seeds; `sweep` makes a variant of every combination of attributes' values, such as `Buffer 1.capacity 1..10`; at most 10,000 observations in all. experiment_table compares them.";
     const EFFECT: Effect = Effect::Additive;
     type Input = StartRunInput;
     type Output = StartRunOutput;
@@ -826,6 +895,13 @@ impl Operation for StartRun {
         }
         let (_, text) = read_file(catalogue, &input.model)?;
         let prepared = prepare(catalogue, &input.model, &text)?;
+        let mut input = input;
+        if !input.sweep.is_empty() {
+            // What is left for the sweep's variants beside the base and those given.
+            let allowed = (MAX_EXPERIMENT / u64::from(observations)).saturating_sub(input.variants.len() as u64 + 1);
+            let swept = sweep_variants(&input.sweep, allowed, observations)?;
+            input.variants.extend(swept);
+        }
         let runs = (input.variants.len() as u64 + 1) * u64::from(observations);
         if !input.variants.is_empty() && runs > MAX_EXPERIMENT {
             return Err(OperationError::invalid_input(format!(

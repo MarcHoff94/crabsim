@@ -28,17 +28,48 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
         return Ok(());
     }
     let read = |text: Option<&str>| text.map(|text| crabsim_model::load_what_can_be_read(text).0).unwrap_or_default();
-    let touched = touches(&read(before), &read(after), &catalogue.client_name());
+    let (before, after) = (read(before), read(after));
+    let touched = touches(&before, &after, &catalogue.client_name());
     if touched.is_empty() {
         return Ok(());
     }
+    let renewed = renewed(&before, &after);
+    let cause = match renewed.as_slice() {
+        [] => String::new(),
+        names => format!(
+            ". {} {} removed and added again, so {} a new instance, with a stream of its own, and the agreed lines naming {} changed: move it with move_instance, or change it in place, rather than removing it",
+            names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", "),
+            if names.len() == 1 { "was" } else { "were" },
+            if names.len() == 1 { "it is" } else { "each is" },
+            if names.len() == 1 { "it" } else { "them" },
+        ),
+    };
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed or answered in `{path}`: it {}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it",
+            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it",
             touched.join(", ")
         ),
     ))
+}
+
+/// The instances an agreed expectation names that are in both `before` and `after` under the same
+/// name but with another stream: removed and added again, which makes a new instance (ADR 0012),
+/// so the lines naming them no longer check the same thing (spec issue 251).
+fn renewed(before: &Model, after: &Model) -> Vec<String> {
+    let stream = |model: &Model, name: &str| model.instances.iter().find(|instance| instance.name == name).map(|instance| instance.stream);
+    let mut names: Vec<String> = Vec::new();
+    for expectation in &before.expectations {
+        let Ok(check) = Check::parse(&expectation.text) else { continue };
+        let CheckSubject::Named(name) = &check.subject else { continue };
+        if let (Some(was), Some(now)) = (stream(before, name), stream(after, name))
+            && was != now
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+    }
+    names
 }
 
 /// What a change from `before` to `after`, made by the agent `me`, does to what the user agreed or

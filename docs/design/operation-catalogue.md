@@ -32,7 +32,7 @@ Slice 1's operations, with `model_file_format`, `edit_model` and `get_attributes
 | `validate_model { path? , text? }` | Every problem in a model, by path or by text, and for one without problems its warnings: what can run but is probably a mistake (`Model::warnings`) |
 | `list_models { folder? }` | The model files in the folder or a subfolder, and below: `.json` files with `format_version` at their top level, or, when they aren't JSON any more, naming it at all, so a file with problems is still listed and other JSON, such as a schema, isn't |
 | `read_model { path }` | A file's text, exactly |
-| `write_model { path, text, overwrite?, expected_hash? }` | Saves a valid model in canonical form, an invalid one exactly as given, returning its problems either way. An existing file only with `overwrite: true` |
+| `write_model { path, text or file, overwrite?, expected_hash? }` | Saves a valid model in canonical form, an invalid one exactly as given, returning its problems either way. An existing file only with `overwrite: true`. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance without a `stream` the stream of the file's instance of its name (spec issue 251) |
 | `adopt_model { path }` | Accepts a file changed outside crabsim as it is, so crabsim may change it again |
 | `get_history { path, limit? }` | A file's change history, newest first: who changed what, and when |
 | `undo_model { path, steps? }` · `redo_model { path, steps? }` | Takes back the file's latest change, or brings an undone one back, the file's text exactly as it was. An agent only its own latest changes |
@@ -110,6 +110,10 @@ Slice 3, PR 2 of 3. People load a model into graph tools of their own with it. I
 - **The cost,** measured on 2026-11-08 on the 6,006-object file, in release, median of 7 calls each on the owner's PC, all overwriting: Cypher 56 ms for 3.9 MB, Neo4j CSV 49 ms for 1.6 MB, and GraphML 46 ms for 5.5 MB. Loading the model is 22 ms of each and building the text about 30 ms for Cypher. Overwriting a `.cypher` file in place took about 130 ms more, against 1 ms for a new file, most likely the operating system scanning it, which writing beside it and renaming avoids. The measurement is an ignored test, `exports_of_6006_objects` in `catalogue/tests/export.rs`.
 
 ## Who may change a model: claims
+
+### Drafts (spec issue 251, PR 1)
+
+An agent's own files, which it writes with its own tools, such as a model its script generated, sit in `.crabsim/drafts/<its name>/`, named as its claims show it (`Catalogue::drafts_folder`, made as the name becomes known). `write_model`, `edit_model` and `run_commands` take `file`, a draft there, instead of `text`, `changes` (a JSON array) or `commands` (one command a line), exactly one of the two, so the text never passes through the agent's context: on the stator line an agent read 86 kB of batches back and sent 106 kB again, twice. Everything that applies to inline text applies to a draft. It is removed once crabsim writes the model, valid or saved as given, and kept when the operation is refused, so the agent fixes it and sends it again. An agent loads only from its own folder, a path leaving it, by `..` or a link, refused; the user has none. An agreed-lines refusal names an instance an agreed line names that the change removed and added again, which made it a new instance with a stream of its own, and points at `move_instance`.
 
 Slice 2's PR 3a, from spec issue 45 and ADR 0011, reworked by spec issue 73 and ADR 0013, which dropped the edit queue. Only one editor may change a model file at a time, through `edit_model`, `write_model`, `delete_model` or `adopt_model`. Reading, validating, copying to a new path and running need no claim.
 

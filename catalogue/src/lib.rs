@@ -25,6 +25,7 @@ mod agreeing;
 mod answers;
 mod compare;
 mod decisions;
+mod drafts;
 mod edit;
 mod editing;
 mod error;
@@ -45,7 +46,7 @@ pub use crate::edit::word_change;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, ModelProblem, OperationError};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
-pub use crate::folder::{ModelsFolder, CRABSIM_FOLDER, EXPORTS_FOLDER};
+pub use crate::folder::{ModelsFolder, CRABSIM_FOLDER, DRAFTS_FOLDER, EXPORTS_FOLDER};
 pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::results::STATISTICS;
@@ -391,6 +392,9 @@ impl Catalogue {
         };
         let folder = ModelsFolder::open(&settings.models)?;
         let user_lock = if settings.source == Source::Ui { Some(hold_folder(&folder)?) } else { None };
+        if let Some(name) = &agent_name {
+            let _ = std::fs::create_dir_all(folder.drafts_folder(name));
+        }
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
         let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
         Ok(Catalogue {
@@ -450,8 +454,25 @@ impl Catalogue {
 
     /// The name an agent's harness gave when it connected, such as `claude-code`, which the edit
     /// queue shows the user.
+    /// It also makes the agent's drafts folder (spec issue 251).
     pub fn set_client_name(&self, name: &str) {
-        *self.client_name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = name.to_string();
+        let mut client_name = self.client_name.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *client_name != name && !self.source.is_user() {
+            let _ = std::fs::create_dir_all(self.folder.drafts_folder(name));
+        }
+        *client_name = name.to_string();
+    }
+
+    /// The agent's drafts folder, `.crabsim/drafts/<its name>/`, from which `write_model`,
+    /// `edit_model` and `run_commands` load a `file`: `None` for the user, who has none. Agents
+    /// of the same name share one, as they share a name (ADR 0033).
+    pub fn drafts_folder(&self) -> Option<PathBuf> {
+        self.drafts_agent().map(|agent| self.folder.drafts_folder(&agent))
+    }
+
+    /// The name the agent's drafts folder is named by, `None` for the user.
+    pub(crate) fn drafts_agent(&self) -> Option<String> {
+        (!self.source.is_user()).then(|| self.client_name())
     }
 
     /// For the user only: lets the following changes go through while an agent holds the editor

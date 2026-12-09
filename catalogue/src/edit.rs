@@ -1311,11 +1311,31 @@ pub struct EditModelInput {
     /// fix an invalid one with write_model.
     pub path: String,
     /// The changes, applied in order, all or nothing. Each names its kind in `change`.
-    pub changes: Vec<Change>,
+    pub changes: Option<Vec<Change>>,
+    /// Instead of `changes`, a file in your drafts folder holding them as a JSON array, removed
+    /// once the model is written.
+    pub file: Option<String>,
     /// The hash of the file as you read it, from read_model or get_attributes: the batch is
     /// refused as a conflict if the file has changed since, other than by the user's answers to
     /// your requests and changes to your drafts.
     pub expected_hash: Option<String>,
+}
+
+/// A batch of changes to one model file, as `edit_model` applies it.
+pub(crate) struct Batch {
+    pub path: String,
+    pub changes: Vec<Change>,
+    pub expected_hash: Option<String>,
+}
+
+/// A JSON array of changes, or an object holding one as `changes`, as a draft gives a batch.
+fn read_batch(text: String) -> Result<Vec<Change>, String> {
+    let value: Value = serde_json::from_str(&text).map_err(|error| format!("isn't JSON: {error}"))?;
+    let changes = match value {
+        Value::Object(mut fields) if fields.contains_key("changes") => fields.remove("changes").unwrap_or_default(),
+        value => value,
+    };
+    serde_json::from_value(changes).map_err(|error| format!("isn't a batch of changes, a JSON array of them: {error}"))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1335,7 +1355,7 @@ pub struct EditModelOutput {
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean (also in the format document in .crabsim). Values are written as in a model file, such as \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
+    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean (also in the format document in .crabsim). Values are written as in a model file, such as \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
     const EFFECT: Effect = Effect::Destructive;
     const FIELD_PROSE: bool = false;
     const CHANGES_MODELS: bool = true;
@@ -1343,13 +1363,17 @@ impl Operation for EditModel {
     type Output = EditModelOutput;
 
     fn run(catalogue: &Catalogue, input: EditModelInput) -> Result<EditModelOutput, OperationError> {
-        edit(catalogue, input, None)
+        let given = crate::drafts::one_of(catalogue, "changes", input.changes, input.file.as_deref(), read_batch)?;
+        let batch = Batch { path: input.path, changes: given.value.clone(), expected_hash: input.expected_hash };
+        let edited = edit(catalogue, batch, None)?;
+        given.written();
+        Ok(edited)
     }
 }
 
 /// `edit_model`, with what the change history calls the batch: `wording`, such as the commands
 /// it came from, or else its changes in the command language.
-pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
+pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
     let wording = wording.unwrap_or_else(|| worded(&input.changes));
     // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
     // claim of the agent waiting for the answer, which keeps it, as an answer does.

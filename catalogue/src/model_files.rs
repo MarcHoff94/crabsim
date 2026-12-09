@@ -247,8 +247,14 @@ pub struct WriteModel;
 pub struct WriteModelInput {
     /// Where to save it in the models folder, such as `line.json`. Missing subfolders are made.
     pub path: String,
+    // Without `expectations`, `requests` and `stages`, the file's own are kept (spec issue 251).
+    #[serde(default)]
     #[schemars(schema_with = "model_text_schema")]
-    pub text: String,
+    pub text: Option<String>,
+    /// Instead of `text`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) holding
+    /// it, such as one your script generated, so the text needn't pass through you. Removed once
+    /// the model is written, kept if the write is refused.
+    pub file: Option<String>,
     /// Replace a file already at `path`. Without it, an existing file is refused: change it with
     /// edit_model instead.
     #[serde(default)]
@@ -279,7 +285,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model. A file already at the path is refused unless `overwrite` is true: to change a model, edit_model is usually better. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, edit_model is usually better. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -297,13 +303,19 @@ impl Operation for WriteModel {
                 format!("`{}` already exists: change it with edit_model, or give `overwrite: true` to replace it", input.path),
             ));
         }
-        let (text, saved, problems) = match crabsim_model::load(&input.text) {
-            Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
-            Err(problems) => (input.text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
-        };
+        let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
         let before = std::fs::read_to_string(&file).ok();
+        let text = match &before {
+            Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
+            None => given.value.clone(),
+        };
+        let (text, saved, problems) = match crabsim_model::load(&text) {
+            Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
+            Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
+        };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
         write(&file, &text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        given.written();
         editing.record(&text);
         match &before {
             Some(before) => {
@@ -315,6 +327,52 @@ impl Operation for WriteModel {
         }
         Ok(WriteModelOutput { path: input.path, saved, problems })
     }
+}
+
+/// The parts of a model that hold what the user agreed and how it is checked (ADR 0030).
+const AGREED_PARTS: [&str; 3] = ["expectations", "requests", "stages"];
+
+/// `text`, a whole new model for a file now holding `before`, with what it leaves out of the
+/// file's kept (spec issue 251): the file's `expectations`, `requests` and `stages` when it gives
+/// none of them, and the stream of the file's instance of the same name for each instance it
+/// gives none, so a regenerated model keeps what the user agreed and its instances' random
+/// numbers. `None` when there is nothing to keep, or either isn't a JSON object, which is then
+/// written or refused as given.
+fn keep_agreed(before: &str, text: &str) -> Option<String> {
+    let serde_json::Value::Object(old) = serde_json::from_str::<serde_json::Value>(before).ok()? else { return None };
+    let serde_json::Value::Object(mut new) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
+    let mut kept = false;
+    if AGREED_PARTS.iter().all(|part| !new.contains_key(*part)) {
+        for part in AGREED_PARTS {
+            if let Some(value) = old.get(part) {
+                new.insert(part.to_string(), value.clone());
+                kept = true;
+            }
+        }
+    }
+    let streams: std::collections::HashMap<&str, &serde_json::Value> = old
+        .get("instances")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|instance| Some((instance.get("name")?.as_str()?, instance.get("stream")?)))
+        .collect();
+    if let Some(serde_json::Value::Array(instances)) = new.get_mut("instances") {
+        // A stream the new text gives to another instance isn't handed out twice.
+        let taken: std::collections::HashSet<u64> = instances.iter().filter_map(|instance| instance.get("stream")?.as_u64()).collect();
+        for instance in instances.iter_mut() {
+            let Some(fields) = instance.as_object_mut() else { continue };
+            if fields.contains_key("stream") {
+                continue;
+            }
+            let Some(stream) = fields.get("name").and_then(serde_json::Value::as_str).and_then(|name| streams.get(name)) else { continue };
+            if stream.as_u64().is_some_and(|stream| !taken.contains(&stream)) {
+                fields.insert("stream".to_string(), (*stream).clone());
+                kept = true;
+            }
+        }
+    }
+    kept.then(|| serde_json::Value::Object(new).to_string())
 }
 
 fn write(file: &Path, text: &str) -> std::io::Result<()> {

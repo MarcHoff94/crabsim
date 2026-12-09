@@ -545,6 +545,12 @@ pub struct AttributesFile {
     /// stands for leaves by that side, turning at the centre, unless the side straight across
     /// takes it too; every other MU goes straight through. None by default. Inherited as a whole.
     pub exits: Option<ExitsFile>,
+    /// CrossConveyor: the exit sides that turn an MU that would leave by them crosswise, so it
+    /// leaves lengthwise, after any switch. None by default. Inherited as a whole.
+    #[schemars(extend("uniqueItems" = true))]
+    pub turns: Option<Vec<SideFile>>,
+    /// CrossConveyor: how long turning an MU takes. 2 s by default.
+    pub turn_time: Option<Time>,
     /// Any type: user code run as an MU comes in (ADR 0029). None by default. Inherited as a
     /// whole.
     pub on_entry: Option<CodeHookFile>,

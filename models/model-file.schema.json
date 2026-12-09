@@ -289,6 +289,18 @@
           "description": "CrossConveyor: each exit side's destinations. An MU whose next destination one of them stands for leaves by that side, turning at the centre, unless the side straight across takes it too; every other MU goes straight through. None by default. Inherited as a whole.",
           "$ref": "#/$defs/ExitsFile"
         },
+        "turns": {
+          "description": "CrossConveyor: the exit sides that turn an MU that would leave by them crosswise, so it leaves lengthwise, after any switch. None by default. Inherited as a whole.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SideFile"
+          },
+          "uniqueItems": true
+        },
+        "turn_time": {
+          "description": "CrossConveyor: how long turning an MU takes. 2 s by default.",
+          "$ref": "#/$defs/Time"
+        },
         "on_entry": {
           "description": "Any type: user code run as an MU comes in (ADR 0029). None by default. Inherited as a whole.",
           "$ref": "#/$defs/CodeHookFile"
@@ -1271,6 +1283,16 @@
       },
       "additionalProperties": false
     },
+    "SideFile": {
+      "description": "One of a cross conveyor's four sides: front, where its own x axis points, back, left, 90° counter-clockwise from the front, and right.",
+      "type": "string",
+      "enum": [
+        "front",
+        "back",
+        "left",
+        "right"
+      ]
+    },
     "CodeHookFile": {
       "description": "A hook on entry or on exit: user code run at each trigger point it names.",
       "type": "object",
@@ -1392,16 +1414,6 @@
         "to",
         "exit",
         "entrance"
-      ]
-    },
-    "SideFile": {
-      "description": "One of a cross conveyor's four sides: front, where its own x axis points, back, left, 90° counter-clockwise from the front, and right.",
-      "type": "string",
-      "enum": [
-        "front",
-        "back",
-        "left",
-        "right"
       ]
     },
     "ModelHooksFile": {

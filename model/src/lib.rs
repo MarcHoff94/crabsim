@@ -307,6 +307,11 @@ pub struct Attributes {
     pub switch_time: Option<SimTime>,
     /// How long a cross conveyor takes no MU after one that turned has left. 0 by default.
     pub release_time: Option<SimTime>,
+    /// A cross conveyor's exit sides that turn an MU that would leave by them crosswise, so it
+    /// leaves lengthwise (ADR 0034). None by default. Inherited as a whole.
+    pub turns: Option<Vec<Side>>,
+    /// How long a cross conveyor takes to turn an MU, after any switch. 2 s by default.
+    pub turn_time: Option<SimTime>,
     /// A cross conveyor's exit sides and the destinations each takes. An MU whose next destination
     /// one of them stands for turns there, unless the side straight across takes it too; any other
     /// goes straight through. None by default. Inherited as a whole.
@@ -560,6 +565,8 @@ impl Attributes {
             Attribute::Detour => self.detour.is_some(),
             Attribute::SwitchTime => self.switch_time.is_some(),
             Attribute::ReleaseTime => self.release_time.is_some(),
+            Attribute::Turns => self.turns.is_some(),
+            Attribute::TurnTime => self.turn_time.is_some(),
             Attribute::Exits => self.exits.is_some(),
             Attribute::OnEntry => self.on_entry.is_some(),
             Attribute::OnExit => self.on_exit.is_some(),
@@ -608,6 +615,8 @@ impl Attributes {
             Attribute::Detour => self.detour = from.detour.clone(),
             Attribute::SwitchTime => self.switch_time = from.switch_time,
             Attribute::ReleaseTime => self.release_time = from.release_time,
+            Attribute::Turns => self.turns = from.turns.clone(),
+            Attribute::TurnTime => self.turn_time = from.turn_time,
             Attribute::Exits => self.exits = from.exits.clone(),
             Attribute::OnEntry => self.on_entry = from.on_entry.clone(),
             Attribute::OnExit => self.on_exit = from.on_exit.clone(),
@@ -654,13 +663,15 @@ pub enum Attribute {
     Detour,
     SwitchTime,
     ReleaseTime,
+    Turns,
+    TurnTime,
     Exits,
     OnEntry,
     OnExit,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 39] = [
+    pub const ALL: [Attribute; 41] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -697,6 +708,8 @@ impl Attribute {
         Attribute::Detour,
         Attribute::SwitchTime,
         Attribute::ReleaseTime,
+        Attribute::Turns,
+        Attribute::TurnTime,
         Attribute::Exits,
         Attribute::OnEntry,
         Attribute::OnExit,
@@ -741,6 +754,8 @@ impl Attribute {
             Attribute::Detour => "detour",
             Attribute::SwitchTime => "switch_time",
             Attribute::ReleaseTime => "release_time",
+            Attribute::Turns => "turns",
+            Attribute::TurnTime => "turn_time",
             Attribute::Exits => "exits",
             Attribute::OnEntry => "on_entry",
             Attribute::OnExit => "on_exit",
@@ -760,7 +775,7 @@ impl Attribute {
                 )
                 | (
                     "CrossConveyor",
-                    Attribute::Length | Attribute::Width | Attribute::Speed | Attribute::SwitchTime | Attribute::ReleaseTime | Attribute::Exits | Attribute::Distribution
+                    Attribute::Length | Attribute::Width | Attribute::Speed | Attribute::SwitchTime | Attribute::ReleaseTime | Attribute::Turns | Attribute::TurnTime | Attribute::Exits | Attribute::Distribution
                 )
                 | (
                     "Conveyor",
@@ -1365,6 +1380,7 @@ impl Model {
             attributes.speed.get_or_insert(0.5);
             attributes.switch_time.get_or_insert(SimTime::from_secs(2));
             attributes.release_time.get_or_insert(SimTime::ZERO);
+            attributes.turn_time.get_or_insert(SimTime::from_secs(2));
             // Its size is its own length and width, whatever its dimensions say.
             let (length, width) = (attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6));
             let size = attributes.dimensions.get_or_insert(Dimensions::default_for(ObjectKind::CrossConveyor));

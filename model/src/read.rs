@@ -46,7 +46,7 @@ const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 39] = [
+const ATTRIBUTES: [&str; 41] = [
     "interval",
     "process_time",
     "failures",
@@ -83,6 +83,8 @@ const ATTRIBUTES: [&str; 39] = [
     "detour",
     "switch_time",
     "release_time",
+    "turns",
+    "turn_time",
     "exits",
     "on_entry",
     "on_exit",
@@ -570,6 +572,27 @@ impl Reader {
         side
     }
 
+    /// The sides of a cross conveyor that turn MUs, such as `["left", "front"]`, each once.
+    fn turns(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<Side>> {
+        let Some(items) = value.as_array() else {
+            self.problem(pointer.to_owned(), name, r#"turns is a list of sides, such as ["left"]"#);
+            return None;
+        };
+        let mut sides = Vec::new();
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            match self.side(item, &format!("{pointer}/{index}"), name) {
+                Some(side) if sides.contains(&side) => {
+                    self.problem(format!("{pointer}/{index}"), name, format!("the {} side is listed twice", side.name()));
+                    ok = false;
+                }
+                Some(side) => sides.push(side),
+                None => ok = false,
+            }
+        }
+        ok.then_some(sides)
+    }
+
     /// A cross conveyor's exits: each side's list of destinations, such as
     /// `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`.
     fn exits(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Exits> {
@@ -744,6 +767,8 @@ impl Reader {
                 "switch_time" => self.time(value, &at, name).map(|time| attributes.switch_time = Some(time)),
                 "release_time" => self.time(value, &at, name).map(|time| attributes.release_time = Some(time)),
                 "exits" => self.exits(value, &at, name).map(|exits| attributes.exits = Some(exits)),
+                "turns" => self.turns(value, &at, name).map(|turns| attributes.turns = Some(turns)),
+                "turn_time" => self.time(value, &at, name).map(|time| attributes.turn_time = Some(time)),
                 "on_entry" => self.code_hook(value, &at, name).map(|hook| attributes.on_entry = Some(hook)),
                 "on_exit" => self.code_hook(value, &at, name).map(|hook| attributes.on_exit = Some(hook)),
                 _ => unreachable!("every attribute is read"),

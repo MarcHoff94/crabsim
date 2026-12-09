@@ -255,3 +255,50 @@ fn validate_warns_of_mus_that_turned_and_lie_crosswise_on_a_conveyor_too_narrow_
     let found = warnings(&load(&straight).unwrap());
     assert!(!found.iter().any(|w| w.contains("conveyor `Spur`")), "{found:#?}");
 }
+
+/// Whether each line of `text`'s expectations is met in an hour, watching what they limit.
+fn verdicts(text: &str) -> Vec<crabsim_model::expect::Verdict> {
+    use crabsim_model::expect;
+    let model = load(text).unwrap();
+    let bound = model.bound_expectations();
+    let watches = model.entry_watches(&bound);
+    let mut run = model.to_description().build(0);
+    run.watch(watches.list.clone());
+    run.init().unwrap();
+    let length = secs(3600);
+    run.advance_to(length).unwrap();
+    let observed = expect::observe(&bound, &run.state(), &std::collections::BTreeMap::new(), SimTime::ZERO, length, &watches);
+    bound.iter().zip(&observed).map(|(bound, observed)| expect::judge(bound, std::slice::from_ref(observed), false, length).verdict).collect()
+}
+
+#[test]
+fn an_exit_side_that_turns_is_read_saved_and_built_and_a_line_sees_how_mus_enter() {
+    use crabsim_model::expect::Verdict;
+    let lines = json!([
+        { "id": "e1", "text": "Spur.entering_mu.orientation = lengthwise" },
+        { "id": "e2", "text": "Spur.entering_mu.orientation != crosswise" }
+    ]);
+    // Without turning an MU leaves the left side crosswise, breaking both lines.
+    let plain = fork(|file| file["expectations"] = lines.clone());
+    assert_eq!(verdicts(&plain), [Verdict::NotMet, Verdict::NotMet]);
+    // Turning there, in 3 s, it leaves lengthwise.
+    let turning = fork(|file| {
+        file["instances"][1]["attributes"]["turns"] = json!(["left"]);
+        file["instances"][1]["attributes"]["turn_time"] = json!("3");
+        file["expectations"] = lines.clone();
+    });
+    let model = load(&turning).unwrap();
+    let cross = model.resolve(1).unwrap().attributes;
+    assert_eq!(cross.turns.as_deref(), Some(&[Side::Left][..]));
+    assert_eq!(cross.turn_time, Some(secs(3)));
+    let saved = model.save();
+    assert!(saved.contains("\"turns\""), "{saved}");
+    assert_eq!(load(&saved).unwrap(), model);
+    assert_eq!(verdicts(&turning), [Verdict::Met, Verdict::Met]);
+    // The turn adds 3 s to the switch's 2 at the centre.
+    let plain_moves = moves(&load(&plain).unwrap(), 30, "Cross", "Spur");
+    let turned_moves = moves(&model, 30, "Cross", "Spur");
+    assert!((turned_moves[0] - plain_moves[0] - 3.0).abs() < 0.7, "{plain_moves:?} {turned_moves:?}");
+    // A side listed twice is a problem where it's written.
+    assert_problem(&fork(|file| file["instances"][1]["attributes"]["turns"] = json!(["left", "left"])), "/instances/1/attributes/turns/1", "twice");
+}

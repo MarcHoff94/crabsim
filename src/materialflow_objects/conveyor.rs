@@ -729,7 +729,7 @@ impl Conveyor {
 		self.belt_statistics.crossed(context.time.saturating_sub(on.entered));
 		self.taken -= self.along(&on);
 		let from = self.base.object_id;
-		context.moved(&on.mu, from, to);
+		context.moved_lying(&on.mu, from, to, on.crosswise);
 		log::info!("seq={} MU {} moved from conveyor {} to {}", context.seq, on.mu.id, from, to);
 		let to_belt = others.get(to).as_conveyor().is_some();
 		if context.has_hooks() {

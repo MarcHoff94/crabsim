@@ -325,6 +325,15 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
             fields.insert(key.into(), time(value));
         }
     }
+    if let Some(turns) = &attributes.turns {
+        // In the order sides are always written: front, back, left, right.
+        let mut sides = turns.clone();
+        sides.sort();
+        fields.insert("turns".into(), json!(sides.iter().map(|side| side.name()).collect::<Vec<_>>()));
+    }
+    if let Some(turn_time) = attributes.turn_time {
+        fields.insert("turn_time".into(), time(turn_time));
+    }
     if let Some(exits) = &attributes.exits {
         fields.insert("exits".into(), crate::write::exits(exits));
     }

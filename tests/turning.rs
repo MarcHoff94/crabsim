@@ -123,3 +123,32 @@ fn reset_forgets_a_turn_and_replays_the_same() {
     again.extend(run.advance_to(millis(122_000)).unwrap());
     assert_eq!(first, again);
 }
+
+/// Watching that each MU enters the outfeed lengthwise (`Out.entering_mu.orientation =
+/// lengthwise`): broken without turning, met with it, and an MU from an object without geometry
+/// always lengthwise.
+#[test]
+fn a_watch_on_orientation_sees_how_each_mu_lies_as_it_enters() {
+    use crabsim::watch::{Watch, Watched};
+    let lengthwise = |out: u32| vec![Watch { object: out, watched: Watched::Crosswise, inside: false }];
+    for (turns, breaks) in [(&[][..], 1), (&[Side::Left][..], 0)] {
+        let (model, _, out) = line(Side::Left, turns);
+        let mut run = model.build(0);
+        run.watch(lengthwise(out));
+        run.init().unwrap();
+        run.advance_to(secs(130)).unwrap();
+        let state = run.state();
+        assert_eq!(state.watches[0].breaks, breaks, "turning at {turns:?}");
+        if breaks == 1 {
+            assert_eq!(state.watches[0].first.as_ref().unwrap().time, millis(123_200));
+        }
+    }
+    // A Drain after a conveyor fed from a Source: every MU lengthwise, and a crosswise watch broken.
+    let (model, _, out) = line(Side::Front, &[]);
+    let drain = out + 1;
+    let mut run = model.build(0);
+    run.watch(vec![Watch { object: drain, watched: Watched::Crosswise, inside: true }]);
+    run.init().unwrap();
+    run.advance_to(secs(200)).unwrap();
+    assert_eq!(run.state().watches[0].breaks, 1, "lengthwise into the Drain, which a crosswise watch breaks");
+}

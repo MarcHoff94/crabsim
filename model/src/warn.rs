@@ -406,11 +406,14 @@ impl Model {
                     }
                     continue;
                 }
-                // Straight across it lies as it came in, and turned it lies the other way.
+                // Straight across it lies as it came in, and sideways the other way, unless the side
+                // it leaves by turns it, when it leaves lengthwise.
+                let turns = self.resolve(at).and_then(|resolved| resolved.attributes.turns).unwrap_or_default();
                 for &next in &successors[at] {
                     let exit = side_between(at, next).and_then(|(side, _)| side);
-                    let turned = exit.is_some_and(|exit| exit != entry.opposite());
-                    queue.push_back((next, at, crosswise != turned));
+                    let sideways = exit.is_some_and(|exit| exit != entry.opposite());
+                    let turned = exit.is_some_and(|exit| turns.contains(&exit));
+                    queue.push_back((next, at, (crosswise != sideways) && !turned));
                 }
                 continue;
             }

@@ -115,6 +115,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 let cross = description.add_cross_conveyor(attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6), attributes.speed.unwrap_or(0.5));
                 description.set_switch_time(cross, attributes.switch_time.unwrap_or(SimTime::from_secs(2)));
                 description.set_release_time(cross, attributes.release_time.unwrap_or(SimTime::ZERO));
+                description.set_turns(cross, attributes.turns.as_deref().unwrap_or_default(), attributes.turn_time.unwrap_or(SimTime::from_secs(2)));
                 cross
             }
             "Conveyor" => {

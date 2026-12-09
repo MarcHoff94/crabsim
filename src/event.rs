@@ -169,12 +169,13 @@ impl EventContext {
         }
     }
 
-    /// Checks the MU entering `to` against its watches, with the step it has as it comes in.
-    fn check_watches(&mut self, mu: &crate::flows::MoveableUnit, to: u32) {
+    /// Checks the MU entering `to` against its watches, with the step it has and how it lies as it
+    /// comes in.
+    fn check_watches(&mut self, mu: &crate::flows::MoveableUnit, to: u32, crosswise: bool) {
         let step = self.routing.next_destination(mu);
         let time = self.time;
         if let Some(watches) = self.watches_mut() {
-            watches.check(mu, to, step, time);
+            watches.check(mu, to, step, crosswise, time);
         }
     }
 
@@ -183,11 +184,18 @@ impl EventContext {
     /// MU is in changes nothing.
     #[inline(always)]
     pub fn moved(&mut self, mu: &crate::flows::MoveableUnit, from: u32, to: u32) {
+        self.moved_lying(mu, from, to, false);
+    }
+
+    /// The same for an MU handed over by a conveyor, which may lie crosswise as it comes in, having
+    /// turned at a cross conveyor (ADR 0034). Every other object passes MUs on lengthwise.
+    #[inline(always)]
+    pub(crate) fn moved_lying(&mut self, mu: &crate::flows::MoveableUnit, from: u32, to: u32, crosswise: bool) {
         self.locations.set(mu.id, to);
         if self.watching {
             self.record(OccurrenceKind::MuMoved { mu_id: mu.id, from, to });
             if self.beyond_recording {
-                self.moved_beyond(mu, from, to, false);
+                self.moved_beyond(mu, from, to, false, crosswise);
             }
         }
     }
@@ -195,12 +203,12 @@ impl EventContext {
     /// Notes what user code and the watches make of a move.
     #[cold]
     #[inline(never)]
-    fn moved_beyond(&mut self, mu: &crate::flows::MoveableUnit, from: u32, to: u32, by_code: bool) {
+    fn moved_beyond(&mut self, mu: &crate::flows::MoveableUnit, from: u32, to: u32, by_code: bool, crosswise: bool) {
         if self.hooks.is_some() {
             self.moved_hooked(mu, from, to, by_code);
         }
         if self.watches().is_some() {
-            self.check_watches(mu, to);
+            self.check_watches(mu, to, crosswise);
         }
     }
 
@@ -210,7 +218,7 @@ impl EventContext {
         self.locations.set(mu.id, to);
         self.record(OccurrenceKind::MuMoved { mu_id: mu.id, from, to });
         if self.beyond_recording {
-            self.moved_beyond(mu, from, to, true);
+            self.moved_beyond(mu, from, to, true, false);
         }
     }
 

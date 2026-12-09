@@ -235,13 +235,16 @@ impl fmt::Display for LineError {
 const FORM: &str = "write it as `[every|mean] <instance, class or model>.<figure> <now|since start|last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, with `=` and a tolerance, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, or about each MU entering an object, such as `Weld 1.entering_mu.class = Frame`";
 
 /// How a line about each MU entering an object is written (spec issue 172's PR 3).
-const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`";
+const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step, orientation or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr`, `Weld.entering_mu.orientation = lengthwise` or `Shipping.entering_mu.lead_time_s <= 1h`";
 
 /// What names a line about each MU entering an object, after its subject.
 const ENTERING: &str = ".entering_mu";
 
+/// How an MU can lie as it enters an object (ADR 0034).
+pub const ORIENTATIONS: [&str; 2] = ["lengthwise", "crosswise"];
+
 /// The figures read of each MU as it enters an object.
-const ENTERING_FIGURES: [Figure; 3] = [Figure::MuClass, Figure::Step, Figure::LeadTime];
+const ENTERING_FIGURES: [Figure; 4] = [Figure::MuClass, Figure::Step, Figure::Orientation, Figure::LeadTime];
 
 /// How a tolerance may be typed after an `=` line's value; the first is how it is written.
 const PLUS_MINUS: [&str; 3] = ["±", "+/-", "+-"];
@@ -541,8 +544,8 @@ impl Check {
             changed = true;
         }
         if let Target::Names(names) = &mut check.target {
-            // A step names a class or an instance; a class an MU class.
-            if class || self.figure != Figure::MuClass {
+            // A step names a class or an instance; a class an MU class; an orientation neither.
+            if self.figure != Figure::Orientation && (class || self.figure != Figure::MuClass) {
                 for name in names.iter_mut().filter(|name| name.as_str() == from) {
                     *name = to.to_string();
                     changed = true;
@@ -580,13 +583,13 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     let subject = if name == "model" { CheckSubject::Model } else { CheckSubject::Named(name) };
     let after = dot + ENTERING.chars().count();
     if chars.get(after) != Some(&'.') {
-        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step or lead_time_s: {ENTERING_FORM}"));
+        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step, orientation or lead_time_s: {ENTERING_FORM}"));
     }
     let figure_at = after + 1;
     let typed: String = chars[figure_at..word_end(figure_at)].iter().collect();
     let Some(figure) = ENTERING_FIGURES.into_iter().find(|figure| figure.name() == typed) else {
         let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
-        return error(figure_at, format!("each entering MU is read by its class, step or lead_time_s, not {typed}: {ENTERING_FORM}"));
+        return error(figure_at, format!("each entering MU is read by its class, step, orientation or lead_time_s, not {typed}: {ENTERING_FORM}"));
     };
     if aggregate == Aggregate::Mean {
         return error(0, "a line about each entering MU holds for each instance: write `every`, not `mean`".into());
@@ -609,6 +612,23 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     }
     let rest: String = chars[at..].iter().collect();
     let starts_word = |written: &str| rest.strip_prefix(written).is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace));
+    if figure == Figure::Orientation {
+        // One of two ways an MU lies, `=` or `!=`.
+        let (comparison, written) = if rest.starts_with("!=") {
+            (Comparison::NotIn, "!=")
+        } else if rest.starts_with('=') {
+            (Comparison::In, "=")
+        } else {
+            return error(at, "each entering MU's `orientation` is compared with `=` or `!=`, such as `Weld.entering_mu.orientation = lengthwise`".into());
+        };
+        let value_at = skip_spaces(chars, at + written.chars().count());
+        let typed: String = chars[value_at..].iter().collect::<String>().trim_end().to_string();
+        if !ORIENTATIONS.contains(&typed.as_str()) {
+            let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
+            return error(value_at, format!("an MU lies `lengthwise` or `crosswise`, not {typed}"));
+        }
+        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(vec![typed]), tolerance: None });
+    }
     if figure.unit() == Unit::Name {
         // `=` and `!=` for one name, `in` and `not in` for several.
         let (comparison, written, one) = if starts_word("not in") {
@@ -906,6 +926,9 @@ impl Model {
         }
         let _ = built_in;
         let Target::Names(names) = &check.target else { return Ok(()) };
+        if check.figure == Figure::Orientation {
+            return Ok(());
+        }
         for name in names {
             if check.figure == Figure::MuClass {
                 if !self.is_mu_class(name) {
@@ -1013,6 +1036,15 @@ impl Model {
         let mut watches = EntryWatches { classes: ids.mu_classes.clone(), steps: ids.destination_names(), ..EntryWatches::default() };
         for (place, bound) in bound.iter().enumerate().filter(|(_, bound)| bound.check.on_entry()) {
             let Target::Names(names) = &bound.check.target else { continue };
+            if bound.check.figure == crabsim::figures::Figure::Orientation {
+                // `= crosswise` and `!= lengthwise` want each MU crosswise, the others lengthwise.
+                let crosswise = names.first().is_some_and(|name| name == "crosswise") == (bound.check.comparison == Comparison::In);
+                for &subject in &bound.subjects {
+                    watches.list.push(crabsim::watch::Watch { object: subject, watched: crabsim::watch::Watched::Crosswise, inside: crosswise });
+                    watches.of.push((place, subject));
+                }
+                continue;
+            }
             let watched = if bound.check.figure == crabsim::figures::Figure::MuClass {
                 let mut kinds: Vec<crabsim::MuKindId> = names.iter().flat_map(|name| ids.kinds.get(name).cloned().unwrap_or_default()).collect();
                 kinds.sort_unstable();

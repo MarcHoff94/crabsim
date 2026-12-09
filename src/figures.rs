@@ -148,6 +148,8 @@ pub enum Figure {
     PlanStep,
     /// The MU's current step, by the class or instance it names (ADR 0030).
     Step,
+    /// How the MU lies, lengthwise or crosswise (ADR 0034).
+    Orientation,
 }
 
 use Figure::*;
@@ -170,7 +172,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 40] = [
+    pub const ALL: [Figure; 41] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -211,6 +213,7 @@ impl Figure {
         NextDestination,
         PlanStep,
         Step,
+        Orientation,
     ];
 
     /// The figure called `name`.
@@ -261,6 +264,7 @@ impl Figure {
             NextDestination => "next_destination",
             PlanStep => "plan_step",
             Step => "step",
+            Orientation => "orientation",
         }
     }
 
@@ -307,6 +311,7 @@ impl Figure {
             NextDestination => "where the MU goes next: its detour, or else its work plan's step",
             PlanStep => "the step of its work plan the MU is on, from 1",
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
+            Orientation => "how the MU lies, `lengthwise` or `crosswise`, as it enters an object: crosswise off a conveyor it lies across, having turned at a cross conveyor; an object without geometry passes MUs on lengthwise; always: each MU's as it enters, as a limit on which it takes",
         }
     }
 
@@ -319,13 +324,13 @@ impl Figure {
             ThroughputPerHour => Unit::PerHour,
             MeanLeadTime | MeanCrossingTime | MaxCrossingTime | LeadTime => Unit::Time,
             State => Unit::State,
-            MuClass | NextDestination | Step => Unit::Name,
+            MuClass | NextDestination | Step | Orientation => Unit::Name,
         }
     }
 
     pub fn subject(self) -> Subject {
         match self {
-            MuClass | NextDestination | PlanStep | Step => Subject::Mu,
+            MuClass | NextDestination | PlanStep | Step | Orientation => Subject::Mu,
             _ => Subject::Object,
         }
     }
@@ -342,7 +347,7 @@ impl Figure {
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
-            MuClass | NextDestination | PlanStep | Step => NONE,
+            MuClass | NextDestination | PlanStep | Step | Orientation => NONE,
         }
     }
 
@@ -353,7 +358,7 @@ impl Figure {
     /// Whether an expectation reads it of each MU entering an object, with `always`: a limit on
     /// which MUs the object takes (ADR 0030).
     pub fn of_entering(self) -> bool {
-        matches!(self, MuClass | Step)
+        matches!(self, MuClass | Step | Orientation)
     }
 
     /// Whether the model as a whole has it: its Drains' together.
@@ -368,6 +373,7 @@ impl Figure {
             Mus => NOW_AND_ALWAYS,
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
+            Orientation => ALWAYS,
             State | NextDestination | PlanStep => NOW,
             _ => SINCE_AND_LAST,
         }
@@ -420,7 +426,7 @@ impl Figure {
             SwitchingShare => object.cross.as_ref().and_then(|cross| share(cross.time_switching)),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation => None,
         }
     }
 
@@ -436,7 +442,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }

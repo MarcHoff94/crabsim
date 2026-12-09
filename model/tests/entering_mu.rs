@@ -15,6 +15,8 @@ fn canonical(typed: &str) -> String {
 fn a_line_about_each_entering_mu_reads_and_writes_in_its_own_form() {
     for (typed, written) in [
         ("Weld 1.entering_mu.class = Frame", "Weld 1.entering_mu.class = Frame"),
+        ("Weld 1.entering_mu.orientation = lengthwise", "Weld 1.entering_mu.orientation = lengthwise"),
+        ("every Welding.entering_mu.orientation  !=  crosswise", "every Welding.entering_mu.orientation != crosswise"),
         ("Mill.entering_mu.class != Frame", "Mill.entering_mu.class != Frame"),
         ("Press.entering_mu.class in Frame,Door", "Press.entering_mu.class in Frame, Door"),
         ("Press.entering_mu.class not in  Frame, Door", "Press.entering_mu.class not in Frame, Door"),
@@ -61,10 +63,12 @@ fn todays_forms_are_read_and_written_in_the_new_one() {
 fn a_line_about_each_entering_mu_that_does_not_parse_says_at_which_character() {
     for (typed, at, part) in [
         // Counting characters from 1: `Weld 1.entering_mu.` is 19 of them.
-        ("Weld 1.entering_mu.colour = Frame", 20, "class, step or lead_time_s"),
-        ("Weld 1.entering_mu.mean_mus <= 3", 20, "class, step or lead_time_s"),
-        ("Weld 1.entering_mu.next_destination = Welding", 20, "class, step or lead_time_s"),
-        ("Weld 1.entering_mu. = Frame", 20, "class, step or lead_time_s"),
+        ("Weld 1.entering_mu.colour = Frame", 20, "class, step, orientation or lead_time_s"),
+        ("Weld 1.entering_mu.mean_mus <= 3", 20, "class, step, orientation or lead_time_s"),
+        ("Weld 1.entering_mu.next_destination = Welding", 20, "class, step, orientation or lead_time_s"),
+        ("Weld 1.entering_mu. = Frame", 20, "class, step, orientation or lead_time_s"),
+        ("Weld 1.entering_mu.orientation = sideways", 34, "`lengthwise` or `crosswise`"),
+        ("Weld 1.entering_mu.orientation in lengthwise", 32, "`=` or `!=`"),
         ("Weld 1.entering_mu.class always = Frame", 26, "no scope"),
         ("Weld 1.entering_mu.class since start = Frame", 26, "no scope"),
         ("Weld 1.entering_mu.class >= Frame", 26, "`=` or `!=` for one name"),

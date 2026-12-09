@@ -31,7 +31,7 @@ fn a_file_hash_and_a_model_hash_are_named_apart() {
     assert_eq!(adopted["file_hash"], hash(SMALL));
     let edited = setup.ok("edit_model", json!({ "path": "line.json", "expected_hash": hash(SMALL), "changes": [{ "change": "set_model_description", "description": "x" }] }));
     assert_eq!(edited["file_hash"], edited["model_hash"], "a file crabsim saved is canonical");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" }, "all": true }));
     assert_eq!(got["file_hash"], edited["file_hash"]);
     assert_eq!(got["model_hash"], edited["model_hash"]);
 }

@@ -197,8 +197,8 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     assert_eq!(content["source"], "mcp");
     assert_eq!(content["observations"], 2);
     assert_eq!(content["failed_observations"], json!([]));
-    let out = content["objects"].as_array().unwrap().iter().find(|object| object["name"] == "Out").expect("a small model is shown whole");
-    assert!(out["figures"]["mus_in"]["mean"].as_f64().unwrap() > 0.0, "{content}");
+    let out = content["objects"].as_array().unwrap().iter().find(|object| object["name"] == "Out").expect("every Drain is shown");
+    assert!(out["figures"]["throughput_per_hour"]["mean"].as_f64().unwrap() > 0.0, "{content}");
     // The text content holds the same, for clients that read only text.
     let text: Value = serde_json::from_str(results["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&text, content);
@@ -338,10 +338,11 @@ fn the_tool_lists_size() {
     }
 }
 
-/// What the whole tool list may cost a model, 10% over what it did after issue 58's PR 4 (58,927
-/// bytes on 2026-12-02), and what any one tool may. Raise them only on purpose, saying why in the
-/// handoff.
-const WHOLE_LIST_BUDGET: usize = 64_800;
+/// What the whole tool list may cost a model, and what any one tool may. It was 10% over 58,927
+/// bytes after issue 58's PR 4 (2026-12-02); spec issue 258's PR 3 lowered it to 3% over the
+/// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
+/// answers smaller but the list larger. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 64_000;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

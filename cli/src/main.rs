@@ -595,7 +595,7 @@ fn main() -> ExitCode {
             Ok(true)
         }),
         Some(Command::Results { models, run, objects, classes, values }) => catalogue(&models).and_then(|catalogue| {
-            let mut input = json!({ "run": run, "values": values, "min_max": true });
+            let mut input = json!({ "run": run, "values": values, "min_max": true, "figures": "all" });
             if !objects.is_empty() {
                 input["objects"] = json!(objects);
             }
@@ -631,7 +631,7 @@ fn main() -> ExitCode {
         }),
         Some(Command::Attributes { models, path, name, class }) => catalogue(&models).and_then(|catalogue| {
             let target = if class { json!({ "class": name }) } else { json!({ "instance": name }) };
-            let got = catalogue.call("get_attributes", json!({ "path": path, "target": target }))?;
+            let got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true }))?;
             print!("{}", tables::attributes(&name, &got));
             Ok(true)
         }),
@@ -943,7 +943,7 @@ fn run(catalogue: &Catalogue, input: Value) -> Result<bool, OperationError> {
         }
         std::thread::sleep(Duration::from_millis(250));
     };
-    let results = catalogue.call("run_results", json!({ "run": id, "min_max": true }))?;
+    let results = catalogue.call("run_results", json!({ "run": id, "min_max": true, "figures": "all" }))?;
     print!("{}", tables::results(&results));
     Ok(status["state"] == "done")
 }

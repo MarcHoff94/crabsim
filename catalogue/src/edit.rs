@@ -1578,6 +1578,9 @@ pub struct GetAttributesInput {
     /// The instance or class, such as `{"instance": "Mill 1"}` or `{"class": "CNC mill"}`. A
     /// built-in class, such as `{"class": "Station"}`, gives the defaults.
     pub target: Target,
+    /// Also the attributes set nowhere, and `model_hash` when it equals `file_hash`.
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// Where a value comes from.
@@ -1611,8 +1614,10 @@ pub struct GetAttributesOutput {
     pub path: String,
     /// SHA-256 of the file's bytes, for edit_model's `expected_hash`.
     pub file_hash: String,
-    /// SHA-256 of the model in canonical form, as runs record it.
-    pub model_hash: String,
+    /// SHA-256 of the model in canonical form, as runs record it: left out when it equals
+    /// `file_hash`, as for every file crabsim saved, unless `all` asks for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_hash: Option<String>,
     /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
     /// changing it.
     pub changed_outside: bool,
@@ -1733,7 +1738,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named), built_in (the built-in default) or not_set. It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record. Use it to see why an object behaves as it does before changing it with edit_model.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named) or built_in (the built-in default); `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record when it differs (a file not in crabsim's canonical form). Use it to see why an object behaves as it does before changing it with edit_model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -1777,12 +1782,14 @@ impl Operation for GetAttributes {
                 };
                 AttributeValue { attribute: attribute.name().to_string(), value, from, class }
             })
+            .filter(|value: &AttributeValue| input.all || value.from != ComesFrom::NotSet)
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
+        let (file_hash, model_hash) = (hash(&text), hash(&model.save()));
         Ok(GetAttributesOutput {
             path: input.path,
-            file_hash: hash(&text),
-            model_hash: hash(&model.save()),
+            model_hash: (input.all || model_hash != file_hash).then_some(model_hash),
+            file_hash,
             changed_outside,
             built_in_class: built_in.to_string(),
             chain,

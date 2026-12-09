@@ -24,6 +24,7 @@ pub mod macros;
 mod agreeing;
 mod answers;
 mod code;
+mod code_files;
 mod compare;
 mod decisions;
 mod edit;

@@ -408,6 +408,12 @@ impl Editing {
         Ok(())
     }
 
+    /// Whether the asker is an agent holding its claim on `path`, paused or not.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        let Asker::Agent(me) = &self.asker else { return false };
+        self.held.state.files.get(path).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.process == *me)
+    }
+
     /// Whether the asker may change `path` now. An agent's change renews its claim.
     pub(crate) fn may_change(&mut self, path: &str) -> Result<(), OperationError> {
         self.refuse_if_blocked()?;

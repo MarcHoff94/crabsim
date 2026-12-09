@@ -560,7 +560,7 @@ impl Workspace {
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
-        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
+        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
         match built {
             Ok((mut description, model)) => {
                 lay_out(&mut description);
@@ -970,7 +970,8 @@ impl Workspace {
     /// folder is open or it has no code.
     pub fn code_functions(&self) -> Vec<crate::attributes::CodeFunction> {
         let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
-        let Ok(got) = catalogue.call("get_code", json!({})) else { return Vec::new() };
+        let input = self.opened.as_deref().map_or_else(|| json!({}), |path| json!({ "path": path }));
+        let Ok(got) = catalogue.call("get_code", input) else { return Vec::new() };
         got["modules"]
             .as_array()
             .into_iter()

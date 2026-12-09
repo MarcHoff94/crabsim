@@ -699,7 +699,7 @@ pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<P
     let model = crabsim_model::load(text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(&format!("`{path}`"), &problems);
-    let (library, problems) = model.load_code(catalogue.folder().root());
+    let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));
     if !problems.is_empty() {
         return Err(invalid(problems));
     }

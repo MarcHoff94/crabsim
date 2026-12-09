@@ -91,7 +91,7 @@ fn hooks_are_checked_against_their_code_where_they_are_written() {
     file["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "sorting.by_class" } });
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.code_modules(), ["routing", "sorting"]);
-    let (library, problems) = model.load_code(&folder("checked"));
+    let (library, problems) = model.load_code(&folder("checked"), None);
     assert_eq!(messages(&problems), ["/instances/3/attributes/on_exit/code/function \"Right\": there is no code module `sorting`: no file code/sorting.wasm"]);
     assert_eq!(
         messages(&model.code_problems(&library)),
@@ -111,7 +111,7 @@ fn a_model_file_runs_with_its_code() {
     let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = lines.clone();
     let options = Options { log: Some(std::sync::Arc::new(move |line: &crabsim_model::crabsim_code::LogLine| sink.lock().unwrap().push(line.to_string()))), ..Options::default() };
-    let description = model.to_description_in(&folder, options).unwrap();
+    let description = model.to_description_in(&folder, None, options).unwrap();
     let mut run = description.build(0);
     run.set_recording(Recording::NOTHING);
     run.init().unwrap();

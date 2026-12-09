@@ -15,7 +15,7 @@ mod check;
 mod code;
 pub mod ends;
 pub use ends::EndFit;
-pub use code::CODE_FOLDER;
+pub use code::{model_code_folder, CODE_FOLDER, MODELS_CODE};
 pub mod decisions;
 pub use decisions::{DecisionNames, DecisionWords};
 pub mod agree;

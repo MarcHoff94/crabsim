@@ -87,6 +87,13 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             (Some(module), None) => same(format!("Read code module {module}")),
             _ => same("Read the code modules".to_string()),
         },
+        "write_code" => same(format!("Wrote {}'s {}", text(input, "module"), text(input, "file"))),
+        "edit_code" => same(format!("Changed {}'s {}", text(input, "module"), text(input, "file"))),
+        "undo_code" => {
+            let way = if input["redo"].as_bool() == Some(true) { "Redid" } else { "Undid" };
+            same(format!("{way} a change to {}'s {}", text(input, "module"), text(input, "file")))
+        }
+        "adopt_code" => same(format!("Adopted {}'s {} as changed outside crabsim", text(input, "module"), text(input, "file"))),
         "compare_runs" => same(format!("Compared {} with {}", text(input, "a"), text(input, "b"))),
         "query_results" => same("Queried the results store".to_string()),
         "list_macros" => same("Read the macros".to_string()),

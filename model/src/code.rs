@@ -13,6 +13,19 @@ use std::sync::Arc;
 /// The folder of a models folder that holds its code modules.
 pub const CODE_FOLDER: &str = "code";
 
+/// The folder in `code/` holding each model's own code (spec issue 156, PR 3b): a model file at
+/// `plant/line.json` has its modules in `code/models/plant/line/`, each `<module>.wasm` with its
+/// sources in `<module>/`, as the shared modules sit in `code/` itself.
+pub const MODELS_CODE: &str = "models";
+
+/// A model file's own code folder, relative to the models folder: `code/models/` and its path
+/// without `.json`, with `/` between its parts.
+pub fn model_code_folder(model: &str) -> String {
+    let model = model.replace('\\', "/");
+    let stem = model.strip_suffix(".json").unwrap_or(&model);
+    format!("{CODE_FOLDER}/{MODELS_CODE}/{stem}")
+}
+
 /// A call of code in the file, where it is and whose it is.
 struct Named<'m> {
     call: &'m CodeCall,
@@ -57,15 +70,22 @@ impl Model {
         calls
     }
 
-    /// Loads the code modules the hooks name from `<models_folder>/code/`, with a problem where
-    /// each one that can't be loaded is first named.
-    pub fn load_code(&self, models_folder: &Path) -> (Library, Vec<Problem>) {
-        let folder = models_folder.join(CODE_FOLDER);
+    /// Loads the code modules the hooks name, with a problem where each one that can't be loaded
+    /// is first named: from the model's own code folder (`model_code_folder`) when `model`, its
+    /// path in the models folder, is given and the module is there, else from `code/`, shared by
+    /// every model.
+    pub fn load_code(&self, models_folder: &Path, model: Option<&str>) -> (Library, Vec<Problem>) {
+        let shared = models_folder.join(CODE_FOLDER);
+        let own = model.map(|model| models_folder.join(model_code_folder(model)));
         let mut library = Library::new();
         let mut problems = Vec::new();
         let calls = self.code_calls();
         for module in self.code_modules() {
-            if let Err(message) = library.load_from(&folder, &module) {
+            let folder = match &own {
+                Some(own) if own.join(format!("{module}.wasm")).is_file() => own,
+                _ => &shared,
+            };
+            if let Err(message) = library.load_from(folder, &module) {
                 let named = calls.iter().find(|named| named.call.function.split_once('.').is_some_and(|(m, _)| m == module)).expect("a module is named");
                 problems.push(Problem { pointer: format!("{}/function", named.pointer), name: named.name.clone(), message });
             }
@@ -158,10 +178,10 @@ impl Model {
         Ok(description)
     }
 
-    /// The model built with its code, loaded from `<models_folder>/code/`: every problem with the
-    /// code, or the description.
-    pub fn to_description_in(&self, models_folder: &Path, options: Options) -> Result<ModelDescription, Vec<Problem>> {
-        let (library, problems) = self.load_code(models_folder);
+    /// The model built with its code, loaded as `load_code` does: every problem with the code, or
+    /// the description.
+    pub fn to_description_in(&self, models_folder: &Path, model: Option<&str>, options: Options) -> Result<ModelDescription, Vec<Problem>> {
+        let (library, problems) = self.load_code(models_folder, model);
         if !problems.is_empty() {
             return Err(problems);
         }

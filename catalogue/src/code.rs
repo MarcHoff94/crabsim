@@ -28,6 +28,9 @@ pub struct GetCode;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetCodeInput {
+    /// A model file: its own code in `code/models/<model>/` too, listed first, which only the
+    /// user and the agent holding the model's claim read.
+    pub path: Option<String>,
     /// A module, by its name in `code/` without `.wasm`. Left out, every module.
     pub module: Option<String>,
     /// A source file of `module`, by its path inside `code/<module>/`, such as `src/lib.rs`: its
@@ -50,6 +53,9 @@ pub struct CodeFunction {
 #[derive(Serialize, JsonSchema)]
 pub struct CodeModule {
     pub module: String,
+    /// The model's own, in `code/models/<model>/`, rather than shared by every model in `code/`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
     /// The SHA-256 of its `.wasm`, as runs record it, unless it can't be loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
@@ -90,7 +96,7 @@ pub struct GetCodeOutput {
 
 impl Operation for GetCode {
     const NAME: &'static str = "get_code";
-    const DESCRIPTION: &'static str = "Gives the user code in the models folder's `code/` (ADR 0029): each WebAssembly module with its SHA-256, the hook functions it declares with their parameters, why crabsim can't run it if so, and the source files beside it in `code/<module>/`. With `module` and `file`, a source file's text instead, up to 64 KB at a time from `from_line`. Hooks name a function as `<module>.<function>`; model_file_format's `code` topic says how.";
+    const DESCRIPTION: &'static str = "Gives the user code in the models folder's `code/` (ADR 0029): each WebAssembly module with its SHA-256, the hook functions it declares with their parameters, why crabsim can't run it if so, and the source files beside it in `code/<module>/`. With `module` and `file`, a source file's text instead, up to 64 KB at a time from `from_line`. With `path`, a model file, its own code in `code/models/<model>/` first (`own`), which only the user and the agent holding the model's claim read; write_code writes it. A model's hooks name a function as `<module>.<function>`, from its own modules, else the shared ones; model_file_format's `code` topic says how.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetCodeInput;
     type Output = GetCodeOutput;
@@ -100,20 +106,42 @@ impl Operation for GetCode {
         if let Some(module) = &input.module {
             plain_name(module)?;
         }
+        // The model's own code, which only its claim's holder and the user read.
+        let own = match &input.path {
+            Some(path) => {
+                crate::code_files::may_read(catalogue, path)?;
+                let relative = crabsim_model::model_code_folder(path);
+                Some((catalogue.folder().subfolder(&relative)?, relative))
+            }
+            None => None,
+        };
+        let own_names = own.as_ref().map_or_else(Vec::new, |(own, _)| module_names(own, false));
         if let Some(file) = &input.file {
             let Some(module) = &input.module else {
                 return Err(OperationError::invalid_input("give the `module` whose source `file` is"));
             };
-            return Ok(GetCodeOutput { modules: Vec::new(), source: Some(source_text(catalogue, module, file, input.from_line.unwrap_or(1))?) });
+            let place = match &own {
+                Some((_, relative)) if own_names.contains(module) => relative.clone(),
+                _ => CODE_FOLDER.to_string(),
+            };
+            return Ok(GetCodeOutput { modules: Vec::new(), source: Some(source_text(catalogue, &place, module, file, input.from_line.unwrap_or(1))?) });
         }
-        let mut names = module_names(&folder);
+        let mut names: Vec<(String, bool)> = own_names.iter().map(|name| (name.clone(), true)).collect();
+        names.extend(module_names(&folder, true).into_iter().filter(|name| !own_names.contains(name)).map(|name| (name, false)));
         if let Some(module) = &input.module {
-            if !names.contains(module) && !folder.join(module).is_dir() {
-                return Err(OperationError::not_found(format!("there is no module `{module}` in `{CODE_FOLDER}/`: {}", listed(&names))));
+            names.retain(|(name, _)| name == module);
+            if names.is_empty() {
+                let all: Vec<String> = own_names.iter().cloned().chain(module_names(&folder, true)).collect();
+                return Err(OperationError::not_found(format!("there is no module `{module}`: {}", listed(&all))));
             }
-            names = vec![module.clone()];
         }
-        let modules = names.iter().map(|name| describe_module(&folder, name)).collect();
+        let modules = names
+            .iter()
+            .map(|(name, mine)| {
+                let at = if *mine { own.as_ref().map_or(&folder, |(own, _)| own) } else { &folder };
+                CodeModule { own: *mine, ..describe_module(at, name) }
+            })
+            .collect();
         Ok(GetCodeOutput { modules, source: None })
     }
 }
@@ -130,9 +158,10 @@ fn listed(names: &[String]) -> String {
     if names.is_empty() { "it holds none".to_string() } else { format!("it holds {}", names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")) }
 }
 
-/// The modules in the code folder, by name, sorted: each `.wasm` file, and each folder of
-/// sources without one.
-fn module_names(folder: &Path) -> Vec<String> {
+/// The modules in a code folder, by name, sorted: each `.wasm` file, and each folder of sources
+/// without one. In the `shared` folder, `code/` itself, the models' own code and the libraries are
+/// no modules.
+fn module_names(folder: &Path, shared: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -140,7 +169,11 @@ fn module_names(folder: &Path) -> Vec<String> {
         if path.is_file() && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("wasm")) {
             names.extend(name(&path));
         } else if path.is_dir() {
-            names.extend(path.file_name().and_then(|name| name.to_str()).map(str::to_string));
+            let name = path.file_name().and_then(|name| name.to_str()).map(str::to_string);
+            if shared && name.as_deref().is_some_and(|name| name == crabsim_model::MODELS_CODE || name == "lib") {
+                continue;
+            }
+            names.extend(name);
         }
     }
     names.sort();
@@ -189,18 +222,18 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
         }
         sources.sort();
     }
-    CodeModule { module: name.to_string(), hash, functions, problem, sources, more_sources }
+    CodeModule { module: name.to_string(), own: false, hash, functions, problem, sources, more_sources }
 }
 
 /// A source file of `module`, from `from_line`, up to [`SOURCE_BYTES`].
-fn source_text(catalogue: &Catalogue, module: &str, file: &str, from_line: usize) -> Result<SourceText, OperationError> {
+fn source_text(catalogue: &Catalogue, place: &str, module: &str, file: &str, from_line: usize) -> Result<SourceText, OperationError> {
     if from_line == 0 {
         return Err(OperationError::invalid_input("`from_line` counts from 1"));
     }
     // Checked as every path is: inside the models folder after following links.
-    let path = catalogue.folder().subfolder(&format!("{CODE_FOLDER}/{module}/{file}"))?;
+    let path = catalogue.folder().subfolder(&format!("{place}/{module}/{file}"))?;
     if !path.is_file() {
-        return Err(OperationError::not_found(format!("there is no file `{file}` in `{CODE_FOLDER}/{module}/`: get_code with `module` lists its files")));
+        return Err(OperationError::not_found(format!("there is no file `{file}` in `{place}/{module}/`: get_code with `module` lists its files")));
     }
     let text = std::fs::read(&path).map_err(|error| OperationError::run_error(format!("`{file}` can't be read: {error}")))?;
     let text = String::from_utf8_lossy(&text);

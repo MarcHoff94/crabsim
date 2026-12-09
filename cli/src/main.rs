@@ -1050,6 +1050,11 @@ fn single_run(opts: &SingleRun) -> ExitCode {
 type CodeLog = std::sync::Arc<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>;
 
 /// The folder a model file is in, whose `code/` holds the modules its hooks name.
+/// The model file's name in the folder beside it, which names its own code folder there.
+fn file_name_of(path: &std::path::Path) -> Option<String> {
+    path.file_name().map(|name| name.to_string_lossy().into_owned())
+}
+
 fn folder_of(path: &std::path::Path) -> PathBuf {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf()
 }
@@ -1067,14 +1072,14 @@ fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Mo
             let _ = writeln!(log.lock().expect("the log isn't poisoned"), "{line}");
         }));
     }
-    let description = model.to_description_in(&folder_of(path), options).map_err(say)?;
+    let description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
     Ok((model, description))
 }
 
 /// The code modules the model at `path` names, with their hashes, for the record of what ran.
 fn model_code(path: &std::path::Path) -> Vec<(String, String)> {
     let Some(model) = std::fs::read_to_string(path).ok().and_then(|text| crabsim_model::load(&text).ok()) else { return Vec::new() };
-    let (library, _) = model.load_code(&folder_of(path));
+    let (library, _) = model.load_code(&folder_of(path), file_name_of(path).as_deref());
     library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect()
 }
 

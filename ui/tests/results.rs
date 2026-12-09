@@ -179,3 +179,48 @@ fn periods_short_against_the_longest_time_between_failures_are_noted() {
     assert_eq!(two_stations(9, 9).longest_failure_time(), None);
     assert_eq!(results_of(&two_stations(9, 9), Some(SimTime::from_secs(60)), HOUR).short_against, None);
 }
+
+/// Two Stations passing MUs to each other, fed by a Source: they jam for good.
+fn jamming() -> ModelDescription {
+    let never = || FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0);
+    let mut model = ModelDescription::new();
+    let source = model.add_source(SimTime::from_secs(1));
+    let a = model.add_station(SimTime::from_secs(2), never());
+    let b = model.add_station(SimTime::from_secs(3), never());
+    model.connect(source, a);
+    model.connect(a, b);
+    model.connect(b, a);
+    model.set_name(a, "Press A");
+    model.set_name(b, "Press B");
+    model
+}
+
+#[test]
+fn the_statistics_window_names_a_gridlock_with_its_objects_and_mus_and_nothing_without_one() {
+    let model = jamming();
+    let clock = common::FakeClock::default();
+    let view = ViewState::new(&model);
+    let session = crabsim::LiveSession::new(move || model.build(0), clock.clone());
+    let mut watched = Watched { session, clock, view };
+    watched.view.set_statistics_open(true);
+    watched.session.start().unwrap();
+    watched.at(60);
+    watched.session.halt().unwrap();
+    watched.frame();
+    watched.details();
+
+    let results = watched.view.results().unwrap();
+
+    assert_eq!(results.gridlocks.len(), 1);
+    assert_eq!(results.gridlocks[0].objects, [(1, "Press A".to_string()), (2, "Press B".to_string())]);
+    assert_eq!(results.gridlocks[0].mus.len(), 2);
+
+    let mut demo = Watched::demo();
+    demo.view.set_statistics_open(true);
+    demo.session.start().unwrap();
+    demo.at(600);
+    demo.session.halt().unwrap();
+    demo.frame();
+    demo.details();
+    assert!(demo.view.results().unwrap().gridlocks.is_empty());
+}

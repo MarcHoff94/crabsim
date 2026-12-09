@@ -92,7 +92,7 @@ fn an_agent_reads_why_an_mu_went_where_it_went_as_the_run_made_it() {
         assert_eq!(given["object"], made.object.as_str());
         assert_eq!(given["by"], made.by);
         assert_eq!(given["answer"], made.answer.as_str());
-        assert_eq!(given["read"], json!(made.read));
+        assert_eq!(given.get("read").cloned().unwrap_or(json!([])), json!(made.read));
         assert_eq!(given["went_to"].as_str(), made.went_to.as_deref());
         assert_eq!(given["line"].as_u64(), made.line.as_ref().map(|(number, _)| *number as u64));
     }
@@ -100,8 +100,12 @@ fn an_agent_reads_why_an_mu_went_where_it_went_as_the_run_made_it() {
     let at_split = decisions.iter().find(|given| given["object"] == "Split").unwrap();
     assert!(at_split["line_text"].as_str().unwrap().contains("then smallest"), "{at_split}");
     assert!(at_split["read"][1].as_str().unwrap().starts_with("line 2: Line A.working_share since start = "), "{at_split}");
-    // Line A or B's own: the MU's process time, if Line A took it.
-    assert!(decisions.iter().all(|given| given["object"] == "Split" || given["by"] == "process_time"));
+    // Line A or B's own: the MU's process time, if Line A took it, and each object's own strategy
+    // passing it on, the Source's to the Split included.
+    assert!(decisions.iter().all(|given| given["object"] == "Split" || given["by"] == "process_time" || given["by"] == "strategy"));
+    let from_source = &decisions[0];
+    assert_eq!((from_source["object"].as_str(), from_source["by"].as_str()), (Some("Totes"), Some("strategy")), "{from_source}");
+    assert_eq!(from_source["answer"], "round robin: offered to Split, which took it");
     // It stops once the MU has left, after the chunk of events that saw it leave.
     let left = format!("MU {} left the run at ", tote.mu);
     assert!(output["notes"].to_string().contains(&left), "{output}");
@@ -122,8 +126,11 @@ fn decisions_are_read_by_object_and_time_the_latest_up_to_a_limit() {
     assert_eq!(output["ran_to"], "03:00:00");
     for (given, made) in decisions.iter().zip(&by_line_a[by_line_a.len() - 5..]) {
         assert_eq!((given["mu"].as_u64().unwrap(), given["answer"].as_str().unwrap()), (made.mu as u64, made.answer.as_str()));
-        assert_eq!(given["by"], "process_time");
-        assert!(given.get("went_to").is_none(), "a process time sends the MU nowhere");
+        assert_eq!(given["by"], made.by);
+        assert_eq!(given["went_to"].as_str(), made.went_to.as_deref());
+        if made.by == "process_time" {
+            assert!(given.get("went_to").is_none(), "a process time sends the MU nowhere");
+        }
     }
 }
 

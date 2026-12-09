@@ -201,3 +201,14 @@ Decided with the owner in a grilling session of four rounds (spec issue 255), af
 - **Needed follows the mix written in the line:** the rate times the mix's mean process time, divided by capacity, rounded up. Failures don't count; a user who wants them counted writes a line about it.
 - **The mix drifting is the line not met:** a run judging it counts the classes entering those stations, through the watches limits on entering MUs use, and the verdict names both mixes when a share is off by more than the tolerance, 5 percentage points by default. When input data changes, the line may have to change too, and the model must say so. Nothing is checked before a run; an on-demand check works out the mix the model sends without running it.
 - **In an experiment of variants,** each variant's agreed lines are judged over the experiment's settings rather than each line's own, so the variants stay comparable. Stage checks keep the lines' own settings.
+
+## Amended on 2026-12-09, while building spec issue 255's PR 4
+
+How the "needed" line was built, where the design left it open:
+
+- **`count` is a figure of a class of Stations,** read from the model and never from a run, and written only in a needed line. The subject is a class (a built-in Station counts too), never an instance or `every`/`mean`.
+- **The share a line leaves over** goes to the other MU classes reaching the Stations, which must all take the same time there, or the line is refused asking for their shares; with none reaching them, an MU of no listed class.
+- **A class's time** is a work plan step's own time at the Stations first, then the first of the class's process-time lines that holds by MU class alone, then its own time. A line that could hold only by the run (time of day, a state, a figure) refuses the needed line, saying which.
+- **The mix is judged over every observation together:** a run counts each listed class's MUs and every MU entering the Stations (the engine's `Watched::Count`, a watch that only counts), the counts kept as the line's values in the results store, so no table changes.
+- **A model with more or fewer Stations than needed** is a bound too, `cannot_be_met` before any run.
+- **The on-demand check** is `query_model`'s `mix` question rather than an operation of its own, keeping the tool list small: each Source's MU class and rate, whether all, some or none of its MUs reach the Stations (following the exits its class can take), the mix from those whose every MU does, and each needed line's mix beside the model's. The Status window offers it as Check the mix in a needed line's details.

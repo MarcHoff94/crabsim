@@ -1406,44 +1406,21 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         error.message = format!("{}, so edit_model can't change it: fix it with write_model first", error.message);
         error
     })?;
-    for change in &input.changes {
-        revised_since(&model, change)?;
-    }
-    let mut draft = Draft {
-        model: serde_json::from_str(&model.save()).expect("a saved model is JSON"),
-        also: AlsoRemoved::default(),
-        user: catalogue.source().is_user(),
-        agent: (!catalogue.source().is_user()).then(|| catalogue.client_name()),
-    };
+    let user = catalogue.source().is_user();
+    let agent = (!user).then(|| catalogue.client_name());
     let count = input.changes.len();
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
-    let (start, changes, user, agent) = (draft.model.clone(), input.changes.clone(), draft.user, draft.agent.clone());
+    let start: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
+    let changes = input.changes.clone();
     let replay = |count: usize| Replay { start: &start, user, agent: &agent, changes: &changes[..count] };
-    // Every change that can't apply, after which the rest still apply, so the result's own
-    // problems can be reported along with them in one go.
-    let mut refused = Vec::new();
-    for (place, change) in input.changes.into_iter().enumerate() {
-        let kind = change.kind();
-        if let Err(why) = draft.apply(change) {
-            refused.push(format!("changes/{place} ({kind}): {why}"));
-        }
-    }
-    if !refused.is_empty() {
-        let mut error = OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; ")));
-        if let Err(problems) = crabsim_model::load(&draft.model.to_string()) {
-            error.problems = problems.iter().map(crate::ModelProblem::from).collect();
+    let (mut edited, also) = apply(&model, input.changes, user, agent.clone()).map_err(|mut error| {
+        if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems);
-            error.message += ". The problems are those of the model the other changes would make, each with the change that made it";
+            error.message += ", each with the change that made it";
         }
-        return Err(error);
-    }
-    let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| {
-        let mut error = OperationError::invalid_model("the model these changes would make", &problems);
-        replay(count).blame(&mut error.problems);
-        error.message += ", each with the change that made it";
         error
     })?;
-    let by = draft.agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
+    let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
     let next = crate::agreeing::next_step(catalogue, &edited);
     let edited = edited.save();
@@ -1465,9 +1442,38 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         file_hash: hash(&edited),
         model_hash: hash(&edited),
         changes: count,
-        also_removed: draft.also,
+        also_removed: also,
         next,
     })
+}
+
+/// The model `changes` make of `model`, all or nothing, as the user or as `agent`, with what went
+/// with what they removed: a refusal names every change that can't apply, or every problem of the
+/// result. Nothing is saved.
+pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bool, agent: Option<String>) -> Result<(crabsim_model::Model, AlsoRemoved), OperationError> {
+    for change in &changes {
+        revised_since(model, change)?;
+    }
+    let mut draft = Draft { model: serde_json::from_str(&model.save()).expect("a saved model is JSON"), also: AlsoRemoved::default(), user, agent };
+    // Every change that can't apply, after which the rest still apply, so the result's own
+    // problems can be reported along with them in one go.
+    let mut refused = Vec::new();
+    for (place, change) in changes.into_iter().enumerate() {
+        let kind = change.kind();
+        if let Err(why) = draft.apply(change) {
+            refused.push(format!("changes/{place} ({kind}): {why}"));
+        }
+    }
+    if !refused.is_empty() {
+        let mut error = OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; ")));
+        if let Err(problems) = crabsim_model::load(&draft.model.to_string()) {
+            error.problems = problems.iter().map(crate::ModelProblem::from).collect();
+            error.message += ". The problems are those of the model the other changes would make";
+        }
+        return Err(error);
+    }
+    let edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
+    Ok((edited, draft.also))
 }
 
 /// Batches longer than this aren't replayed to name the change behind a refusal: each step reads

@@ -941,6 +941,18 @@ pub struct Results {
     /// The model's longest mean time between failures or repair time, when the measuring period
     /// is shorter than `PERIOD_FAILURE_FACTOR` times it.
     pub short_against: Option<SimTime>,
+    /// crabsim's own notes on the run at shown time, never verdicts (ADR 0030, spec issue 253):
+    /// gridlocks, cycles of objects stuck for good.
+    pub gridlocks: Vec<GridlockResult>,
+}
+
+/// A gridlock as the statistics window shows it: the objects in the cycle, each waiting for the
+/// next and the last for the first, with the MUs they hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridlockResult {
+    /// Each object's id and name, in the order of waiting.
+    pub objects: Vec<(u32, String)>,
+    pub mus: Vec<u32>,
 }
 
 /// The interventions a Station offers, and which are on.
@@ -2079,7 +2091,15 @@ impl ViewState {
             .and_then(|periods| Some((periods.length, self.longest_failure_time?)))
             .filter(|&(length, longest)| length < longest.times(PERIOD_FAILURE_FACTOR))
             .map(|(_, longest)| longest);
+        let gridlocks = crabsim::findings::gridlocks(state)
+            .into_iter()
+            .map(|gridlock| GridlockResult {
+                objects: gridlock.objects.iter().filter_map(|&id| Some((id, self.objects.get(id as usize)?.name.clone()))).collect(),
+                mus: gridlock.mus,
+            })
+            .collect();
         Some(Results {
+            gridlocks,
             as_of: state.time,
             since: state.statistics_since,
             drains,

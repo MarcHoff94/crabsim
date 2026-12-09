@@ -76,9 +76,10 @@ fn an_mu_held_shows_what_decided_where_it_went_and_its_process_time() {
     inspector.toggle_mu(mu);
     assert_eq!(inspector.mu_shown_in(&held), None);
 
-    // Its decisions, the latest first: Line A's process time, then the Split's choice.
+    // Its decisions, the latest first: Line A's process time, the Split's choice, then the
+    // Source's own strategy passing it on.
     let decisions = shown(view.picture().decisions_of(mu), workspace.decision_names());
-    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    assert_eq!(decisions.len(), 3, "{decisions:?}");
     assert_eq!(decisions[0].heading, "00:00:10 at Line A, by process-time lines, no line held");
     assert_eq!(decisions[0].read, vec!["class = MU"]);
     assert_eq!(decisions[0].answer, "its own process time, 00:00:25");
@@ -86,6 +87,8 @@ fn an_mu_held_shows_what_decided_where_it_went_and_its_process_time() {
     assert_eq!(decisions[1].line.as_deref(), Some("otherwise to Line A"));
     assert_eq!(decisions[1].read, vec!["Line A.mus now = 0"]);
     assert_eq!(decisions[1].answer, "to Line A, and it went to Line A");
+    assert_eq!(decisions[2].heading, "00:00:10 at In, by its own strategy");
+    assert_eq!(decisions[2].answer, "round robin: offered to Split, which took it, and it went to Split");
 
     assert!(shown(view.picture().decisions_of(9_999), workspace.decision_names()).is_empty());
     assert!(none(9_999).contains("MU 9999"));

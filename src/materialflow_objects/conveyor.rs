@@ -1049,17 +1049,19 @@ impl Conveyor {
 		}
 		let Some(cross) = self.cross.as_deref() else { return };
 		let takes = cross.exits_taking(destination);
-		let exit = if takes == 0 {
-			cross.exit_at(side.opposite())
-		} else {
-			// Leaving sideways it lies the other way round from how it came in.
-			let mut turns = [false; 8];
-			for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
-				turns[exit] = at != side.opposite();
-			}
-			let from = self.base.object_id;
-			choose_exit(self, others, takes, &|exit| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] }, context.time)
-		};
+		// Leaving sideways it lies the other way round from how it came in.
+		let mut turns = [false; 8];
+		for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
+			turns[exit] = at != side.opposite();
+		}
+		let from = self.base.object_id;
+		let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] };
+		if context.records_decisions() && !self.distribution.is_code() {
+			let straight = cross.exit_at(side.opposite());
+			super::flows::record_exit(self, context, others, mu, takes, &offer, straight);
+		}
+		let Some(cross) = self.cross.as_deref() else { return };
+		let exit = if takes == 0 { cross.exit_at(side.opposite()) } else { choose_exit(self, others, takes, &offer, context.time) };
 		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
 	}
 

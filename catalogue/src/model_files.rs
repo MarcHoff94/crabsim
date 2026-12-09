@@ -34,6 +34,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::agreeing::entries());
     entries.extend(crate::answers::entries());
     entries.extend(crate::compare::entries());
+    entries.extend(crate::experiments::entries());
     entries.extend(crate::graph::entries());
     entries.extend(crate::export::entries());
     entries.extend(crate::store::entries());

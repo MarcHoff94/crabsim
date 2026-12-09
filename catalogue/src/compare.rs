@@ -129,7 +129,7 @@ pub struct Difference {
 }
 
 impl Difference {
-    fn paired(a: &BTreeMap<u32, f64>, b: &BTreeMap<u32, f64>) -> Option<Difference> {
+    pub(crate) fn paired(a: &BTreeMap<u32, f64>, b: &BTreeMap<u32, f64>) -> Option<Difference> {
         let pairs: Vec<(f64, f64)> = a.iter().filter_map(|(k, va)| b.get(k).map(|vb| (*va, *vb))).collect();
         if pairs.is_empty() {
             return None;

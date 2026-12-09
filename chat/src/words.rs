@@ -73,6 +73,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "run_status" => same(format!("Read how {run} stands")),
         "run_results" => same(format!("Read {run}'s results")),
         "find_bottleneck" => same(format!("Found {run}'s bottleneck")),
+        "experiment_table" => same(format!("Read the table of experiment {run}")),
         "get_decisions" => {
             let about = match (input["mu"].as_u64(), input["object"].as_str()) {
                 (Some(mu), _) => format!("MU {mu}'s decisions"),

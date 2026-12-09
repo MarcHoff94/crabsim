@@ -83,8 +83,9 @@ pub struct DecisionOutput {
     /// The MU's current step, where it was going next, if it had one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
-    /// `rules` (a distribution's), `process_time` (a Station's process-time lines) or `code` (a
-    /// distribution hook).
+    /// `rules` (a distribution's), `process_time` (a Station's process-time lines), `code` (a
+    /// distribution hook) or `strategy` (the object's own: round robin, weighted, by destination,
+    /// or a cross conveyor's choice of exit).
     pub by: String,
     /// The line that held, from 1, and its text as the model writes it: left out when none held,
     /// so the object's own strategy or the Station's own time decided, and for code.
@@ -94,7 +95,7 @@ pub struct DecisionOutput {
     pub line_text: Option<String>,
     /// What it read, in the order read, each with what it found in the figure's own unit, and for
     /// rules the line it was reading: `line 2: Line A.working_share last 30min = 62.5%`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<String>,
     /// What it answered, such as `to Line B`.
     pub answer: String,
@@ -106,7 +107,7 @@ pub struct DecisionOutput {
 
 impl Operation for GetDecisions {
     const NAME: &'static str = "get_decisions";
-    const DESCRIPTION: &'static str = "The decision record: why an MU went where it went, or took the process time it took. Runs one observation of a stored run again, exactly, with its seed and model as the run stored them, recording each decision by rules (a distribution's when/then lines, read each time the object passes an MU on, again on every retry while it waits), by a Station's process-time lines (as each MU enters) and by user code's distribution hook, and gives the latest decisions asked for: by `mu`, by `object` (the instance deciding), between `from` and `to`, or all, at most `limit` (20, at most 200). Each gives the MU, its class and step, what decided, the line that held with its text, what it read with each value found (`line 2: Line A.working_share last 30min = 62.5%`), its answer, and where the MU went next from that object. Runs record nothing themselves, so this runs again for as long as it takes to get there: until the MU asked about has left, `to`, or the observation's end; a model with code runs with its code as it is in `code/` now.";
+    const DESCRIPTION: &'static str = "The decision record: why an MU went where it went, or took the process time it took. Runs one observation of a stored run again, exactly, with its seed and model as the run stored them, recording each decision by rules (a distribution's when/then lines, read each time the object passes an MU on, again on every retry while it waits), by a Station's process-time lines (as each MU enters) by user code's distribution hook, and by the objects' own strategies (round robin, weighted, by destination and a cross conveyor's choice of exit, with the successors in the order offered, each refusal with why, full, entrance closed, interrupted or others waiting first, and for a cross conveyor the exits listing the MU's destination), and gives the latest decisions asked for: by `mu`, by `object` (the instance deciding), between `from` and `to`, or all, at most `limit` (20, at most 200). Each gives the MU, its class and step, what decided, the line that held with its text, what it read with each value found (`line 2: Line A.working_share last 30min = 62.5%`), its answer, and where the MU went next from that object. Runs record nothing themselves, so this runs again for as long as it takes to get there: until the MU asked about has left, `to`, or the observation's end; a model with code runs with its code as it is in `code/` now.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetDecisionsInput;
     type Output = GetDecisionsOutput;
@@ -177,7 +178,7 @@ impl Operation for GetDecisions {
             notes.push(format!("MU {mu} wasn't in the run by {}.", format_time_exact(run.time())));
         }
         if kept.made.is_empty() {
-            notes.push("Nothing asked for was decided by rules, process-time lines or code.".to_string());
+            notes.push("Nothing asked for was decided.".to_string());
         }
         let names = model.decision_names();
         let decisions = kept.made.iter().map(|made| output(names.words(made))).collect();

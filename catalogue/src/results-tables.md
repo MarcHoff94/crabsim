@@ -28,6 +28,8 @@ One row per run.
 - `check_number`: the number of the first run of the check it is part of, one run for each of the stage's settings
 - `checked_change`: the number of the newest change in the model file's history it checked
 - `expectations`: a JSON list of the ids of the expectations it judged, NULL for all
+- `experiment`: for a run of an experiment with variants (start_run's `variants`), the id of its base run, the base's own included; NULL otherwise
+- `variant`: for a variant, its changes and commands as JSON, `{"changes": [...], "commands": "..."}`; its `label` is the variant's
 
 ## observations
 
@@ -68,6 +70,16 @@ The first moment each limit with `always` was broken in an observation.
 - `mu`: the MU's id
 - `value`
 - `class` and `step`: for a limit on which MUs an object takes, the MU's class and its current step as it entered, `'none'` without one, NULL otherwise
+
+## findings
+
+crabsim's own notes on an observation, never verdicts (ADR 0030): a gridlock, objects stuck for good in a cycle at its end, each blocked by the next, all full and none interrupted.
+
+- `run`, `observation`
+- `kind`: `'gridlock'`
+- `objects`: the objects in the cycle as a JSON list of names, each waiting for the next and the last for the first
+- `mus`: the MUs they held as a JSON list of ids, as get_decisions takes them
+- `began_s`: simulated seconds since Init when it began, the last time an MU moved into or out of them or one finished its work
 
 ## histograms
 

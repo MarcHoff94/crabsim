@@ -575,6 +575,15 @@ impl Workspace {
         ["expectation", "entering_mu"].iter().map(|kind| catalogue.call("syntax", json!({ "kind": kind })).map(|syntax| Syntax::from_json(&syntax)).map_err(|error| error.to_string())).collect()
     }
 
+    /// The mix the open model sends to the Stations of a needed line, by its id and text, in
+    /// words (spec issue 255), worked out without a run through `query_model`'s `mix`.
+    pub fn check_mix(&self, id: &str, text: &str) -> Result<Vec<String>, String> {
+        let check = crabsim_model::expect::Check::parse(text).map_err(|error| error.to_string())?;
+        let to = check.named().ok_or("the line names no class")?;
+        let answer = self.query(json!({ "kind": "mix", "to": to }))?;
+        Ok(crate::status::mix_words(&answer, id))
+    }
+
     /// How many of the open model's requests wait for the user's answer, from the model file as
     /// the window last read it, so the top bar says so without reading the status.
     pub fn waiting_for_user(&self) -> usize {
@@ -956,6 +965,21 @@ impl Workspace {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
+    }
+
+    /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
+    /// (spec issue 255, PR 3).
+    pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("query_results", json!({ "sql": crate::runs::runs_query() })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::grouped(&answer))
+    }
+
+    /// An experiment's table, by its base run's id, as `experiment_table` gives it.
+    pub fn experiment_table(&self, run: &str) -> Result<crate::runs::Table, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("experiment_table", json!({ "run": run })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::table(&answer))
     }
 
     /// The names of the open model's Drains, in file order.

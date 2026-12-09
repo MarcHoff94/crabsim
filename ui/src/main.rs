@@ -217,6 +217,8 @@ fn main() {
             confirm_reset: None,
             results_sort: SortBy::Model,
             statistics_open: false,
+            log_open: false,
+            log_while_racing: false,
             confirm_building: None,
             new_model: None,
             duplicating: None,
@@ -809,6 +811,10 @@ struct Ui {
     results_sort: SortBy,
     /// Whether the statistics window is open.
     statistics_open: bool,
+    /// Whether code's log window is open (spec issue 156, PR 4).
+    log_open: bool,
+    /// Whether the session was told to keep log lines while racing, as for an open log window.
+    log_while_racing: bool,
     /// A building action refused because an agent holds the file or it changed outside crabsim,
     /// waiting for the user to make it anyway or leave it, with why it was refused.
     confirm_building: Option<(Building, Refusal)>,
@@ -1697,6 +1703,14 @@ fn place_camera(
 /// Asks the session for a full state when the view wants one for the inspector.
 fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
     let wall = ui.clock.elapsed();
+    // An open log window keeps code's lines coming while a run races with animation off.
+    if ui.log_open != ui.log_while_racing {
+        let sent = session.0.lock().expect("the session lock is never poisoned").set_log_while_racing(ui.log_open);
+        ui.log_while_racing = ui.log_open;
+        if let Err(error) = sent {
+            ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        }
+    }
     if ui.view.wants_state(wall) {
         let sent = session.0.lock().expect("the session lock is never poisoned").request_state();
         ui.view.state_requested(wall);
@@ -1982,10 +1996,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut chat_toggled = false;
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, chat, status_window, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, chat, status_window, .. } = &mut *ui;
         let mut chat_shown = chat.shown();
         let mut status_clicked = false;
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
+        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
         if chat_shown != chat.shown() {
             chat_toggled = true;
         }
@@ -2154,7 +2168,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         _ => {}
     }
     find_paths(ui);
-    let results_chosen = statistics_window(&ctx, ui);
+    let results_chosen = statistics_window(&ctx, ui).or(log_window(&ctx, ui));
     match results_chosen {
         Some(Chosen::Select(id)) => {
             ui.view.select(Some(id));
@@ -2647,6 +2661,8 @@ fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
 /// where it was.
 fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Duration) {
     ui.model_generation += 1;
+    // A new session keeps no log lines while racing until told again.
+    ui.log_while_racing = false;
     if new_model {
         ui.paths = ui.paths.for_another_model();
         ui.status_window.another_model();
@@ -3582,6 +3598,7 @@ fn top_bar(
     end_text: &mut String,
     keep_changes: &mut bool,
     statistics_open: &mut bool,
+    log_open: &mut bool,
     chat_shown: &mut bool,
     status: (bool, &mut bool),
 ) -> Option<Request> {
@@ -3740,6 +3757,13 @@ fn top_bar(
             }
             if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
                 *statistics_open = !*statistics_open;
+            }
+            // Only for a model with code, or lines already logged.
+            if workspace.model().has_code() || view.code_log().lines().len() > 0 {
+                let log_hint = "The lines your model's code logs, as the run computes them: those ahead of shown time greyed (t7)";
+                if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
+                    *log_open = !*log_open;
+                }
             }
         });
     });
@@ -4637,6 +4661,77 @@ fn statistics_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
             chosen = results_view(window, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
         });
     ui.statistics_open = open;
+    chosen
+}
+
+/// The lines a log window draws at most, the latest: the code log keeps more.
+const LOG_DRAWN: usize = 2_000;
+
+/// Code's log window (spec issue 156, PR 4): the lines the model's code logs, as the run computes
+/// them, those after shown time greyed, each with its time, object and function. A click on a
+/// line's object selects it, a double-click opens its window.
+fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
+    if !ui.log_open {
+        return None;
+    }
+    let mut open = true;
+    let mut chosen = None;
+    let place = ui.canvas.map_or(egui::pos2(220.0, 520.0), |canvas| egui::pos2(canvas.min.x + 8.0, canvas.max.y - 268.0));
+    let view = &ui.view;
+    egui::Window::new("Log")
+        .id(egui::Id::new("log window"))
+        .open(&mut open)
+        .default_pos(place)
+        .default_size(egui::vec2(640.0, 260.0))
+        .resizable(true)
+        .show(ctx, |window| {
+            let log = view.code_log();
+            let total = log.lines().len();
+            let shown = log.shown_count();
+            if total == 0 {
+                window.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
+                return;
+            }
+            let mut about = format!("{shown} lines up to {}", format_time(log.shown()));
+            if total > shown {
+                about.push_str(&format!(", {} computed ahead", total - shown));
+            }
+            if log.dropped() > 0 {
+                about.push_str(&format!(", {} older ones dropped", log.dropped()));
+            }
+            window.label(egui::RichText::new(about).weak());
+            let first = total.saturating_sub(LOG_DRAWN);
+            let rows = total - first;
+            let height = window.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink([false, false]).show_rows(window, height, rows, |window, range| {
+                for (at, line) in log.lines().enumerate().skip(first + range.start).take(range.len()) {
+                    let ahead = at >= shown;
+                    let text = |text: String| {
+                        let text = egui::RichText::new(text).monospace();
+                        if ahead { text.weak() } else { text }
+                    };
+                    window.horizontal(|row| {
+                        row.label(text(format_time(line.time)));
+                        match line.object.and_then(|id| view.objects().get(id as usize).map(|object| (id, object.name.as_str()))) {
+                            Some((id, name)) => {
+                                let link = row.link(text(name.to_string())).on_hover_text("Click to select it on the canvas, double-click for its window");
+                                if link.double_clicked() {
+                                    chosen = Some(Chosen::Open(id));
+                                } else if link.clicked() {
+                                    chosen = Some(Chosen::Select(id));
+                                }
+                            }
+                            None => {
+                                row.label(text("model".to_string()));
+                            }
+                        }
+                        row.label(text(line.function.clone()));
+                        row.label(text(line.message.clone()));
+                    });
+                }
+            });
+        });
+    ui.log_open = open;
     chosen
 }
 
@@ -6794,7 +6889,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 6) {
+            match place.clamp(1, 7) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -6803,6 +6898,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
                 // Out in its own window, that window comes to the front with the cursor in it.
+                7 => ui.log_open = true,
                 6 => {
                     ui.chat.open();
                     open_the_chat(ui);
@@ -7234,7 +7330,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];

@@ -102,6 +102,15 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 buffer
             }
             "Drain" => description.add_drain(),
+            "IndexingTable" => {
+                let places = attributes.places.as_deref().unwrap_or(&crate::DEFAULT_PLACES);
+                let last = places.len() as u16;
+                // Checked: both places are on the table.
+                let load = attributes.load_place.unwrap_or(1).clamp(1, last) - 1;
+                let unload = attributes.unload_place.unwrap_or(last).clamp(1, last) - 1;
+                let indexing = crabsim::Indexing::new(places.iter().map(|place| place.process_time).collect(), load, unload, attributes.index_time.unwrap_or(SimTime::from_secs(2)));
+                description.add_indexing_table(indexing, failure_profile(attributes.failures.as_deref().and_then(<[_]>::first)))
+            }
             "CrossConveyor" => {
                 let cross = description.add_cross_conveyor(attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6), attributes.speed.unwrap_or(0.5));
                 description.set_switch_time(cross, attributes.switch_time.unwrap_or(SimTime::from_secs(2)));
@@ -178,7 +187,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                     mu_classes[kind as usize] = class;
                 }
             }
-            "Station" => {
+            "Station" | "IndexingTable" => {
                 if let Some(detour) = &resolved.attributes.detour {
                     description.set_detour(id, destinations[detour.as_str()]);
                 }

@@ -1502,6 +1502,17 @@ pub struct GetAttributesOutput {
     /// connection at it, if any, and the destinations it lists as an exit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sides: Option<Vec<SideConnection>>,
+    /// An Indexing table's figures, read-only: its dwell time, the longest place time, and its
+    /// cycle, the dwell time and the index time, in which a full table passes on one MU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableCycle>,
+}
+
+/// An Indexing table's dwell time and cycle (ADR 0034), written as times are.
+#[derive(Serialize, JsonSchema)]
+pub struct TableCycle {
+    pub dwell_time: String,
+    pub cycle_time: String,
 }
 
 /// A cross conveyor's side (spec issue 148): what is connected there and which way, and the
@@ -1654,6 +1665,10 @@ impl Operation for GetAttributes {
             successors: instance.map(|instance| model.successors(&instance.name).into_iter().map(str::to_owned).collect()),
             predecessors: instance.map(|instance| model.predecessors(&instance.name).into_iter().map(str::to_owned).collect()),
             stream: instance.and_then(|instance| instance.stream),
+            table: (built_in == "IndexingTable").then(|| {
+                let (dwell, cycle) = crabsim_model::table_cycle(&resolved.attributes);
+                TableCycle { dwell_time: crabsim::time::format_time_exact(dwell), cycle_time: crabsim::time::format_time_exact(cycle) }
+            }),
             geometry: (built_in == "Conveyor").then(|| path_geometry(&resolved, instance.and_then(|instance| instance.position))).flatten(),
             sides: instance.filter(|_| built_in == "CrossConveyor").map(|instance| {
                 let listed = resolved.attributes.exits.clone().unwrap_or_default();

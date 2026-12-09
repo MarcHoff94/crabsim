@@ -70,6 +70,12 @@ This document has nine topics after this overview, each a `## ` section, which `
 - `starting_mus` puts that many MUs in it at the start, at most its capacity: a full starting batch begins work at once, a part of one waits. Starting MUs are of the built-in MU class and have no work plan.
 - `process_time` can also differ by MU, as when/then lines (topic `rules`), and a work plan step can give its own (topic `mu_classes`). `detour` sends every MU it works on somewhere first (topic `mu_classes`).
 
+**IndexingTable** is a rotary or indexing table: one machine whose `places` move on together, a place to an index. It reports as a Station, in a Station's figures and states.
+- `places` lists them from place 1, each `{ "process_time": "40s" }`, `"0"` for a place that only carries; four places of 0 s by default. An MU is loaded at `load_place` (1 by default), worked on at each place it reaches for that place's time, moved on a place at each index, and unloaded at `unload_place` (the last by default). If both are the same place, an MU goes once round.
+- It indexes, taking `index_time` (2 s by default), once every place's work is done, its unload place is empty and its load place filled. If no MU waits at that moment, it indexes with the load place empty, a gap going round; an empty table waits for an MU. If the MU at the unload place can't leave, the table waits, blocked once every other place's work is done.
+- Its dwell time is its longest place time, and its cycle the dwell time plus the index time: a full table passes on one MU a cycle. `get_attributes` gives both.
+- A failure stops the whole table, work and indexing alike. Each place has its own time, so a work plan step's time and process-time lines don't apply to it; it has a `distribution` and a `detour` as a Station does, but no `capacity`, `start`, `starting_mus` or handling times.
+
 **Buffer** holds MUs, up to its `capacity`: a whole number from 1, or `"unlimited"`, the default, which takes every MU and grows as far as it is filled (`-1` is read as unlimited).
 - Each MU stays for the `dwelling_time`, 0 by default, counted from its own entry; then the Buffer offers on one MU at a time, chosen by its `exit_strategy` among those whose dwelling time is over: `"first_in_first_out"`, the default, or `"last_in_first_out"`.
 - `starting_mus` puts that many MUs in it at the start, at most its capacity and at most 1,000,000.
@@ -130,7 +136,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor` and `CrossConveyor`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor` and `IndexingTable`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `edit_model` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
 
@@ -148,12 +154,13 @@ This document has nine topics after this overview, each a `## ` section, which `
 | `start` | Station | `"individual"` | objects |
 | `load_time`, `unload_time` | Station of capacity 1 | 0 | objects |
 | `starting_mus` | Station, Buffer | 0 | objects |
-| `detour` | Station | none | mu_classes |
+| `detour` | Station, IndexingTable | none | mu_classes |
+| `places`, `load_place`, `unload_place`, `index_time` | IndexingTable | four places of 0 s, 1, the last, 2 s | objects |
 | `dwelling_time` | Buffer | 0 | objects |
 | `exit_strategy` | Buffer | `"first_in_first_out"` | objects |
 | `histogram_bar_width` | Buffer | automatic | objects |
 | `stop_freezes_dwelling` | Buffer | false | objects |
-| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor | `"round_robin"` | objects, mu_classes, rules, code |
+| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor, IndexingTable | `"round_robin"` | objects, mu_classes, rules, code |
 | `failures` | any | none | objects |
 | `on_entry` | any | none | code |
 | `on_exit` | any but Drain | none | code |

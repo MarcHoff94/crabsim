@@ -259,6 +259,29 @@ impl<'a> Analysis<'a> {
                             }
                         }
                     }
+                    "IndexingTable" => {
+                        let places = has.places.as_deref().unwrap_or(&crate::DEFAULT_PLACES);
+                        let count = places.len() as u16;
+                        let (load, unload) = (has.load_place.unwrap_or(1).clamp(1, count) - 1, has.unload_place.unwrap_or(count).clamp(1, count) - 1);
+                        let index_time = has.index_time.unwrap_or(SimTime::from_secs(2));
+                        // An MU goes round from its load place to its unload place, worked on at
+                        // each place it reaches and moved on by an index at each step.
+                        let steps = match (unload + count - load) % count {
+                            0 => count,
+                            steps => steps,
+                        };
+                        let worked: SimTime = (0..=steps).map(|step| places[usize::from((load + step) % count)].process_time).fold(SimTime::ZERO, |sum, time| sum + time);
+                        object.holds = Some(u64::from(count));
+                        object.least = (worked + SimTime::from_millis(index_time.as_millis() * u64::from(steps))).as_secs_f64();
+                        object.work_most = places.iter().map(|place| place.process_time).max();
+                        // Each MU leaves from the unload place, after its work there, and an index
+                        // comes between any two.
+                        let apart = index_time + places[usize::from(unload)].process_time;
+                        if apart > SimTime::ZERO {
+                            object.pace = Some((1, apart.as_secs_f64()));
+                            object.why = format!("an Indexing table passing on 1 MU at an index, {} at least between them", short(apart));
+                        }
+                    }
                     "CrossConveyor" => {
                         let leg = has.length.unwrap_or(0.6).min(has.width.unwrap_or(0.6));
                         let speed = has.speed.unwrap_or(0.5);

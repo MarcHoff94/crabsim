@@ -445,6 +445,19 @@ pub struct AttributesFile {
     /// Station of capacity 1: how long it takes to unload each finished MU once a successor takes
     /// it, the successor receiving it meanwhile. 0 by default.
     pub unload_time: Option<Time>,
+    /// IndexingTable: its places, from place 1, moving on together at each index, each with its
+    /// own process time. Four places of 0 s by default.
+    #[schemars(length(min = 1, max = 65535))]
+    pub places: Option<Vec<TablePlaceFile>>,
+    /// IndexingTable: the place it loads MUs at, counted from 1. 1 by default.
+    #[schemars(range(min = 1, max = 65535))]
+    pub load_place: Option<u16>,
+    /// IndexingTable: the place it unloads MUs at, counted from 1, which may be the load place. The
+    /// last by default.
+    #[schemars(range(min = 1, max = 65535))]
+    pub unload_place: Option<u16>,
+    /// IndexingTable: how long it takes to move its places on together. 2 s by default.
+    pub index_time: Option<Time>,
     /// Buffer: how long each MU stays before it may leave, counted from its own entry. 0 by
     /// default.
     pub dwelling_time: Option<Time>,
@@ -538,6 +551,14 @@ pub struct AttributesFile {
     /// Any type but Drain: user code run as an MU leaves, after it has moved on. None by
     /// default. Inherited as a whole.
     pub on_exit: Option<CodeHookFile>,
+}
+
+/// One of an Indexing table's places.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TablePlaceFile {
+    /// How long an MU on this place is worked on, "0" for a place that only carries.
+    pub process_time: Time,
 }
 
 /// One step of a work plan.

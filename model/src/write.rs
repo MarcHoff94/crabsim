@@ -240,6 +240,18 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(unload_time) = attributes.unload_time {
         fields.insert("unload_time".into(), time(unload_time));
     }
+    if let Some(places) = &attributes.places {
+        fields.insert("places".into(), Value::Array(places.iter().map(|place| json!({ "process_time": time(place.process_time) })).collect()));
+    }
+    if let Some(load_place) = attributes.load_place {
+        fields.insert("load_place".into(), json!(load_place));
+    }
+    if let Some(unload_place) = attributes.unload_place {
+        fields.insert("unload_place".into(), json!(unload_place));
+    }
+    if let Some(index_time) = attributes.index_time {
+        fields.insert("index_time".into(), time(index_time));
+    }
     if let Some(dwelling_time) = attributes.dwelling_time {
         fields.insert("dwelling_time".into(), time(dwelling_time));
     }

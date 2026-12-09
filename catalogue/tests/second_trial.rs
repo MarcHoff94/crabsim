@@ -85,7 +85,7 @@ fn a_store_of_the_second_version_gains_build_and_agent_and_keeps_its_runs() {
     assert_eq!(results["crabsim_build"], "unknown", "a run from before builds were recorded");
     assert_eq!(results["agent"], "unknown");
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 12, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings and experiments");
+    assert_eq!(version["rows"][0][0], 13, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings, experiments, and code's modules, performance and log lines");
     assert!(catalogue.call("query_results", json!({ "sql": "SELECT COUNT(*) FROM failure_profiles" })).is_ok());
 }
 

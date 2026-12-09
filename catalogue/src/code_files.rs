@@ -1,0 +1,865 @@
+//! Each model's own code (spec issue 156, PR 3b): its modules' Rust sources in
+//! `code/models/<model>/<module>/`, written and edited by the agent holding the model's claim, or
+//! by the user, with their history, undo and outside changes as a model file has them
+//! (`write_code`, `edit_code`, `undo_code`, `adopt_code`). The modules' `Cargo.toml` is crabsim's
+//! own: it writes one with a module's first file and nobody else changes it.
+
+use crate::error::{ErrorKind, OperationError};
+use crate::history::{Before, Change, Kind};
+use crate::{entry, rust, Catalogue, Effect, Entry, Operation};
+use crabsim_model::model_code_folder;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub(crate) fn entries() -> Vec<Entry> {
+    vec![entry::<WriteCode>(), entry::<EditCode>(), entry::<UndoCode>(), entry::<AdoptCode>(), entry::<BuildCode>(), entry::<AllowRust>(), entry::<RemoveLibrary>()]
+}
+
+/// The most bytes a source file may hold.
+pub const SOURCE_FILE_MOST: usize = 256 * 1024;
+
+/// The longest module name.
+const MODULE_NAME_MOST: usize = 64;
+
+/// A new module's `src/lib.rs` when its first file is another one.
+fn starting_lib(name: &str, model: &str) -> String {
+    format!("//! `{name}`: hooks for `{model}` (crabsim user code, ADR 0029).\n\nuse crabsim_guest::*;\n")
+}
+
+/// Refuses a module name that isn't lowercase letters, digits and `_`, starting with a letter.
+pub(crate) fn module_name(name: &str) -> Result<(), OperationError> {
+    let mut chars = name.chars();
+    let sound = chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= MODULE_NAME_MOST;
+    if !sound {
+        return Err(OperationError::invalid_input(format!(
+            "`{name}` isn't a module's name: lowercase letters, digits and `_`, starting with a letter, such as `routing`, at most {MODULE_NAME_MOST} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a source file that isn't a `.rs` file under `src/`, given with `/` between its parts.
+fn source_file(file: &str) -> Result<(), OperationError> {
+    let parts: Vec<&str> = file.split('/').collect();
+    let sound = parts.len() >= 2
+        && parts[0] == "src"
+        && parts.iter().all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains(['\\', ':']))
+        && file.ends_with(".rs");
+    if !sound {
+        let owned = if file.eq_ignore_ascii_case("Cargo.toml") || file.eq_ignore_ascii_case("Cargo.lock") { " crabsim writes and keeps `Cargo.toml` and `Cargo.lock` itself." } else { "" };
+        return Err(OperationError::invalid_input(format!("`{file}` isn't a source file of a module: give a `.rs` file under `src/`, such as `src/lib.rs` or `src/sorting.rs`.{owned}")));
+    }
+    Ok(())
+}
+
+/// One source file of one model's module, where it is and how the edit state and history know it.
+pub(crate) struct CodeFile {
+    /// The model file's path, as its claim names it.
+    pub model: String,
+    pub module: String,
+    pub file: String,
+    /// Relative to the models folder, `/` between its parts: the key it is recorded and kept by.
+    pub key: String,
+    pub full: PathBuf,
+}
+
+impl CodeFile {
+    pub(crate) fn new(catalogue: &Catalogue, model: &str, module: &str, file: &str) -> Result<CodeFile, OperationError> {
+        catalogue.folder().model_file(model)?;
+        module_name(module)?;
+        source_file(file)?;
+        let key = format!("{}/{module}/{file}", model_code_folder(model));
+        let full = catalogue.folder().subfolder(&key)?;
+        Ok(CodeFile { model: model.to_string(), module: module.to_string(), file: file.to_string(), key, full })
+    }
+
+    /// The module's own folder, its crate.
+    fn crate_folder(&self, catalogue: &Catalogue) -> Result<PathBuf, OperationError> {
+        catalogue.folder().subfolder(&format!("{}/{}", model_code_folder(&self.model), self.module))
+    }
+
+    fn read(&self) -> Option<String> {
+        std::fs::read_to_string(&self.full).ok()
+    }
+
+    fn write(&self, text: &str) -> Result<(), OperationError> {
+        if let Some(parent) = self.full.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
+        }
+        std::fs::write(&self.full, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", self.key)))
+    }
+}
+
+/// Before a change to a model's code: refused unless the caller may change the model, which its
+/// claim decides (spec issue 156: a model's claim covers its code), the file is as crabsim last
+/// saved it, and, with `expected_hash`, it is that version.
+fn before_code_change(catalogue: &Catalogue, code: &CodeFile, expected_hash: Option<&str>) -> Result<(crate::editing::Editing, Option<String>), OperationError> {
+    let model_key = crate::editing::key_of(catalogue, &code.model)?;
+    let mut editing = catalogue.editing()?;
+    editing.may_change(&model_key)?;
+    let current = code.read();
+    if let Some(text) = &current
+        && !editing.recorded(&code.key, text)
+    {
+        return Err(OperationError::new(
+            ErrorKind::ChangedOutside,
+            format!("`{}` was changed outside crabsim since crabsim last saved it, or crabsim never saved it, so crabsim won't change it: read it with get_code, then accept it as it is with adopt_code", code.key),
+        ));
+    }
+    if let Some(expected) = expected_hash {
+        let now = current.as_deref().map(crate::edit::hash);
+        if now.as_deref() != Some(expected) {
+            let what = now.map_or_else(|| "doesn't exist".to_string(), |hash| format!("has the hash {hash} now"));
+            return Err(OperationError::new(ErrorKind::Conflict, format!("`{}` isn't the version with the hash {expected} any more: it {what}. Read it again with get_code", code.key)));
+        }
+    }
+    Ok((editing, current))
+}
+
+/// Whether the caller may read the model's own code: the user, or the agent holding the model's
+/// claim (spec issue 156: other agents neither read nor write it).
+pub(crate) fn may_read(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
+    if catalogue.source().is_user() {
+        return Ok(());
+    }
+    let editing = catalogue.editing()?;
+    may_read_with(catalogue, &editing, model)
+}
+
+/// As `may_read`, under an edit state already held.
+pub(crate) fn may_read_with(catalogue: &Catalogue, editing: &crate::editing::Editing, model: &str) -> Result<(), OperationError> {
+    if catalogue.source().is_user() {
+        return Ok(());
+    }
+    let key = crate::editing::key_of(catalogue, model)?;
+    if editing.holds(&key) {
+        return Ok(());
+    }
+    Err(OperationError::new(
+        ErrorKind::NotEditor,
+        format!("`{}/` is `{model}`'s own code, which only the agent holding its claim reads and changes: claim `{model}` with claim_model first", model_code_folder(model)),
+    ))
+}
+
+/// Saves `text` as the code file, kept in its history as `wording` when it was there before, and
+/// writes the module's `Cargo.toml` (and a `src/lib.rs` to start from) when it is new. Returns
+/// whether the module was new.
+fn save(catalogue: &Catalogue, code: &CodeFile, mut editing: crate::editing::Editing, before: Option<&str>, text: &str, wording: String, kind: Kind) -> Result<bool, OperationError> {
+    if text.len() > SOURCE_FILE_MOST {
+        return Err(OperationError::invalid_input(format!("a source file holds at most {} KB: split it into modules of the crate", SOURCE_FILE_MOST / 1024)));
+    }
+    let folder = code.crate_folder(catalogue)?;
+    let manifest = folder.join("Cargo.toml");
+    let new_module = !manifest.is_file();
+    if new_module {
+        std::fs::create_dir_all(folder.join("src")).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", folder.display())))?;
+        std::fs::write(&manifest, rust::starting_manifest(&code.module)).map_err(|error| OperationError::run_error(format!("the module's Cargo.toml can't be written: {error}")))?;
+        let lib = folder.join("src/lib.rs");
+        if code.file != "src/lib.rs" && !lib.exists() {
+            let start = starting_lib(&code.module, &code.model);
+            std::fs::write(&lib, &start).map_err(|error| OperationError::run_error(format!("the module's src/lib.rs can't be written: {error}")))?;
+            editing.record_at(format!("{}/{}/src/lib.rs", model_code_folder(&code.model), code.module), &start);
+        }
+    }
+    code.write(text)?;
+    editing.record_at(code.key.clone(), text);
+    match before {
+        Some(before) => crate::history::keep_at(catalogue, &editing, &code.key, Change { before: Before::Text(before), after: text, kind, wording }),
+        None => crate::history::forget_at(catalogue, &code.key),
+    }
+    Ok(new_module)
+}
+
+// --- write_code ---
+
+pub struct WriteCode;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteCodeInput {
+    /// The model file whose code it is, such as `line.json`.
+    pub path: String,
+    /// Lowercase with `_`, such as `routing`.
+    pub module: String,
+    /// The source file in the module, such as `src/lib.rs`.
+    pub file: String,
+    /// The file's whole text.
+    pub text: String,
+    /// The file's hash as you read it.
+    pub expected_hash: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CodeWritten {
+    /// Where it is, relative to the models folder.
+    pub file: String,
+    /// Its hash now, for `expected_hash`.
+    pub file_hash: String,
+    /// The module was new.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_module: bool,
+}
+
+impl Operation for WriteCode {
+    const NAME: &'static str = "write_code";
+    const DESCRIPTION: &'static str = "Writes a whole Rust source file of a model's own code: module `module` in `code/models/<model>/`, file `file` under `src/`. Needs the model's claim, which keeps other agents out of its code. A module's first file makes it, crabsim keeping its Cargo.toml (crabsim-guest alone). Hooks name its functions `<module>.<function>`; model_file_format's `code` topic shows how.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = WriteCodeInput;
+    type Output = CodeWritten;
+
+    fn run(catalogue: &Catalogue, input: WriteCodeInput) -> Result<CodeWritten, OperationError> {
+        let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file)?;
+        let (editing, before) = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
+        let new_module = save(catalogue, &code, editing, before.as_deref(), &input.text, format!("write {}", input.file), Kind::Written)?;
+        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&input.text), new_module })
+    }
+}
+
+// --- edit_code ---
+
+pub struct EditCode;
+
+/// One replacement in a source file.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    /// Text the file holds exactly once.
+    pub old: String,
+    /// What takes its place.
+    pub new: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditCodeInput {
+    pub path: String,
+    pub module: String,
+    pub file: String,
+    /// Applied in order, all or none.
+    pub edits: Vec<Replacement>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for EditCode {
+    const NAME: &'static str = "edit_code";
+    const DESCRIPTION: &'static str = "Changes part of a source file of a model's own code: each edit replaces `old`, which the file must hold exactly once, by `new`, in order, all or none. Needs the model's claim.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = EditCodeInput;
+    type Output = CodeWritten;
+
+    fn run(catalogue: &Catalogue, input: EditCodeInput) -> Result<CodeWritten, OperationError> {
+        let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file)?;
+        if input.edits.is_empty() {
+            return Err(OperationError::invalid_input("give at least one edit"));
+        }
+        let (editing, before) = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
+        let Some(before) = before else {
+            return Err(OperationError::not_found(format!("there is no `{}`: write it with write_code", code.key)));
+        };
+        let mut text = before.clone();
+        for (place, edit) in input.edits.iter().enumerate() {
+            match text.matches(edit.old.as_str()).count() {
+                1 => text = text.replacen(edit.old.as_str(), &edit.new, 1),
+                0 => return Err(OperationError::invalid_input(format!("edit {}: `old` isn't in `{}` as it is after the edits before it", place + 1, input.file))),
+                n => return Err(OperationError::invalid_input(format!("edit {}: `old` is in `{}` {n} times: give more of the text around it", place + 1, input.file))),
+            }
+        }
+        let count = input.edits.len();
+        let wording = format!("edit {} ({count} {})", input.file, if count == 1 { "change" } else { "changes" });
+        save(catalogue, &code, editing, Some(&before), &text, wording, Kind::Change)?;
+        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&text), new_module: false })
+    }
+}
+
+// --- undo_code ---
+
+pub struct UndoCode;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoCodeInput {
+    pub path: String,
+    pub module: String,
+    pub file: String,
+    /// How many changes, 1 by default.
+    pub steps: Option<u32>,
+    /// Bring back what was undone instead.
+    #[serde(default)]
+    pub redo: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CodeStepped {
+    pub file: String,
+    pub file_hash: String,
+    /// The changes taken back or brought back, newest first for an undo.
+    pub stepped: Vec<crate::history::EntryView>,
+    /// Why it stopped short of `steps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
+impl Operation for UndoCode {
+    const NAME: &'static str = "undo_code";
+    const DESCRIPTION: &'static str = "Undoes your latest changes to a model's own source file, or with `redo` brings them back. Needs the model's claim.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = UndoCodeInput;
+    type Output = CodeStepped;
+
+    fn run(catalogue: &Catalogue, input: UndoCodeInput) -> Result<CodeStepped, OperationError> {
+        let steps = input.steps.unwrap_or(1);
+        if steps == 0 {
+            return Err(OperationError::invalid_input("`steps` is how many steps to take, 1 or more"));
+        }
+        let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file)?;
+        let (mut editing, current) = before_code_change(catalogue, &code, None)?;
+        let Some(current) = current else {
+            return Err(OperationError::not_found(format!("there is no `{}`", code.key)));
+        };
+        let (_, agent) = editing.author();
+        let way = if input.redo { crate::history::Way::Redo } else { crate::history::Way::Undo };
+        let write = |text: &str| code.write(text);
+        let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &crate::edit::hash(&current), write))?;
+        editing.record_at(code.key.clone(), &stepped.text);
+        Ok(CodeStepped { file: code.key, file_hash: crate::edit::hash(&stepped.text), stepped: stepped.entries.iter().map(|row| row.view(agent.as_deref())).collect(), stopped: stepped.stopped })
+    }
+}
+
+// --- adopt_code ---
+
+pub struct AdoptCode;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptCodeInput {
+    pub path: String,
+    pub module: String,
+    pub file: String,
+}
+
+impl Operation for AdoptCode {
+    const NAME: &'static str = "adopt_code";
+    const DESCRIPTION: &'static str = "Accepts a source file of a model's own code as changed outside crabsim, so crabsim changes it again; undo_code takes it back. Needs the model's claim.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AdoptCodeInput;
+    type Output = CodeWritten;
+
+    fn run(catalogue: &Catalogue, input: AdoptCodeInput) -> Result<CodeWritten, OperationError> {
+        let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file)?;
+        let model_key = crate::editing::key_of(catalogue, &code.model)?;
+        let mut editing = catalogue.editing()?;
+        editing.may_change(&model_key)?;
+        let Some(text) = code.read() else {
+            return Err(OperationError::not_found(format!("there is no `{}`", code.key)));
+        };
+        if !editing.recorded(&code.key, &text) {
+            if let Some(hash) = editing.recorded_hash(&code.key) {
+                let change = Change { before: Before::Head(&hash), after: &text, kind: Kind::Adopted, wording: "adopted from outside crabsim".to_string() };
+                crate::history::keep_at(catalogue, &editing, &code.key, change);
+            }
+            editing.record_at(code.key.clone(), &text);
+        }
+        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&text), new_module: false })
+    }
+}
+
+/// Copies the model `from`'s own code folder to the model `to`'s, recording its source files as
+/// crabsim's own there, for copy_model. Nothing when it has none.
+pub(crate) fn copy_folder(catalogue: &Catalogue, editing: &mut crate::editing::Editing, from: &str, to: &str) -> Result<(), OperationError> {
+    let source = catalogue.folder().subfolder(&model_code_folder(from))?;
+    if !source.is_dir() {
+        return Ok(());
+    }
+    let target_key = model_code_folder(to);
+    let target = catalogue.folder().subfolder(&target_key)?;
+    let mut stack = vec![PathBuf::new()];
+    while let Some(relative) = stack.pop() {
+        let at = source.join(&relative);
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let inner = relative.join(&name);
+            let path = entry.path();
+            if path.is_dir() {
+                if name != "target" {
+                    stack.push(inner);
+                }
+                continue;
+            }
+            let into = target.join(&inner);
+            if let Some(parent) = into.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
+            }
+            std::fs::copy(&path, &into).map_err(|error| OperationError::run_error(format!("`{}` can't be copied: {error}", path.display())))?;
+            let key = format!("{target_key}/{}", inner.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+            if let Ok(text) = std::fs::read_to_string(&into) {
+                editing.record_at(key, &text);
+            }
+        }
+    }
+    Ok(())
+}
+
+// --- build_code ---
+
+/// The modules in a model's own code folder: each folder there with a `Cargo.toml`, by name.
+fn own_modules(catalogue: &Catalogue, model: &str) -> Result<(PathBuf, Vec<String>), OperationError> {
+    let folder = catalogue.folder().subfolder(&model_code_folder(model))?;
+    let mut modules: Vec<String> = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().join("Cargo.toml").is_file())
+                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+                .filter(|name| module_name(name).is_ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    modules.sort();
+    Ok((folder, modules))
+}
+
+/// The installed Rust, or installs it when the user allowed it, waiting up to `INSTALL_WAIT`.
+fn toolchain(catalogue: &Catalogue, cancelled: &dyn Fn() -> bool) -> Result<rust::Toolchain, OperationError> {
+    let home = catalogue.home();
+    if let Some(toolchain) = rust::Toolchain::installed(home) {
+        return Ok(toolchain);
+    }
+    let crabsim = catalogue.folder().crabsim_folder();
+    if !rust::allowed(home, &crabsim) {
+        return Err(rust::not_allowed(&crabsim, &catalogue.client_name()));
+    }
+    let pins = rust::host()
+        .and_then(rust::pins_for)
+        .ok_or_else(|| OperationError::run_error(format!("Rust {} has no compiler crabsim installs for this computer ({} {})", rust::RUST_VERSION, std::env::consts::ARCH, std::env::consts::OS)))?;
+    let install = rust::start_install(home, pins, catalogue.fetcher());
+    match install.wait(std::time::Instant::now() + rust::INSTALL_WAIT, cancelled) {
+        rust::InstallPhase::Done => rust::Toolchain::installed(home).ok_or_else(|| rust::install_failed("it ended without its mark")),
+        rust::InstallPhase::Failed(error) => Err(rust::install_failed(&error)),
+        rust::InstallPhase::Running(_) if cancelled() => Err(OperationError::new(ErrorKind::Cancelled, "the call was given up on while Rust installs; the install goes on".to_string())),
+        rust::InstallPhase::Running(step) => Err(rust::still_installing(&step)),
+    }
+}
+
+/// What building one module gave.
+#[derive(Serialize, JsonSchema)]
+pub struct BuiltModule {
+    pub module: String,
+    pub built: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wasm: Option<String>,
+    /// As hooks name them, with their parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<rust::BuildProblem>,
+}
+
+/// Builds `module` of `model`'s own code with `toolchain`, writing its `.wasm` beside its folder
+/// when it builds and loads.
+fn build_module(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str, module: &str) -> Result<BuiltModule, OperationError> {
+    let (folder, _) = own_modules(catalogue, model)?;
+    let crate_folder = folder.join(module);
+    if !crate_folder.join("Cargo.toml").is_file() {
+        return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}` has no module `{module}`: write its first file with write_code")));
+    }
+    let key = format!("{}/{module}.wasm", model_code_folder(model));
+    build_crate(toolchain, &crate_folder, module, &folder.join(format!("{module}.wasm")), key)
+}
+
+/// Builds the crate in `crate_folder` as module `name`, writing its `.wasm` to `wasm`, called
+/// `key` in what it says, when it builds and loads.
+fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, name: &str, wasm_file: &std::path::Path, key: String) -> Result<BuiltModule, OperationError> {
+    let module = name;
+    let built = rust::build(toolchain, crate_folder, module).map_err(OperationError::run_error)?;
+    let mut problems = built.problems;
+    let Some(wasm) = built.wasm else {
+        return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
+    };
+    let mut library = crabsim_code::Library::new();
+    if let Err(error) = library.load_wasm(module, &wasm) {
+        problems.push(rust::BuildProblem { level: "error".to_string(), file: None, line: None, column: None, message: format!("it built, but crabsim can't load it: {error}"), rendered: String::new() });
+        return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
+    }
+    std::fs::write(wasm_file, &wasm).map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))?;
+    let functions = library
+        .module(module)
+        .map(|loaded| {
+            loaded
+                .functions()
+                .iter()
+                .map(|signature| {
+                    let parameters: Vec<String> = signature.parameters.iter().map(|parameter| format!("{}: {}", parameter.name, parameter.ty.name())).collect();
+                    format!("{module}.{}({})", signature.name, parameters.join(", "))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(BuiltModule { module: module.to_string(), built: true, wasm: Some(key), functions, problems })
+}
+
+// --- libraries (PR 3b-3) ---
+
+/// The versions of `library` there are in `folder`, a models folder, in order: each `v<N>/`
+/// folder of sources or `v<N>.wasm` in `code/lib/<library>/`.
+pub(crate) fn library_versions(folder: &std::path::Path, library: &str) -> Vec<u32> {
+    let mut versions: Vec<u32> = std::fs::read_dir(folder.join(crabsim_model::library_folder(library)))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let number = name.strip_prefix('v')?;
+            number.strip_suffix(".wasm").unwrap_or(number).parse().ok()
+        })
+        .filter(|version| *version >= 1)
+        .collect();
+    versions.sort_unstable();
+    versions.dedup();
+    versions
+}
+
+/// The libraries in a models folder, by name.
+pub(crate) fn libraries(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder.join(crabsim_model::CODE_FOLDER).join(crabsim_model::LIBRARIES))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| crabsim_model::is_library_name(name))
+        .collect();
+    names.sort();
+    names
+}
+
+/// What publishing a library's version did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Published {
+    pub library: String,
+    pub version: u32,
+    /// Whether its `.wasm` was built: it is built later, before a run naming it, while Rust isn't
+    /// installed.
+    pub built: bool,
+}
+
+/// Publishes `publish.module` of `model`'s own code as `publish.library`'s `publish.version`:
+/// copies its sources into `code/lib/<library>/v<N>/`, frozen, and builds its `.wasm` when Rust is
+/// installed. Refused if that version is there already, or the module doesn't build, leaving
+/// nothing behind.
+pub(crate) fn publish(catalogue: &Catalogue, model: &str, publish: &crabsim_model::Publish) -> Result<Published, OperationError> {
+    let crabsim_model::Publish { module, library, version } = publish;
+    let root = catalogue.folder().root();
+    let source = catalogue.folder().subfolder(&format!("{}/{module}", model_code_folder(model)))?;
+    if !source.join("src").is_dir() {
+        return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}` has no module `{module}` to publish any more")));
+    }
+    if library_versions(root, library).contains(version) {
+        return Err(OperationError::new(
+            ErrorKind::Conflict,
+            format!("library `{library}` has a version {version} already, published since the request was made: decline it, and the agent proposes the next"),
+        ));
+    }
+    let library_key = crabsim_model::library_folder(library);
+    let target = catalogue.folder().subfolder(&format!("{library_key}/v{version}"))?;
+    copy_sources(&source, &target)?;
+    let mut built = false;
+    if let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) {
+        match build_library(&toolchain, root, library, *version) {
+            Ok(()) => built = true,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(error);
+            }
+        }
+    }
+    Ok(Published { library: library.clone(), version: *version, built })
+}
+
+/// Copies a crate's sources, all but what a build left, from one folder into another.
+fn copy_sources(from: &std::path::Path, to: &std::path::Path) -> Result<(), OperationError> {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(relative) = stack.pop() {
+        for entry in std::fs::read_dir(from.join(&relative)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let inner = relative.join(&name);
+            if entry.path().is_dir() {
+                if name != "target" {
+                    stack.push(inner);
+                }
+                continue;
+            }
+            if relative.as_os_str().is_empty() && name == "Cargo.lock" {
+                continue;
+            }
+            let into = to.join(&inner);
+            if let Some(parent) = into.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
+            }
+            std::fs::copy(entry.path(), &into).map_err(|error| OperationError::run_error(format!("`{}` can't be copied: {error}", entry.path().display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds `library`'s `version` from its frozen sources into `code/lib/<library>/v<N>.wasm`.
+fn build_library(toolchain: &rust::Toolchain, root: &std::path::Path, library: &str, version: u32) -> Result<(), OperationError> {
+    let crate_folder = root.join(crabsim_model::library_folder(library)).join(format!("v{version}"));
+    let key = crabsim_model::library_wasm(library, version);
+    let built = build_crate(toolchain, &crate_folder, library, &root.join(&key), key)?;
+    if built.built {
+        return Ok(());
+    }
+    let lines: Vec<String> = built
+        .problems
+        .iter()
+        .filter(|problem| problem.level == "error")
+        .take(5)
+        .map(|problem| match (&problem.file, problem.line) {
+            (Some(file), Some(line)) => format!("{file}:{line}: {}", problem.message),
+            _ => problem.message.clone(),
+        })
+        .collect();
+    Err(OperationError::new(ErrorKind::InvalidModel, format!("library `{library}` version {version} doesn't build: {}", lines.join("; "))))
+}
+
+pub struct BuildCode;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildCodeInput {
+    pub path: String,
+    /// Every module if left out.
+    pub module: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CodeBuilt {
+    pub modules: Vec<BuiltModule>,
+}
+
+impl Operation for BuildCode {
+    const NAME: &'static str = "build_code";
+    const DESCRIPTION: &'static str = "Builds a model's own code modules to WebAssembly with crabsim's pinned Rust: each one's functions, or its compiler errors at file and line. Needs the model's claim. Refused with not_allowed until the user allows installing Rust (ask them), with installing while it downloads (call again). start_run builds changed modules itself.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = BuildCodeInput;
+    type Output = CodeBuilt;
+
+    fn run(catalogue: &Catalogue, input: BuildCodeInput) -> Result<CodeBuilt, OperationError> {
+        Self::run_cancellable(catalogue, input, &|| false)
+    }
+
+    fn run_cancellable(catalogue: &Catalogue, input: BuildCodeInput, cancelled: &dyn Fn() -> bool) -> Result<CodeBuilt, OperationError> {
+        catalogue.folder().model_file(&input.path)?;
+        let model_key = crate::editing::key_of(catalogue, &input.path)?;
+        catalogue.editing()?.may_change(&model_key)?;
+        let modules = match &input.module {
+            Some(module) => {
+                module_name(module)?;
+                vec![module.clone()]
+            }
+            None => own_modules(catalogue, &input.path)?.1,
+        };
+        let names_libraries = std::fs::read_to_string(catalogue.folder().model_file(&input.path)?).ok().and_then(|text| crabsim_model::load(&text).ok()).is_some_and(|model| !model.libraries.is_empty());
+        if modules.is_empty() && !names_libraries {
+            return Err(OperationError::new(ErrorKind::NotFound, format!("`{}` has no code of its own to build: write a module with write_code first", input.path)));
+        }
+        let toolchain = toolchain(catalogue, cancelled)?;
+        build_libraries(catalogue, &input.path)?;
+        let built = modules.iter().map(|module| build_module(catalogue, &toolchain, &input.path, module)).collect::<Result<Vec<_>, _>>()?;
+        Ok(CodeBuilt { modules: built })
+    }
+}
+
+/// Before a run of `model`: builds each of its own modules whose sources are newer than its
+/// `.wasm`, refusing the run if one doesn't build. A caller that may not read the model's code
+/// is told which module, not what its compiler said.
+pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
+    build_libraries(catalogue, model)?;
+    let (folder, modules) = own_modules(catalogue, model)?;
+    let stale: Vec<&String> = modules.iter().filter(|module| rust::stale(&folder.join(module.as_str()), &folder.join(format!("{module}.wasm")))).collect();
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
+        let names: Vec<String> = stale.iter().map(|module| format!("`{module}`")).collect();
+        return Err(OperationError::new(
+            ErrorKind::NotAllowed,
+            format!("`{model}`'s code module {} changed since it was built, and Rust isn't installed to build it: call build_code, which asks the user to allow Rust", names.join(", ")),
+        ));
+    };
+    let readable = may_read(catalogue, model).is_ok();
+    for module in stale {
+        let built = build_module(catalogue, &toolchain, model, module)?;
+        if !built.built {
+            let detail = if readable {
+                let lines: Vec<String> = built
+                    .problems
+                    .iter()
+                    .filter(|problem| problem.level == "error")
+                    .take(5)
+                    .map(|problem| match (&problem.file, problem.line) {
+                        (Some(file), Some(line)) => format!("{file}:{line}: {}", problem.message),
+                        _ => problem.message.clone(),
+                    })
+                    .collect();
+                format!(": {}. build_code gives every problem", lines.join("; "))
+            } else {
+                ": the agent holding it or the user must fix it".to_string()
+            };
+            return Err(OperationError::new(ErrorKind::InvalidModel, format!("`{model}`'s code module `{module}` doesn't build{detail}")));
+        }
+    }
+    Ok(())
+}
+
+/// Builds each version of a library `model` names whose sources are there but not its `.wasm`,
+/// such as one published while Rust wasn't installed.
+fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
+    let root = catalogue.folder().root();
+    let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
+    let Ok(read) = crabsim_model::load(&text) else { return Ok(()) };
+    let unbuilt: Vec<&(String, u32)> = read
+        .libraries
+        .iter()
+        .filter(|(library, version)| !root.join(crabsim_model::library_wasm(library, *version)).is_file() && root.join(crabsim_model::library_folder(library)).join(format!("v{version}")).is_dir())
+        .collect();
+    if unbuilt.is_empty() {
+        return Ok(());
+    }
+    let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
+        let names: Vec<String> = unbuilt.iter().map(|(library, version)| format!("`{library}` version {version}")).collect();
+        return Err(OperationError::new(ErrorKind::NotAllowed, format!("library {} isn't built yet, and Rust isn't installed to build it: call build_code, which asks the user to allow Rust", names.join(", "))));
+    };
+    for (library, version) in unbuilt {
+        build_library(&toolchain, root, library, *version)?;
+    }
+    Ok(())
+}
+
+// --- remove_library ---
+
+pub struct RemoveLibrary;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveLibraryInput {
+    pub library: String,
+    pub version: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct LibraryRemoved {
+    pub library: String,
+    pub version: u32,
+    /// The library's versions left.
+    pub left: Vec<u32>,
+}
+
+impl Operation for RemoveLibrary {
+    const NAME: &'static str = "remove_library";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library from `code/lib/`, its sources and its module. Refused while a model file names that version in its `libraries`.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    const USER_ONLY: bool = true;
+    type Input = RemoveLibraryInput;
+    type Output = LibraryRemoved;
+
+    fn run(catalogue: &Catalogue, input: RemoveLibraryInput) -> Result<LibraryRemoved, OperationError> {
+        if !catalogue.source().is_user() {
+            return Err(OperationError::invalid_input(format!("`{}` is only for the user, through the UI or the CLI", Self::NAME)));
+        }
+        let RemoveLibraryInput { library, version } = input;
+        if !crabsim_model::is_library_name(&library) {
+            return Err(OperationError::invalid_input(format!("`{library}` isn't a library's name")));
+        }
+        let root = catalogue.folder().root().to_path_buf();
+        if !library_versions(&root, &library).contains(&version) {
+            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}")));
+        }
+        let models = crate::model_files::ListModels::run(catalogue, crate::model_files::ListModelsInput { folder: None })?.models;
+        let naming: Vec<String> = models
+            .into_iter()
+            .filter(|model| {
+                let Ok(path) = catalogue.folder().model_file(model) else { return false };
+                let Ok(text) = std::fs::read_to_string(path) else { return false };
+                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|value| value["libraries"][library.as_str()].as_u64() == Some(u64::from(version)))
+            })
+            .collect();
+        if !naming.is_empty() {
+            return Err(OperationError::new(
+                ErrorKind::Conflict,
+                format!("{} names `{library}` version {version}: change it to another version first", naming.iter().map(|model| format!("`{model}`")).collect::<Vec<_>>().join(", ")),
+            ));
+        }
+        let folder = catalogue.folder().subfolder(&crabsim_model::library_folder(&library))?;
+        let sources = folder.join(format!("v{version}"));
+        if sources.is_dir() {
+            std::fs::remove_dir_all(&sources).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", sources.display())))?;
+        }
+        let wasm = folder.join(format!("v{version}.wasm"));
+        if wasm.is_file() {
+            std::fs::remove_file(&wasm).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", wasm.display())))?;
+        }
+        let left = library_versions(&root, &library);
+        if left.is_empty() {
+            let _ = std::fs::remove_dir(&folder);
+        }
+        Ok(LibraryRemoved { library, version, left })
+    }
+}
+
+// --- allow_rust ---
+
+pub struct AllowRust;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AllowRustInput {
+    /// For every models folder, rather than this one alone.
+    #[serde(default)]
+    pub for_good: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct RustAllowed {
+    /// Rust is installed already.
+    pub installed: bool,
+    /// The version crabsim installs.
+    pub version: String,
+    /// About how many megabytes it downloads.
+    pub download_mb: u64,
+}
+
+impl Operation for AllowRust {
+    const NAME: &'static str = "allow_rust";
+    const DESCRIPTION: &'static str = "The user's own: allows crabsim to install its pinned Rust, which builds code modules, for this models folder or for good. Installing starts with the next build_code.";
+    const EFFECT: Effect = Effect::Additive;
+    const USER_ONLY: bool = true;
+    type Input = AllowRustInput;
+    type Output = RustAllowed;
+
+    fn run(catalogue: &Catalogue, input: AllowRustInput) -> Result<RustAllowed, OperationError> {
+        rust::allow(catalogue.home(), &catalogue.folder().crabsim_folder(), input.for_good).map_err(OperationError::run_error)?;
+        Ok(RustAllowed { installed: rust::Toolchain::installed(catalogue.home()).is_some(), version: rust::RUST_VERSION.to_string(), download_mb: rust::download_megabytes() })
+    }
+}
+
+impl Catalogue {
+    /// The agent that asked for Rust, while it isn't installed and the user hasn't allowed it,
+    /// for the window's card.
+    pub fn rust_wanted(&self) -> Option<String> {
+        let crabsim = self.folder().crabsim_folder();
+        if rust::Toolchain::installed(self.home()).is_some() || rust::allowed(self.home(), &crabsim) {
+            return None;
+        }
+        rust::wanted_by(&crabsim)
+    }
+}

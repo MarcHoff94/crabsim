@@ -228,12 +228,14 @@ pub enum Change {
     /// is left out for the first free of `r1`, `r2` and so on. It waits for the user, who accepts
     /// it whole, asks for changes or declines it; accepted, its drafts become agreed expectations
     /// with the same ids. crabsim judges drafts in checks, but no stage rests on them until then.
+    /// `publish`: an own module as a library's next version (format topic `code`).
     AddRequest {
         id: Option<String>,
         words: Option<String>,
         reason: Option<String>,
         restatement: Option<String>,
         drafts: Option<Vec<DraftInput>>,
+        publish: Option<PublishInput>,
     },
     /// Changes a waiting request's `words`, `reason` or `restatement`, `""` removing the
     /// restatement; giving `words` drops a `reason` and the other way round. Only the agent that
@@ -410,6 +412,15 @@ impl Change {
     }
 }
 
+/// A module of the model's own code to publish as a library's next version (spec issue 156,
+/// PR 3b-3): `library` defaults to the module's name.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishInput {
+    pub module: String,
+    pub library: Option<String>,
+}
+
 /// A connection, from an instance to its successor.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Connection {
@@ -440,11 +451,38 @@ struct Draft {
     /// The agent making the changes, by the name its harness gave, which a request it adds
     /// names: none for the user.
     agent: Option<String>,
+    /// The models folder and the model file's path in it, where a request to publish finds its
+    /// module and the library's versions.
+    folder: std::path::PathBuf,
+    path: String,
 }
 
 type Refusal = String;
 
 impl Draft {
+    /// A request's publish entry: the module must be in the model's own code, and the version is
+    /// the library's next, after those published and those other waiting requests here propose.
+    fn publish(&self, publish: PublishInput) -> Result<Value, Refusal> {
+        let library = publish.library.unwrap_or_else(|| publish.module.clone());
+        if !crabsim_model::is_library_name(&library) {
+            return Err(format!("`{library}` isn't a library's name: lowercase letters, digits and `_`, starting with a letter"));
+        }
+        let own = self.folder.join(crabsim_model::model_code_folder(&self.path)).join(&publish.module);
+        if !own.join("src").is_dir() {
+            return Err(format!("the model has no module `{}` of its own to publish: write it with write_code first", publish.module));
+        }
+        let proposed = self.model["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|request| request["state"].as_str().is_none_or(|state| state == "waiting") && request["publish"]["library"] == json!(library))
+            .filter_map(|request| request["publish"]["version"].as_u64())
+            .max()
+            .unwrap_or(0) as u32;
+        let version = crate::code_files::library_versions(&self.folder, &library).last().copied().unwrap_or(0).max(proposed) + 1;
+        Ok(json!({ "module": publish.module, "library": library, "version": version }))
+    }
+
     fn instances(&mut self) -> &mut Vec<Value> {
         self.model["instances"].as_array_mut().expect("a loaded model has instances")
     }
@@ -1151,7 +1189,8 @@ impl Draft {
                 let index = self.expectation(&id)?;
                 self.expectations().remove(index);
             }
-            Change::AddRequest { id, words, reason, restatement, drafts } => {
+            Change::AddRequest { id, words, reason, restatement, drafts, publish } => {
+                let publish = publish.map(|publish| self.publish(publish)).transpose()?;
                 let id = match id {
                     Some(id) => {
                         if self.request(&id).is_ok() {
@@ -1172,6 +1211,9 @@ impl Draft {
                 }
                 if let Some(restatement) = restatement {
                     request["restatement"] = json!(restatement);
+                }
+                if let Some(publish) = publish {
+                    request["publish"] = publish;
                 }
                 self.requests().push(request);
                 let index = self.requests().len() - 1;
@@ -1376,7 +1418,7 @@ pub struct EditModelOutput {
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean (also the file .crabsim/format/changes.md). Values are written as in a model file, such as \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, each with the change that made it, so you send that change again rather than the batch, and changes nothing. Alike problems about many instances come as one with their count and first 5 names; `full: true` lists every one. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
+    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean. Values are written as in a model file, \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, each with the change that made it, so you send that change again rather than the batch, and changes nothing. Alike problems about many instances come as one with their count and first 5 names; `full: true` lists every one. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
     const EFFECT: Effect = Effect::Destructive;
     const FIELD_PROSE: bool = false;
     const CHANGES_MODELS: bool = true;
@@ -1408,12 +1450,13 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
     })?;
     let user = catalogue.source().is_user();
     let agent = (!user).then(|| catalogue.client_name());
+    let folder = catalogue.folder().root().to_path_buf();
     let count = input.changes.len();
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
     let start: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
     let changes = input.changes.clone();
-    let replay = |count: usize| Replay { start: &start, user, agent: &agent, changes: &changes[..count] };
-    let (mut edited, also) = apply(&model, input.changes, user, agent.clone()).map_err(|mut error| {
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, folder: &folder, path: &input.path, changes: &changes[..count] };
+    let (mut edited, also) = apply(&model, input.changes, user, agent.clone(), (folder.clone(), input.path.clone())).map_err(|mut error| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems);
             error.message += ", each with the change that made it";
@@ -1450,11 +1493,11 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
 /// The model `changes` make of `model`, all or nothing, as the user or as `agent`, with what went
 /// with what they removed: a refusal names every change that can't apply, or every problem of the
 /// result. Nothing is saved.
-pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bool, agent: Option<String>) -> Result<(crabsim_model::Model, AlsoRemoved), OperationError> {
+pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bool, agent: Option<String>, (folder, path): (std::path::PathBuf, String)) -> Result<(crabsim_model::Model, AlsoRemoved), OperationError> {
     for change in &changes {
         revised_since(model, change)?;
     }
-    let mut draft = Draft { model: serde_json::from_str(&model.save()).expect("a saved model is JSON"), also: AlsoRemoved::default(), user, agent };
+    let mut draft = Draft { model: serde_json::from_str(&model.save()).expect("a saved model is JSON"), also: AlsoRemoved::default(), user, agent, folder, path };
     // Every change that can't apply, after which the rest still apply, so the result's own
     // problems can be reported along with them in one go.
     let mut refused = Vec::new();
@@ -1486,6 +1529,8 @@ struct Replay<'a> {
     start: &'a Value,
     user: bool,
     agent: &'a Option<String>,
+    folder: &'a std::path::Path,
+    path: &'a str,
     changes: &'a [Change],
 }
 
@@ -1496,7 +1541,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), user: self.user, agent: self.agent.clone() };
+        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), user: self.user, agent: self.agent.clone(), folder: self.folder.to_path_buf(), path: self.path.to_string() };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();

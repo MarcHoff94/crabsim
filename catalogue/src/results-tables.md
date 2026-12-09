@@ -102,6 +102,35 @@ One row per failure profile that can fail, of an observation that ran to its end
 - `time_basis`: `simulation`, `working` or `processing`, what counts down to its failures
 - `availability`: achieved on its own time basis, 0 to 1, NULL when nothing counted
 
+## code_modules
+
+The code modules a run's hooks ran (ADR 0029), one row each.
+
+- `run`, `module`: its name in `code/`
+- `hash`: SHA-256 of its `.wasm`, so equal hashes mean the same code
+
+## performance
+
+How fast each observation ran, apart from its results: one row with `part` `'engine'`, and one with `part` `'code'` for each hook function at each object it ran at. get_performance sums it up.
+
+- `run`, `observation`, `part`
+- `function`: `<module>.<function>`, NULL for the engine
+- `object`: the instance whose hook it is, NULL for the engine and the model's own hooks and timers
+- `events`, `simulated_s`: the engine's events and the simulated seconds reached, warm-up included
+- `calls`, `fuel`: the code's calls and the WebAssembly instructions they ran, the same on every machine, 0 for code run natively
+- `wall_time_s`: the code's calls with the actions they made, and for the engine the observation's wall time less its code's
+
+## log_lines
+
+The lines the model's code logged, for a run started with `code_log`: the first 10,000 of each observation, then one line from `crabsim` saying how many more there were.
+
+- `run`, `observation`
+- `time_s`: simulated seconds since Init
+- `object`: the instance whose hook logged it, NULL for the model's own hooks and timers
+- `function`: `<module>.<function>`
+- `module_hash`: SHA-256 of the module, as `code_modules` has it
+- `message`
+
 ## Statistics
 
 The names in `statistics.statistic`:

@@ -160,7 +160,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if others(was) != others(now) {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
-        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone());
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone());
         if content(was) != content(now) || !same_drafts(before, was, after, now) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
@@ -327,6 +327,9 @@ pub struct AnswerRequestOutput {
     /// The agreed lines accepting it replaced or removed, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken_out: Vec<String>,
+    /// The library version accepting it published, for a request to publish one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<crate::code_files::Published>,
 }
 
 impl Operation for AnswerRequest {
@@ -351,7 +354,14 @@ impl Operation for AnswerRequest {
             error
         })?;
         let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
+        // Accepting a request to publish publishes before the file is saved, so a version that can't
+        // be published leaves the request waiting.
+        let publish = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.publish.clone());
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
+        let published = match (&publish, input.answer) {
+            (Some(publish), Answer::Accept) => Some(crate::code_files::publish(catalogue, &input.path, publish)?),
+            _ => None,
+        };
         let edited = model.save();
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
@@ -374,6 +384,7 @@ impl Operation for AnswerRequest {
             state: request.state,
             agreed: request.lines().map(|line| line.id.clone()).filter(|id| request.state == RequestState::Accepted && agreed_now.contains(id)).collect(),
             taken_out: agreed_before.into_iter().filter(|id| !agreed_now.contains(id)).collect(),
+            published,
         })
     }
 }

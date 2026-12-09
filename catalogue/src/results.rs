@@ -701,9 +701,9 @@ impl Operation for ForgetRun {
         transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM expectation_values WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM violations WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM findings WHERE run = ?1", [&input.run])?;
+        for table in ["expectation_values", "violations", "code_modules", "performance", "log_lines", "findings"] {
+            transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
+        }
         transaction.commit()?;
         Ok(ForgetRunOutput { forgotten: input.run })
     }

@@ -246,6 +246,19 @@ enum Command {
         /// The model file, such as `line.json`.
         path: String,
     },
+    /// Allows crabsim to install the Rust that builds code modules (Rust 1.99.1, about 190 MB,
+    /// from static.rust-lang.org, checked by SHA-256), then installs it, showing its progress:
+    /// for one models folder with --models, or for good without it or with --for-good.
+    Allow {
+        /// What to allow: `rust`.
+        #[arg(value_parser = ["rust"])]
+        what: String,
+        #[arg(long)]
+        models: Option<PathBuf>,
+        /// For every models folder.
+        #[arg(long)]
+        for_good: bool,
+    },
     /// Accepts a model file changed outside crabsim, such as by a text editor or git, as it is,
     /// so crabsim may change it again.
     Adopt {
@@ -644,6 +657,7 @@ fn main() -> ExitCode {
             print!("{}", tables::validated(&validated));
             Ok(validated["valid"] == true)
         }),
+        Some(Command::Allow { what: _, models, for_good }) => allow_rust(models.as_deref(), for_good),
         Some(Command::Adopt { models, path }) => catalogue(&models).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
             print!("{}", tables::adopted(&adopted));
@@ -828,6 +842,43 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     Ok(true)
 }
 
+/// Allows the Rust that builds code modules, for a models folder or for good, and installs it.
+fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, OperationError> {
+    use crabsim_catalogue::rust;
+    let home = match models {
+        Some(models) => {
+            let catalogue = catalogue(models)?;
+            catalogue.call("allow_rust", json!({ "for_good": for_good }))?;
+            catalogue.home().to_path_buf()
+        }
+        None => {
+            let home = crabsim_catalogue::default_home();
+            rust::allow_for_good(&home).map_err(OperationError::run_error)?;
+            home
+        }
+    };
+    let whom = if for_good || models.is_none() { "every models folder" } else { "this models folder" };
+    println!("Allowed Rust {} for {whom}.", rust::RUST_VERSION);
+    if rust::Toolchain::installed(&home).is_some() {
+        println!("It is installed in {}.", rust::Toolchain::folder(&home).display());
+        return Ok(true);
+    }
+    let pins = rust::host().and_then(rust::pins_for).ok_or_else(|| OperationError::run_error("Rust has no compiler crabsim installs for this computer".to_string()))?;
+    println!("Installing it into {} (about {} MB) ...", rust::Toolchain::folder(&home).display(), rust::download_megabytes());
+    let mut last = String::new();
+    rust::install_into(&home, &pins, &rust::Https::default(), &mut |step| {
+        if step != last {
+            eprint!("\r{step:<70}");
+            last = step;
+        }
+        true
+    })
+    .map_err(OperationError::run_error)?;
+    eprintln!();
+    println!("Installed. Agents can build code with build_code now.");
+    Ok(true)
+}
+
 /// The catalogue on `models` as the user, or in an agent's shell as that agent (ADR 0033).
 fn catalogue(models: &std::path::Path) -> Result<Catalogue, OperationError> {
     let agent = acting_agent();
@@ -949,6 +1000,10 @@ fn run(catalogue: &Catalogue, input: Value) -> Result<bool, OperationError> {
     };
     let results = catalogue.call("run_results", json!({ "run": id, "min_max": true, "figures": "all" }))?;
     print!("{}", tables::results(&results));
+    let performance = catalogue.call("get_performance", json!({ "run": id }))?;
+    if let Some(functions) = performance["functions"].as_array() {
+        print!("{}", tables::code_performance(functions, performance["code_share"].as_f64().unwrap_or(0.0)));
+    }
     Ok(status["state"] == "done")
 }
 
@@ -1058,6 +1113,25 @@ fn single_run(opts: &SingleRun) -> ExitCode {
         wall.as_secs_f64(),
         events as f64 / wall.as_secs_f64().max(f64::MIN_POSITIVE) / 1e6
     );
+    if let Some(code) = run.hooks().and_then(|hooks| hooks.as_any()).and_then(|any| any.downcast_ref::<crabsim_model::crabsim_code::Code>()) {
+        let functions: Vec<Value> = code
+            .performance()
+            .iter()
+            .map(|found| {
+                let wall = found.figures.wall.as_secs_f64();
+                json!({
+                    "function": found.function,
+                    "object": found.object.and_then(|id| model.name(id)),
+                    "calls": found.figures.calls,
+                    "fuel": found.figures.fuel,
+                    "wall_time_s": wall,
+                    "mean_call_us": wall / found.figures.calls.max(1) as f64 * 1e6,
+                })
+            })
+            .collect();
+        let code_wall: f64 = functions.iter().filter_map(|function| function["wall_time_s"].as_f64()).sum();
+        print!("{}", tables::code_performance(&functions, code_wall / wall.as_secs_f64().max(f64::MIN_POSITIVE)));
+    }
     match outcome {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
@@ -1070,6 +1144,11 @@ fn single_run(opts: &SingleRun) -> ExitCode {
 type CodeLog = std::sync::Arc<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>;
 
 /// The folder a model file is in, whose `code/` holds the modules its hooks name.
+/// The model file's name in the folder beside it, which names its own code folder there.
+fn file_name_of(path: &std::path::Path) -> Option<String> {
+    path.file_name().map(|name| name.to_string_lossy().into_owned())
+}
+
 fn folder_of(path: &std::path::Path) -> PathBuf {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf()
 }
@@ -1087,14 +1166,14 @@ fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Mo
             let _ = writeln!(log.lock().expect("the log isn't poisoned"), "{line}");
         }));
     }
-    let description = model.to_description_in(&folder_of(path), options).map_err(say)?;
+    let description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
     Ok((model, description))
 }
 
 /// The code modules the model at `path` names, with their hashes, for the record of what ran.
 fn model_code(path: &std::path::Path) -> Vec<(String, String)> {
     let Some(model) = std::fs::read_to_string(path).ok().and_then(|text| crabsim_model::load(&text).ok()) else { return Vec::new() };
-    let (library, _) = model.load_code(&folder_of(path));
+    let (library, _) = model.load_code(&folder_of(path), file_name_of(path).as_deref());
     library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect()
 }
 

@@ -69,6 +69,10 @@ struct Extras {
     /// The decisions recorded since they were last taken, in the order of their `Decided`
     /// occurrences (ADR 0030).
     decisions: Vec<crate::decisions::RecordedDecision>,
+    /// User code's log lines since they were last taken.
+    logs: Vec<crate::hooks::LoggedLine>,
+    /// Where the run stops when user code is called.
+    breakpoints: Vec<crate::hooks::Breakpoint>,
 }
 
 impl EventContext {
@@ -113,7 +117,7 @@ impl EventContext {
 
     /// Drops the extras if they hold nothing, so a run without them checks one pointer.
     fn tidy_extras(&mut self) {
-        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty()) {
+        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty() && extras.logs.is_empty() && extras.breakpoints.is_empty()) {
             self.expectations = None;
         }
     }
@@ -416,6 +420,35 @@ impl EventContext {
     pub(crate) fn record_decision(&mut self, decision: crate::decisions::RecordedDecision) {
         self.record(OccurrenceKind::Decided { mu_id: decision.mu, at: decision.object });
         self.extras().decisions.push(decision);
+    }
+
+    /// Where the run stops when user code is called.
+    pub(crate) fn breakpoints(&self) -> &[crate::hooks::Breakpoint] {
+        self.expectations.as_ref().map_or(&[], |extras| &extras.breakpoints)
+    }
+
+    pub(crate) fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
+        self.extras().breakpoints = breakpoints;
+        self.tidy_extras();
+    }
+
+    /// Whether the run keeps user code's log lines.
+    #[inline]
+    pub(crate) fn keeps_log_lines(&self) -> bool {
+        self.recording.keeps(crate::report::OccurrenceType::Logged)
+    }
+
+    /// Keeps a log line. Only called while the run keeps them.
+    pub(crate) fn keep_log_line(&mut self, line: crate::hooks::LoggedLine) {
+        self.extras().logs.push(line);
+    }
+
+    /// The log lines kept since they were last taken, in the order they were logged.
+    pub(crate) fn take_log_lines(&mut self) -> Vec<crate::hooks::LoggedLine> {
+        let Some(extras) = self.expectations.as_mut() else { return Vec::new() };
+        let taken = std::mem::take(&mut extras.logs);
+        self.tidy_extras();
+        taken
     }
 
     /// The decisions recorded since they were last taken, in the order of their `Decided`

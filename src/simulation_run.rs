@@ -189,6 +189,17 @@ impl SimulationRun {
         self.hooks = Some(hooks);
     }
 
+    /// The run's user code, if it has any, for reading what the code kept, such as its
+    /// performance figures or its log lines.
+    pub fn hooks(&self) -> Option<&dyn Hooks> {
+        self.hooks.as_deref()
+    }
+
+    /// The same, to take what the code kept.
+    pub fn hooks_mut(&mut self) -> Option<&mut (dyn Hooks + 'static)> {
+        self.hooks.as_deref_mut()
+    }
+
     /// A context for a run in its default state: new MU ids come after the highest starting MU's,
     /// and it knows where each starting MU is.
     fn default_context(&self) -> EventContext {
@@ -424,7 +435,11 @@ impl SimulationRun {
     }
 
     fn make_calls(&mut self) -> Result<(), RunError> {
+        let mut hit = None;
         while let Some(call) = self.context.next_call() {
+            if hit.is_none() && self.context.breakpoints().iter().any(|breakpoint| breakpoint.holds_for(&call)) {
+                hit = Some(call.clone());
+            }
             self.count_at_this_time()?;
             let Some(mut hooks) = self.hooks.take() else {
                 continue;
@@ -449,7 +464,20 @@ impl SimulationRun {
                 self.deliver(*object, mu.id, decision, &call)?;
             }
         }
-        Ok(())
+        match hit {
+            Some(call) => {
+                let function = self.hooks.as_ref().and_then(|hooks| hooks.function_name(call.function));
+                Err(RunError::Breakpoint(Box::new(crate::hooks::BreakHit { call, time: self.time, function })))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Where the run stops when user code is called, every call made by the event that made it
+    /// done (`RunError::Breakpoint`). None by default. A clone keeps them, and Init and Reset drop
+    /// them.
+    pub fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
+        self.context.set_breakpoints(breakpoints);
     }
 
     /// Records a distribution hook's answer for the MU, with what the code read (the decision
@@ -523,6 +551,12 @@ impl SimulationRun {
     /// keeps them only while its recording names `OccurrenceType::Decided`.
     pub fn take_decisions(&mut self) -> Vec<crate::decisions::RecordedDecision> {
         self.context.take_decisions()
+    }
+
+    /// User code's log lines since they were last taken, in the order they were logged. A run
+    /// keeps them only while its recording names `OccurrenceType::Logged`.
+    pub fn take_log_lines(&mut self) -> Vec<crate::hooks::LoggedLine> {
+        self.context.take_log_lines()
     }
 
     /// The object holding the MU, if it is in the run: where it was made, moved last, or held from
@@ -813,6 +847,19 @@ impl HookRun<'_> {
 
     pub fn object(&self, id: u32) -> Option<&ModelObject> {
         self.run.objects.get(id as usize)
+    }
+
+    /// Whether the run keeps log lines (`log`), so code's host builds one only when needed.
+    pub fn keeps_log_lines(&self) -> bool {
+        self.run.context.keeps_log_lines()
+    }
+
+    /// Keeps a line the code logged, at the time now, while the run keeps them.
+    pub fn log(&mut self, object: Option<u32>, function: &str, message: &str) {
+        if self.run.context.keeps_log_lines() {
+            let line = crate::hooks::LoggedLine { time: self.run.time, object, function: function.to_string(), message: message.to_string() };
+            self.run.context.keep_log_line(line);
+        }
     }
 
     /// The run's seed, from which code's random numbers come, as every object's do (ADR 0012).

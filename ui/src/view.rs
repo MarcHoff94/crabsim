@@ -382,6 +382,12 @@ pub struct ViewState {
     /// The model's kinds of MU, for an MU's size on a conveyor (ADR 0021).
     mu_kinds: Vec<crabsim::MuKind>,
     picture: Picture,
+    /// User code's log lines, as the log window shows them.
+    code_log: crabsim::code_log::CodeLog,
+    /// The session's performance reports, for the Performance window.
+    performance: crate::performance::PerformanceView,
+    /// The breakpoint on user code the session halted at, until it goes on.
+    break_hit: Option<crabsim::BreakHit>,
     status: SessionStatus,
     initialised: bool,
     error: Option<String>,
@@ -1053,6 +1059,9 @@ impl ViewState {
             connections,
             mu_kinds: model.mu_kinds().to_vec(),
             picture: Picture::new(),
+            code_log: Default::default(),
+            performance: Default::default(),
+            break_hit: None,
             status: SessionStatus::Halted,
             initialised: false,
             error: None,
@@ -1273,9 +1282,14 @@ impl ViewState {
     pub fn observe(&mut self, output: &SessionOutput, wall: Duration) {
         let shown_before = self.picture.shown();
         self.picture.observe(output);
+        self.code_log.observe(output);
         match output {
             SessionOutput::State(state) => {
                 self.initialised = state.initialised;
+                // Gone back, on or Reset: no longer at the breakpoint.
+                if self.break_hit.as_ref().is_some_and(|hit| hit.time != state.time || !state.initialised) {
+                    self.break_hit = None;
+                }
                 // A state asked for while failed changes nothing: the error goes once the
                 // session is going again.
                 if self.status != SessionStatus::Failed {
@@ -1297,6 +1311,9 @@ impl ViewState {
                 }
                 self.status = *status;
                 self.pace.clear();
+                if *status != SessionStatus::Halted {
+                    self.break_hit = None;
+                }
                 match self.trip {
                     Some(Trip::Sent) if *status == SessionStatus::Advancing => self.trip = Some(Trip::Racing),
                     Some(Trip::Racing) if *status != SessionStatus::Advancing => self.end_trip(),
@@ -1317,6 +1334,10 @@ impl ViewState {
             SessionOutput::Occurrences(occurrences) => self.marks.saw_occurrences(occurrences),
             // The picture keeps them by MU.
             SessionOutput::Decisions(_) => {}
+            // The code log keeps them.
+            SessionOutput::LogLines(_) => {}
+            SessionOutput::Performance(performance) => self.performance.observe(performance, wall),
+            SessionOutput::Breakpoint(hit) => self.break_hit = Some(hit.clone()),
             SessionOutput::ShownTime(_) => {}
             SessionOutput::StepBackTarget { shown, to } => self.marks.saw_step_back_target(*shown, *to),
         }
@@ -1451,6 +1472,21 @@ impl ViewState {
 
     pub fn picture(&self) -> &Picture {
         &self.picture
+    }
+
+    /// User code's log lines, those after shown time computed ahead.
+    pub fn code_log(&self) -> &crabsim::code_log::CodeLog {
+        &self.code_log
+    }
+
+    /// The breakpoint on user code the session halted at, while it stands there.
+    pub fn break_hit(&self) -> Option<&crabsim::BreakHit> {
+        self.break_hit.as_ref()
+    }
+
+    /// How fast the run computes, and how much of it is code's, while the Performance window asks.
+    pub fn performance(&self) -> &crate::performance::PerformanceView {
+        &self.performance
     }
 
     /// The smallest rectangle on the floor holding every object whole.

@@ -115,12 +115,12 @@ impl Operation for GetDecisions {
     fn run(catalogue: &Catalogue, input: GetDecisionsInput) -> Result<GetDecisionsOutput, OperationError> {
         let number = run_number(&input.run)?;
         let id = input.run;
-        let (model_text, seed, length, warm_up, observations, deterministic) = {
+        let (model_text, seed, length, warm_up, observations, deterministic, model_path) = {
             let store = catalogue.store()?;
             store
                 .connection()
-                .query_row("SELECT model_text, seed, length_s, warm_up_s, observations, deterministic FROM runs WHERE number = ?1", [number], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?, row.get::<_, f64>(3)?, row.get::<_, u32>(4)?, row.get::<_, bool>(5)?))
+                .query_row("SELECT model_text, seed, length_s, warm_up_s, observations, deterministic, model_path FROM runs WHERE number = ?1", [number], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?, row.get::<_, f64>(3)?, row.get::<_, u32>(4)?, row.get::<_, bool>(5)?, row.get::<_, String>(6)?))
                 })
                 .optional()?
                 .ok_or_else(|| OperationError::not_found(format!("there is no run `{id}` in the results store")))?
@@ -157,7 +157,7 @@ impl Operation for GetDecisions {
         };
         let mut notes = Vec::new();
         let description = model
-            .to_description_in(catalogue.folder().root(), crabsim_model::crabsim_code::Options::default())
+            .to_description_in(catalogue.folder().root(), Some(&model_path), crabsim_model::crabsim_code::Options::default())
             .map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model with the code in `code/` now"), &problems))?;
         if model.has_code() {
             notes.push("The model has code, which ran as it is in `code/` now: if it changed since the run, so may its decisions.".to_string());

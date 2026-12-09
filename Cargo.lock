@@ -2668,6 +2668,8 @@ dependencies = [
  "crabsim-code",
  "crabsim-model",
  "csv",
+ "dirs",
+ "flate2",
  "jsonschema",
  "log",
  "roxmltree",
@@ -2676,6 +2678,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tar",
+ "ureq",
 ]
 
 [[package]]
@@ -2761,6 +2765,7 @@ dependencies = [
  "crabsim",
  "crabsim-catalogue",
  "crabsim-chat",
+ "crabsim-code",
  "crabsim-model",
  "dirs",
  "egui_commonmark",

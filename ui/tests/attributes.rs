@@ -815,6 +815,14 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
 }
 
 #[test]
+fn code_reads_as_its_function_and_values() {
+    use crabsim_ui::attributes::summary;
+    let distribution = serde_json::json!({"code": {"function": "routing.every_nth", "with": {"n": 3, "left": "Left"}}, "default": "round_robin"});
+    assert_eq!(summary(&distribution), "code: routing.every_nth with n 3, left Left; else round robin");
+    assert_eq!(summary(&serde_json::json!({"function": "routing.pass"})), "routing.pass");
+}
+
+#[test]
 fn an_indexing_tables_places_are_one_field_of_times_and_go_round() {
     let places = json!([{ "process_time": "0" }, { "process_time": "40s" }, { "process_time": "0:05" }]);
     let mut form = crabsim_ui::attributes::Form::new("places", Some(&places));

@@ -43,6 +43,9 @@ pub(crate) fn write(model: &Model) -> String {
         }
         file.insert("hooks".into(), Value::Object(hooks));
     }
+    if !model.libraries.is_empty() {
+        file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
+    }
     if !model.stages.is_empty() {
         let mut stages = Map::new();
         for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
@@ -147,6 +150,9 @@ fn request(request: &crate::Request) -> Value {
     }
     if !request.thread.is_empty() {
         fields.insert("thread".into(), Value::Array(request.thread.iter().map(said).collect()));
+    }
+    if let Some(publish) = &request.publish {
+        fields.insert("publish".into(), json!({ "module": publish.module, "library": publish.library, "version": publish.version }));
     }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));

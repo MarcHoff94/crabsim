@@ -227,6 +227,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
             deterministic: stage == CheckStage::Verification,
             label: Some(stage.name().to_string()),
             check: Some(CheckPart { stage, number, change, judged }),
+            code_log: false,
             experiment: None,
             variant: None,
         };
@@ -381,6 +382,8 @@ pub struct RequestStatus {
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restatement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<crabsim_model::Publish>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
     /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
     /// not_met_yet otherwise.
@@ -578,6 +581,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 reason: request.reason.clone(),
                 agent: request.agent.clone(),
                 restatement: request.restatement.clone(),
+                publish: request.publish.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),

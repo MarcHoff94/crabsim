@@ -127,6 +127,7 @@ impl Watched {
                 // 253), which a run recording `ALL` to compare with leaves out.
                 SessionOutput::Occurrences(new) => self.unread.occurrences.extend(new.into_iter().filter(|o| !matches!(o.kind, OccurrenceKind::Decided { .. }))),
                 SessionOutput::Decisions(new) => self.unread.decisions.extend(new),
+                SessionOutput::LogLines(_) | SessionOutput::Performance(_) | SessionOutput::Breakpoint(_) => {}
                 SessionOutput::ShownTime(shown) => {
                     self.unread.shown_times += 1;
                     self.shown = shown;

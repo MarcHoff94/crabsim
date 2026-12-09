@@ -26,6 +26,8 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::editing::entries());
     entries.extend(crate::history::entries());
     entries.extend(crate::jobs::entries());
+    entries.extend(crate::code::entries());
+    entries.extend(crate::code_files::entries());
     entries.extend(crate::bottleneck::entries());
     entries.extend(crate::results::entries());
     entries.extend(crate::decisions::entries());
@@ -107,12 +109,13 @@ pub struct ValidateModelOutput {
 
 impl Operation for ValidateModel {
     const NAME: &'static str = "validate_model";
-    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a weighted distribution's Drain list naming something that isn't a Drain, a weight that is nothing on every route onward, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it (a throughput above what its Sources and Stations can pass, a share above what the MUs reaching a Station allow, a lead time below the work on the shortest way, more than an object holds, a failure where none can happen) or that contradicts another, and a validation-stage reference figure without a tolerance or a source. Warnings never stop a run.";
+    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a weighted distribution's Drain list naming something that isn't a Drain, a weight that is nothing on every route onward, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it (a throughput above what its Sources and Stations can pass, a share above what the MUs reaching a Station allow, a lead time below the work on the shortest way, more than an object holds, a failure where none can happen) or that contradicts another, and a validation-stage reference figure without a tolerance or a source. Warnings never stop a run.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ValidateModelInput;
     type Output = ValidateModelOutput;
 
     fn run(catalogue: &Catalogue, input: ValidateModelInput) -> Result<ValidateModelOutput, OperationError> {
+        let checked_path = input.path.clone();
         let (text, changed_outside) = match (input.path, input.text) {
             (Some(path), None) => {
                 let text = read_file(catalogue, &path)?.1;
@@ -122,7 +125,19 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (problems, warnings) = problems_and_warnings(&text);
+        let (mut problems, warnings) = problems_and_warnings(&text);
+        // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions they
+        // don't have and parameters that don't fit, as a run would refuse them.
+        if problems.is_empty()
+            && let Ok(model) = crabsim_model::load(&text)
+            && (model.has_code() || !model.libraries.is_empty())
+        {
+            let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
+            let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
+            found.extend(more);
+            problems.extend(found.iter().map(ModelProblem::from));
+        }
+        let warnings = if problems.is_empty() { warnings } else { Vec::new() };
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
     }
 }
@@ -418,11 +433,15 @@ pub struct CopyModelOutput {
     /// The copy, like its source, was changed outside crabsim, or crabsim never saved it: adopt it
     /// with adopt_model before changing it.
     pub changed_outside: bool,
+    /// The model's own code in `code/models/` was copied with it (spec issue 156). Only the user
+    /// and the agent holding the source's claim copy it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code_copied: bool,
 }
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -455,7 +474,14 @@ impl Operation for CopyModel {
         }
         crate::answers::keep_as_given(&mut editing, &copy, &crabsim_model::load_what_can_be_read(&text).0);
         crate::history::forget(catalogue, &input.to);
-        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded })
+        // Its own code goes with it, for whoever may read it, into a folder not yet there.
+        let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
+        let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
+        let code_copied = code_folder.is_dir() && !target_folder.exists() && crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        if code_copied {
+            crate::code_files::copy_folder(catalogue, &mut editing, &input.from, &input.to)?;
+        }
+        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied })
     }
 }
 

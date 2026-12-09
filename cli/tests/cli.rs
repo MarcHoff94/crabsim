@@ -692,6 +692,11 @@ fn a_model_with_code_runs_with_its_module_and_logs_to_the_file_asked_for() {
     // Every third MU goes left.
     let row = |name: &str| printed.lines().find(|line| line.split_whitespace().nth(1) == Some(name)).unwrap().split_whitespace().nth(3).unwrap().parse::<u64>().unwrap();
     assert!((row("Right") as i64 - 2 * row("Left") as i64).abs() <= 2, "{printed}");
+    // How the code performed, apart from the engine: the report after Init and every hour.
+    assert!(printed.lines().any(|line| line.starts_with("Code, ") && line.ends_with("% of the wall time")), "{printed}");
+    let report = printed.lines().find(|line| line.starts_with("routing.report ")).expect("the report's row");
+    assert_eq!(report.split_whitespace().nth(2), Some("3"), "{report}");
+    assert!(printed.lines().any(|line| line.starts_with("routing.every_nth  Fork")), "{printed}");
 }
 
 #[test]

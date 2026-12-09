@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 12;
+const TABLES_VERSION: i64 = 13;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -114,6 +114,35 @@ CREATE TABLE IF NOT EXISTS violations (
     step TEXT
 );
 CREATE INDEX IF NOT EXISTS violations_by_run ON violations (run, expectation);
+CREATE TABLE IF NOT EXISTS code_modules (
+    run TEXT NOT NULL,
+    module TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS code_modules_by_run ON code_modules (run);
+CREATE TABLE IF NOT EXISTS performance (
+    run TEXT NOT NULL,
+    observation INTEGER NOT NULL,
+    part TEXT NOT NULL,
+    function TEXT,
+    object TEXT,
+    events INTEGER,
+    simulated_s REAL,
+    calls INTEGER,
+    fuel INTEGER,
+    wall_time_s REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS performance_by_run ON performance (run, part);
+CREATE TABLE IF NOT EXISTS log_lines (
+    run TEXT NOT NULL,
+    observation INTEGER NOT NULL,
+    time_s REAL NOT NULL,
+    object TEXT,
+    function TEXT NOT NULL,
+    module_hash TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS log_lines_by_run ON log_lines (run, observation);
 CREATE TABLE IF NOT EXISTS findings (
     run TEXT NOT NULL,
     observation INTEGER NOT NULL,

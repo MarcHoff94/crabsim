@@ -157,6 +157,8 @@ fn main() {
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
     let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
+    // And the Performance window's (spec issue 156, PR 4b).
+    let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
     if let Some(registry) = opts.registry {
         workspace.chat_agent_mut().set_registry_url(registry);
     }
@@ -229,6 +231,13 @@ fn main() {
             confirm_reset: None,
             results_sort: SortBy::Model,
             statistics_open: false,
+            log_open: false,
+            log_saved: None,
+            performance_open: false,
+            performance_place,
+            breakpoints: Vec::new(),
+            performance_asked: false,
+            log_while_racing: false,
             confirm_building: None,
             new_model: None,
             duplicating: None,
@@ -286,6 +295,7 @@ fn main() {
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
         .init_resource::<StatusWindowOwn>()
+        .init_resource::<PerformanceWindowOwn>()
         .init_resource::<EguiRepaint>()
         .add_systems(Startup, (setup, watch_the_open_file, set_the_repaint_alarm))
         .add_systems(First, cap_frames.before(bevy::time::TimeSystems))
@@ -307,10 +317,12 @@ fn main() {
         )
         .add_systems(Update, chat_window)
         .add_systems(Update, status_window)
+        .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(StatusWindowPass, status_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems)))
+        .add_systems(PerformanceWindowPass, performance_window_pass)
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
         .run();
 }
 
@@ -594,6 +606,175 @@ fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWind
     Ok(())
 }
 
+/// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12".
+fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit) -> (String, String, String) {
+    let _ = workspace;
+    let function = hit.function.clone().unwrap_or_else(|| "code".to_string());
+    let name = |id: u32| view.objects().get(id as usize).map_or_else(|| id.to_string(), |object| object.name.clone());
+    let (at, mu) = match &hit.call.kind {
+        crabsim::CallKind::Entry { object, mu, .. } => (format!(" on entry to {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Exit { object, mu, .. } => (format!(" on exit from {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
+        crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
+    };
+    (function, at, mu)
+}
+
+/// The schedule the Performance window's egui context runs in (spec issue 156, PR 4).
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct PerformanceWindowPass;
+
+/// The Performance window and the camera its egui context is on, while it is open.
+#[derive(Resource, Default)]
+struct PerformanceWindowOwn(Option<(Entity, Entity)>);
+
+/// Opens and closes the Performance window, a window of its own on the system for a second
+/// screen, there the first time if there is one. Closing it only closes it.
+fn performance_window(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    mut own: ResMut<PerformanceWindowOwn>,
+    mut closing: MessageReader<WindowCloseRequested>,
+    windows: Query<(Entity, &Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
+    monitors: Query<(Entity, &Monitor)>,
+) {
+    for request in closing.read() {
+        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
+            commands.entity(camera).despawn();
+            own.0 = None;
+            ui.performance_open = false;
+            ui.main_wanted = true;
+        }
+    }
+    let screens: Vec<(Entity, Screen)> = monitors
+        .iter()
+        .map(|(entity, monitor)| {
+            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
+            (entity, screen)
+        })
+        .collect();
+    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
+    // Where it is now, as the Status window keeps its own.
+    if let Some((window, _)) = own.0
+        && let Ok((_, window, on, _)) = windows.get(window)
+        && let WindowPosition::At(at) = window.position
+        && let Some(screen) = screen_of(on)
+    {
+        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
+        if ui.performance_place.as_ref() != Some(&place) {
+            ui.performance_place = Some(place);
+        }
+    }
+    match (ui.performance_open, own.0) {
+        (true, None) => {
+            // Where it was, else the first time on a screen other than the main window's.
+            let main_screen = windows.iter().find(|(.., primary)| *primary).and_then(|(_, _, on, _)| screen_of(on));
+            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
+            let position = match crabsim_ui::chat::placement_or(ui.performance_place.as_ref(), &listed, main_screen, Placement::Automatic) {
+                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
+                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
+                Placement::Automatic => WindowPosition::Automatic,
+            };
+            let (width, height) = ui.performance_place.as_ref().map_or((620.0, 520.0), |place| (place.width, place.height));
+            let window = commands
+                .spawn(Window {
+                    title: "crabsim: performance".into(),
+                    position,
+                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
+                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: 380.0, min_height: 260.0, ..default() },
+                    focused: false,
+                    ..default()
+                })
+                .id();
+            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(PerformanceWindowPass))).id();
+            own.0 = Some((window, camera));
+        }
+        (false, Some((window, camera))) => {
+            commands.entity(camera).despawn();
+            commands.entity(window).despawn();
+            own.0 = None;
+        }
+        _ => {}
+    }
+}
+
+/// The functions the Performance window lists at most, the slowest.
+const PERFORMANCE_FUNCTIONS: usize = 50;
+
+/// Draws the Performance window: how fast the run computes over the latest seconds, how far it
+/// has computed ahead of shown time, the model's code's share of the computing time apart from
+/// crabsim's own, and each hook function's calls at each object.
+fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<PerformanceWindowOwn>, ui: Res<Ui>) -> Result {
+    let Some((_, camera)) = own.0 else { return Ok(()) };
+    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
+    let ctx = context.get_mut().clone();
+    let view = &ui.view;
+    let mut root = egui::Ui::new(ctx.clone(), "performance window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
+    egui::Frame::new().fill(root.visuals().panel_fill).inner_margin(12.0).show(&mut root, |panel| {
+        let performance = view.performance();
+        let Some(latest) = performance.latest() else {
+            panel.label(egui::RichText::new("Start the model, and how fast it runs shows here: crabsim's own part and your code's.").weak());
+            return;
+        };
+        egui::Grid::new("performance figures").num_columns(2).spacing([24.0, 4.0]).show(panel, |grid| {
+            let mut row = |name: &str, value: String, hint: &str| {
+                grid.label(name).on_hover_text(hint);
+                grid.label(value);
+                grid.end_row();
+            };
+            match performance.rates() {
+                Some(rates) => {
+                    row("Events a second", format!("{:.0}", rates.events_per_second), "Events the run processed a second, over the last two seconds");
+                    row("Simulated time a second", format!("{:.0}×", rates.speed), "Simulated seconds computed a wall second, over the last two seconds");
+                    row("Computing", format!("{:.0}% of the wall time", rates.busy_share * 100.0), "How much of the wall time the run spent computing rather than waiting for shown time");
+                    row("Your code", format!("{:.1}% of the computing time", rates.code_share * 100.0), "The share of the computing time your code's calls took, the actions they made included; the rest is crabsim's own");
+                    row("crabsim", format!("{:.1}% of the computing time", (1.0 - rates.code_share) * 100.0), "The share of the computing time crabsim's engine took");
+                }
+                None => row("Rates", "after a second of running".to_string(), "Rates are worked out over the last two seconds"),
+            }
+            row("Events", latest.events.to_string(), "Events the run has processed");
+            row("Computed to", format_time(latest.computed_to), "The simulation time the run has computed to");
+            if let Some(ahead) = performance.ahead() {
+                row("Ahead of shown time", format_time(ahead), "How far the run has computed beyond what is shown");
+            }
+        });
+        let functions = performance.functions();
+        if functions.is_empty() {
+            return;
+        }
+        panel.separator();
+        panel.label(egui::RichText::new("Your code's functions, the most wall time first").strong());
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |scroll| {
+            egui::Grid::new("performance functions").num_columns(6).striped(true).spacing([16.0, 2.0]).show(scroll, |grid| {
+                for heading in ["Function", "At", "Calls", "Fuel a call", "Wall time", "A call"] {
+                    grid.label(egui::RichText::new(heading).strong());
+                }
+                grid.end_row();
+                for figures in functions.iter().take(PERFORMANCE_FUNCTIONS) {
+                    grid.label(&figures.function);
+                    let at = figures.object.and_then(|id| view.objects().get(id as usize)).map_or("model", |object| object.name.as_str());
+                    grid.label(at);
+                    grid.label(figures.calls.to_string());
+                    let calls = figures.calls.max(1);
+                    grid.label(if figures.fuel > 0 { (figures.fuel / calls).to_string() } else { "native".to_string() });
+                    grid.label(format!("{:.3} s", figures.wall.as_secs_f64()));
+                    grid.label(format!("{:.0} ns", figures.wall.as_nanos() as f64 / calls as f64));
+                    grid.end_row();
+                }
+            });
+            if functions.len() > PERFORMANCE_FUNCTIONS {
+                scroll.label(egui::RichText::new(format!("and {} more", functions.len() - PERFORMANCE_FUNCTIONS)).weak());
+            }
+        });
+    });
+    // Live while the run advances.
+    if view.status() == SessionStatus::Advancing {
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
 /// Writes where the Status window was into crabsim's own folder for the user, once it closed or as
 /// crabsim ends with it open, so moving it isn't written on every step of the move.
 fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
@@ -613,6 +794,26 @@ fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<Window
 
 /// Where `window.json` keeps the Status window's place, beside the chat's.
 const STATUS_REMEMBERED: &str = "status";
+
+/// Writes where the Performance window was, as the Status window's is written: once it closed, or
+/// as crabsim ends with it open.
+fn remember_the_performance_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
+    let Some(file) = &ui.remembered_file else { return };
+    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
+    let now = ui.performance_place.clone();
+    let saved = saved.get_or_insert_with(|| now.clone());
+    if *saved != now && (ending || !ui.performance_open) {
+        if let Some(place) = &now
+            && let Err(why) = crabsim_ui::chat::write_place(file, PERFORMANCE_REMEMBERED, place)
+        {
+            warn!("{why}");
+        }
+        *saved = now;
+    }
+}
+
+/// Where `window.json` keeps the Performance window's place.
+const PERFORMANCE_REMEMBERED: &str = "performance";
 
 /// Does what the Status window asked: an action, asking first where it must, the answer to its
 /// question, or giving the keys back to the main window.
@@ -828,6 +1029,20 @@ struct Ui {
     results_sort: SortBy,
     /// Whether the statistics window is open.
     statistics_open: bool,
+    /// Whether code's log window is open (spec issue 156, PR 4).
+    log_open: bool,
+    /// What saving the log to a file last said.
+    log_saved: Option<String>,
+    /// Whether the Performance window is open.
+    performance_open: bool,
+    /// Where the Performance window is, or was when last open, kept in `window.json`.
+    performance_place: Option<WindowPlace>,
+    /// Where user code halts the run: at objects, from their windows.
+    breakpoints: Vec<crabsim::Breakpoint>,
+    /// Whether the session was told to report its performance.
+    performance_asked: bool,
+    /// Whether the session was told to keep log lines while racing, as for an open log window.
+    log_while_racing: bool,
     /// A building action refused because an agent holds the file or it changed outside crabsim,
     /// waiting for the user to make it anyway or leave it, with why it was refused.
     confirm_building: Option<(Building, Refusal)>,
@@ -1723,6 +1938,22 @@ fn place_camera(
 /// Asks the session for a full state when the view wants one for the inspector.
 fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
     let wall = ui.clock.elapsed();
+    // An open Performance window has the session report how fast it computes.
+    if ui.performance_open != ui.performance_asked {
+        let sent = session.0.lock().expect("the session lock is never poisoned").set_performance(ui.performance_open);
+        ui.performance_asked = ui.performance_open;
+        if let Err(error) = sent {
+            ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        }
+    }
+    // An open log window keeps code's lines coming while a run races with animation off.
+    if ui.log_open != ui.log_while_racing {
+        let sent = session.0.lock().expect("the session lock is never poisoned").set_log_while_racing(ui.log_open);
+        ui.log_while_racing = ui.log_open;
+        if let Err(error) = sent {
+            ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        }
+    }
     if ui.view.wants_state(wall) {
         let sent = session.0.lock().expect("the session lock is never poisoned").request_state();
         ui.view.state_requested(wall);
@@ -2058,10 +2289,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut chat_toggled = false;
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, chat, status_window, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, chat, status_window, .. } = &mut *ui;
         let mut chat_shown = chat.shown();
         let mut status_clicked = false;
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
+        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
         if chat_shown != chat.shown() {
             chat_toggled = true;
         }
@@ -2093,6 +2324,40 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
+    if let Some(agent) = ui.workspace.rust_wanted() {
+        let mut answer = None;
+        let shown = egui::Panel::top("rust card")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(40, 80, 60)).inner_margin(6.0))
+            .show(&mut root, |panel| {
+                panel.horizontal_wrapped(|row| {
+                    let words = format!(
+                        "{agent} wants to build code for a model, which needs Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
+                        crabsim_catalogue::rust::RUST_VERSION,
+                        crabsim_catalogue::rust::download_megabytes()
+                    );
+                    row.colored_label(egui::Color32::WHITE, words);
+                    if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
+                        answer = Some(Some(false));
+                    }
+                    if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
+                        answer = Some(Some(true));
+                    }
+                    if row.button("Not now").on_hover_text("Hide this until crabsim starts again; the agent stays refused").clicked() {
+                        answer = Some(None);
+                    }
+                });
+            });
+        bottom_of_bars = shown.response.rect.bottom();
+        match answer {
+            Some(Some(for_good)) => {
+                if let Err(error) = ui.workspace.allow_rust(for_good) {
+                    ui.build_error = Some(format!("Allowing Rust didn't happen: {error}"));
+                }
+            }
+            Some(None) => ui.workspace.rust_not_now(),
+            None => {}
+        }
+    }
     if ui.view.model_changed() {
         let shown = egui::Panel::top("model changed banner")
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(30, 70, 110)).inner_margin(6.0))
@@ -2100,6 +2365,26 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 panel.colored_label(egui::Color32::WHITE, "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
             });
         bottom_of_bars = shown.response.rect.bottom();
+    }
+    if let Some(hit) = ui.view.break_hit() {
+        let (function, at, mu) = break_words(&ui.view, &ui.workspace, hit);
+        let mut next = false;
+        let banner = egui::Panel::top("breakpoint banner")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(110, 60, 20)).inner_margin(6.0))
+            .show(&mut root, |panel| {
+                panel.horizontal(|row| {
+                    let words = format!("Halted at a breakpoint at {}: {function}{at}{mu}.", format_time(hit.time));
+                    row.colored_label(egui::Color32::WHITE, words);
+                    next = row.button("Next hook").on_hover_text("Go on to the next call of any code, and halt there").clicked();
+                });
+            });
+        bottom_of_bars = banner.response.rect.bottom();
+        if next {
+            let sent = session.0.lock().expect("the session lock is never poisoned").next_hook();
+            if let Err(error) = sent {
+                ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+            }
+        }
     }
     if let Some(error) = ui.view.error() {
         let banner = egui::Panel::top("error banner")
@@ -2178,7 +2463,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 (Tab::Inspector, "Inspector", "A summary of the object clicked on the canvas. Double-click it for a window with everything about it (t1)"),
                 (Tab::Paths, "Paths", "See the model's routes, weights and distribution strategies on the canvas. Values change in the inspector (t3)"),
                 (Tab::Agents, "Agents", "The AI agents changing this folder's models, what they're doing, and your control of them (t4)"),
-                (Tab::Runs, "Runs", "The folder's runs, newest first, an experiment's variants under it. Click an experiment for its table (t7)"),
+                (Tab::Runs, "Runs", "The folder's runs, newest first, an experiment's variants under it. Click an experiment for its table (t9)"),
             ] {
                 if row.selectable_label(ui.tab == tab, label).on_hover_text(hint).clicked() && ui.tab != tab {
                     ui.tab = tab;
@@ -2233,7 +2518,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     find_paths(ui);
     experiment_window(&ctx, &mut ui.runs);
-    let results_chosen = statistics_window(&ctx, ui);
+    let results_chosen = statistics_window(&ctx, ui).or(log_window(&ctx, ui));
     match results_chosen {
         Some(Chosen::Select(id)) => {
             ui.view.select(Some(id));
@@ -2726,7 +3011,11 @@ fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
 /// where it was.
 fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Duration) {
     ui.model_generation += 1;
+    // A new session keeps no log lines while racing until told again.
+    ui.log_while_racing = false;
+    ui.performance_asked = false;
     if new_model {
+        ui.breakpoints.clear();
         ui.paths = ui.paths.for_another_model();
         ui.status_window.another_model();
     }
@@ -2767,7 +3056,8 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         .set_speed(view.speed())
         .and_then(|()| fresh.set_time_mode(view.time_mode()))
         .and_then(|()| fresh.set_end_time(view.end_time()))
-        .and_then(|()| fresh.set_animation(view.animate()));
+        .and_then(|()| fresh.set_animation(view.animate()))
+        .and_then(|()| fresh.set_breakpoints(ui.breakpoints.clone()));
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
     ui.pending = None;
@@ -3661,6 +3951,8 @@ fn top_bar(
     end_text: &mut String,
     keep_changes: &mut bool,
     statistics_open: &mut bool,
+    log_open: &mut bool,
+    performance_open: &mut bool,
     chat_shown: &mut bool,
     status: (bool, &mut bool),
 ) -> Option<Request> {
@@ -3819,6 +4111,17 @@ fn top_bar(
             }
             if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
                 *statistics_open = !*statistics_open;
+            }
+            // Only for a model with code, or lines already logged.
+            if workspace.model().has_code() || view.code_log().lines().len() > 0 {
+                let log_hint = "The lines your model's code logs, as the run computes them: those ahead of shown time greyed (t7)";
+                if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
+                    *log_open = !*log_open;
+                }
+            }
+            let performance_hint = "How fast the run computes, in a window of its own for a second screen: crabsim's own part and your code's, each function's calls (t8)";
+            if ui.selectable_label(*performance_open, "Performance").on_hover_text(performance_hint).clicked() {
+                *performance_open = !*performance_open;
             }
         });
     });
@@ -3992,6 +4295,8 @@ enum WindowAsk {
     Rename(String),
     Remove,
     MakeClass,
+    /// Halt, or no longer halt, when user code is called at this object.
+    Breakpoint(bool),
 }
 
 /// Opens the window of the object with this id, or brings forward the one open.
@@ -4162,8 +4467,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         streams.iter().filter_map(|&stream| ctx.memory(|memory| memory.area_rect(window_id(stream))).map(|rect| (stream, rect.min))).collect();
     for stream in streams {
         let Some(id) = ui.view.id_of_stream(stream) else { continue };
-        let Ui { view, workspace, windows, .. } = &mut *ui;
+        let Ui { view, workspace, windows, breakpoints, .. } = &mut *ui;
         let Some(inspector) = windows.get_mut(stream) else { continue };
+        let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id)));
         let object = &view.objects()[id as usize];
         inspector.read(workspace, &object.name, help::built_in(object.kind));
         let inspection = view.inspection_of(id);
@@ -4195,7 +4501,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             .resizable(true)
             .vscroll(true)
             .show(ctx, |window| {
-                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running) {
+                for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running, breakpoint) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -4216,6 +4522,16 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         ui.view.commanded(wall);
         match ask {
             WindowAsk::Intervention(intervention) => send_intervention(ui, session, id, intervention, wall),
+            WindowAsk::Breakpoint(on) => {
+                ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id));
+                if on {
+                    ui.breakpoints.push(crabsim::Breakpoint { function: None, object: Some(id) });
+                }
+                let sent = session.0.lock().expect("the session lock is never poisoned").set_breakpoints(ui.breakpoints.clone());
+                if let Err(error) = sent {
+                    ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+                }
+            }
             WindowAsk::Change(change, take_over) => {
                 let done = match &change {
                     AttributeChange::Set(attribute, value) => ui.workspace.set_attribute(&name, attribute, value.clone(), take_over),
@@ -4249,6 +4565,7 @@ fn object_window_contents(
     decisions: Option<&(u32, Vec<crabsim_ui::decisions::Shown>)>,
     editable: bool,
     running: bool,
+    breakpoint: Option<bool>,
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -4371,6 +4688,13 @@ fn object_window_contents(
         let toggled = {
             let process_time_text = &mut inspector.process_time_text;
             section_header(window, Section::Interventions, open, |section| {
+                // A breakpoint on its code, for a model with code, before a run too.
+                if let Some(mut on) = breakpoint {
+                    let hint = "Halt the run whenever its code is called, with the call done and the full state there. Next hook then goes on to the next call of any code";
+                    if section.checkbox(&mut on, "Halt when its code is called").on_hover_text(hint).changed() {
+                        asked.push(WindowAsk::Breakpoint(on));
+                    }
+                }
                 let Some(offered) = inspection.interventions else {
                     section.label("Interventions are offered during a run, from Init on.");
                     return;
@@ -4716,6 +5040,96 @@ fn statistics_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
             chosen = results_view(window, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
         });
     ui.statistics_open = open;
+    chosen
+}
+
+/// The lines a log window draws at most, the latest: the code log keeps more.
+const LOG_DRAWN: usize = 2_000;
+
+/// Code's log window (spec issue 156, PR 4): the lines the model's code logs, as the run computes
+/// them, those after shown time greyed, each with its time, object and function. A click on a
+/// line's object selects it, a double-click opens its window.
+fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
+    if !ui.log_open {
+        return None;
+    }
+    let mut open = true;
+    let mut chosen = None;
+    let place = ui.canvas.map_or(egui::pos2(220.0, 520.0), |canvas| egui::pos2(canvas.min.x + 8.0, canvas.max.y - 268.0));
+    let view = &ui.view;
+    let workspace = &ui.workspace;
+    let ui_saved = ui.log_saved.clone();
+    let mut saved = None;
+    egui::Window::new("Log")
+        .id(egui::Id::new("log window"))
+        .open(&mut open)
+        .default_pos(place)
+        .default_size(egui::vec2(640.0, 260.0))
+        .resizable(true)
+        .show(ctx, |window| {
+            let log = view.code_log();
+            let total = log.lines().len();
+            let shown = log.shown_count();
+            if total == 0 {
+                window.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
+                return;
+            }
+            let mut about = format!("{shown} lines up to {}", format_time(log.shown()));
+            if total > shown {
+                about.push_str(&format!(", {} computed ahead", total - shown));
+            }
+            if log.dropped() > 0 {
+                about.push_str(&format!(", {} older ones dropped", log.dropped()));
+            }
+            window.horizontal(|row| {
+                row.label(egui::RichText::new(about).weak());
+                let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
+                if save.clicked() {
+                    let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
+                    saved = Some(match workspace.save_log(log.lines().take(shown), name) {
+                        Ok(path) => format!("Saved {shown} lines to {path}"),
+                        Err(problem) => problem,
+                    });
+                }
+            });
+            if let Some(said) = &ui_saved {
+                window.label(egui::RichText::new(said).weak().small());
+            }
+            let first = total.saturating_sub(LOG_DRAWN);
+            let rows = total - first;
+            let height = window.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink([false, false]).show_rows(window, height, rows, |window, range| {
+                for (at, line) in log.lines().enumerate().skip(first + range.start).take(range.len()) {
+                    let ahead = at >= shown;
+                    let text = |text: String| {
+                        let text = egui::RichText::new(text).monospace();
+                        if ahead { text.weak() } else { text }
+                    };
+                    window.horizontal(|row| {
+                        row.label(text(format_time(line.time)));
+                        match line.object.and_then(|id| view.objects().get(id as usize).map(|object| (id, object.name.as_str()))) {
+                            Some((id, name)) => {
+                                let link = row.link(text(name.to_string())).on_hover_text("Click to select it on the canvas, double-click for its window");
+                                if link.double_clicked() {
+                                    chosen = Some(Chosen::Open(id));
+                                } else if link.clicked() {
+                                    chosen = Some(Chosen::Select(id));
+                                }
+                            }
+                            None => {
+                                row.label(text("model".to_string()));
+                            }
+                        }
+                        row.label(text(line.function.clone()));
+                        row.label(text(line.message.clone()));
+                    });
+                }
+            });
+        });
+    ui.log_open = open;
+    if saved.is_some() {
+        ui.log_saved = saved;
+    }
     chosen
 }
 
@@ -5601,6 +6015,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             if let Some(restatement) = &request.restatement {
                 prose(card, restatement);
             }
+            if let Some(publish) = &request.publish {
+                prose(card, publish);
+            }
             for draft in &request.drafts {
                 let key = (request.id.clone(), draft.id.clone());
                 let (mark, colour) = verdict_mark(draft);
@@ -5894,6 +6311,9 @@ fn request_row(list: &mut egui::Ui, request: &RequestLine, names: &[String], sta
             }
             if let Some(restatement) = &request.restatement {
                 prose(inside, restatement);
+            }
+            if let Some(publish) = &request.publish {
+                prose(inside, publish);
             }
             for draft in &request.drafts {
                 inside.horizontal_wrapped(|row| {
@@ -6347,7 +6767,11 @@ fn attributes_section(
                 return;
             }
             if let Some(choice) = form.distribution.as_mut() {
-                distribution_fields(fields, choice, &format!("{salt}{}", view.attribute));
+                commit |= distribution_fields(fields, choice, &format!("{salt}{}", view.attribute));
+                return;
+            }
+            if let Some(hook) = form.hook.as_mut() {
+                commit |= hook_fields(fields, hook, &format!("{salt}{}", view.attribute));
                 return;
             }
             if let Some(exits) = form.exits.as_mut() {
@@ -6940,7 +7364,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 7) {
+            match place.clamp(1, 9) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -6948,8 +7372,10 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
-                7 => ui.tab = Tab::Runs,
+                9 => ui.tab = Tab::Runs,
                 // Out in its own window, that window comes to the front with the cursor in it.
+                7 => ui.log_open = true,
+                8 => ui.performance_open = true,
                 6 => {
                     ui.chat.open();
                     open_the_chat(ui);
@@ -7381,7 +7807,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the Runs tab, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("t9", "the Runs tab, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -7522,7 +7948,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
     if paths.strategies_on {
         ui.label(
             egui::RichText::new(
-                "RR takes its successors round robin, in turn. W ranks them: the green arrows go to its best-ranked, and each exit shows its place. Those sharing a place take turns.",
+                "RR takes its successors round robin, in turn. W ranks them: the green arrows go to its best-ranked, and each exit shows its place. Those sharing a place take turns. R decides by its rules first, C by its code first.",
             )
             .weak(),
         );
@@ -7576,7 +8002,9 @@ fn paths_labels(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui:
         {
             let corner = screen(Point { x: object.centre.x - half_width, y: object.centre.y + half_height });
             // Rules choose first (ADR 0030), their default after them.
-            let (mark, colour) = if !strategy.rules.is_empty() {
+            let (mark, colour) = if strategy.code.is_some() {
+                ("C", egui::Color32::from_rgb(120, 200, 240))
+            } else if !strategy.rules.is_empty() {
                 ("R", egui::Color32::from_rgb(240, 200, 80))
             } else if strategy.weighted {
                 ("W", green)
@@ -7709,7 +8137,42 @@ fn time_rules_field(ui: &mut egui::Ui, rules: &mut Option<String>) {
 
 /// A distribution strategy's choices: Round robin or Weighted, and for Weighted what it weighs,
 /// which totals come first, what it ranks, and the Drains it counts.
-fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, salt: &str) {
+fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, salt: &str) -> bool {
+    let mut commit = false;
+    // Code deciding first (ADR 0029), offered once the models folder has functions or it is set.
+    let mut coded = choice.code.is_some();
+    if (coded || !choice.functions.is_empty())
+        && ui
+            .checkbox(&mut coded, "Code")
+            .on_hover_text("A function of a code module decides where each MU goes: a successor, hold it, or what's below. Asked when the MU wants to leave, or as it enters")
+            .changed()
+    {
+        choice.code = coded.then(|| {
+            let mut code = crabsim_ui::attributes::HookForm::distribution(&serde_json::json!({}));
+            code.declare(&choice.functions, &choice.objects);
+            code
+        });
+    }
+    if let Some(code) = choice.code.as_mut() {
+        commit |= hook_fields(ui, code, salt);
+        ui.horizontal(|row| {
+            row.label("asked");
+            let shown = code.asked_on_entry.as_deref().map_or("when it wants to leave".to_string(), |point| format!("on entry, at its {}", point.replace('_', " ")));
+            egui::ComboBox::from_id_salt(("asked", salt)).selected_text(shown).show_ui(row, |menu| {
+                if menu.selectable_label(code.asked_on_entry.is_none(), "when it wants to leave").clicked() {
+                    code.asked_on_entry = None;
+                }
+                for (name, label) in crabsim_ui::attributes::TRIGGER_POINTS {
+                    if menu.selectable_label(code.asked_on_entry.as_deref() == Some(name), format!("on entry, at its {}", label.to_lowercase())).clicked() {
+                        code.asked_on_entry = Some(name.to_string());
+                    }
+                }
+            })
+            .response
+            .on_hover_text("When the function is asked: as the MU wants to leave, or already as it enters, its answer kept until then. A cross conveyor's is always asked as it lets the MU in");
+        });
+        ui.label(egui::RichText::new("else").weak().small());
+    }
     let mut ruled = choice.rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
@@ -7735,7 +8198,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
             .on_hover_text("The best-ranked successor that can take the MU, those ranking equal taking turns");
     });
     if !choice.weighted {
-        return;
+        return commit;
     }
     egui::Grid::new(("distribution", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
         grid.label("by");
@@ -7767,6 +8230,94 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
             ui.checkbox(ticked, drain.as_str());
         }
     }
+    commit
+}
+
+/// A call of code's fields (ADR 0029, spec issue 156, PR 4b): its function, chosen from those the
+/// models folder's modules declare, or none, a field per parameter it declares with its type, and
+/// for a hook on entry or exit the trigger points it is called at. Returns whether to apply it
+/// now, as when a field is left or a choice made.
+fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, salt: &str) -> bool {
+    let mut commit = false;
+    let known = hook.functions.iter().any(|function| function.function == hook.function);
+    let shown = match () {
+        _ if !hook.is_set() => "none".to_string(),
+        _ if known => hook.function.clone(),
+        _ => format!("{} (not in code/)", hook.function),
+    };
+    let none = if hook.at.is_some() { "none" } else { "choose a function" };
+    let mut chosen = None;
+    let combo = egui::ComboBox::from_id_salt(("function", salt)).selected_text(shown).width(220.0).show_ui(ui, |menu| {
+        if hook.at.is_some() && menu.selectable_label(!hook.is_set(), none).clicked() {
+            chosen = Some(String::new());
+        }
+        for function in &hook.functions {
+            let label = if function.parameters.is_empty() {
+                function.function.clone()
+            } else {
+                format!("{} ({})", function.function, function.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", "))
+            };
+            if menu.selectable_label(function.function == hook.function, label).clicked() {
+                chosen = Some(function.function.clone());
+            }
+        }
+        if hook.functions.is_empty() {
+            menu.label(egui::RichText::new("No code module in the models folder's code/ declares a function").weak());
+        }
+    });
+    combo.response.on_hover_text("The function of a code module it calls, `<module>.<function>`, from the modules built into the models folder's code/");
+    if let Some(function) = chosen {
+        hook.choose(&function);
+        // A function without parameters is complete as chosen.
+        commit |= hook.parameters.is_empty() || !hook.is_set();
+    }
+    if !hook.is_set() {
+        return commit;
+    }
+    if !hook.parameters.is_empty() {
+        egui::Grid::new(("parameters", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
+            let objects = hook.objects.clone();
+            for (place, parameter) in hook.parameters.iter_mut().enumerate() {
+                let kind = if parameter.ty.is_empty() { "not declared".to_string() } else { parameter.ty.clone() };
+                grid.label(&parameter.name).on_hover_text(format!("A parameter of the function, of type {kind}"));
+                grid.horizontal(|row| {
+                    match parameter.ty.as_str() {
+                        "bool" => {
+                            let mut on = matches!(parameter.text.trim(), "true" | "yes");
+                            if row.checkbox(&mut on, "").changed() {
+                                parameter.text = on.to_string();
+                                commit = true;
+                            }
+                        }
+                        "object" => {
+                            let hover = "An instance of the model, by its name";
+                            commit |= place_field(row, &mut parameter.text, &objects, (salt, "parameter", place), 140.0, "instance", hover, None);
+                        }
+                        _ => {
+                            let hint = match parameter.ty.as_str() {
+                                "int" => "whole number",
+                                "float" => "number",
+                                "time" => "time, such as 45s",
+                                _ => "",
+                            };
+                            commit |= row.add(egui::TextEdit::singleline(&mut parameter.text).hint_text(hint).desired_width(140.0)).lost_focus();
+                        }
+                    }
+                    row.label(egui::RichText::new(&kind).weak().small());
+                });
+                grid.end_row();
+            }
+        });
+    }
+    if let Some(at) = hook.at.as_mut() {
+        ui.horizontal(|row| {
+            row.label("at").on_hover_text("Where the MU is when it's called: on a conveyor, as its front, booking point or rear crosses; between objects without one, all are the one instant");
+            for (ticked, (_, label)) in at.iter_mut().zip(crabsim_ui::attributes::TRIGGER_POINTS) {
+                commit |= row.checkbox(ticked, label).changed();
+            }
+        });
+    }
+    commit
 }
 
 /// Each object's name under it, and counts of MUs where they aren't drawn, `text_size` pixels
@@ -9084,6 +9635,9 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
         }
         if let Some(restatement) = &card.restatement {
             inside.label(restatement);
+        }
+        if let Some(publish) = &card.publish {
+            inside.label(publish);
         }
         for draft in &card.drafts {
             inside.add(egui::Label::new(egui::RichText::new(&draft.text).monospace()).wrap());

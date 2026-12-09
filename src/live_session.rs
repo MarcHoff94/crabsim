@@ -28,7 +28,7 @@ use std::{
 
 /// What a session records while it computes: every occurrence, and the decision record (ADR 0030),
 /// so a view shows what rules and code decided for an MU.
-const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided);
+const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided).with(crate::report::OccurrenceType::Logged);
 
 /// How long a running session waits for a command before it looks at the clock again.
 const TICK: Duration = Duration::from_millis(16);
@@ -139,6 +139,16 @@ pub enum SessionOutput {
     /// The decision record's decisions (ADR 0030) that the `Decided` occurrences of the next
     /// `Occurrences` stand for, in their order: sent just before it, only when rules or code decided.
     Decisions(Vec<crate::decisions::RecordedDecision>),
+    /// User code's log lines, sent as they are computed, ahead of shown time (ADR 0029): a log
+    /// window shows those after shown time greyed, and drops those after the time a full state
+    /// goes back to. Lines computed to reach an earlier time again are not sent twice.
+    LogLines(Vec<crate::hooks::LoggedLine>),
+    /// How fast the run computes and how much of it is user code's, a few times a second while
+    /// asked for (`set_performance`), for a Performance window.
+    Performance(SessionPerformance),
+    /// The session halted at a breakpoint on user code (`set_breakpoints`, `next_hook`): the call
+    /// it stopped at, sent after the full state there, with that event and its calls done.
+    Breakpoint(crate::hooks::BreakHit),
     /// Long stretches can pass with no occurrences, and shown time still moves.
     ShownTime(SimTime),
     State(RunState),
@@ -248,6 +258,10 @@ enum Command {
     SetResetKeepsChanges(bool),
     SetEndTime(Option<SimTime>),
     SetAnimation(bool),
+    SetLogWhileRacing(bool),
+    SetPerformance(bool),
+    SetBreakpoints(Vec<crate::hooks::Breakpoint>),
+    NextHook,
     GoTo(SimTime),
     RequestState,
     Intervene(Action),
@@ -354,6 +368,30 @@ impl LiveSession {
     /// computed. Turned on, it animates from where the run is.
     pub fn set_animation(&self, on: bool) -> Result<(), SessionError> {
         self.send(Command::SetAnimation(on))
+    }
+
+    /// Whether user code's log lines are kept while racing with animation off, as for an open
+    /// log window. Off by default, since racing otherwise records nothing.
+    pub fn set_log_while_racing(&self, on: bool) -> Result<(), SessionError> {
+        self.send(Command::SetLogWhileRacing(on))
+    }
+
+    /// Halts the run whenever user code is called at one of these breakpoints, with the event
+    /// that called it done (`SessionOutput::Breakpoint`). What was computed ahead of shown time
+    /// is computed again with them. Reset keeps them.
+    pub fn set_breakpoints(&self, breakpoints: Vec<crate::hooks::Breakpoint>) -> Result<(), SessionError> {
+        self.send(Command::SetBreakpoints(breakpoints))
+    }
+
+    /// Advances to the next call of user code, whatever its breakpoints, and halts there.
+    pub fn next_hook(&self) -> Result<(), SessionError> {
+        self.send(Command::NextHook)
+    }
+
+    /// Whether the session reports its performance (`SessionOutput::Performance`) a few times a
+    /// second, and once at once. Off by default.
+    pub fn set_performance(&self, on: bool) -> Result<(), SessionError> {
+        self.send(Command::SetPerformance(on))
     }
 
     /// Goes to `to`. An earlier time, or shown time, goes back there. A later one advances to it
@@ -535,6 +573,25 @@ impl Outbox {
     }
 }
 
+/// How fast a session's run computes, as `SessionOutput::Performance` reports it. Every figure
+/// counts from the session's start, and the code's from the run's: going back gives the code's
+/// figures of the copy computing on, so a view works rates out over the latest stretch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionPerformance {
+    /// Events the run has processed.
+    pub events: u64,
+    /// The simulation time the run has computed to, and shown time, behind it.
+    pub computed_to: SimTime,
+    pub shown: SimTime,
+    /// The wall time spent computing and racing, user code's calls included.
+    pub computing: Duration,
+    /// Each hook function's calls at each object.
+    pub code: Vec<crate::hooks::HookFigures>,
+}
+
+/// How often a session reports its performance while asked.
+const PERFORMANCE_EVERY: Duration = Duration::from_millis(250);
+
 /// Everything computed at one instant, waiting for shown time to reach it.
 struct BufferedInstant {
     time: SimTime,
@@ -550,14 +607,19 @@ enum Stopped {
     Panic { at: SimTime, panic: Box<dyn Any + Send> },
     /// Shown time got there and the error has been reported.
     Reported,
+    /// The run stopped at a breakpoint, which shown time hasn't reached yet.
+    Break { at: SimTime, hit: Box<crate::hooks::BreakHit> },
+    /// Halted at a breakpoint, in the middle of an instant: nothing is computed ahead until the
+    /// session goes on.
+    AtBreak,
 }
 
 impl Stopped {
     /// When this is due, if it still is.
     fn due_at(&self) -> Option<SimTime> {
         match self {
-            Stopped::RunError { at, .. } | Stopped::Panic { at, .. } => Some(*at),
-            Stopped::Reported => None,
+            Stopped::RunError { at, .. } | Stopped::Panic { at, .. } | Stopped::Break { at, .. } => Some(*at),
+            Stopped::Reported | Stopped::AtBreak => None,
         }
     }
 }
@@ -582,6 +644,7 @@ impl Replay {
     fn from(checkpoint: &Checkpoint, target: SimTime, then: AfterReplay) -> Replay {
         let mut run = checkpoint.run.clone();
         run.set_recording(Recording::NOTHING);
+        run.set_breakpoints(Vec::new());
         Replay { run, target, log_index: checkpoint.log_len, then }
     }
 }
@@ -593,6 +656,8 @@ enum AfterReplay {
     Intervene(Action),
     /// Reports the copy's state and throws it away. The computed run carries on.
     ReportState,
+    /// The session carries on from the target, as with breakpoints changed.
+    Carry,
 }
 
 fn apply_action(run: &mut SimulationRun, action: Action) {
@@ -614,6 +679,15 @@ struct SessionThread<'a, C> {
     commands: Receiver<Command>,
     outbox: &'a mut Outbox,
     settings: SessionSettings,
+    /// Whether a race keeps code's log lines (`set_log_while_racing`).
+    log_while_racing: bool,
+    /// While performance is asked for, when it was last reported.
+    performance: Option<std::time::Instant>,
+    /// Where user code halts the run, and whether it halts at the next call of any.
+    breakpoints: Vec<crate::hooks::Breakpoint>,
+    next_hook: bool,
+    /// The wall time spent computing, counted while performance is asked for.
+    computing: Duration,
     speed: f64,
     /// Present while the session is advancing, and absent while it is halted.
     pace: Option<Pace>,
@@ -660,6 +734,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             commands,
             outbox,
             settings,
+            log_while_racing: false,
+            performance: None,
+            breakpoints: Vec::new(),
+            next_hook: false,
+            computing: Duration::ZERO,
             speed: 1.0,
             pace: None,
             waiting_since: None,
@@ -737,7 +816,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     /// How a run records: everything, except while racing.
     fn recording(&self) -> Recording {
-        if self.racing() { Recording::NOTHING } else { SHOWN }
+        if self.racing() { self.racing_recording() } else { SHOWN }
+    }
+
+    /// What a race records: nothing, or code's log lines alone while asked for them.
+    fn racing_recording(&self) -> Recording {
+        if self.log_while_racing { Recording::only(&[crate::report::OccurrenceType::Logged]) } else { Recording::NOTHING }
     }
 
     fn do_some_work(&mut self) {
@@ -746,12 +830,41 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         } else if let Some(command) = self.deferred.pop_front() {
             self.apply(command);
         } else if self.racing() {
+            let began = self.performance.map(|_| std::time::Instant::now());
             self.race_some();
+            self.computed(began);
         } else {
+            let began = self.performance.map(|_| std::time::Instant::now());
             self.compute_some();
+            self.computed(began);
             self.release();
             self.take_steps();
         }
+    }
+
+    /// Counts the wall time computing took, while performance is asked for, and reports it when due.
+    fn computed(&mut self, began: Option<std::time::Instant>) {
+        if let Some(began) = began {
+            self.computing += began.elapsed();
+            self.report_performance();
+        }
+    }
+
+    /// Reports the performance if asked for and due.
+    fn report_performance(&mut self) {
+        let Some(sent) = self.performance else { return };
+        if sent.elapsed() < PERFORMANCE_EVERY {
+            return;
+        }
+        self.performance = Some(std::time::Instant::now());
+        let performance = SessionPerformance {
+            events: self.run.events_processed(),
+            computed_to: self.run.time(),
+            shown: self.shown,
+            computing: self.computing,
+            code: self.run.hooks().map(|hooks| hooks.figures()).unwrap_or_default(),
+        };
+        self.observe(SessionOutput::Performance(performance));
     }
 
     /// A replay holds other commands back until it is done, except Reset, which makes it pointless.
@@ -785,8 +898,34 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Command::SetResetKeepsChanges(keep) => self.settings.reset_keeps_changes = keep,
             Command::SetEndTime(end) => self.set_end_time(end),
             Command::SetAnimation(on) => self.set_animation(on),
-            Command::GoTo(to) => self.go_to(to),
+            Command::SetBreakpoints(breakpoints) => {
+                self.breakpoints = breakpoints;
+                self.breakpoints_from_shown();
+            }
+            Command::NextHook => {
+                self.next_hook = true;
+                if self.breakpoints_from_shown() {
+                    self.deferred.push_back(Command::Start);
+                } else {
+                    self.start();
+                }
+            }
+            Command::SetPerformance(on) => {
+                self.performance = on.then(|| std::time::Instant::now() - PERFORMANCE_EVERY);
+                self.report_performance();
+            }
+            Command::SetLogWhileRacing(on) => {
+                self.log_while_racing = on;
+                if self.racing() {
+                    self.run.set_recording(self.racing_recording());
+                }
+            }
+            Command::GoTo(to) => {
+                self.leave_break();
+                self.go_to(to);
+            }
             Command::StepForward => {
+                self.leave_break();
                 if let Some(end) = self.at_end() {
                     self.observe(SessionOutput::Error(SessionError::AtEndTime(end)));
                 } else if self.pace.is_none() && self.status != SessionStatus::Failed {
@@ -803,6 +942,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     }
 
     fn start(&mut self) {
+        self.leave_break();
         if self.status == SessionStatus::Failed {
             self.observe(SessionOutput::Error(SessionError::ResetRequired));
             return;
@@ -832,7 +972,10 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if !self.run.is_initialised() {
             match self.run.init() {
                 Ok(occurrences) => {
+                    // Init gives the run a fresh context, without the breakpoints.
+                    self.apply_breakpoints();
                     let decisions = self.run.take_decisions();
+                    self.send_log_lines();
                     self.observe_occurrences(occurrences, decisions);
                     self.observe(SessionOutput::State(self.run.state()));
                 }
@@ -880,6 +1023,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
         self.run.reset();
         self.run.set_recording(SHOWN);
+        self.apply_breakpoints();
         self.goal = None;
         if self.settings.reset_keeps_changes {
             for (id, time) in kept {
@@ -1010,7 +1154,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             return;
         }
         self.shown = to;
-        self.run.set_recording(Recording::NOTHING);
+        self.run.set_recording(self.racing_recording());
         self.race_state_sent = None;
         self.report_shown_time();
         if let Some(stop) = self.stop_at().filter(|&stop| self.shown >= stop) {
@@ -1047,7 +1191,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Err(panic) => resume_unwind(panic),
         };
         self.shown = self.shown.max(self.run.time());
+        self.send_log_lines();
         match raced {
+            Err(RunError::Breakpoint(hit)) => {
+                self.halt_at_break(*hit);
+                return;
+            }
             Err(error) => {
                 self.pace = None;
                 self.end_race();
@@ -1130,6 +1279,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         for checkpoint in self.checkpoints.iter().rev().filter(|c| c.run.time() <= shown) {
             let mut run = checkpoint.run.clone();
             run.set_recording(SHOWN);
+            run.set_breakpoints(Vec::new());
             let mut actions = self.log[checkpoint.log_len..].iter().filter(|(at, _)| *at <= shown).peekable();
             // Init's checkpoint is the start, and t=0 the earliest instant.
             let mut last = (run.events_processed() == 0).then_some(SimTime::ZERO);
@@ -1245,6 +1395,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     }
 
     fn request_state(&mut self) {
+        // Halted at a breakpoint, the run stands there in the middle of its instant.
+        if matches!(self.stopped, Some(Stopped::AtBreak)) {
+            self.observe(SessionOutput::State(self.run.state()));
+            return;
+        }
         // The run stands at shown time with nothing left to do there, so it can report itself.
         // An intervention leaves an event due at shown time until the run handles it.
         let done_at_shown = self.run.time() == self.shown && self.run.next_event_time().is_none_or(|next| next > self.shown);
@@ -1283,6 +1438,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
         run.set_recording(SHOWN);
         self.run = run;
+        self.apply_breakpoints();
         self.shown = target;
         self.shown_reported = target;
         if let Some(error) = error {
@@ -1293,6 +1449,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 self.pace = None;
                 self.observe(SessionOutput::State(self.run.state()));
                 self.set_status(SessionStatus::Halted);
+            }
+            AfterReplay::Carry => {
+                if self.pace.is_some() {
+                    self.pace = Some(Pace { wall: self.clock.elapsed(), simulation: target });
+                }
             }
             AfterReplay::Intervene(action) => {
                 apply_action(&mut self.run, action);
@@ -1336,7 +1497,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Ok(Ok(occurrences)) => self.buffer_occurrences(occurrences),
             Ok(Err(failure)) => {
                 self.buffer_occurrences(failure.occurrences);
-                self.stopped = Some(Stopped::RunError { at: self.run.time(), error: failure.error });
+                let at = self.run.time();
+                self.stopped = Some(match failure.error {
+                    RunError::Breakpoint(hit) => Stopped::Break { at, hit },
+                    error => Stopped::RunError { at, error },
+                });
             }
             Err(panic) => {
                 let occurrences = self.run.take_recorded();
@@ -1352,6 +1517,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Buffers occurrences by instant, each instant with the decisions its `Decided` occurrences
     /// stand for, which the run gives beside them.
     fn buffer_occurrences(&mut self, occurrences: Vec<Occurrence>) {
+        self.send_log_lines();
         let mut decisions = self.run.take_decisions().into_iter();
         for occurrence in occurrences {
             let decided = matches!(occurrence.kind, crate::report::OccurrenceKind::Decided { .. });
@@ -1501,6 +1667,10 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             }
             // The thread ends here, reporting it, as any other panic on this thread does.
             Some(Stopped::Panic { panic, .. }) => resume_unwind(panic),
+            Some(Stopped::Break { at, hit }) => {
+                self.shown = self.shown.max(at);
+                self.halt_at_break(*hit);
+            }
             other => self.stopped = other,
         }
     }
@@ -1576,6 +1746,62 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if self.status != status {
             self.status = status;
             self.observe(SessionOutput::Status(status));
+        }
+    }
+
+    /// Halts at a breakpoint the run stopped at, with shown time there: the full state, then the
+    /// call, and nothing computed ahead until the session goes on.
+    fn halt_at_break(&mut self, hit: crate::hooks::BreakHit) {
+        self.pace = None;
+        self.goal = None;
+        self.steps_wanted = 0;
+        self.run.set_recording(SHOWN);
+        self.stopped = Some(Stopped::AtBreak);
+        if self.next_hook {
+            self.next_hook = false;
+            self.apply_breakpoints();
+        }
+        self.report_shown_time();
+        self.observe(SessionOutput::State(self.run.state()));
+        self.observe(SessionOutput::Breakpoint(hit));
+        self.set_status(SessionStatus::Halted);
+    }
+
+    /// Goes on from a breakpoint halted at.
+    fn leave_break(&mut self) {
+        if matches!(self.stopped, Some(Stopped::AtBreak)) {
+            self.stopped = None;
+        }
+    }
+
+    /// Gives the run the session's breakpoints, and while it looks for the next call, one on
+    /// every call.
+    fn apply_breakpoints(&mut self) {
+        let mut breakpoints = self.breakpoints.clone();
+        if self.next_hook {
+            breakpoints.push(crate::hooks::Breakpoint::default());
+        }
+        self.run.set_breakpoints(breakpoints);
+    }
+
+    /// Applies the breakpoints from shown time on: at once when nothing was computed ahead,
+    /// otherwise computing again from shown time. Says whether it does that.
+    fn breakpoints_from_shown(&mut self) -> bool {
+        let ahead = self.run.is_initialised() && (!self.buffer.is_empty() || self.run.time() > self.shown || matches!(self.stopped, Some(Stopped::Break { .. })));
+        if ahead && self.replay.is_none() {
+            self.abandon_future_and_replay_to(self.shown, AfterReplay::Carry);
+            true
+        } else {
+            self.apply_breakpoints();
+            false
+        }
+    }
+
+    /// Sends the log lines computed since last sent, if any.
+    fn send_log_lines(&mut self) {
+        let lines = self.run.take_log_lines();
+        if !lines.is_empty() {
+            self.observe(SessionOutput::LogLines(lines));
         }
     }
 

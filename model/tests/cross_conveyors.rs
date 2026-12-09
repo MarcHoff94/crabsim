@@ -205,6 +205,16 @@ fn validate_warns_of_an_entry_side_with_nothing_straight_across_and_of_exits_lis
     let corner = fork(|file| file["connections"][1]["from_side"] = json!("right"));
     let found = warnings(&load(&corner).unwrap());
     assert!(!found.iter().any(|w| w.contains("straight across")), "{found:#?}");
+    // Code chooses the exit itself, whatever the exits list (ADR 0029), so nothing waits for want
+    // of a way straight across either.
+    let coded = fork(|file| {
+        file["connections"][1]["from_side"] = json!("right");
+        file["instances"][1]["attributes"]["exits"] = json!({ "left": ["Spur"], "front": ["Ahead"] });
+        file["classes"][0]["attributes"]["work_plan"][0]["at"] = json!("Ahead");
+        file["instances"][1]["attributes"]["distribution"] = json!({ "code": { "function": "routing.pass" } });
+    });
+    let found = warnings(&load(&coded).unwrap());
+    assert!(!found.iter().any(|w| w.contains("straight across")), "{found:#?}");
 }
 
 #[test]

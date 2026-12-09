@@ -79,6 +79,10 @@ pub enum OccurrenceType {
     Indexed,
     /// A decision of the decision record, which `Recording::ALL` leaves out.
     Decided,
+    /// User code's log lines (ADR 0029), which are no occurrences: a run keeps them beside the
+    /// occurrences, for `SimulationRun::take_log_lines`, only while its recording names this.
+    /// `Recording::ALL` leaves it out.
+    Logged,
 }
 
 impl OccurrenceKind {
@@ -107,33 +111,33 @@ impl OccurrenceKind {
 /// Which kinds of occurrence a run keeps. A run keeps none unless asked, because data per MU is
 /// the only thing that grows with simulated length. It can change at any time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Recording(u16);
+pub struct Recording(u32);
 
 impl Recording {
     pub const NOTHING: Recording = Recording(0);
-    /// Every occurrence of the material flow: all but the decision record's, which a run keeps
-    /// only when asked for them by name (`with`).
-    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u16));
+    /// Every occurrence of the material flow: all but the decision record's and code's log lines,
+    /// which a run keeps only when asked for them by name (`with`).
+    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u32 | 1 << OccurrenceType::Logged as u32));
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
-        Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u16))
+        Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u32))
     }
 
     /// The same, keeping this kind too.
     pub const fn with(self, occurrence_type: OccurrenceType) -> Recording {
-        Recording(self.0 | 1 << occurrence_type as u16)
+        Recording(self.0 | 1 << occurrence_type as u32)
     }
 
     /// Whether it keeps this kind.
     #[inline]
     pub fn keeps(self, occurrence_type: OccurrenceType) -> bool {
-        self.0 & (1 << occurrence_type as u16) != 0
+        self.0 & (1 << occurrence_type as u32) != 0
     }
 
     /// Costs one predictable check on the per-event path when nothing is recorded.
     #[inline]
     pub fn includes(self, kind: &OccurrenceKind) -> bool {
-        self.0 != 0 && self.0 & (1 << kind.occurrence_type() as u16) != 0
+        self.0 != 0 && self.0 & (1 << kind.occurrence_type() as u32) != 0
     }
 }
 

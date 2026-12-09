@@ -2,7 +2,7 @@
 //! engine's `HookRun`. The WebAssembly imports and the native guest both come here, so a module
 //! behaves the same run either way.
 
-use crate::{Binding, LogLine, Shared, Value};
+use crate::{Binding, KeptLog, LogLine, Shared, Value};
 use crabsim::hooks::{CallKind, HookCall};
 use crabsim::statistics::MachineState;
 use crabsim::{HookRun, ObjectKind, ObjectState, Readout, SimTime, TriggerPoint};
@@ -17,6 +17,8 @@ pub struct Host<'h, 'r> {
     binding: &'h Binding,
     call: &'h HookCall,
     random: &'h mut Vec<Option<u64>>,
+    /// The log lines the run keeps, if it keeps any.
+    kept: &'h mut KeptLog,
     /// Why the last action was refused, for the code to read.
     refusal: String,
     /// The last object state read, until the next action, since reading a list one item at a time
@@ -64,8 +66,15 @@ pub mod statistic {
 }
 
 impl<'h, 'r> Host<'h, 'r> {
-    pub(crate) fn new(run: &'h mut HookRun<'r>, shared: &'h Shared, binding: &'h Binding, call: &'h HookCall, random: &'h mut Vec<Option<u64>>) -> Host<'h, 'r> {
-        Host { run, shared, binding, call, random, refusal: String::new(), cached: None }
+    pub(crate) fn new(
+        run: &'h mut HookRun<'r>,
+        shared: &'h Shared,
+        binding: &'h Binding,
+        call: &'h HookCall,
+        random: &'h mut Vec<Option<u64>>,
+        kept: &'h mut KeptLog,
+    ) -> Host<'h, 'r> {
+        Host { run, shared, binding, call, random, kept, refusal: String::new(), cached: None }
     }
 
     // Reading.
@@ -315,13 +324,40 @@ impl<'h, 'r> Host<'h, 'r> {
     }
 
     /// Logs a line, with the time, the hook's object and its function.
-    pub fn log(&self, message: &str) {
+    pub fn log(&mut self, message: &str) {
+        let keeps = self.shared.options.keep_log > 0;
+        let shown = self.run.keeps_log_lines();
+        if self.shared.options.log.is_none() && !keeps && !shown {
+            return;
+        }
+        let at = match &self.call.kind {
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            _ => None,
+        };
+        if shown {
+            self.run.log(at, &self.binding.name, message);
+        }
+        if self.shared.options.log.is_none() && !keeps {
+            return;
+        }
+        let object = at.and_then(|object| self.object_name(object)).map(str::to_string);
+        let module = &self.shared.library.modules[self.binding.module];
+        let line = LogLine {
+            time: self.run.time(),
+            object,
+            function: self.binding.name.clone(),
+            module_hash: module.hash.clone(),
+            message: message.to_string(),
+        };
         if let Some(sink) = &self.shared.options.log {
-            let object = match &self.call.kind {
-                CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => self.object_name(*object).map(str::to_string),
-                _ => None,
-            };
-            sink(&LogLine { time: self.run.time(), object, function: self.binding.name.clone(), message: message.to_string() });
+            sink(&line);
+        }
+        if keeps {
+            if self.kept.lines.len() < self.shared.options.keep_log {
+                self.kept.lines.push(line);
+            } else {
+                self.kept.dropped += 1;
+            }
         }
     }
 }

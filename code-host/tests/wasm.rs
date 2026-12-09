@@ -383,3 +383,126 @@ fn parameters_are_checked_against_the_function() {
     assert!(library.bind("routes.every_nth", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("there is no code module `routes`"));
 }
 
+
+/// A clock standing still: the tests below only race, which reads no clock.
+struct Still;
+
+impl crabsim::Clock for Still {
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+/// A live session's log window: code's lines arrive as computed, racing too while asked for,
+/// and going back drops those after the time gone to, which computing again sends anew.
+#[test]
+fn a_live_session_sends_code_log_lines_and_going_back_drops_the_later_ones() {
+    let session = {
+        let mut fork = fork_model();
+        give_code(&mut fork.model, library_with("routing", common::routing()), &[("routing.report", json!({"drain": "Drain", "every": "1:00:00"}))], Options::default());
+        fork.model.set_lifecycle_hook(Lifecycle::AfterInit, Some(0));
+        crabsim::LiveSession::new(move || fork.model.build(0), Still)
+    };
+    let mut log = crabsim::code_log::CodeLog::default();
+    let look = |log: &mut crabsim::code_log::CodeLog| {
+        session.sync().unwrap();
+        session.outputs().try_iter().for_each(|output| log.observe(&output));
+        log.lines().map(|line| line.time).collect::<Vec<_>>()
+    };
+    session.set_animation(false).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    let times = look(&mut log);
+    assert_eq!(log.shown_count(), 1, "racing keeps no lines unless asked, Init's aside: {times:?}");
+
+    session.reset().unwrap();
+    assert!(look(&mut log).is_empty(), "Reset drops them all");
+    session.set_log_while_racing(true).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    let times = look(&mut log);
+    assert_eq!(&times[..4], [secs(0), secs(3600), secs(7200), secs(10800)]);
+    assert_eq!(log.shown_count(), 4);
+    let first = log.lines().next().unwrap();
+    assert_eq!((first.function.as_str(), first.object, first.message.as_str()), ("routing.report", None, "Drain has taken 0 MUs"));
+
+    session.go_to(secs(5400)).unwrap();
+    let times = look(&mut log);
+    assert_eq!(log.shown_count(), 2, "going back drops the lines after it");
+    // Halted, the session may compute ahead again, sending the later lines anew, once each.
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice: {times:?}");
+    assert_eq!(&times[..2], [secs(0), secs(3600)]);
+    session.go_to(secs(3 * 3600)).unwrap();
+    let times = look(&mut log);
+    assert_eq!(&times[..4], [secs(0), secs(3600), secs(7200), secs(10800)], "computed again, they come again");
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice: {times:?}");
+}
+
+/// A live session reports how fast it computes while asked, with each hook function's calls.
+#[test]
+fn a_live_session_reports_its_performance_with_codes_calls() {
+    let session = {
+        let fork = every_third(library_with("routing", common::routing()));
+        crabsim::LiveSession::new(move || fork.model.build(0), Still)
+    };
+    session.set_performance(true).unwrap();
+    session.set_animation(false).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    session.sync().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.set_performance(true).unwrap();
+    session.sync().unwrap();
+    let reports: Vec<crabsim::SessionPerformance> = session.outputs().try_iter().filter_map(|output| match output {
+        crabsim::SessionOutput::Performance(report) => Some(report),
+        _ => None,
+    }).collect();
+    let last = reports.last().expect("a report once asked");
+    assert!(last.events > 0);
+    assert_eq!(last.shown, secs(3 * 3600));
+    assert!(last.computed_to >= last.shown, "it computes ahead of shown time");
+    assert_eq!(last.code.len(), 1);
+    assert_eq!(last.code[0].function, "routing.every_nth");
+    assert!(last.code[0].calls > 0 && last.code[0].fuel > 0);
+}
+
+fn hits(session: &crabsim::LiveSession) -> (Vec<crabsim::BreakHit>, Option<crabsim::RunState>) {
+    session.sync().unwrap();
+    let mut hits = Vec::new();
+    let mut state = None;
+    for output in session.outputs().try_iter() {
+        match output {
+            crabsim::SessionOutput::Breakpoint(hit) => hits.push(hit),
+            crabsim::SessionOutput::State(now) => state = Some(now),
+            _ => {}
+        }
+    }
+    (hits, state)
+}
+
+/// A breakpoint on a hook halts a session at its call, with the full state there; the next hook
+/// halts at the next call of any; without breakpoints it goes on as ever.
+#[test]
+fn a_breakpoint_halts_the_session_at_a_hook_and_the_next_hook_after_it() {
+    let fork = every_third(library_with("routing", common::routing()));
+    let at_fork = fork.fork;
+    let session = crabsim::LiveSession::new(move || fork.model.build(0), Still);
+    session.set_animation(false).unwrap();
+    session.set_breakpoints(vec![crabsim::Breakpoint { function: None, object: Some(at_fork) }]).unwrap();
+    session.go_to(secs(3600)).unwrap();
+    let (first, state) = hits(&session);
+    assert_eq!(first.len(), 1, "halted at the first call");
+    let state = state.expect("the full state there");
+    assert_eq!(state.time, first[0].time);
+    assert!(first[0].time < secs(3600));
+    assert!(matches!(first[0].call.kind, crabsim::CallKind::Distribution { object, .. } if object == at_fork));
+
+    session.next_hook().unwrap();
+    let (second, _) = hits(&session);
+    assert_eq!(second.len(), 1, "halted at the next call");
+    assert!(second[0].time >= first[0].time);
+    assert_ne!(second[0].call, first[0].call);
+
+    session.set_breakpoints(Vec::new()).unwrap();
+    session.go_to(secs(3600)).unwrap();
+    let (none, state) = hits(&session);
+    assert!(none.is_empty());
+    assert_eq!(state.expect("a state at the end of the race").time, secs(3600));
+}

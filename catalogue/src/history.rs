@@ -117,7 +117,7 @@ pub(crate) struct Change<'a> {
 }
 
 /// An entry as stored.
-struct Row {
+pub(crate) struct Row {
     id: i64,
     at: u64,
     author: String,
@@ -153,7 +153,7 @@ impl Row {
         self.process.as_deref() == agent
     }
 
-    fn view(&self, agent: Option<&str>) -> EntryView {
+    pub(crate) fn view(&self, agent: Option<&str>) -> EntryView {
         EntryView {
             number: self.id,
             author: self.author.clone(),
@@ -169,19 +169,19 @@ impl Row {
 
 /// Which way a step goes.
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
+pub(crate) enum Way {
     Undo,
     Redo,
 }
 
 /// What a step did.
-struct Stepped {
+pub(crate) struct Stepped {
     /// The entries it undid or redid, in the order it did them.
-    entries: Vec<Row>,
+    pub(crate) entries: Vec<Row>,
     /// The file's text now.
-    text: String,
+    pub(crate) text: String,
     /// For an agent given fewer steps than it asked for: whose change stopped it.
-    stopped: Option<String>,
+    pub(crate) stopped: Option<String>,
 }
 
 /// The history, open.
@@ -337,7 +337,7 @@ impl History {
     /// Undoes or redoes up to `steps` steps of `path`, whose text now has the hash `current`. A
     /// step is every entry of one group. An agent, given as its process, steps only through its
     /// own entries, and the user, given as none, through anyone's. `write` saves the file's new text, and nothing is kept unless it succeeds.
-    fn step(
+    pub(crate) fn step(
         &mut self,
         way: Way,
         path: &str,
@@ -401,7 +401,7 @@ impl History {
 
 impl Catalogue {
     /// Runs `with` on the change history, opened on first use.
-    fn with_history<T>(&self, with: impl FnOnce(&mut History) -> Result<T, OperationError>) -> Result<T, OperationError> {
+    pub(crate) fn with_history<T>(&self, with: impl FnOnce(&mut History) -> Result<T, OperationError>) -> Result<T, OperationError> {
         let mut history = self.history.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if history.is_none() {
             *history = Some(History::open(&self.folder().crabsim_folder())?);
@@ -460,6 +460,27 @@ pub(crate) fn since(catalogue: &Catalogue, path: &str, after: Option<i64>) -> (O
 pub(crate) fn text_with(catalogue: &Catalogue, path: &str, hash: &str) -> Option<String> {
     let key = crate::editing::key_of(catalogue, path).ok()?;
     catalogue.with_history(|history| history.text_with(&key, hash).map_err(failed)).ok().flatten()
+}
+
+/// Keeps a change to a model's code file at `key` (its path in the models folder, spec issue 156,
+/// PR 3b), as `keep` does a model file's.
+pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, change: Change<'_>) {
+    let kept = (|| -> Result<(), OperationError> {
+        let (author, process) = editing.author();
+        let (changes, bytes) = catalogue.history_limits;
+        catalogue.with_history(|history| history.append(key, &change, &author, process.as_deref(), editing.now(), None, changes, bytes).map_err(failed))?;
+        Ok(())
+    })();
+    if let Err(error) = kept {
+        log::warn!("a change to `{key}` wasn't kept in its history: {error}");
+    }
+}
+
+/// Forgets the history of a model's code file at `key`, which is new.
+pub(crate) fn forget_at(catalogue: &Catalogue, key: &str) {
+    if let Err(error) = catalogue.with_history(|history| history.forget(key).map_err(failed)) {
+        log::warn!("the history of `{key}` wasn't dropped: {error}");
+    }
 }
 
 /// Forgets the history of the model file at `path`, which was deleted or is new.

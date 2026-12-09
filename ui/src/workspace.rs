@@ -27,6 +27,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Where the window saves a model's code log, in the models folder.
+pub const LOGS_FOLDER: &str = "logs";
+
 /// The demo model, saved in a models folder made on a first start. Built in, so a downloaded
 /// program has it without the repository.
 const DEMO: &str = include_str!("../../models/demo.json");
@@ -281,10 +284,23 @@ pub struct Workspace {
     chat: Option<Chat>,
     /// How the agent starts, and the agent chosen and installed (spec issue 174, PR 3).
     agent: ChatAgent,
+    /// An agent's wish for the Rust that builds code, as last read, and whether the user said
+    /// not now (spec issue 156, PR 3b-2).
+    rust_wish: RustWish,
     /// How the runs the chat's agent started stand, by id, for their progress bars (spec issue
     /// 174, PR 6).
     runs: std::collections::HashMap<String, RunProgress>,
 }
+
+#[derive(Default)]
+struct RustWish {
+    wanted: Option<String>,
+    read_at: Option<std::time::Instant>,
+    not_now: bool,
+}
+
+/// How often the window looks for an agent's wish for Rust.
+const RUST_WISH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How a run stands, as `run_status` read from the results store says, for a progress bar under the
 /// tool call that started it (spec issue 174, PR 6).
@@ -353,6 +369,7 @@ impl Workspace {
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
             agent: ChatAgent::default(),
+            rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
@@ -616,7 +633,7 @@ impl Workspace {
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
-        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
+        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
         match built {
             Ok((mut description, model)) => {
                 lay_out(&mut description);
@@ -1004,7 +1021,83 @@ impl Workspace {
 
     /// The names the inspector's forms offer: Drains, MU classes and destinations.
     pub fn names(&self) -> crate::attributes::Names {
-        crate::attributes::Names { drains: self.drains(), mu_classes: self.mu_classes(), destinations: self.destinations() }
+        crate::attributes::Names {
+            drains: self.drains(),
+            mu_classes: self.mu_classes(),
+            destinations: self.destinations(),
+            functions: self.code_functions(),
+            instances: self.model.instances.iter().map(|instance| instance.name.clone()).collect(),
+        }
+    }
+
+    /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the
+    /// CLI's `--code-log` writes them, with each line's object by `name` (spec issue 156, PR 4b).
+    /// Returns the file's path relative to the folder.
+    /// The agent that asked for the Rust that builds code, while the user hasn't allowed it or
+    /// said not now, read again every few seconds.
+    pub fn rust_wanted(&mut self) -> Option<String> {
+        let catalogue = self.catalogue.as_ref()?;
+        if self.rust_wish.read_at.is_none_or(|at| at.elapsed() >= RUST_WISH_EVERY) {
+            self.rust_wish.wanted = catalogue.rust_wanted();
+            self.rust_wish.read_at = Some(std::time::Instant::now());
+        }
+        if self.rust_wish.not_now {
+            return None;
+        }
+        self.rust_wish.wanted.clone()
+    }
+
+    /// Allows the Rust that builds code, for this folder or for good: the agent's next build_code
+    /// installs it.
+    pub fn allow_rust(&mut self, for_good: bool) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("allow_rust", serde_json::json!({ "for_good": for_good })).map_err(|error| error.message)?;
+        self.rust_wish = RustWish::default();
+        Ok(())
+    }
+
+    /// Hides the card asking for Rust until crabsim starts again.
+    pub fn rust_not_now(&mut self) {
+        self.rust_wish.not_now = true;
+    }
+
+    pub fn save_log<'a>(&self, lines: impl Iterator<Item = &'a crabsim::LoggedLine>, name: impl Fn(Option<u32>) -> String) -> Result<String, String> {
+        use std::io::Write;
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let opened = self.opened.as_deref().ok_or("no model file is open")?;
+        let stem = Path::new(opened).with_extension("log");
+        let relative = Path::new(LOGS_FOLDER).join(stem);
+        let path = catalogue.folder().root().join(&relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{} can't be made: {error}", parent.display()))?;
+        }
+        let file = std::fs::File::create(&path).map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        for line in lines {
+            writeln!(out, "{}  {}  {}: {}", crabsim::time::format_time_exact(line.time), name(line.object), line.function, line.message)
+                .map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        }
+        out.flush().map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        Ok(relative.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// The hook functions the code modules in the models folder's `code/` declare, through
+    /// `get_code`, for the hook fields to choose from (spec issue 156, PR 4b). None while no
+    /// folder is open or it has no code.
+    pub fn code_functions(&self) -> Vec<crate::attributes::CodeFunction> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
+        let input = self.opened.as_deref().map_or_else(|| json!({}), |path| json!({ "path": path }));
+        let Ok(got) = catalogue.call("get_code", input) else { return Vec::new() };
+        got["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|module| module["functions"].as_array().cloned().unwrap_or_default())
+            .map(|function| {
+                let parameters: Vec<String> = function["parameters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters)
+            })
+            .collect()
     }
 
     /// The built-in class at the root of `class`'s chain, if it has a sound one.

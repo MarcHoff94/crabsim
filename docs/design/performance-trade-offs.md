@@ -16,6 +16,18 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### User code in the window, PR 4a (2026-12-09, spec issue 156)
+- **Chosen:** log lines kept beside occurrences only when a recording names them, breakpoints checked only where code is called, and a live session's wall time measured only while its Performance window asks.
+- **Cost on runs without them: none measured, none expected.** The per-event path is unchanged: the breakpoint check is in `make_calls`, which runs only for calls of code, and `Recording::includes` is unchanged. A live session checks one `Option` per slice of work.
+- **Decided by** Claude while building.
+
+### Counting code's calls, PR 3a (2026-12-08, spec issue 156)
+- **Chosen:** every hook function's calls, fuel and wall time kept per object in the run's `Code` (`CallFigures`), for `get_performance` and the store's `performance` table. Calls and fuel are counted on every call. Wall time is read on one call in 16 (`TIMED_EVERY`, the first included) and scaled to the calls.
+- **Cost on models without code: none.** Nothing on the engine's path changed; `Hooks::as_any` is read once after a run.
+- **Cost a call:** about 98 instructions more, on top of about 900 in `Code::call` (callgrind, the calls benchmark for 2 days, its scenarios 3 times each: `Code::call` inclusive 164.6 M on `master`, 182.6 M with the counting, over about 183,000 calls; the whole benchmark +0.8%). Wall time in the container was too noisy to settle it: best of 3 alternating with `master`, the calls benchmark's events per second were 0 to 19% lower per scenario, and a build reading the clock around every call was about 20% lower on `pass`.
+- **Tried first, and dropped:** reading the clock around every call, which made a call that does little about 20% slower in wall time.
+- **Decided by** Claude while building.
+
 ### Turning cross conveyors, orientation and a table's cycles, spec issue 256's PR 3 (2026-12-09, ADR 0034)
 - **Chosen:** a cross conveyor's turning sides are a bit per side and its turn time a field in the boxed `Cross`, so no object grows; the stop at the centre is worked out once as the MU is let in. Watching how MUs lie (`entering_mu.orientation`) passes whether the MU lies crosswise into the context's `moved`, inside the `watching` check moves already make, so a run watching nothing pays nothing more; rules take it as one more argument on their cold path. An Indexing table's cycles are counted in its boxed `Indexing` at each indexing's end, which only a table has.
 - **Cost:** none measurable. Callgrind, a year (`reference --bench --reps 1`), against PR 2's head: demo 13,104.16M instructions before, 13,099.37M after (-0.04%); cross line 319,957.4M before, 320,439.7M after (+0.15%). Each ran the same events and left the same MUs.

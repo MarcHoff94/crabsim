@@ -825,3 +825,28 @@ pub fn status(status: &Value) -> String {
     text += &format!("\nNext: {}\n", cell(&status["next"]));
     text
 }
+
+/// How a run's user code performed, apart from the engine (spec issue 156): each hook function at
+/// each object, slowest first, and the code's share of the wall time.
+pub fn code_performance(functions: &[Value], share: f64) -> String {
+    let mut functions: Vec<&Value> = functions.iter().collect();
+    functions.sort_by(|a, b| b["wall_time_s"].as_f64().unwrap_or(0.0).total_cmp(&a["wall_time_s"].as_f64().unwrap_or(0.0)));
+    let rows: Vec<Vec<String>> = functions
+        .iter()
+        .map(|function| {
+            vec![
+                function["function"].as_str().unwrap_or_default().to_string(),
+                function["object"].as_str().unwrap_or("-").to_string(),
+                function["calls"].to_string(),
+                function["fuel"].to_string(),
+                format!("{:.6}", function["wall_time_s"].as_f64().unwrap_or(0.0)),
+                format!("{:.2}", function["mean_call_us"].as_f64().unwrap_or(0.0)),
+            ]
+        })
+        .collect();
+    format!(
+        "\nCode, {:.1}% of the wall time\n{}",
+        share * 100.0,
+        table(&["Function", "Object", "Calls", "Fuel", "Wall time (s)", "Per call (µs)"], &rows)
+    )
+}

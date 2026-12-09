@@ -30,6 +30,9 @@ const CHUNK_EVENTS: usize = 100_000;
 /// The most observations one run may have.
 pub const MAX_OBSERVATIONS: u32 = 10_000;
 
+/// The most log lines of its code an observation keeps for `start_run`'s `code_log`.
+pub const LOG_LINES_KEPT: usize = 10_000;
+
 /// The seed of observation `k`, counting from 1, of an experiment with seed `seed`:
 /// `splitmix64(seed + k)`, with the sum wrapping. Fixed and documented, so the experiment's seed
 /// alone reproduces every observation.
@@ -105,12 +108,30 @@ struct Plan {
     observations: u32,
     /// Without randomness: no object fails (ADR 0030).
     deterministic: bool,
+    /// Whether its code's log lines go into the store.
+    code_log: bool,
     /// The model's expectations, which every observation reads its values for.
     expectations: Vec<crabsim_model::expect::Bound>,
     /// Every expectation's id, by its place in the model.
     expectation_ids: Vec<String>,
     /// What every observation watches for the expectations' limits on which MUs an object takes.
     watches: crabsim_model::expect::EntryWatches,
+}
+
+/// A hook function's figures in one observation, for the `performance` table.
+pub(crate) struct CodeFigures {
+    pub function: String,
+    pub object: Option<u32>,
+    pub figures: crabsim_model::crabsim_code::CallFigures,
+}
+
+/// What the run's code kept: how its calls went, by function and object, and its log lines.
+fn code_kept(run: &mut SimulationRun) -> (Vec<CodeFigures>, crabsim_model::crabsim_code::KeptLog) {
+    let Some(code) = run.hooks_mut().and_then(|hooks| hooks.as_any_mut()).and_then(|any| any.downcast_mut::<crabsim_model::crabsim_code::Code>()) else {
+        return (Vec::new(), Default::default());
+    };
+    let figures = code.performance().into_iter().map(|found| CodeFigures { function: found.function, object: found.object, figures: found.figures }).collect();
+    (figures, code.take_log())
 }
 
 /// A job as this process knows it.
@@ -367,6 +388,12 @@ pub(crate) struct Outcome {
     pub state: crabsim::RunState,
     /// Each expectation's values, in the order of the plan's.
     pub observed: Vec<crabsim_model::expect::Observed>,
+    /// The simulated time it reached, warm-up included.
+    pub simulated: SimTime,
+    /// How its code's calls went, by function and object.
+    pub code: Vec<CodeFigures>,
+    /// The lines its code logged, if the run keeps them.
+    pub log: crabsim_model::crabsim_code::KeptLog,
     /// The gridlocks at its end, each with when it began (spec issue 253).
     pub gridlocks: Vec<crabsim::findings::Gridlock>,
 }
@@ -420,7 +447,9 @@ fn observe(shared: &Shared, plan: &Plan, k: u32) -> Option<Outcome> {
             }
         }
     };
+    let wall = started.elapsed();
     let state = run.state();
+    let (code, log) = code_kept(&mut run);
     let mut observed = Vec::new();
     if error.is_none() && !plan.expectations.is_empty() {
         observed = crabsim_model::expect::observe(&plan.expectations, &state, &snapshots, plan.warm_up, plan.length, &plan.watches);
@@ -438,7 +467,7 @@ fn observe(shared: &Shared, plan: &Plan, k: u32) -> Option<Outcome> {
         gridlocks = crabsim::findings::gridlocks(&state);
         crabsim::findings::when_began(&plan.model, seed, plan.deterministic, plan.warm_up, plan.warm_up + plan.length, &mut gridlocks);
     }
-    Some(Outcome { seed, events: run.events_processed(), wall: started.elapsed(), error, state, observed, gridlocks })
+    Some(Outcome { seed, events: run.events_processed(), wall, error, state, observed, simulated: run.time(), code, log, gridlocks })
 }
 
 /// Advances `run` to `until` in chunks, asking `reached` after each whether to go on. `Ok(false)`
@@ -466,6 +495,50 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         "INSERT INTO observations (run, number, seed, events, wall_time_s, error, error_time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![plan.id, k, outcome.seed.to_string(), outcome.events as i64, outcome.wall.as_secs_f64(), error, error_time],
     )?;
+    // How long the engine and the code took, apart (spec issue 156): the engine's own part is the
+    // run's wall time less its code's calls.
+    let code_wall: f64 = outcome.code.iter().map(|code| code.figures.wall.as_secs_f64()).sum();
+    let mut insert_performance = transaction.prepare(
+        "INSERT INTO performance (run, observation, part, function, object, events, simulated_s, calls, fuel, wall_time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?;
+    insert_performance.execute(params![
+        plan.id,
+        k,
+        "engine",
+        None::<String>,
+        None::<String>,
+        outcome.events as i64,
+        outcome.simulated.as_secs_f64(),
+        None::<i64>,
+        None::<i64>,
+        (outcome.wall.as_secs_f64() - code_wall).max(0.0)
+    ])?;
+    for code in &outcome.code {
+        insert_performance.execute(params![
+            plan.id,
+            k,
+            "code",
+            code.function,
+            code.object.map(|object| plan.objects[object as usize].name.as_str()),
+            None::<i64>,
+            None::<f64>,
+            code.figures.calls as i64,
+            code.figures.fuel as i64,
+            code.figures.wall.as_secs_f64()
+        ])?;
+    }
+    drop(insert_performance);
+    if plan.code_log {
+        let mut insert_line = transaction.prepare("INSERT INTO log_lines (run, observation, time_s, object, function, module_hash, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+        for line in &outcome.log.lines {
+            insert_line.execute(params![plan.id, k, line.time.as_secs_f64(), line.object, line.function, line.module_hash, line.message])?;
+        }
+        if outcome.log.dropped > 0 {
+            let last = outcome.log.lines.last().expect("lines were dropped only once the cap was reached");
+            let message = format!("{} more lines weren't kept: an observation keeps its first {LOG_LINES_KEPT}", outcome.log.dropped);
+            insert_line.execute(params![plan.id, k, outcome.simulated.as_secs_f64(), None::<String>, "crabsim", last.module_hash, message])?;
+        }
+    }
     if outcome.error.is_none() {
         let mut insert = transaction.prepare(
             "INSERT INTO statistics (run, observation, object, class, built_in_class, statistic, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -596,6 +669,10 @@ pub struct StartRunInput {
     pub deterministic: bool,
     /// A name for the run, such as "baseline" or "two more mills".
     pub label: Option<String>,
+    /// Keeps the lines the model's code logs in the results store's `log_lines` table, the first
+    /// 10,000 of each observation.
+    #[serde(default)]
+    pub code_log: bool,
     /// Seconds to wait, from 1 to 60, for the run to end before answering, as run_status would.
     /// Left out, the answer comes at once.
     pub wait: Option<u32>,
@@ -737,10 +814,10 @@ pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: 
         error.message = format!("variants/{place} ({}): {}", variant.label, error.message);
         error
     };
-    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None).map_err(rename)?.0 };
+    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None, Default::default()).map_err(rename)?.0 };
     if let Some(commands) = &variant.commands {
         let changes = crate::commands::changes_of(commands, &model).map_err(|why| named(format!("commands: {why}")))?;
-        model = crate::edit::apply(&model, changes, true, None).map_err(|mut error| {
+        model = crate::edit::apply(&model, changes, true, None, Default::default()).map_err(|mut error| {
             error.message = format!("variants/{place} ({}), its commands: {}", variant.label, error.message);
             error
         })?.0;
@@ -762,24 +839,35 @@ pub(crate) struct Prepared {
     pub canonical: String,
     pub hash: String,
     pub changed_outside: bool,
+    /// The code modules it runs, each with its SHA-256, as runs record them.
+    pub modules: Vec<(String, String)>,
 }
 
 /// Reads and checks the model file at `path`, whose text is `text`, with its code.
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
     let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
     let model = crabsim_model::load(text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
-    prepare_model(catalogue, &format!("`{path}`"), model, changed_outside)
+    // Its own code modules changed since they were built are built first (spec issue 156, PR 3b-2).
+    crate::code_files::build_stale(catalogue, path)?;
+    prepare_model(catalogue, path, &format!("`{path}`"), model, changed_outside)
 }
 
-/// Checks `model`, called `what` in a refusal, for running, with its code.
-pub(crate) fn prepare_model(catalogue: &Catalogue, what: &str, model: crabsim_model::Model, changed_outside: bool) -> Result<Prepared, OperationError> {
+/// Checks `model`, the model file `path`'s or a variant of it, called `what` in a refusal, for
+/// running, with its code.
+pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model: crabsim_model::Model, changed_outside: bool) -> Result<Prepared, OperationError> {
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
-    let description = model
-        .to_description_in(catalogue.folder().root(), crabsim_model::crabsim_code::Options::default())
-        .map_err(|problems| OperationError::invalid_model(what, &problems))?;
+    let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(what, &problems);
+    let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));
+    if !problems.is_empty() {
+        return Err(invalid(problems));
+    }
+    let modules = library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect();
+    // Every run keeps its code's first log lines, which `code_log` writes to the store.
+    let options = crabsim_model::crabsim_code::Options { keep_log: LOG_LINES_KEPT, ..Default::default() };
+    let description = model.to_description_with_code(std::sync::Arc::new(library), options).map_err(invalid)?;
     let canonical = model.save();
     let hash: String = Sha256::digest(canonical.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(Prepared { model, description, canonical, hash, changed_outside })
+    Ok(Prepared { model, description, canonical, hash, changed_outside, modules })
 }
 
 /// A stage's check that a run is part of.
@@ -802,6 +890,8 @@ pub(crate) struct Launch {
     pub deterministic: bool,
     pub label: Option<String>,
     pub check: Option<CheckPart>,
+    /// Whether its code's log lines go into the store.
+    pub code_log: bool,
     /// The experiment it is part of, by its base run's id, and for a variant its changes as
     /// JSON.
     pub experiment: Option<String>,
@@ -854,6 +944,10 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         ],
     )?;
     let number = store.connection().last_insert_rowid();
+    // Which code ran, exactly, as `crabsim_build` says which crabsim (spec issue 156).
+    for (module, hash) in &prepared.modules {
+        store.connection().execute("INSERT INTO code_modules (run, module, hash) VALUES (?1, ?2, ?3)", params![format!("run-{number}"), module, hash])?;
+    }
     // The check's first run gives the check its number.
     if launch.check.as_ref().is_some_and(|check| check.number.is_none()) {
         store.connection().execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;
@@ -873,6 +967,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         warm_up: launch.warm_up,
         observations: launch.observations,
         deterministic: launch.deterministic,
+        code_log: launch.code_log,
         watches: model.entry_watches(&expectations),
         expectations,
         expectation_ids: model.lines().iter().map(|line| line.expectation.id.clone()).collect(),
@@ -925,7 +1020,7 @@ impl Operation for StartRun {
             }
             let model = variant_model(&prepared.model, place, variant)?;
             let what = format!("variant `{}` of `{}`", variant.label, input.model);
-            variants.push(prepare_model(catalogue, &what, model, prepared.changed_outside)?);
+            variants.push(prepare_model(catalogue, &input.model, &what, model, prepared.changed_outside)?);
         }
         // An experiment is verified first, unless its model already is as it is now (ADR 0030).
         let verification = if input.deterministic { Vec::new() } else { crate::stages::verify_if_unchecked(catalogue, &input.model, &prepared)? };
@@ -937,6 +1032,7 @@ impl Operation for StartRun {
             deterministic: input.deterministic,
             label: input.label.clone(),
             check: None,
+            code_log: input.code_log,
             experiment: None,
             variant: None,
         };
@@ -956,6 +1052,7 @@ impl Operation for StartRun {
                     deterministic: input.deterministic,
                     label: Some(variant.label.clone()),
                     check: None,
+                    code_log: input.code_log,
                     experiment: Some(id.clone()),
                     variant: Some(changes.to_string()),
                 };
@@ -1018,6 +1115,10 @@ pub struct RunStatusOutput {
     /// Whether this process is running it. A run started by another crabsim process shows only
     /// what the store holds.
     pub here: bool,
+    /// For a model with user code, the share of the ended observations' wall time its code took,
+    /// 0 to 1: get_performance says which function where.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_share: Option<f64>,
 }
 
 impl Operation for RunStatus {
@@ -1048,6 +1149,18 @@ fn status(catalogue: &Catalogue, id: &str, progress: Option<Progress>) -> Result
     let Some((state, observations, ended, failed)) = stored else {
         return Err(OperationError::not_found(format!("there is no run `{id}` in the results store")));
     };
+    let code_share = store
+        .connection()
+        .query_row(
+            "SELECT sum(CASE WHEN part = 'code' THEN wall_time_s END), sum(wall_time_s) FROM performance WHERE run = ?1",
+            [id],
+            |row| Ok((row.get::<_, Option<f64>>(0)?, row.get::<_, Option<f64>>(1)?)),
+        )?;
+    let code_share = match code_share {
+        (Some(code), Some(all)) if all > 0.0 => Some(code / all),
+        (Some(_), _) => Some(0.0),
+        _ => None,
+    };
     Ok(match progress {
         Some(progress) => RunStatusOutput {
             run: id.to_string(),
@@ -1057,8 +1170,9 @@ fn status(catalogue: &Catalogue, id: &str, progress: Option<Progress>) -> Result
             failed: progress.failed,
             running: progress.running.iter().map(|&(k, time)| RunningObservation { observation: k, reached: format_time_exact(time) }).collect(),
             here: true,
+            code_share,
         },
-        None => RunStatusOutput { run: id.to_string(), state: RunState::from_name(&state), observations, ended, failed, running: Vec::new(), here: false },
+        None => RunStatusOutput { run: id.to_string(), state: RunState::from_name(&state), observations, ended, failed, running: Vec::new(), here: false, code_share },
     })
 }
 

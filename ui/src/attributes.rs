@@ -16,6 +16,28 @@ pub fn summary(value: &Value) -> String {
     if value == "round_robin" {
         return "round robin".to_string();
     }
+    // User code (ADR 0029): a distribution by code, with its default, or a hook on entry or exit.
+    // A hook's own trigger points follow its call, a distribution's default after `else`.
+    if let Some(code) = value.get("code") {
+        let mut line = format!("code: {}", summary(code));
+        if let Some(points) = value.get("at").and_then(Value::as_array) {
+            let points: Vec<&str> = points.iter().filter_map(Value::as_str).map(|point| TRIGGER_POINTS.iter().find(|(name, _)| *name == point).map_or(point, |(_, label)| label)).collect();
+            line += &format!(", at {}", points.join(", ").to_lowercase());
+        }
+        if let Some(point) = value.get("asked_on_entry").and_then(Value::as_str) {
+            line += &format!(", asked on entry at {}", point.replace('_', " "));
+        }
+        if let Some(then) = value.get("default") {
+            line += &format!("; else {}", summary(then));
+        }
+        return line;
+    }
+    if let Some(function) = value.get("function").and_then(Value::as_str) {
+        let with = value.get("with").and_then(Value::as_object).map_or(String::new(), |with| {
+            with.iter().map(|(name, value)| format!("{name} {}", text(value))).collect::<Vec<_>>().join(", ")
+        });
+        return if with.is_empty() { function.to_string() } else { format!("{function} with {with}") };
+    }
     if let Some(by_destination) = value.get("by_destination") {
         let then = by_destination.get("then").map_or_else(|| "round robin".to_string(), summary);
         return format!("by destination, then {then}");
@@ -317,6 +339,8 @@ pub struct Form {
     /// For a Station's process time by MU (ADR 0030): its when/then lines, one a line, the first
     /// part being its own time. `None` for one time for every MU.
     pub time_rules: Option<String>,
+    /// For a hook on entry or exit (ADR 0029): its function, parameters and trigger points.
+    pub hook: Option<HookForm>,
 }
 
 /// The names of the open model that forms offer to choose from.
@@ -328,6 +352,10 @@ pub struct Names {
     pub mu_classes: Vec<String>,
     /// Every name a destination can be (ADR 0025): its object classes, then its instances.
     pub destinations: Vec<String>,
+    /// The hook functions the models folder's code modules declare (spec issue 156, PR 4b).
+    pub functions: Vec<CodeFunction>,
+    /// Its instances, which a code parameter of type object names.
+    pub instances: Vec<String>,
 }
 
 /// One step of a work plan: where, and its process time as typed, empty for the Station's own.
@@ -777,7 +805,7 @@ impl Form {
                 form: Form::new("failure", Some(profile)),
             })
             .collect();
-        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
     }
 
     /// The profiles as a model file writes them, each with its stream. An empty list is none at
@@ -871,6 +899,12 @@ pub struct DistributionChoice {
     /// The model's Drains, and any other names the value counts, each ticked if it counts. None
     /// ticked counts every Drain.
     pub drains: Vec<(String, bool)>,
+    /// A function of a code module deciding first (ADR 0029), the rest being its default. `None`
+    /// for no code.
+    pub code: Option<HookForm>,
+    /// The functions and instances code is chosen from, given by `Form::for_attribute`.
+    pub functions: Vec<CodeFunction>,
+    pub objects: Vec<String>,
 }
 
 fn part(label: &'static str, text: impl Into<String>) -> Part {
@@ -987,7 +1021,10 @@ impl Form {
             .then(|| value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")))
             .flatten();
         let parts = if time_rules.is_some() { vec![part("", text_of(value.and_then(|value| value.get("default"))))] } else { parts };
-        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules }
+        // A hook on entry or exit: its function and parameters instead of parts.
+        let hook = matches!(attribute, "on_entry" | "on_exit").then(|| HookForm::hook(value));
+        let parts = if hook.is_some() { Vec::new() } else { parts };
+        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules, hook }
     }
 
     /// The fields for `attribute`, whatever it is: state notes need the `states` the object can be
@@ -997,7 +1034,24 @@ impl Form {
     pub fn for_attribute(attribute: &str, value: Option<&Value>, states: &[State], names: &Names) -> Form {
         match attribute {
             "state_notes" => Form::state_notes(states, value),
-            "distribution" => Form::distribution(value, &names.drains),
+            "distribution" => {
+                let mut form = Form::distribution(value, &names.drains);
+                if let Some(choice) = form.distribution.as_mut() {
+                    choice.functions = names.functions.clone();
+                    choice.objects = names.instances.clone();
+                    if let Some(code) = choice.code.as_mut() {
+                        code.declare(&names.functions, &names.instances);
+                    }
+                }
+                form
+            }
+            "on_entry" | "on_exit" => {
+                let mut form = Form::new(attribute, value);
+                if let Some(hook) = form.hook.as_mut() {
+                    hook.declare(&names.functions, &names.instances);
+                }
+                form
+            }
             "mu_class" => Form { choices: names.mu_classes.to_vec(), ..Form::new(attribute, value) },
             // Each step's place is chosen from them.
             "work_plan" | "mu_values" => Form { choices: names.destinations.to_vec(), ..Form::new(attribute, value) },
@@ -1011,6 +1065,9 @@ impl Form {
     /// robin without one. The Drains to tick are the model's `drains`, then any other name the
     /// value counts, so saving again never drops one silently.
     pub fn distribution(value: Option<&Value>, drains: &[String]) -> Form {
+        // Code comes first, and what follows is its default.
+        let code = value.filter(|value| value.get("code").is_some()).map(HookForm::distribution);
+        let value = if code.is_some() { value.and_then(|value| value.get("default")) } else { value };
         // Rules come first, and what follows is their default.
         let rules = value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
         let value = if rules.is_some() { value.and_then(|value| value.get("default")) } else { value };
@@ -1034,8 +1091,11 @@ impl Form {
             largest: field("order") == Some("largest"),
             successor: field("rank") == Some("successor"),
             drains: ticks,
+            code,
+            functions: Vec::new(),
+            objects: Vec::new(),
         };
-        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
     }
 
     /// The fields for state notes: one per state the object can be in, labelled with the state and
@@ -1045,7 +1105,7 @@ impl Form {
             .iter()
             .map(|state| part(state.label(), value.and_then(|notes| notes.get(state.name())).and_then(Value::as_str).unwrap_or_default()))
             .collect();
-        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None }
+        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
     }
 
     /// The states a state notes form has a field for.
@@ -1177,11 +1237,30 @@ impl Form {
                 if lines.as_ref().is_some_and(Vec::is_empty) {
                     return Err("write a rule a line, such as `when class = Frame then to Line A`, or untick Rules".to_string());
                 }
+                let code = match self.distribution.as_ref().and_then(|choice| choice.code.as_ref()) {
+                    Some(code) if !code.is_set() => return Err("choose the function that decides, or untick Code".to_string()),
+                    Some(code) => Some((code.call()?, code.asked_on_entry.clone())),
+                    None => None,
+                };
                 let wrap = |then: Value| {
                     let then = if by_destination { json!({ "by_destination": { "then": then } }) } else { then };
-                    match &lines {
+                    let then = match &lines {
                         Some(lines) if then == json!("round_robin") => json!({ "rules": lines }),
                         Some(lines) => json!({ "rules": lines, "default": then }),
+                        None => then,
+                    };
+                    match &code {
+                        Some((call, asked)) => {
+                            let mut fields = Map::new();
+                            fields.insert("code".into(), call.clone());
+                            if then != json!("round_robin") {
+                                fields.insert("default".into(), then);
+                            }
+                            if let Some(point) = asked {
+                                fields.insert("asked_on_entry".into(), json!(point));
+                            }
+                            Value::Object(fields)
+                        }
                         None => then,
                     }
                 };
@@ -1270,6 +1349,7 @@ impl Form {
                 Ok(if values.is_empty() { Value::Null } else { Value::Object(values) })
             }
             "work_plan" => self.plan.as_ref().map_or(Ok(json!([])), PlanRows::value),
+            "on_entry" | "on_exit" => self.hook.as_ref().map_or(Ok(Value::Null), HookForm::hook_value),
             "exits" => Ok(self.exits.as_ref().map_or(json!({}), ExitLists::value)),
             // None is no detour, which a model file says by leaving it out.
             "detour" if text(0).is_empty() => Ok(Value::Null),
@@ -1299,7 +1379,10 @@ impl Form {
             };
             let given = value.cloned().unwrap_or_else(|| json!("round_robin"));
             let given = Form::distribution(Some(&given), &[]).value().unwrap_or_default();
-            return self.value().ok().map(sorted) == Some(sorted(given));
+            return self.value().ok().map(sorted).map(loosely) == Some(loosely(sorted(given)));
+        }
+        if let Some(hook) = &self.hook {
+            return hook.matches_hook(value);
         }
         if self.attribute == "exits" {
             // Each side's names are a set, and a side listing none lists nothing.
@@ -1323,5 +1406,210 @@ impl Form {
         }
         // The names offered aren't part of the value.
         *self == Form { choices: self.choices.clone(), ..Form::new(&self.attribute, value) }
+    }
+}
+
+/// A hook function a code module in the models folder declares (spec issue 156, PR 4b), as
+/// `get_code` gives it: `<module>.<function>`, and its parameters, each a name and a type (`int`,
+/// `float`, `bool`, `time`, `object` or `text`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CodeFunction {
+    pub function: String,
+    pub parameters: Vec<(String, String)>,
+}
+
+impl CodeFunction {
+    /// Reads one of `get_code`'s functions, its parameters written `name: type`.
+    pub fn from_listed(function: &str, parameters: &[String]) -> CodeFunction {
+        let parameters = parameters
+            .iter()
+            .map(|parameter| match parameter.split_once(':') {
+                Some((name, ty)) => (name.trim().to_string(), ty.trim().to_string()),
+                None => (parameter.trim().to_string(), String::new()),
+            })
+            .collect();
+        CodeFunction { function: function.to_string(), parameters }
+    }
+}
+
+/// One parameter of a hook's function as a field: its name, its type, empty when the function
+/// isn't known (its module missing, or the parameter not declared), and its value as typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookParameter {
+    pub name: String,
+    pub ty: String,
+    pub text: String,
+    /// The value the file gave it, which an untyped field saves as it was while left as shown.
+    pub given: Option<Value>,
+}
+
+/// The fields of a call of code (ADR 0029): the function, chosen from the modules' functions, a
+/// field per parameter it declares, and for a hook on entry or exit its trigger points, for a
+/// distribution the moment it is asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookForm {
+    /// `<module>.<function>`, empty for none.
+    pub function: String,
+    pub parameters: Vec<HookParameter>,
+    /// On entry or exit: called as the MU's front, booking point and rear cross. `None` for a
+    /// distribution.
+    pub at: Option<[bool; 3]>,
+    /// A distribution: asked when the MU wants to leave (`None`), or as it enters, at one of
+    /// `TRIGGER_POINTS`' names.
+    pub asked_on_entry: Option<String>,
+    /// The functions the models folder's modules declare, which the function is chosen from.
+    pub functions: Vec<CodeFunction>,
+    /// The model's instances, which a parameter of type object names.
+    pub objects: Vec<String>,
+}
+
+/// Trigger points as a model file names them, with their labels.
+pub const TRIGGER_POINTS: [(&str, &str); 3] = [("front", "Front"), ("booking_point", "Booking point"), ("rear", "Rear")];
+
+/// A parameter's value from a file as its field shows it.
+fn parameter_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Numbers compared as numbers, so `1` and `1.0` are the same value.
+fn loosely(value: Value) -> Value {
+    match value {
+        Value::Number(number) => number.as_f64().map_or(Value::Number(number), |x| json!(x)),
+        Value::Array(items) => Value::Array(items.into_iter().map(loosely).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(key, value)| (key, loosely(value))).collect()),
+        other => other,
+    }
+}
+
+impl HookForm {
+    /// The fields of a call, `{"function": …, "with": {…}}`, or of none.
+    fn of_call(call: Option<&Value>, at: Option<[bool; 3]>) -> HookForm {
+        let function = call.and_then(|call| call.get("function")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let parameters = call
+            .and_then(|call| call.get("with"))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| HookParameter { name: name.clone(), ty: String::new(), text: parameter_text(value), given: Some(value.clone()) })
+            .collect();
+        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Vec::new() }
+    }
+
+    /// The fields of a hook on entry or exit, `{"code": {…}, "at": [...]}`, or of none.
+    pub fn hook(value: Option<&Value>) -> HookForm {
+        let points: Option<Vec<&str>> = value.and_then(|value| value.get("at")).and_then(Value::as_array).map(|points| points.iter().filter_map(Value::as_str).collect());
+        let at = match points {
+            Some(points) => TRIGGER_POINTS.map(|(name, _)| points.contains(&name)),
+            None => [false, true, false],
+        };
+        HookForm::of_call(value.and_then(|value| value.get("code")), Some(at))
+    }
+
+    /// The fields of a distribution by code, `{"code": {…}, "asked_on_entry": …}`.
+    pub fn distribution(value: &Value) -> HookForm {
+        let mut form = HookForm::of_call(value.get("code"), None);
+        form.asked_on_entry = value.get("asked_on_entry").and_then(Value::as_str).map(str::to_owned);
+        form
+    }
+
+    /// Gives the functions to choose from, typing the parameters the chosen one declares: a field
+    /// for each, in its order, filled from what the file gave, and after them any the file gives
+    /// that it doesn't declare, kept so nothing is dropped silently.
+    pub fn declare(&mut self, functions: &[CodeFunction], objects: &[String]) {
+        self.functions = functions.to_vec();
+        self.objects = objects.to_vec();
+        let function = self.function.clone();
+        self.choose(&function);
+    }
+
+    /// Chooses the function, empty for none, keeping what was typed for parameters of the same
+    /// name.
+    pub fn choose(&mut self, function: &str) {
+        self.function = function.to_string();
+        let Some(declared) = self.functions.iter().find(|known| known.function == function) else {
+            return;
+        };
+        let mut before = std::mem::take(&mut self.parameters);
+        for (name, ty) in &declared.parameters {
+            let (text, given) = match before.iter().position(|parameter| parameter.name == *name) {
+                Some(place) => {
+                    let parameter = before.remove(place);
+                    (parameter.text, parameter.given)
+                }
+                None => (String::new(), None),
+            };
+            self.parameters.push(HookParameter { name: name.clone(), ty: ty.clone(), text, given });
+        }
+        // Undeclared ones the file gave stay, untyped, for Validate to name.
+        self.parameters.extend(before.into_iter().filter(|parameter| parameter.given.is_some()).map(|parameter| HookParameter { ty: String::new(), ..parameter }));
+    }
+
+    /// Whether a function is chosen.
+    pub fn is_set(&self) -> bool {
+        !self.function.trim().is_empty()
+    }
+
+    /// The call as a model file writes it, `{"function": …, "with": {…}}`, or what is wrong with
+    /// a parameter's value.
+    pub fn call(&self) -> Result<Value, String> {
+        let mut with = Map::new();
+        for parameter in &self.parameters {
+            let text = parameter.text.trim();
+            let name = &parameter.name;
+            let value = match parameter.ty.as_str() {
+                _ if text.is_empty() => return Err(format!("give `{name}` a value")),
+                "int" => text.parse::<i64>().map(|n| json!(n)).map_err(|_| format!("`{name}` takes a whole number, not `{text}`"))?,
+                "float" => text.parse::<f64>().ok().filter(|x| x.is_finite()).map(|x| json!(x)).ok_or_else(|| format!("`{name}` takes a number, not `{text}`"))?,
+                "bool" => match text {
+                    "true" | "yes" => json!(true),
+                    "false" | "no" => json!(false),
+                    _ => return Err(format!("`{name}` takes true or false, not `{text}`")),
+                },
+                "time" => parse_time(text).map(|_| json!(text)).ok_or_else(|| format!("`{name}` takes a time, such as 45s, 2min or 1:30, not `{text}`"))?,
+                "object" | "text" => json!(text),
+                // Not declared: as the file gave it while left as shown, else read as it looks.
+                _ => match &parameter.given {
+                    Some(given) if parameter_text(given) == parameter.text => given.clone(),
+                    _ => serde_json::from_str::<Value>(text).ok().filter(|value| !value.is_object() && !value.is_array()).unwrap_or_else(|| json!(text)),
+                },
+            };
+            with.insert(name.clone(), value);
+        }
+        let mut call = Map::new();
+        call.insert("function".into(), json!(self.function.trim()));
+        if !with.is_empty() {
+            call.insert("with".into(), Value::Object(with));
+        }
+        Ok(Value::Object(call))
+    }
+
+    /// A hook on entry or exit as a model file writes it, `null` for none, its trigger points
+    /// left out when only the booking point, as the file writes it.
+    pub fn hook_value(&self) -> Result<Value, String> {
+        if !self.is_set() {
+            return Ok(Value::Null);
+        }
+        let mut hook = Map::new();
+        hook.insert("code".into(), self.call()?);
+        let at = self.at.unwrap_or([false, true, false]);
+        if !at.contains(&true) {
+            return Err("tick at least one trigger point".to_string());
+        }
+        if at != [false, true, false] {
+            let points: Vec<&str> = TRIGGER_POINTS.iter().zip(at).filter(|(_, ticked)| *ticked).map(|((name, _), _)| *name).collect();
+            hook.insert("at".into(), json!(points));
+        }
+        Ok(Value::Object(hook))
+    }
+
+    /// Whether the fields hold what `value`, a hook as the file has it, would give.
+    pub fn matches_hook(&self, value: Option<&Value>) -> bool {
+        let given = value.filter(|value| !value.is_null()).cloned().unwrap_or(Value::Null);
+        let given = HookForm::hook(Some(&given)).hook_value().map(loosely);
+        let given = if value.is_none_or(Value::is_null) { Ok(Value::Null) } else { given };
+        self.hook_value().map(loosely).ok() == given.ok()
     }
 }

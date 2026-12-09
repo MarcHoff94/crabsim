@@ -32,6 +32,10 @@ pub enum RunError {
     /// User code failed, or answered something the run can't do (ADR 0029). Boxed, since every
     /// event returns a `Result` with this in it, and that must stay small.
     Hook(Box<HookFailure>),
+    /// Not a failure: the run stopped after an event that called user code at a breakpoint
+    /// (`SimulationRun::set_breakpoints`), with that event and its calls done, and advancing
+    /// again goes on from there. Only a run given breakpoints stops so.
+    Breakpoint(Box<crate::hooks::BreakHit>),
 }
 
 /// Which call of user code failed, when, and why.
@@ -59,6 +63,7 @@ impl fmt::Display for RunError {
             RunError::ObjectFailed { object_id, time } => {
                 write!(f, "object {object_id} could not handle an event at {:.3}s", time.as_secs_f64())
             }
+            RunError::Breakpoint(hit) => write!(f, "stopped at a breakpoint at {}", crate::time::format_time(hit.time)),
             RunError::ZeroTimeLoop { time } => {
                 write!(f, "simulation time is stuck at {:.3}s: events keep happening without it advancing", time.as_secs_f64())
             }

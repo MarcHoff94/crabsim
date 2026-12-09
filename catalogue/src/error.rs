@@ -49,6 +49,11 @@ pub enum ErrorKind {
     /// Whoever called gave up on the call before it ended, such as a harness cancelling a tool
     /// call, so it gave nothing: what it would have given comes with the next call.
     Cancelled,
+    /// It needs something only the user allows, such as installing Rust to build code: ask the
+    /// user, then call again.
+    NotAllowed,
+    /// crabsim is still installing what it needs, such as Rust to build code: call again.
+    Installing,
 }
 
 /// One thing wrong with a model, as `crabsim-model` reports it.

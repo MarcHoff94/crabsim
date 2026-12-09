@@ -52,6 +52,11 @@ pub struct ModelFile {
     pub connections: Option<Vec<ConnectionFile>>,
     /// The model's hooks around crabsim's own Init and Reset, each running user code (ADR 0029).
     pub hooks: Option<ModelHooksFile>,
+    /// The libraries the model's hooks may call, each with the version it uses, such as
+    /// `{"sorting": 2}`, which lets a hook call `sorting.<function>` from
+    /// `code/lib/sorting/v2.wasm`. A library and a module of the model's own code can't share a
+    /// name.
+    pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
     /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
     /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
     pub stages: Option<StagesFile>,
@@ -84,6 +89,26 @@ pub struct RunSettingsFile {
     pub observations: Option<u32>,
 }
 
+/// A request's publish entry (spec issue 156): a module of the model's own code to publish as a
+/// library's version.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishFile {
+    /// The module, in the model's own code folder.
+    pub module: String,
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+    /// The version it becomes: 1 for a new library, else the next.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+}
+
+/// A library's version a model uses, a whole number from 1.
+#[derive(JsonSchema)]
+#[schemars(transparent)]
+pub struct LibraryVersion(#[schemars(range(min = 1))] pub u32);
+
 /// A request (ADR 0030): what the user or an agent wants from the model, with the draft lines
 /// that would check it, which become agreed expectations only once the user accepts it.
 #[derive(JsonSchema)]
@@ -113,6 +138,9 @@ pub struct RequestFile {
     /// written here. An older file's `open` and `built` are read as waiting, or accepted with
     /// `accepted`.
     pub state: Option<RequestStateFile>,
+    /// A module of the agent's own model's code to publish as a version of a library, which
+    /// accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.
+    pub publish: Option<PublishFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]

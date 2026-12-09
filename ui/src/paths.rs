@@ -271,6 +271,9 @@ pub struct Strategy {
     pub weighted: bool,
     /// Its rules' lines (ADR 0030), empty for none: it chooses by them first.
     pub rules: Vec<String>,
+    /// Its code's function, `<module>.<function>`, when user code decides (ADR 0029): it chooses
+    /// first, its default after it.
+    pub code: Option<String>,
     /// For a weighted one: each successor's place in its ranking, from 1, by id. Those sharing
     /// place 1 are preferred.
     pub places: Vec<(u32, usize)>,
@@ -289,7 +292,15 @@ pub fn strategies(model: &Model, description: &ModelDescription) -> Vec<Option<S
             let distribution = resolved.as_ref().and_then(|resolved| resolved.attributes.distribution.as_ref());
             let rules = match distribution {
                 Some(DistributionStrategy::Rules(rules)) => rules.lines.clone(),
+                Some(DistributionStrategy::Code(code)) => match &code.default {
+                    DistributionStrategy::Rules(rules) => rules.lines.clone(),
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
+            };
+            let code = match distribution {
+                Some(DistributionStrategy::Code(code)) => Some(code.code.function.clone()),
+                _ => None,
             };
             let weighted = matches!(distribution.map(DistributionStrategy::built_in), Some(DistributionStrategy::Weighted(_)));
             let places = match description.ranking(id).filter(|_| weighted) {
@@ -301,7 +312,7 @@ pub fn strategies(model: &Model, description: &ModelDescription) -> Vec<Option<S
                     .collect(),
                 None => Vec::new(),
             };
-            Some(Strategy { weighted, rules, places })
+            Some(Strategy { weighted, rules, code, places })
         })
         .collect()
 }

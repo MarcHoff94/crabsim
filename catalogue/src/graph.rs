@@ -363,7 +363,26 @@ pub struct DescribeModelOutput {
     /// by destination.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingSummary>,
+    /// Its user code (ADR 0029): left out for a model without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeSummary>,
     pub problems: Problems,
+}
+
+/// A model's user code, summed up. The analysis (describe_model's flows, query_model's paths,
+/// validate_model's warnings) treats a distribution by code as able to send an MU to any of its
+/// successors, and can't follow MUs code moves elsewhere.
+#[derive(Serialize, JsonSchema)]
+pub struct CodeSummary {
+    /// The modules its hooks name, in `code/`, which get_code describes.
+    pub modules: Vec<String>,
+    /// The instances whose distribution is code's.
+    pub distributions: Listed,
+    /// The instances with a hook on entry or on exit.
+    pub on_entry_or_exit: Listed,
+    /// The model's own hooks around Init and Reset that are set, such as `after_init`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_hooks: Vec<String>,
 }
 
 /// A model's work plans, detours and routing by destination, summed up.
@@ -535,6 +554,12 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         by_destination: some(by_destination),
         cross_conveyors: some(cross_conveyors),
     });
+    let code = model.has_code().then(|| CodeSummary {
+        modules: model.code_modules(),
+        distributions: some(has(&|attributes| matches!(attributes.distribution, Some(crabsim_model::DistributionStrategy::Code(_))))),
+        on_entry_or_exit: some(has(&|attributes| attributes.on_entry.is_some() || attributes.on_exit.is_some())),
+        model_hooks: model.hooks.each().iter().filter(|(_, _, call)| call.is_some()).map(|(name, _, _)| name.to_string()).collect(),
+    });
     DescribeModelOutput {
         valid: problems.is_empty(),
         description: model.description.clone(),
@@ -550,6 +575,7 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         unreachable: some(unreachable),
         dead_ends: some(dead_ends),
         routing,
+        code,
         problems: Problems { count: problems.len(), first: problems.iter().take(LISTED).map(ModelProblem::from).collect() },
     }
 }
@@ -867,12 +893,16 @@ pub enum QueryModelOutput {
     },
     Distribution {
         name: String,
-        /// `round_robin`, `weighted`, `by_destination`, or `rules` for when/then lines read in
-        /// order, `weighted` and `successors` then saying what their default does.
+        /// `round_robin`, `weighted`, `by_destination`, `rules` for when/then lines read in order,
+        /// or `code`, `weighted` and `successors` then saying what their default does.
         strategy: String,
         /// For rules, their lines in order (ADR 0030).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rules: Vec<String>,
+        /// For code's (ADR 0029): the function, `<module>.<function>`, which may send an MU to any
+        /// successor, hold it, or leave it to its default, which `weighted` and `successors` say.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
         /// For a weighted one, or by destination: the strategy as a model file writes it.
         #[serde(skip_serializing_if = "Option::is_none")]
         weighted: Option<Value>,
@@ -1049,7 +1079,7 @@ pub struct ClassNode {
 
 impl Operation for QueryModel {
     const NAME: &'static str = "query_model";
-    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?, mu_class?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0, and only the routes MUs of mu_class can travel (the Source's MU class when from is a Source) as rules settle them from the model by class, step and destination, giving mu_class and in depends_on_run each step on the routes taken only when a line on the time of day, a state or a figure holds, with its lines, or `code` where user code decides; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin or weighted (ADR 0016), with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn; mix {to} the MU classes the model sends to a class's Stations without a run, from each Source's rate and whether all, some or none of its MUs reach them, and each needed line about them with its mix beside the model's and how many Stations it needs. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is refused with them: describe_model sums it up anyway. Pass the names it gives to run_results or compare_runs as `objects`.";
+    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?, mu_class?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0, and only the routes MUs of mu_class can travel (the Source's MU class when from is a Source) as rules settle them from the model by class, step and destination, giving mu_class and in depends_on_run each step on the routes taken only when a line on the time of day, a state or a figure holds, with its lines, or `code` where user code decides; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin, weighted (ADR 0016), rules or code, with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is refused with them: describe_model sums it up anyway. Pass the names it gives to run_results or compare_runs as `objects`.";
     const EFFECT: Effect = Effect::ReadOnly;
     const FIELD_PROSE: bool = false;
     type Input = QueryModelInput;
@@ -1812,8 +1842,18 @@ fn distribution(model: &Model, at: usize, name: String) -> Result<QueryModelOutp
             if by_destination { ("by_destination", Some(crabsim_model::write_distribution(&strategy)), listed) } else { ("round_robin", None, listed) }
         }
     };
-    let kind = if rules.is_empty() { kind } else { "rules" };
-    Ok(QueryModelOutput::Distribution { name, strategy: kind.to_string(), weighted, rules, successors: listed })
+    let code = match &chosen {
+        crabsim_model::DistributionStrategy::Code(code) => Some(code.code.function.clone()),
+        _ => None,
+    };
+    let kind = if code.is_some() {
+        "code"
+    } else if rules.is_empty() {
+        kind
+    } else {
+        "rules"
+    };
+    Ok(QueryModelOutput::Distribution { name, strategy: kind.to_string(), weighted, rules, code, successors: listed })
 }
 
 /// Every instance reachable from the one at `index` along the connections, itself included.

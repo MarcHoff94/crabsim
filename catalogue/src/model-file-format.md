@@ -1,8 +1,8 @@
 # crabsim's model file format
 
-A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: `edit_model` with a batch of typed changes, `run_commands` with crabsim's command language, or `write_model` with a whole new text. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
+A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: `edit_model` with a batch of typed changes, `run_commands` with crabsim's command language, or `write_model` with a whole new text. Each takes `file` instead, a file in your drafts folder `.crabsim/drafts/<your name>/`, such as a model or a batch your script generated, so it needn't pass through you; a whole text without `expectations`, `requests` and `stages` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
 
-This document has nine topics after this overview, each a `## ` section, which `model_file_format` also gives one at a time by its name:
+This is the overview of nine topics. Each is a file of its own beside this one in `.crabsim/format/`, named as listed, so read only the one you need; `model_file_format` gives the same text by the topic's name:
 
 {topics}
 
@@ -376,6 +376,44 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - **What code can do:** read any object, its state, contents, statistics and process time, and an MU's class and place; move an MU into any object that takes it now, connected or not, or place it on a conveyor; set a process time or an MU's own work time; pause or stop an object; and call itself back later. Each object has its own random numbers for code. A call is limited in fuel and memory, and a failing call is a run error.
 - **Checked in two steps:** reading the file checks a hook's shape; building the model with its code checks the module is there and of this interface version, the function exists, and every parameter is given with a value of its type. Each is a problem where it is written. A model with code always runs with it. Its bounds are only range, capacity and contradictions, since code can move MUs and change times.
 
+
+### Writing a module
+
+A module is a Rust library built for WebAssembly with the `crabsim-guest` crate. Make it a crate of its own, outside the models folder or in `code/<module>/`:
+
+```toml
+[package]
+name = "routing"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+crabsim-guest = { git = "https://github.com/MarcHoff94/crabsim", rev = "{build}" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
+```
+
+- **`hook!`** wraps the module's functions. Each takes a `Call` first, then its parameters, each typed `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, which `with` gives by name. A distribution returns an `Answer`: `Answer::Successor(object)`, `Answer::Hold` or `Answer::Default`. Any other hook returns nothing, or `Result<(), Refusal>` so an action can use `?`, its error ending the run with its message.
+- **`Call`** says why it was called (`call.kind`: `CallKind::Entry { at }`, `Exit { at, to }`, `Distribution`, `Timer { data }`, `BeforeInit`, `AfterInit`, `BeforeReset`, `AfterReset`), on which object (`call.this()`) and which MU (`call.mu()`).
+- **`Object`** reads `name()`, `kind()`, `successors()`, `successor(exit)`, `predecessors()`, `process_time()`, `state()`, `mus_held()`, `contents()`, `mus_in()`, `mus_out()`, `busy_share()` and the other shares, `mus_per_hour()` and `random()`, its own random number for code, and acts with `set_process_time`, `set_work_time(mu, time)`, `pause(on)` and `stop(on)`. **`Mu`** reads `class()`, `location()` and `left_source()`, and acts with `move_to(object)` and `place_on(conveyor, metres, point)`. Actions give a `Refusal` saying why they couldn't.
+- **`find(name)`** finds an object by name, **`now()`** is the time, **`call_after(time, data)`** calls the function again later with `CallKind::Timer { data }`, **`with_state(|state: &mut T| …)`** keeps the module's own state for the run (any `Default + Clone` type, fresh at Reset), and **`log!`** writes a line to the code log.
+- **Build** it with `cargo build --release --target wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown` once), and copy `target/wasm32-unknown-unknown/release/<module>.wasm` into the models folder's `code/`. A hook names it as `<module>.<function>`. The same crate built natively runs its functions from your own tests.
+
+A whole module, crabsim's example `routing`:
+
+```rust
+{code_example}
+```
+
+More: [the code interface's design](https://github.com/MarcHoff94/crabsim/blob/{build}/docs/design/code-interface.md), [ADR 0029](https://github.com/MarcHoff94/crabsim/blob/{build}/docs/adr/0029-user-code-runs-as-webassembly-hooks-that-act-through-crabsim.md) and [the example module with a model using it](https://github.com/MarcHoff94/crabsim/tree/{build}/code-examples/routing), as of the commit this crabsim was built from.
 ## Changes through edit_model
 
 `edit_model` changes a model file by a batch of changes, applied in order, all or nothing, then saves it canonical:

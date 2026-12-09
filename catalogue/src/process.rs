@@ -44,6 +44,7 @@ impl Drop for ProcessLock {
         // Closing the file releases the lock, and on Windows a file can only go once it's closed.
         drop(self.file.take());
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension(AGENT_EXTENSION));
     }
 }
 
@@ -63,6 +64,7 @@ pub(crate) fn is_alive(crabsim_folder: &Path, id: &str) -> bool {
         Ok(()) => {
             drop(file);
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension(AGENT_EXTENSION));
             false
         }
         Err(_) => true,
@@ -78,4 +80,30 @@ pub(crate) fn tidy(crabsim_folder: &Path, own: &str) {
             is_alive(crabsim_folder, id);
         }
     }
+}
+
+/// The extension of the file beside an agent's process lock naming the agent (ADR 0033).
+const AGENT_EXTENSION: &str = "agent";
+
+/// Notes beside the lock of the process `id` that it is the agent called `name`, as its harness
+/// named it, so the CLI in that agent's shell finds it and acts as the same agent (ADR 0033).
+pub(crate) fn note_agent(crabsim_folder: &Path, id: &str, name: &str) {
+    let _ = std::fs::write(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{AGENT_EXTENSION}")), name);
+}
+
+/// The lock ids of the processes still alive that are the agent called `name`.
+pub(crate) fn agents_named(crabsim_folder: &Path, name: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(crabsim_folder.join(PROCESSES_FOLDER)) else { return Vec::new() };
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let id = file.strip_suffix(&format!(".{AGENT_EXTENSION}"))?.to_string();
+            let named = std::fs::read_to_string(entry.path()).ok()?;
+            (named.trim() == name).then_some(id)
+        })
+        .filter(|id| is_alive(crabsim_folder, id))
+        .collect();
+    ids.sort();
+    ids
 }

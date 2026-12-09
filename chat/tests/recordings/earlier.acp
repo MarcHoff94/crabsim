@@ -1,0 +1,35 @@
+# Earlier conversations (spec issue 174, PR 5), written by hand from what Claude's adapter 0.115.0
+# offers and sends, read from its source in npm: the sessions of the models folder listed newest
+# first in pages, one loaded with its history replayed as `user_message_chunk`s, one a text block
+# each with the message's id, before the answer; a message after it without crabsim's note; then a
+# new conversation.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":"*"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"resume":{},"delete":{}}},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-new","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"sess-new","cwd":"/models","updatedAt":"2026-12-08T20:00:00.000Z"},{"sessionId":"sess-2","cwd":"/models","title":"Stator line simulation model","updatedAt":"2026-12-08T18:00:00.000Z"},{"sessionId":"sess-1","cwd":"/models","title":"[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP…","updatedAt":"2026-12-02T16:59:56.839Z"}],"nextCursor":"offset:3"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/list","params":{"cwd":"*","cursor":"offset:3"}}
+<- {"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"sess-0","cwd":"/models","title":"CTP battery pack line simulation","updatedAt":"2026-11-30T09:00:00.000Z"}]}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/load","params":{"sessionId":"sess-2","cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[crabsim] You are in the chat inside crabsim's window, beside the model the user has open."},"messageId":"u1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[crabsim] In crabsim's window the user has stator_line.json open, with Winding 1, Winding 2 and Press selected."},"messageId":"u1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Build the stator line"},"messageId":"u1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I'll read where it stands."},"messageId":"a1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_01","title":"mcp__crabsim__get_status","kind":"other","status":"pending","rawInput":{"path":"stator_line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__get_status"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_01","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"stage\":\"draft\"}"}}]}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[crabsim] The user answered your requests. In stator_line.json: carry on."},"messageId":"u2"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"and make it fast"},"messageId":"u3"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done: the line is built."},"messageId":"a2"}}}
+<- {"jsonrpc":"2.0","id":5,"result":{"modes":{"currentModeId":"auto","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}}
+-> {"jsonrpc":"2.0","id":6,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":6,"result":{"sessions":[{"sessionId":"sess-2","cwd":"/models","title":"Stator line simulation model","updatedAt":"2026-12-08T18:00:00.000Z"},{"sessionId":"sess-1","cwd":"/models","updatedAt":"2026-12-02T16:59:56.839Z"}]}}
+-> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"Is it done?"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Yes."},"messageId":"a3"}}}
+<- {"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":8,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":8,"result":{"sessions":[{"sessionId":"sess-2","cwd":"/models","title":"Stator line simulation model","updatedAt":"2026-12-08T20:05:00.000Z"},{"sessionId":"sess-1","cwd":"/models","updatedAt":"2026-12-02T16:59:56.839Z"}]}}
+-> {"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":9,"result":{"sessionId":"sess-3"}}
+-> {"jsonrpc":"2.0","id":10,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":10,"result":{"sessions":[{"sessionId":"sess-2","cwd":"/models","title":"Stator line simulation model","updatedAt":"2026-12-08T20:05:00.000Z"}]}}

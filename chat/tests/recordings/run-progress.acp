@@ -1,0 +1,13 @@
+# A run started by the agent, for its progress bar under the call (spec issue 174, PR 6): Claude Code
+# gives crabsim's output as the call's content. Written by hand; run-1 is the first run of a new
+# models folder, run-9 one the store doesn't know.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-r"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-r","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"mcp__crabsim__start_run","kind":"other","status":"pending","rawInput":{"model":"line.json","length":"1h","observations":2},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__start_run"}}}}}
+<- {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"sess-r","toolCall":{"toolCallId":"toolu_1"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-r","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"run\":\"run-1\",\"state\":\"queued\",\"changed_outside\":false,\"verifying\":[\"run-9\"]}"}}]}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

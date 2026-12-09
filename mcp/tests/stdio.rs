@@ -50,10 +50,15 @@ impl Server {
         let instructions = initialised["instructions"].as_str().unwrap_or_default();
         assert!(instructions.contains("get_status") && instructions.contains("Verify"), "the process is described: {instructions}");
         // The model file format as a file an agent searches without a call (issue 58).
-        let document = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("model-file-format.md");
-        assert!(document.is_file() && instructions.contains("model-file-format.md"), "the format is a file the instructions name: {instructions}");
+        let index = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("format").join("index.md");
+        assert!(index.is_file() && instructions.contains(&index.display().to_string()), "the format's index is a file the instructions name: {instructions}");
         let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
         assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
+        // Its own drafts folder, by the name it gave, and how to use it (spec issue 251).
+        let drafts = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("drafts").join("crabsim-test");
+        assert!(instructions.contains(&format!("Your drafts folder is {}.", drafts.display())), "{instructions}");
+        assert!(drafts.is_dir(), "made as the name became known");
+        assert!(instructions.contains("never in a scratch copy") && instructions.contains("`file`"), "{instructions}");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }
@@ -72,9 +77,14 @@ impl Server {
     }
 
     fn spawn(models: &Models) -> Server {
+        Server::spawn_with(models, &[])
+    }
+
+    fn spawn_with(models: &Models, more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp"))
             .arg("--models")
             .arg(&models.0)
+            .args(more)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -187,8 +197,8 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     assert_eq!(content["source"], "mcp");
     assert_eq!(content["observations"], 2);
     assert_eq!(content["failed_observations"], json!([]));
-    let out = content["objects"].as_array().unwrap().iter().find(|object| object["name"] == "Out").expect("a small model is shown whole");
-    assert!(out["figures"]["mus_in"]["mean"].as_f64().unwrap() > 0.0, "{content}");
+    let out = content["objects"].as_array().unwrap().iter().find(|object| object["name"] == "Out").expect("every Drain is shown");
+    assert!(out["figures"]["throughput_per_hour"]["mean"].as_f64().unwrap() > 0.0, "{content}");
     // The text content holds the same, for clients that read only text.
     let text: Value = serde_json::from_str(results["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&text, content);
@@ -226,6 +236,27 @@ fn a_client_that_names_itself_in_each_request_is_shown_by_that_name() {
     let mut server = Server::start_without_initialize(&models, "claude-code");
     let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "claude-code", "{claimed}");
+}
+
+/// crabsim's chat names the agent with `--agent`, the name it sets in the agent's `CRABSIM_AGENT`,
+/// so the CLI in the agent's shell finds this process as the same agent (ADR 0033).
+#[test]
+fn a_name_given_with_agent_stays_whatever_the_harness_says() {
+    let models = Models::new("named");
+    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let mut server = Server::spawn_with(&models, &["--agent", "copilot-cli"]);
+    server.meta = Some(json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "something-else", "version": "1" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }));
+    server.request("server/discover", json!({}));
+    let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
+    assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "copilot-cli", "{claimed}");
+    let processes = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("processes");
+    let named: Vec<String> = std::fs::read_dir(processes).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "agent")).map(|entry| std::fs::read_to_string(entry.path()).unwrap()).collect();
+    assert_eq!(named, ["copilot-cli"], "the process is noted as the agent its CLI finds");
+    assert!(std::fs::canonicalize(&models.0).unwrap().join(".crabsim/drafts/copilot-cli").is_dir(), "its drafts folder is made");
 }
 
 #[test]
@@ -307,10 +338,11 @@ fn the_tool_lists_size() {
     }
 }
 
-/// What the whole tool list may cost a model, 10% over what it did after issue 58's PR 4 (58,927
-/// bytes on 2026-12-02), and what any one tool may. Raise them only on purpose, saying why in the
-/// handoff.
-const WHOLE_LIST_BUDGET: usize = 64_800;
+/// What the whole tool list may cost a model, and what any one tool may. It was 10% over 58,927
+/// bytes after issue 58's PR 4 (2026-12-02); spec issue 258's PR 3 lowered it to 3% over the
+/// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
+/// answers smaller but the list larger. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 64_000;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

@@ -608,6 +608,10 @@ pub struct StartRunInput {
     /// 1, such as `Buffer 1.capacity 1..10`. Every combination is a variant, labelled by its values.
     #[serde(default)]
     pub sweep: Vec<String>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
+    pub full: bool,
 }
 
 /// One swept attribute: its address and its values, as a command writes them.
@@ -714,6 +718,10 @@ pub struct StartRunOutput {
     /// Each variant's run, in the order given: experiment_table gives them as a table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<VariantRun>,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// The model a variant makes of `base`, refused naming the change or command that can't apply,
@@ -955,8 +963,9 @@ impl Operation for StartRun {
             }
         }
         let changed_outside = prepared.changed_outside;
+        let next = crate::agreeing::next_step(catalogue, &prepared.model);
         let Some(wait) = input.wait else {
-            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification, variants: runs });
+            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification, variants: runs, next });
         };
         // Waits for a short run, saving the agent a call to run_status.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(wait));
@@ -967,7 +976,7 @@ impl Operation for StartRun {
                 ended &= !matches!(RunStatus::run(catalogue, RunInput { run: variant.run.clone() })?.state, RunState::Queued | RunState::Running);
             }
             if ended || std::time::Instant::now() >= deadline {
-                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification, variants: runs });
+                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification, variants: runs, next });
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

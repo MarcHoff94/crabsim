@@ -1,0 +1,18 @@
+# What fills the agent's context (spec issue 174, PR 6): crabsim works it out from what passes
+# through the chat, and the agent's own `/context`, asked between turns, gives its breakdown to the
+# Context section rather than the conversation. Written by hand; the breakdown's words are made up.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-c"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"context","description":"Show current context usage","input":null}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"mcp__crabsim__get_status","kind":"other","status":"pending","rawInput":{"path":"line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__get_status"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"0123456789012345678901234567890123456789"}}]}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is verified."},"messageId":"m1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"usage_update","used":20000,"size":200000}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":[{"type":"text","text":"/context"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"## Context Usage\n\n- System prompt: 3k tokens"},"messageId":"m2"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n- MCP tools: 9k tokens"},"messageId":"m2"}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

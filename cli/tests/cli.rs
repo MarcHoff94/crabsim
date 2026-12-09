@@ -953,3 +953,23 @@ fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
     assert!(!refused.status.success(), "{refused:?}");
     assert_ne!(json_of(&refused)["kind"], "invalid_input", "refused for the claim: {}", stdout(&refused));
 }
+
+/// `crabsim skills` lists the skills an agent can have and copies them where harnesses started in
+/// the models folder look for them, as crabsim's copies (ADR 0035).
+#[test]
+fn skills_are_listed_and_installed_for_harnesses_started_by_hand() {
+    let models = Models::new("skills");
+    let home = models.0.join("home");
+    let skills = |args: &[&str]| binary().env("CRABSIM_HOME", &home).args(args).output().expect("the binary runs");
+    let listed = skills(&["skills", "list", "--models", models.arg()]);
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(stdout(&listed).contains("agree-and-check  (crabsim's)") && stdout(&listed).contains("scripted-models"), "{}", stdout(&listed));
+    let installed = skills(&["skills", "install", "--models", models.arg()]);
+    assert!(installed.status.success(), "{installed:?}");
+    for folder in [".claude/skills", ".agents/skills"] {
+        let skill = models.0.join(folder).join("agree-and-check");
+        assert!(skill.join("SKILL.md").is_file() && skill.join(".crabsim-copy").is_file(), "{}", stdout(&installed));
+    }
+    let outside = skills(&["skills", "install", "--models", models.arg(), "--into", "../elsewhere"]);
+    assert!(!outside.status.success(), "only inside the models folder");
+}

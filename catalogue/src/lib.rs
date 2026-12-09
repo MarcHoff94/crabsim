@@ -57,8 +57,10 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
-pub use crate::stages::PROCESS;
-pub use crate::defaults::{first_message, users_own, write_defaults, FirstMessage, AGENTS_FILE, AGENT_FOLDER, DEFAULTS_FOLDER, FIRST_MESSAGE_FILE, INSTRUCTIONS_LIMIT};
+pub use crate::defaults::{
+    crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
+    AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,
+};
 pub use crate::model_files::{write_format_files, FORMAT_FOLDER, FORMAT_INDEX_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
@@ -416,6 +418,12 @@ impl Catalogue {
     /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {
         FirstMessage::find(self.folder.root(), &self.home)
+    }
+
+    /// The skills an agent on this folder can have (ADR 0035): crabsim's, replaced by the user's
+    /// of the same name in their crabsim folder's `agent/skills/`, and those by this folder's.
+    pub fn skills(&self) -> Vec<Skill> {
+        crate::defaults::skills(self.folder.root(), &self.home)
     }
 
     /// Fetches Rust's archives with `fetch` from now on, for tests.

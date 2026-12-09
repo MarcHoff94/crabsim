@@ -2683,6 +2683,7 @@ name = "crabsim-chat"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "chrono",
  "crabsim-catalogue",
  "flate2",
  "serde_json",

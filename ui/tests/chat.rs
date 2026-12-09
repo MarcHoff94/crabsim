@@ -246,7 +246,7 @@ fn crabsim_remembers_whether_the_chat_was_out_and_where_its_window_was() {
     // Docked back, it says so, and keeps its window's place for when it pops out again.
     panel.dock();
     panel.remembered().write(&file).unwrap();
-    assert_eq!(Remembered::read(&file), Remembered { out: false, place: Some(place.clone()) });
+    assert_eq!(Remembered::read(&file), Remembered { out: false, place: Some(place.clone()), sidebar: None, context_folded: false });
     // The file keeps what else is in it.
     std::fs::write(&file, r#"{"main":{"x":1},"chat":{"out":true}}"#).unwrap();
     panel.remembered().write(&file).unwrap();
@@ -503,4 +503,104 @@ fn a_change_an_agent_makes_to_the_open_model_says_what_it_touched() {
         .unwrap();
     assert!(matches!(workspace.check(), Some(crabsim_ui::workspace::ModelChange::Changed)));
     assert_eq!(workspace.apply_pending(), ["Press A"]);
+}
+
+// Earlier conversations (spec issue 174, PR 5).
+
+#[test]
+fn an_earlier_conversation_opens_through_the_workspace_and_the_list_shrinks_to_the_sidebar() {
+    let folder = Folder::new("earlier");
+    let (mut workspace, _started) = workspace(&folder, "earlier.acp");
+    let mut panel = ChatPanel::default();
+    assert_eq!(panel.list(), chat::List::Hidden, "only the header's button to start with");
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| chat.conversation().earlier().len() == 2);
+    let carry = workspace.chat().unwrap().conversation().carry_on().map(|earlier| earlier.id.clone());
+    assert_eq!(carry.as_deref(), Some("sess-2"), "a new conversation offers to carry on the latest");
+    panel.toggle_list();
+    assert_eq!(panel.list(), chat::List::Across, "Conversations shows the list across the chat");
+    workspace.chat_mut().unwrap().list_more();
+    until(&mut workspace, |chat| chat.conversation().earlier().len() == 3);
+    let generation = workspace.chat().unwrap().conversation().generation();
+    panel.follow(generation);
+    panel.comments.insert(1, "typed on a card".to_string());
+    workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+    panel.chose_conversation();
+    assert_eq!(panel.list(), chat::List::Side, "chosen, the list shrinks to the sidebar");
+    until(&mut workspace, |chat| !chat.conversation().loading() && chat.conversation().entries().len() == 7);
+    assert!(panel.follow(workspace.chat().unwrap().conversation().generation()), "another conversation shows");
+    assert!(panel.comments.is_empty(), "what was typed on the last one's cards goes");
+    assert!(matches!(&workspace.chat().unwrap().conversation().entries()[1], Entry::User { text, .. } if text == "Build the stator line"));
+    panel.fold();
+    assert!(panel.folded());
+    panel.toggle_list();
+    assert_eq!(panel.list(), chat::List::Across);
+    assert!(!panel.folded(), "the list opens unfolded");
+    panel.toggle_list();
+    assert_eq!(panel.list(), chat::List::Side, "and back to the conversation, with the sidebar");
+}
+
+#[test]
+fn crabsim_remembers_the_conversations_sidebar_and_whether_it_was_folded() {
+    let folder = Folder::new("sidebar");
+    let file = folder.0.join(chat::REMEMBERED_FILE);
+    let mut panel = ChatPanel::with_remembered(Remembered::read(&file));
+    assert_eq!(panel.list(), chat::List::Hidden);
+    panel.toggle_list();
+    panel.chose_conversation();
+    panel.fold();
+    panel.remembered().write(&file).unwrap();
+    assert_eq!(Remembered::read(&file).sidebar, Some(true));
+    let again = ChatPanel::with_remembered(Remembered::read(&file));
+    assert_eq!(again.list(), chat::List::Side, "the sidebar shows the next time");
+    assert!(again.folded());
+    // The list across the chat is never what opens: it shows as the sidebar.
+    panel.fold();
+    panel.toggle_list();
+    panel.remembered().write(&file).unwrap();
+    assert_eq!(Remembered::read(&file).sidebar, Some(false));
+    // Its Context section folds on its own (spec issue 174, PR 6).
+    assert!(!panel.context_folded());
+    panel.fold_context();
+    panel.remembered().write(&file).unwrap();
+    assert!(ChatPanel::with_remembered(Remembered::read(&file)).context_folded());
+}
+
+// What the trials asked for (spec issue 174, PR 6).
+
+/// A run the agent started gets a progress bar, read from the results store through the window's
+/// own catalogue, and read no more once it is done.
+#[test]
+fn a_run_the_agent_started_shows_how_far_it_has_got() {
+    let folder = Folder::new("runs");
+    {
+        let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+        let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/demo.json")).unwrap();
+        user.call("write_model", serde_json::json!({ "path": "line.json", "text": demo })).unwrap();
+        let started = user.call("start_run", serde_json::json!({ "model": "line.json", "length": "1h", "observations": 2 })).unwrap();
+        assert_eq!(started["run"], "run-1");
+        user.wait_for_runs();
+    }
+    let (mut workspace, _started) = workspace(&folder, "run-progress.acp");
+    workspace.open_chat(no_waker());
+    until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
+    let now = Instant::now();
+    assert_eq!(workspace.sync_runs(now), (false, false), "no run yet");
+    workspace.chat_mut().unwrap().send("Run line.json for an hour, twice");
+    allow(&mut workspace, 0);
+    until(&mut workspace, |chat| chat.conversation().tool("toolu_1").is_some_and(|call| !call.runs().is_empty()));
+    let (changed, going) = workspace.sync_runs(now);
+    assert!(changed);
+    let progress = workspace.run_progress("run-1").expect("read from the store").clone();
+    assert_eq!((progress.state.as_str(), progress.observations, progress.ended), ("done", 2, 2));
+    assert_eq!(progress.fraction(), 1.0);
+    assert_eq!(progress.text("run-1"), "run-1 done");
+    assert!(workspace.run_progress("run-9").is_none(), "a run the store doesn't know has no bar");
+    assert!(going, "run-9 may still turn up");
+    assert_eq!(workspace.sync_runs(now + Duration::from_secs(2)), (false, false), "read again, nothing changed, and an unknown run keeps no window drawing");
+    let mut running = progress.clone();
+    running.state = "running".to_string();
+    running.ended = 1;
+    assert_eq!(running.fraction(), 0.5);
+    assert_eq!(running.text("run-1"), "run-1: 1 of 2 observations ended");
 }

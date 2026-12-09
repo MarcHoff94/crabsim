@@ -19,6 +19,8 @@ path = "src/bin/crabsim-measure.rs"
 # Which of crabsim's operations only read, and an edit_model change in crabsim's words.
 crabsim-catalogue = { path = "../catalogue" }
 serde_json = "1"
+# The local time noted in the chat's log (spec issue 174, PR 6), already in the workspace through rmcp.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Installing agents from the ACP registry (spec issue 174, PR 3): checking a download's SHA-256 and
 # unpacking it, all in Rust. Fetching is the window's, so this crate needs no network or TLS.
 sha2 = "0.11"

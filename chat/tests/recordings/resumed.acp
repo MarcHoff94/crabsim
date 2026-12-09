@@ -1,0 +1,19 @@
+# An agent that resumes a conversation but doesn't replay it (spec issue 174, PR 5): crabsim says
+# which conversation this is, and shows only what follows; and one it couldn't open, after which a
+# new conversation starts.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":"*"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{},"resume":{}}},"authMethods":[],"agentInfo":{"name":"some-agent","title":"Some Agent","version":"1.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-new"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s-a","cwd":"/models","title":"Line A","updatedAt":"2026-12-08T19:00:00Z"},{"sessionId":"s-b","cwd":"/models","title":"Line B","updatedAt":"2026-12-07T19:00:00Z"}]}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/resume","params":{"sessionId":"s-a","cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":4,"result":{}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":5,"result":{"sessions":[{"sessionId":"s-a","cwd":"/models","title":"Line A","updatedAt":"2026-12-08T19:00:00Z"},{"sessionId":"s-b","cwd":"/models","title":"Line B","updatedAt":"2026-12-07T19:00:00Z"}]}}
+-> {"jsonrpc":"2.0","id":6,"method":"session/resume","params":{"sessionId":"s-b","cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"No conversation found with session ID: s-b"}}
+-> {"jsonrpc":"2.0","id":7,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":7,"result":{"sessionId":"s-c"}}
+-> {"jsonrpc":"2.0","id":8,"method":"session/list","params":{"cwd":"*"}}
+<- {"jsonrpc":"2.0","id":8,"result":{"sessions":[]}}

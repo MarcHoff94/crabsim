@@ -746,6 +746,7 @@ impl Conveyor {
 			cross.turned_last = cross.turning;
 			cross.stage = Stage::Approaching;
 			cross.turning = false;
+			cross.rotating = false;
 			cross.exit = None;
 			cross.decided = false;
 			// Into an object without geometry it is gone whole at once. Onto a conveyor, once its
@@ -1001,7 +1002,7 @@ impl Conveyor {
 		self.plan_mu(0, centre, 0.0, context);
 		let cross = self.cross.as_deref_mut().expect("only a cross conveyor turns MUs");
 		cross.stage = Stage::Switching;
-		cross.switch = Some(Timer::Until(now + cross.switch_time));
+		cross.switch = Some(Timer::Until(now + cross.stop_time()));
 	}
 
 	/// Chooses the exit of the MU on it, or of the one a conveyor before it is handing over, for
@@ -1024,15 +1025,15 @@ impl Conveyor {
 		let mu = mu.clone();
 		let mu = &mu;
 		if matches!(self.distribution, Distributing::Rules(_)) {
-			// Leaving sideways it lies the other way round from how it came in.
-			let mut turns = [false; 8];
+			// How it lies leaving by each exit: the other way round leaving sideways, unless turned.
+			let mut leaves = [false; 8];
 			for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
-				turns[exit] = at != side.opposite();
+				leaves[exit] = cross.leaves_crosswise(side, at, crosswise);
 			}
 			let (mu, from) = (mu.clone(), self.base.object_id);
-			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] };
+			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: leaves[exit] };
 			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, &offer, context) {
-				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 				return;
 			}
 		}
@@ -1040,7 +1041,7 @@ impl Conveyor {
 			let mu = mu.clone();
 			match self.exit_by_code(&mu, context) {
 				CodeExit::Decided(exit) => {
-					self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+					self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 					return;
 				}
 				CodeExit::Asked => return,
@@ -1052,15 +1053,15 @@ impl Conveyor {
 		let exit = if takes == 0 {
 			cross.exit_at(side.opposite())
 		} else {
-			// Leaving sideways it lies the other way round from how it came in.
-			let mut turns = [false; 8];
+			// How it lies leaving by each exit: the other way round leaving sideways, unless turned.
+			let mut leaves = [false; 8];
 			for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
-				turns[exit] = at != side.opposite();
+				leaves[exit] = cross.leaves_crosswise(side, at, crosswise);
 			}
 			let from = self.base.object_id;
-			choose_exit(self, others, takes, &|exit| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] }, context.time)
+			choose_exit(self, others, takes, &|exit| Offer { kind, from, from_belt: true, crosswise: leaves[exit] }, context.time)
 		};
-		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 	}
 
 	/// User code's answer for where the MU it lets in goes: an exit, none for hold, so it stays at
@@ -1102,9 +1103,9 @@ impl Conveyor {
 		self.handing_to.and(self.belt.front()).map(|on| (&on.mu, on.crosswise))
 	}
 
-	/// The switch time is over: the turning MU leaves sideways from the centre, keeping its
-	/// orientation, so it lies crosswise to its new way, or lengthwise again if it came in
-	/// crosswise.
+	/// The switch time, and any turn time, is over: the MU leaves from the centre towards its exit.
+	/// Sideways it keeps its orientation, so it lies crosswise to its new way, or lengthwise again
+	/// if it came in crosswise; turned, it leaves lengthwise (ADR 0034).
 	fn leave_sideways(&mut self, context: &mut EventContext) {
 		// Its rear crossed the side it came in by on its way to the centre.
 		self.flush_rear_in(context);
@@ -1112,9 +1113,11 @@ impl Conveyor {
 		cross.switch = None;
 		cross.stage = Stage::Leaving;
 		let side = cross.exit.map_or(cross.leg_from.opposite(), |exit| cross.exit_sides[exit]);
+		let sideways = side != cross.leg_from.opposite();
 		cross.leg_from = side.opposite();
 		(self.length, self.width) = cross.dimensions_from(side);
-		self.belt[0].crosswise = !self.belt[0].crosswise;
+		// Turned, it leaves lengthwise; otherwise sideways it lies the other way round.
+		self.belt[0].crosswise = if cross.rotating { false } else { self.belt[0].crosswise != sideways };
 		self.belt[0].along = self.extent(self.belt[0].mu.kind(), self.belt[0].crosswise).0;
 		let front = (self.length + self.along(&self.belt[0])) / 2.0;
 		self.plan_mu(0, front, self.speed, context);
@@ -1157,6 +1160,7 @@ impl Conveyor {
 		if let Some(cross) = self.cross.as_deref_mut() {
 			cross.stage = Stage::Approaching;
 			cross.turning = false;
+			cross.rotating = false;
 			cross.exit = None;
 			cross.decided = false;
 			cross.switch = None;

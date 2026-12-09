@@ -6,7 +6,9 @@
 //! Each MU's way across is a leg along one axis, from the side it starts at. Going straight
 //! through, that is its entry side and the leg runs to the opposite side. Turning, it runs to the
 //! centre, stands there for the switch time, and starts a second leg sideways from the centre,
-//! keeping its orientation, so it lies crosswise to its new way.
+//! keeping its orientation, so it lies crosswise to its new way. An exit side that turns MUs
+//! (ADR 0034) has an MU that would leave by it crosswise turned at the centre for the turn time,
+//! after any switch, so it leaves lengthwise; one that would leave lengthwise anyway isn't turned.
 
 use crate::flows::{DestinationId, NO_DESTINATION};
 use crate::routing::Routing;
@@ -105,6 +107,11 @@ pub struct Cross {
 	pub switch_time: SimTime,
 	/// How long it takes no MU after one that turned has left.
 	pub release_time: SimTime,
+	/// The exit sides that turn an MU that would leave by them crosswise, a bit per `Side::index`
+	/// (ADR 0034).
+	pub turns: u8,
+	/// How long turning an MU takes, after any switch.
+	pub turn_time: SimTime,
 	/// Each predecessor and the side it hands MUs over at.
 	pub(crate) entries: Vec<(u32, Side)>,
 	/// Each exit's side, by its place among the successors.
@@ -116,8 +123,10 @@ pub struct Cross {
 	/// The side the leg of the MU on it starts from.
 	pub(crate) leg_from: Side,
 	pub(crate) stage: Stage,
-	/// The MU on it turns at its centre.
+	/// The MU on it stops at its centre: to switch to a side exit, to be turned, or both.
 	pub(crate) turning: bool,
+	/// The MU on it is turned at its centre, so it leaves lengthwise (ADR 0034).
+	pub(crate) rotating: bool,
 	/// The exit it leaves by, chosen as the MU is allowed in. `None` where no exit takes it.
 	pub(crate) exit: Option<usize>,
 	/// The exit has been chosen for the MU on it, or the one coming in that it reserved room for.
@@ -187,6 +196,8 @@ impl Cross {
 			width,
 			switch_time: SimTime::from_secs(2),
 			release_time: SimTime::ZERO,
+			turns: 0,
+			turn_time: SimTime::from_secs(2),
 			entries: Vec::new(),
 			exit_sides: Vec::new(),
 			lists: Vec::new(),
@@ -194,6 +205,7 @@ impl Cross {
 			leg_from: Side::Back,
 			stage: Stage::Approaching,
 			turning: false,
+			rotating: false,
 			exit: None,
 			decided: false,
 			switch: None,
@@ -255,19 +267,44 @@ impl Cross {
 		self.switch = None;
 	}
 
-	/// The MU coming in from `side` leaves by `exit`: turning at the centre unless that exit is
-	/// straight across.
-	pub(crate) fn decide(&mut self, side: Side, exit: Option<usize>) {
+	/// Whether the exit side `side` turns MUs that would leave by it crosswise.
+	pub fn turns_at(&self, side: Side) -> bool {
+		self.turns & (1 << side.index()) != 0
+	}
+
+	/// Whether an MU coming in from `side`, crosswise or not, would leave by `exit_side`
+	/// crosswise: leaving sideways it lies the other way round from how it came in, unless that
+	/// side turns it.
+	pub(crate) fn leaves_crosswise(&self, side: Side, exit_side: Side, crosswise: bool) -> bool {
+		let sideways = exit_side != side.opposite();
+		(crosswise != sideways) && !self.turns_at(exit_side)
+	}
+
+	/// The MU coming in from `side`, crosswise or not, leaves by `exit`: stopping at the centre to
+	/// switch unless that exit is straight across, and to be turned where that exit side turns an
+	/// MU that would otherwise leave crosswise.
+	pub(crate) fn decide(&mut self, side: Side, exit: Option<usize>, crosswise: bool) {
 		self.leg_from = side;
 		self.exit = exit;
-		self.turning = exit.is_some_and(|exit| self.exit_sides[exit] != side.opposite());
+		let sideways = exit.is_some_and(|exit| self.exit_sides[exit] != side.opposite());
+		self.rotating = exit.is_some_and(|exit| self.turns_at(self.exit_sides[exit]) && crosswise != sideways);
+		self.turning = sideways || self.rotating;
 		self.decided = true;
+	}
+
+	/// How long the MU stopping at its centre stands there: the switch time to a side exit, and the
+	/// turn time if it is turned.
+	pub(crate) fn stop_time(&self) -> SimTime {
+		let sideways = self.exit.is_some_and(|exit| self.exit_sides[exit] != self.leg_from.opposite());
+		let switch = if sideways { self.switch_time } else { SimTime::ZERO };
+		switch + if self.rotating { self.turn_time } else { SimTime::ZERO }
 	}
 
 	/// The run's state goes: nothing on it, and its figures afresh.
 	pub(crate) fn reset(&mut self) {
 		self.stage = Stage::Approaching;
 		self.turning = false;
+		self.rotating = false;
 		self.exit = None;
 		self.decided = false;
 		self.switch = None;

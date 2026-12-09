@@ -474,6 +474,14 @@ impl ModelDescription {
         self.cross_mut(id).switch_time = switch_time;
     }
 
+    /// The exit sides of a cross conveyor that turn an MU that would leave by them crosswise, so
+    /// it leaves lengthwise, and how long turning takes, after any switch (ADR 0034).
+    pub fn set_turns(&mut self, id: u32, sides: &[Side], turn_time: SimTime) {
+        let cross = self.cross_mut(id);
+        cross.turns = sides.iter().fold(0, |bits, side| bits | (1 << side.index()));
+        cross.turn_time = turn_time;
+    }
+
     /// How long a cross conveyor takes no MU after one that turned has left.
     pub fn set_release_time(&mut self, id: u32, release_time: SimTime) {
         self.cross_mut(id).release_time = release_time;

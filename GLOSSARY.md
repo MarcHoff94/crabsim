@@ -583,4 +583,12 @@ _Avoid_: Task, batch
 The database in a models folder that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.
 
 **Skill**:
-Written instructions that teach an agent one kind of task with crabsim's operations, such as finding the bottleneck of a model.
+Written instructions that teach an agent one kind of task with crabsim's operations, such as finding the bottleneck of a model. crabsim ships some as defaults the user can replace or turn off, in the open `SKILL.md` format, loaded by the agent only when needed (ADR 0035).
+
+**First message**:
+What crabsim tells an agent before anything else: what crabsim is, how to pilot it, where to learn it, and that its job is to pin down what the system must do and may not do as requests. It is added to the agent's own prompt, never replacing it, and is the MCP server's instructions. crabsim's is a default the user can add to or replace (ADR 0035).
+_Avoid_: System prompt (the agent's own, which crabsim never replaces), note
+
+**Agent profile**:
+A Markdown file naming an agent to start in the chat, the skills and exactly the tools it gets, and its first message. crabsim ships one, "crabsim"; the user's own replace it by name (ADR 0035).
+_Avoid_: Agent (the AI itself), persona

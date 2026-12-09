@@ -2760,6 +2760,7 @@ dependencies = [
  "crabsim",
  "crabsim-catalogue",
  "crabsim-chat",
+ "crabsim-code",
  "crabsim-model",
  "dirs",
  "egui_commonmark",

@@ -26,5 +26,7 @@ egui_commonmark = { version = "=0.25.0", default-features = false, features = ["
 ureq = "3"
 
 [dev-dependencies]
+# Builds the example code module for the hook fields' tests.
+crabsim-code = { path = "../code-host" }
 # The checksums of downloads the chat's agent tests serve.
 sha2 = "0.11"

@@ -145,6 +145,8 @@ fn main() {
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
     let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
+    // And the Performance window's (spec issue 156, PR 4b).
+    let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
     if let Some(registry) = opts.registry {
         workspace.chat_agent_mut().set_registry_url(registry);
     }
@@ -218,7 +220,9 @@ fn main() {
             results_sort: SortBy::Model,
             statistics_open: false,
             log_open: false,
+            log_saved: None,
             performance_open: false,
+            performance_place,
             breakpoints: Vec::new(),
             performance_asked: false,
             log_while_racing: false,
@@ -304,7 +308,7 @@ fn main() {
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(StatusWindowPass, status_window_pass)
         .add_systems(PerformanceWindowPass, performance_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems)))
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
         .run();
 }
 
@@ -618,7 +622,7 @@ fn performance_window(
     mut ui: ResMut<Ui>,
     mut own: ResMut<PerformanceWindowOwn>,
     mut closing: MessageReader<WindowCloseRequested>,
-    windows: Query<(Entity, Option<&OnMonitor>, Has<PrimaryWindow>), With<Window>>,
+    windows: Query<(Entity, &Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
     monitors: Query<(Entity, &Monitor)>,
 ) {
     for request in closing.read() {
@@ -629,16 +633,41 @@ fn performance_window(
             ui.main_wanted = true;
         }
     }
+    let screens: Vec<(Entity, Screen)> = monitors
+        .iter()
+        .map(|(entity, monitor)| {
+            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
+            (entity, screen)
+        })
+        .collect();
+    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
+    // Where it is now, as the Status window keeps its own.
+    if let Some((window, _)) = own.0
+        && let Ok((_, window, on, _)) = windows.get(window)
+        && let WindowPosition::At(at) = window.position
+        && let Some(screen) = screen_of(on)
+    {
+        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
+        if ui.performance_place.as_ref() != Some(&place) {
+            ui.performance_place = Some(place);
+        }
+    }
     match (ui.performance_open, own.0) {
         (true, None) => {
-            let main_screen = windows.iter().find(|(.., primary)| *primary).and_then(|(_, on, _)| on.map(|on| on.0));
-            let other = monitors.iter().map(|(entity, _)| entity).find(|entity| Some(*entity) != main_screen);
-            let position = other.map_or(WindowPosition::Automatic, |screen| WindowPosition::Centered(MonitorSelection::Entity(screen)));
+            // Where it was, else the first time on a screen other than the main window's.
+            let main_screen = windows.iter().find(|(.., primary)| *primary).and_then(|(_, _, on, _)| screen_of(on));
+            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
+            let position = match crabsim_ui::chat::placement_or(ui.performance_place.as_ref(), &listed, main_screen, Placement::Automatic) {
+                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
+                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
+                Placement::Automatic => WindowPosition::Automatic,
+            };
+            let (width, height) = ui.performance_place.as_ref().map_or((620.0, 520.0), |place| (place.width, place.height));
             let window = commands
                 .spawn(Window {
                     title: "crabsim: performance".into(),
                     position,
-                    resolution: WindowResolution::new(620, 520),
+                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
                     resize_constraints: bevy::window::WindowResizeConstraints { min_width: 380.0, min_height: 260.0, ..default() },
                     focused: false,
                     ..default()
@@ -751,6 +780,26 @@ fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<Window
 
 /// Where `window.json` keeps the Status window's place, beside the chat's.
 const STATUS_REMEMBERED: &str = "status";
+
+/// Writes where the Performance window was, as the Status window's is written: once it closed, or
+/// as crabsim ends with it open.
+fn remember_the_performance_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
+    let Some(file) = &ui.remembered_file else { return };
+    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
+    let now = ui.performance_place.clone();
+    let saved = saved.get_or_insert_with(|| now.clone());
+    if *saved != now && (ending || !ui.performance_open) {
+        if let Some(place) = &now
+            && let Err(why) = crabsim_ui::chat::write_place(file, PERFORMANCE_REMEMBERED, place)
+        {
+            warn!("{why}");
+        }
+        *saved = now;
+    }
+}
+
+/// Where `window.json` keeps the Performance window's place.
+const PERFORMANCE_REMEMBERED: &str = "performance";
 
 /// Does what the Status window asked: an action, asking first where it must, the answer to its
 /// question, or giving the keys back to the main window.
@@ -963,8 +1012,12 @@ struct Ui {
     statistics_open: bool,
     /// Whether code's log window is open (spec issue 156, PR 4).
     log_open: bool,
+    /// What saving the log to a file last said.
+    log_saved: Option<String>,
     /// Whether the Performance window is open.
     performance_open: bool,
+    /// Where the Performance window is, or was when last open, kept in `window.json`.
+    performance_place: Option<WindowPlace>,
     /// Where user code halts the run: at objects, from their windows.
     breakpoints: Vec<crabsim::Breakpoint>,
     /// Whether the session was told to report its performance.
@@ -4891,6 +4944,9 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
     let mut chosen = None;
     let place = ui.canvas.map_or(egui::pos2(220.0, 520.0), |canvas| egui::pos2(canvas.min.x + 8.0, canvas.max.y - 268.0));
     let view = &ui.view;
+    let workspace = &ui.workspace;
+    let ui_saved = ui.log_saved.clone();
+    let mut saved = None;
     egui::Window::new("Log")
         .id(egui::Id::new("log window"))
         .open(&mut open)
@@ -4912,7 +4968,20 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
             if log.dropped() > 0 {
                 about.push_str(&format!(", {} older ones dropped", log.dropped()));
             }
-            window.label(egui::RichText::new(about).weak());
+            window.horizontal(|row| {
+                row.label(egui::RichText::new(about).weak());
+                let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
+                if save.clicked() {
+                    let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
+                    saved = Some(match workspace.save_log(log.lines().take(shown), name) {
+                        Ok(path) => format!("Saved {shown} lines to {path}"),
+                        Err(problem) => problem,
+                    });
+                }
+            });
+            if let Some(said) = &ui_saved {
+                window.label(egui::RichText::new(said).weak().small());
+            }
             let first = total.saturating_sub(LOG_DRAWN);
             let rows = total - first;
             let height = window.text_style_height(&egui::TextStyle::Monospace) + 2.0;
@@ -4945,6 +5014,9 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
             });
         });
     ui.log_open = open;
+    if saved.is_some() {
+        ui.log_saved = saved;
+    }
     chosen
 }
 
@@ -6509,7 +6581,11 @@ fn attributes_section(
                 return;
             }
             if let Some(choice) = form.distribution.as_mut() {
-                distribution_fields(fields, choice, &format!("{salt}{}", view.attribute));
+                commit |= distribution_fields(fields, choice, &format!("{salt}{}", view.attribute));
+                return;
+            }
+            if let Some(hook) = form.hook.as_mut() {
+                commit |= hook_fields(fields, hook, &format!("{salt}{}", view.attribute));
                 return;
             }
             if let Some(exits) = form.exits.as_mut() {
@@ -7852,7 +7928,42 @@ fn time_rules_field(ui: &mut egui::Ui, rules: &mut Option<String>) {
 
 /// A distribution strategy's choices: Round robin or Weighted, and for Weighted what it weighs,
 /// which totals come first, what it ranks, and the Drains it counts.
-fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, salt: &str) {
+fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, salt: &str) -> bool {
+    let mut commit = false;
+    // Code deciding first (ADR 0029), offered once the models folder has functions or it is set.
+    let mut coded = choice.code.is_some();
+    if (coded || !choice.functions.is_empty())
+        && ui
+            .checkbox(&mut coded, "Code")
+            .on_hover_text("A function of a code module decides where each MU goes: a successor, hold it, or what's below. Asked when the MU wants to leave, or as it enters")
+            .changed()
+    {
+        choice.code = coded.then(|| {
+            let mut code = crabsim_ui::attributes::HookForm::distribution(&serde_json::json!({}));
+            code.declare(&choice.functions, &choice.objects);
+            code
+        });
+    }
+    if let Some(code) = choice.code.as_mut() {
+        commit |= hook_fields(ui, code, salt);
+        ui.horizontal(|row| {
+            row.label("asked");
+            let shown = code.asked_on_entry.as_deref().map_or("when it wants to leave".to_string(), |point| format!("on entry, at its {}", point.replace('_', " ")));
+            egui::ComboBox::from_id_salt(("asked", salt)).selected_text(shown).show_ui(row, |menu| {
+                if menu.selectable_label(code.asked_on_entry.is_none(), "when it wants to leave").clicked() {
+                    code.asked_on_entry = None;
+                }
+                for (name, label) in crabsim_ui::attributes::TRIGGER_POINTS {
+                    if menu.selectable_label(code.asked_on_entry.as_deref() == Some(name), format!("on entry, at its {}", label.to_lowercase())).clicked() {
+                        code.asked_on_entry = Some(name.to_string());
+                    }
+                }
+            })
+            .response
+            .on_hover_text("When the function is asked: as the MU wants to leave, or already as it enters, its answer kept until then. A cross conveyor's is always asked as it lets the MU in");
+        });
+        ui.label(egui::RichText::new("else").weak().small());
+    }
     let mut ruled = choice.rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
@@ -7878,7 +7989,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
             .on_hover_text("The best-ranked successor that can take the MU, those ranking equal taking turns");
     });
     if !choice.weighted {
-        return;
+        return commit;
     }
     egui::Grid::new(("distribution", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
         grid.label("by");
@@ -7910,6 +8021,94 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
             ui.checkbox(ticked, drain.as_str());
         }
     }
+    commit
+}
+
+/// A call of code's fields (ADR 0029, spec issue 156, PR 4b): its function, chosen from those the
+/// models folder's modules declare, or none, a field per parameter it declares with its type, and
+/// for a hook on entry or exit the trigger points it is called at. Returns whether to apply it
+/// now, as when a field is left or a choice made.
+fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, salt: &str) -> bool {
+    let mut commit = false;
+    let known = hook.functions.iter().any(|function| function.function == hook.function);
+    let shown = match () {
+        _ if !hook.is_set() => "none".to_string(),
+        _ if known => hook.function.clone(),
+        _ => format!("{} (not in code/)", hook.function),
+    };
+    let none = if hook.at.is_some() { "none" } else { "choose a function" };
+    let mut chosen = None;
+    let combo = egui::ComboBox::from_id_salt(("function", salt)).selected_text(shown).width(220.0).show_ui(ui, |menu| {
+        if hook.at.is_some() && menu.selectable_label(!hook.is_set(), none).clicked() {
+            chosen = Some(String::new());
+        }
+        for function in &hook.functions {
+            let label = if function.parameters.is_empty() {
+                function.function.clone()
+            } else {
+                format!("{} ({})", function.function, function.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", "))
+            };
+            if menu.selectable_label(function.function == hook.function, label).clicked() {
+                chosen = Some(function.function.clone());
+            }
+        }
+        if hook.functions.is_empty() {
+            menu.label(egui::RichText::new("No code module in the models folder's code/ declares a function").weak());
+        }
+    });
+    combo.response.on_hover_text("The function of a code module it calls, `<module>.<function>`, from the modules built into the models folder's code/");
+    if let Some(function) = chosen {
+        hook.choose(&function);
+        // A function without parameters is complete as chosen.
+        commit |= hook.parameters.is_empty() || !hook.is_set();
+    }
+    if !hook.is_set() {
+        return commit;
+    }
+    if !hook.parameters.is_empty() {
+        egui::Grid::new(("parameters", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
+            let objects = hook.objects.clone();
+            for (place, parameter) in hook.parameters.iter_mut().enumerate() {
+                let kind = if parameter.ty.is_empty() { "not declared".to_string() } else { parameter.ty.clone() };
+                grid.label(&parameter.name).on_hover_text(format!("A parameter of the function, of type {kind}"));
+                grid.horizontal(|row| {
+                    match parameter.ty.as_str() {
+                        "bool" => {
+                            let mut on = matches!(parameter.text.trim(), "true" | "yes");
+                            if row.checkbox(&mut on, "").changed() {
+                                parameter.text = on.to_string();
+                                commit = true;
+                            }
+                        }
+                        "object" => {
+                            let hover = "An instance of the model, by its name";
+                            commit |= place_field(row, &mut parameter.text, &objects, (salt, "parameter", place), 140.0, "instance", hover, None);
+                        }
+                        _ => {
+                            let hint = match parameter.ty.as_str() {
+                                "int" => "whole number",
+                                "float" => "number",
+                                "time" => "time, such as 45s",
+                                _ => "",
+                            };
+                            commit |= row.add(egui::TextEdit::singleline(&mut parameter.text).hint_text(hint).desired_width(140.0)).lost_focus();
+                        }
+                    }
+                    row.label(egui::RichText::new(&kind).weak().small());
+                });
+                grid.end_row();
+            }
+        });
+    }
+    if let Some(at) = hook.at.as_mut() {
+        ui.horizontal(|row| {
+            row.label("at").on_hover_text("Where the MU is when it's called: on a conveyor, as its front, booking point or rear crosses; between objects without one, all are the one instant");
+            for (ticked, (_, label)) in at.iter_mut().zip(crabsim_ui::attributes::TRIGGER_POINTS) {
+                commit |= row.checkbox(ticked, label).changed();
+            }
+        });
+    }
+    commit
 }
 
 /// Each object's name under it, and counts of MUs where they aren't drawn, `text_size` pixels

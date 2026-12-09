@@ -355,6 +355,14 @@ Performance is the first thing to weigh in design trade-offs. It is a guideline 
 - **Performance:** none on models without code. A call costs about 190 ns, two and a half events (`cargo bench -p crabsim-code --bench calls`, `code-interface.md` and `performance-trade-offs.md`), almost the same natively, so most of it is the engine's path for code, by callgrind: the hook checks at every move once a model has any hook, `move_by_code` and `run_calls`. Not tuned: an idea in the ledger.
 - **Tests:** `code-host/tests/wasm.rs` (the example as WebAssembly and natively, checkpoints and Reset with state, timers and log lines, random numbers by seed, fuel, memory, a panic, a refused action, an answer that is no successor, the hook before Reset, modules of another version, importing WASI, without crabsim's functions or with hidden globals, parameters checked), `model/tests/code.rs`, the schema test, the CLI's and `start_run`'s, and the models folder's `code/`. The checkpoint test was checked to fail with the memory copy taken out, after a first version passed anyway because its count happened to be at a multiple of three.
 
+### User code in the window (PR 4b)
+
+Built on 2026-12-09 on `claude/user-code-window-4b`, stacked on PR 4a, without a design round of its own (spec issue 156's PR 4 says what the window gets).
+- **Hook fields:** an object window's On entry and On exit (`Form::hook`, `attributes::HookForm`) choose the function from those the models folder's `code/` modules declare (`Workspace::code_functions`, through `get_code`, given to the forms as `Names::functions`, with the instances as `Names::instances` for parameters of type object), or none, which takes the hook off; a field per parameter the function declares, in its order, typed by its declared type (a whole number, a number, a tick for a bool, a time, an instance completed from the model's, text), each checked as typed, and parameters the file gives that the function doesn't declare kept untyped so nothing is dropped silently; and its trigger points as ticks, the booking point alone left out of the file as the file writes it. A function not in `code/` shows as "(not in code/)". The Distribution field has a Code tick above Rules (offered once `code/` declares a function or the value has code), with the same fields and when it is asked: as the MU wants to leave, or on entry at a trigger point (`asked_on_entry`); the strategy below is its default. Before this a distribution by code opened in the window read as its default and would have been saved without its code.
+- **The log saved to a file:** the Log window's Save to file writes the lines up to shown time to `logs/<model>.log` in the models folder, as the CLI's `--code-log` writes them (`Workspace::save_log`, `LOGS_FOLDER`).
+- **The Performance window's place** is kept in `window.json` under `performance`, as the Status window's is (`remember_the_performance_window`).
+- **Not done:** breakpoints for agents (with PR 3c's testing a hook at a situation), peak memory.
+
 ### User code in the window (PR 4a)
 
 Built on 2026-12-09 on `claude/user-code-window`, stacked on PR 3a, without a design round of its own: spec issue 156's PR 4 says what the window gets, and the owner answered no question on it. Split by Claude into 4a (this) and 4b (hook fields with their parameters, a log file from the window, breakpoints for agents).
@@ -1075,7 +1083,7 @@ Done on 2026-11-07: the wiki was rewritten against today's code, with four pages
 - **Phase 4, finish user code (#156):**
   - PR 3a, code in the catalogue, built on `claude/project-thread-wml8sa` (see "User code (PR 3a)");
   - PR 3b, crabsim compiling code for agents with a pinned Rust;
-  - PR 4, the window for code: 4a on `claude/user-code-window` (log, Performance window, breakpoints), 4b the hook fields;
+  - PR 4, the window for code: 4a on `claude/user-code-window` (log, Performance window, breakpoints), 4b on `claude/user-code-window-4b` (hook fields, log file, the Performance window's place);
   - then a design round on user-defined attributes (#198).
 - **Phase 5, design rounds on modelling,** each a grilling session, then a spec and its PRs:
   - #129, failure profiles that take turns;

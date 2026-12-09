@@ -27,6 +27,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Where the window saves a model's code log, in the models folder.
+pub const LOGS_FOLDER: &str = "logs";
+
 /// The demo model, saved in a models folder made on a first start. Built in, so a downloaded
 /// program has it without the repository.
 const DEMO: &str = include_str!("../../models/demo.json");
@@ -930,7 +933,54 @@ impl Workspace {
 
     /// The names the inspector's forms offer: Drains, MU classes and destinations.
     pub fn names(&self) -> crate::attributes::Names {
-        crate::attributes::Names { drains: self.drains(), mu_classes: self.mu_classes(), destinations: self.destinations() }
+        crate::attributes::Names {
+            drains: self.drains(),
+            mu_classes: self.mu_classes(),
+            destinations: self.destinations(),
+            functions: self.code_functions(),
+            instances: self.model.instances.iter().map(|instance| instance.name.clone()).collect(),
+        }
+    }
+
+    /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the
+    /// CLI's `--code-log` writes them, with each line's object by `name` (spec issue 156, PR 4b).
+    /// Returns the file's path relative to the folder.
+    pub fn save_log<'a>(&self, lines: impl Iterator<Item = &'a crabsim::LoggedLine>, name: impl Fn(Option<u32>) -> String) -> Result<String, String> {
+        use std::io::Write;
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let opened = self.opened.as_deref().ok_or("no model file is open")?;
+        let stem = Path::new(opened).with_extension("log");
+        let relative = Path::new(LOGS_FOLDER).join(stem);
+        let path = catalogue.folder().root().join(&relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{} can't be made: {error}", parent.display()))?;
+        }
+        let file = std::fs::File::create(&path).map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        for line in lines {
+            writeln!(out, "{}  {}  {}: {}", crabsim::time::format_time_exact(line.time), name(line.object), line.function, line.message)
+                .map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        }
+        out.flush().map_err(|error| format!("{} can't be written: {error}", path.display()))?;
+        Ok(relative.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// The hook functions the code modules in the models folder's `code/` declare, through
+    /// `get_code`, for the hook fields to choose from (spec issue 156, PR 4b). None while no
+    /// folder is open or it has no code.
+    pub fn code_functions(&self) -> Vec<crate::attributes::CodeFunction> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
+        let Ok(got) = catalogue.call("get_code", json!({})) else { return Vec::new() };
+        got["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|module| module["functions"].as_array().cloned().unwrap_or_default())
+            .map(|function| {
+                let parameters: Vec<String> = function["parameters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters)
+            })
+            .collect()
     }
 
     /// The built-in class at the root of `class`'s chain, if it has a sound one.

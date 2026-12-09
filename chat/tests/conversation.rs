@@ -249,3 +249,103 @@ fn a_message_starting_with_a_slash_goes_to_the_agent_alone_as_its_command() {
     assert_eq!(conversation.send_attached("Which Station is the bottleneck?", &attached), Sent::Prompted);
     replay.finished(&mut conversation).unwrap();
 }
+
+// Earlier conversations (spec issue 174, PR 5).
+
+/// 2026-12-08T20:00:00Z, in seconds since 1970.
+const EIGHT_PM: i64 = 1_796_760_000;
+
+fn ids(conversation: &Conversation) -> Vec<&str> {
+    conversation.earlier().iter().map(|earlier| earlier.id.as_str()).collect()
+}
+
+#[test]
+fn earlier_conversations_are_listed_newest_first_without_the_open_one() {
+    let (mut conversation, mut replay) = replay("earlier.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(ids(&conversation), ["sess-2", "sess-1"], "the open one isn't earlier");
+    assert!(conversation.more_earlier(), "the agent has another page");
+    let earlier = &conversation.earlier()[0];
+    assert_eq!(earlier.name(), "Stator line simulation model");
+    assert_eq!(earlier.ago(EIGHT_PM).as_deref(), Some("2 h ago"));
+    // A title that is crabsim's note, as Claude's adapter gives a conversation it hasn't named.
+    assert_eq!(conversation.earlier()[1].name(), "A conversation of 2 Dec 2026");
+    assert_eq!(conversation.earlier()[1].ago(EIGHT_PM).as_deref(), Some("6 d ago"));
+    assert_eq!(conversation.carry_on().map(|earlier| earlier.id.as_str()), Some("sess-2"), "a new conversation offers the latest to carry on");
+    conversation.list_more();
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(ids(&conversation), ["sess-2", "sess-1", "sess-0"]);
+    assert!(!conversation.more_earlier());
+}
+
+#[test]
+fn an_earlier_conversation_is_loaded_with_its_history() {
+    let (mut conversation, mut replay) = replay("earlier.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.list_more();
+    replay.exchange(&mut conversation).unwrap();
+    let generation = conversation.generation();
+    conversation.open_earlier("sess-2").unwrap();
+    assert!(conversation.loading());
+    assert!(!conversation.can_switch(), "not while one is loading");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(!conversation.loading());
+    assert_eq!(*conversation.phase(), Phase::Ready);
+    assert!(conversation.generation() > generation, "the window forgets what it kept of the last one");
+    let entries = conversation.entries();
+    assert_eq!(entries[0], Entry::Note(NOTE.to_string()));
+    let Entry::User { text, steered: false, attached } = &entries[1] else { panic!("{:?}", entries[1]) };
+    assert_eq!(text, "Build the stator line", "crabsim's note and what went with it aren't the user's words");
+    assert_eq!(attached.model.as_deref(), Some("stator_line.json"));
+    assert_eq!(attached.objects, ["Winding 1", "Winding 2", "Press"]);
+    assert!(matches!(&entries[2], Entry::Agent { text, .. } if text == "I'll read where it stands."));
+    let Entry::Tool(status) = &entries[3] else { panic!("{:?}", entries[3]) };
+    assert_eq!(status.line(), "Read where stator_line.json stands");
+    assert_eq!(entries[4], Entry::Crabsim("[crabsim] The user answered your requests. In stator_line.json: carry on.".to_string()));
+    assert!(matches!(&entries[5], Entry::User { text, .. } if text == "and make it fast"));
+    assert!(matches!(&entries[6], Entry::Agent { text, .. } if text == "Done: the line is built."));
+    assert_eq!(entries.len(), 7);
+    assert_eq!(conversation.header().mode.as_deref(), Some("auto"));
+    assert_eq!(conversation.header().title.as_deref(), Some("Stator line simulation model"));
+    assert!(conversation.take_reading(), "its requests are read, for their cards");
+    assert_eq!(ids(&conversation), ["sess-1"]);
+    assert!(conversation.carry_on().is_none(), "it carries on already");
+
+    // A message goes without crabsim's note, which the conversation had.
+    assert_eq!(conversation.send("Is it done?"), Sent::Prompted);
+    assert_eq!(conversation.open_earlier("sess-1"), Err("Wait for the agent's turn to end, or stop it".to_string()));
+    assert_eq!(conversation.new_conversation(), Err("Wait for the agent's turn to end, or stop it".to_string()));
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready);
+
+    conversation.new_conversation().unwrap();
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(conversation.entries(), [Entry::Note(NOTE.to_string())]);
+    assert_eq!(conversation.header().title, None);
+    assert_eq!(conversation.carry_on().map(|earlier| earlier.id.as_str()), Some("sess-2"));
+}
+
+#[test]
+fn an_agent_that_only_resumes_carries_on_without_showing_the_history() {
+    let (mut conversation, mut replay) = replay("resumed.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.open_earlier("s-a").unwrap();
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready);
+    assert_eq!(conversation.entries()[1], Entry::Info("Carrying on “Line A”: the agent remembers it, and the chat shows what follows".to_string()));
+    assert_eq!(conversation.header().title.as_deref(), Some("Line A"));
+    conversation.open_earlier("s-b").unwrap();
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready, "a new conversation opened instead");
+    let Some(Entry::Info(said)) = conversation.entries().last() else { panic!("{:?}", conversation.entries()) };
+    assert_eq!(said, "The agent couldn't open “Line B”: No conversation found with session ID: s-b. This is a new conversation.");
+}
+
+#[test]
+fn an_agent_that_lists_nothing_offers_no_earlier_conversations() {
+    let (mut conversation, mut replay) = replay("first-turn.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(!conversation.lists_earlier());
+    assert!(conversation.earlier().is_empty());
+    assert!(conversation.open_earlier("sess-0").is_err());
+}

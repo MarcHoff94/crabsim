@@ -129,7 +129,7 @@ impl Operation for ValidateModel {
         // don't have and parameters that don't fit, as a run would refuse them.
         if problems.is_empty()
             && let Ok(model) = crabsim_model::load(&text)
-            && model.has_code()
+            && (model.has_code() || !model.libraries.is_empty())
         {
             let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
             let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();

@@ -34,12 +34,12 @@ pub(crate) struct Broken {
     pub class_attributes: HashSet<(usize, &'static str)>,
 }
 
-const TOP_LEVEL: [&str; 10] = ["$schema", "format_version", "description", "classes", "instances", "connections", "hooks", "stages", "requests", "expectations"];
+const TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "description", "classes", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
 /// An agreed line's fields, and `state` and `question`, which files written before requests held
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-const REQUEST: [&str; 10] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "expectations", "accepted"];
+const REQUEST: [&str; 11] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "expectations", "accepted"];
 const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
@@ -287,7 +287,11 @@ impl Reader {
                     }
                 }
             }
-        Model { schema, description, classes, instances, connections, hooks, expectations, requests, stages }
+        let libraries = match fields.get("libraries") {
+            None => Vec::new(),
+            Some(value) => self.libraries(value),
+        };
+        Model { schema, description, classes, instances, connections, hooks, libraries, expectations, requests, stages }
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -337,6 +341,9 @@ impl Reader {
                 }
             }
             Some(_) => self.problem(format!("{pointer}/drafts"), name, "`drafts` should be a list of draft lines"),
+        }
+        if let Some(value) = fields.get("publish") {
+            request.publish = self.publish(&format!("{pointer}/publish"), value, name);
         }
         match fields.get("thread") {
             None => {}
@@ -391,6 +398,44 @@ impl Reader {
             ),
         }
         (request, older)
+    }
+
+    /// The libraries a model names, each with the version it uses (spec issue 156, PR 3b-3).
+    fn libraries(&mut self, value: &Value) -> Vec<(String, u32)> {
+        let Some(fields) = value.as_object() else {
+            self.problem("/libraries".into(), None, "`libraries` names each library the model's hooks use with its version, such as {\"sorting\": 2}");
+            return Vec::new();
+        };
+        let mut libraries = Vec::new();
+        for (library, version) in fields {
+            let pointer = format!("/libraries/{}", escape(library));
+            if !crate::is_library_name(library) {
+                self.problem(pointer.clone(), None, format!("`{library}` isn't a library's name: lowercase letters, digits and underscores, starting with a letter"));
+                continue;
+            }
+            match version.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)) {
+                Some(version) => libraries.push((library.clone(), version as u32)),
+                None => self.problem(pointer, None, format!("library `{library}` needs the version the model uses, a whole number from 1")),
+            }
+        }
+        libraries
+    }
+
+    /// What a request asks to publish: a module of its model's own code as a library's version.
+    fn publish(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Publish> {
+        let fields = self.object(value, pointer, name, "a publish entry", &["module", "library", "version"])?;
+        let module = fields.get("module").and_then(|value| self.text(value, &format!("{pointer}/module"), name));
+        let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
+        let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
+        match (module, library, version) {
+            (Some(module), Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => {
+                Some(crate::Publish { module, library, version: version as u32 })
+            }
+            _ => {
+                self.problem(pointer.to_string(), name, "a publish entry has `module`, the model's own module, `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                None
+            }
+        }
     }
 
     /// One draft line of a request: a line written as an expectation is, possibly naming the

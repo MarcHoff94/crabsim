@@ -161,6 +161,19 @@ pub struct Request {
     /// The user's answers and the notes of what changed since, oldest first.
     pub thread: Vec<Said>,
     pub state: RequestState,
+    /// A module of the agent's own model's code the request asks the user to publish as a
+    /// version of a library, which accepting it does (spec issue 156, PR 3b-3).
+    pub publish: Option<Publish>,
+}
+
+// Publishing a module of a model's own code as a version of a library that every model may
+// name (spec issue 156, PR 3b-3): frozen in `code/lib/<library>/v<version>/` once accepted.
+// Plain comments, since its schema is in get_status's tool, whose size is budgeted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Publish {
+    pub module: String,
+    pub library: String,
+    pub version: u32,
 }
 
 /// Whom a waiting request waits for.

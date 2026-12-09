@@ -139,3 +139,48 @@ fn a_model_without_code_builds_as_ever() {
     };
     assert_eq!(run(with), run(without));
 }
+
+#[test]
+fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
+    let mut file = every_nth();
+    file["libraries"] = json!({ "sorting": 2, "routing_v": 1 });
+    file["requests"] = json!([{ "id": "r1", "reason": "share it", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 3 } }]);
+    let model = load(&file.to_string()).unwrap();
+    assert_eq!(model.library_version("sorting"), Some(2));
+    assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: "routing".into(), library: "sorting".into(), version: 3 }));
+    let saved = model.save();
+    assert_eq!(load(&saved).unwrap(), model);
+    assert!(saved.contains("\"libraries\""), "{saved}");
+
+    file["libraries"] = json!({ "Sorting": 1, "fine": 0 });
+    file["requests"][0]["publish"]["version"] = json!(0);
+    let problems = messages(&load(&file.to_string()).unwrap_err());
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("`Sorting` isn't a library's name")), "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("library `fine` needs the version")), "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("a publish entry has")), "{problems:?}");
+}
+
+#[test]
+fn a_hook_calls_a_library_the_model_names_at_its_version() {
+    let folder = folder("library");
+    std::fs::remove_file(folder.join("code/routing.wasm")).unwrap();
+    std::fs::create_dir_all(folder.join("code/lib/routing")).unwrap();
+    std::fs::copy(testing::routing(), folder.join("code/lib/routing/v2.wasm")).unwrap();
+    let mut file = every_nth();
+    file["libraries"] = json!({ "routing": 2 });
+    let model = load(&file.to_string()).unwrap();
+    let (library, problems) = model.load_code(&folder, Some("line.json"));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(model.code_problems(&library).is_empty());
+
+    // Another version isn't there; nor may the model's own code have a module of its name.
+    file["libraries"] = json!({ "routing": 1 });
+    let (_, problems) = load(&file.to_string()).unwrap().load_code(&folder, Some("line.json"));
+    assert_eq!(problems[0].pointer, "/libraries/routing");
+    assert!(problems[0].message.contains("no library `routing` version 1"), "{problems:?}");
+    file["libraries"] = json!({ "routing": 2 });
+    std::fs::create_dir_all(folder.join("code/models/line/routing")).unwrap();
+    let (_, problems) = load(&file.to_string()).unwrap().load_code(&folder, Some("line.json"));
+    assert!(problems[0].message.contains("ambiguous"), "{problems:?}");
+}

@@ -47,6 +47,13 @@
       "description": "The model's hooks around crabsim's own Init and Reset, each running user code (ADR 0029).",
       "$ref": "#/$defs/ModelHooksFile"
     },
+    "libraries": {
+      "description": "The libraries the model's hooks may call, each with the version it uses, such as `{\"sorting\": 2}`, which lets a hook call `sorting.<function>` from `code/lib/sorting/v2.wasm`. A library and a module of the model's own code can't share a name.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/LibraryVersion"
+      }
+    },
     "stages": {
       "description": "How each stage's checks run (ADR 0030), where they differ from the defaults: verification a day after no warm-up, one deterministic observation; validation a day, ten observations.",
       "$ref": "#/$defs/StagesFile"
@@ -1376,6 +1383,12 @@
         "code"
       ]
     },
+    "LibraryVersion": {
+      "description": "A library's version a model uses, a whole number from 1.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
     "StagesFile": {
       "description": "Each stage's run settings.",
       "type": "object",
@@ -1453,6 +1466,10 @@
         "state": {
           "description": "`waiting`, the default, `accepted` or `declined`, which only the user answers. Whether it is met, broken or superseded is what crabsim's checks and later requests say, never written here. An older file's `open` and `built` are read as waiting, or accepted with `accepted`.",
           "$ref": "#/$defs/RequestStateFile"
+        },
+        "publish": {
+          "description": "A module of the agent's own model's code to publish as a version of a library, which accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.",
+          "$ref": "#/$defs/PublishFile"
         },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
@@ -1605,6 +1622,33 @@
           "type": "string",
           "const": "built"
         }
+      ]
+    },
+    "PublishFile": {
+      "description": "A request's publish entry (spec issue 156): a module of the model's own code to publish as a library's version.",
+      "type": "object",
+      "properties": {
+        "module": {
+          "description": "The module, in the model's own code folder.",
+          "type": "string"
+        },
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "version": {
+          "description": "The version it becomes: 1 for a new library, else the next.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "library",
+        "version"
       ]
     },
     "ExpectationFile": {

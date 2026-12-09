@@ -5891,6 +5891,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             if let Some(restatement) = &request.restatement {
                 prose(card, restatement);
             }
+            if let Some(publish) = &request.publish {
+                prose(card, publish);
+            }
             for draft in &request.drafts {
                 let key = (request.id.clone(), draft.id.clone());
                 let (mark, colour) = verdict_mark(draft);
@@ -6170,6 +6173,9 @@ fn request_row(list: &mut egui::Ui, request: &RequestLine, names: &[String], sta
             }
             if let Some(restatement) = &request.restatement {
                 prose(inside, restatement);
+            }
+            if let Some(publish) = &request.publish {
+                prose(inside, publish);
             }
             for draft in &request.drafts {
                 inside.horizontal_wrapped(|row| {
@@ -9203,6 +9209,9 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
         }
         if let Some(restatement) = &card.restatement {
             inside.label(restatement);
+        }
+        if let Some(publish) = &card.publish {
+            inside.label(publish);
         }
         for draft in &card.drafts {
             inside.add(egui::Label::new(egui::RichText::new(&draft.text).monospace()).wrap());

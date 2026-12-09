@@ -15,11 +15,11 @@ mod check;
 mod code;
 pub mod ends;
 pub use ends::EndFit;
-pub use code::{model_code_folder, CODE_FOLDER, MODELS_CODE};
+pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIBRARIES, MODELS_CODE};
 pub mod decisions;
 pub use decisions::{DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, Draft, Line, LinePlace, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
+pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
@@ -114,6 +114,10 @@ pub struct Model {
     pub connections: Vec<Connection>,
     /// The model's hooks around Init and Reset (ADR 0029). None by default.
     pub hooks: ModelHooks,
+    /// The libraries its hooks may call, each with the version it uses, in the file's order
+    /// (spec issue 156, PR 3b-3): `{"sorting": 2}` lets a hook call `sorting.<function>` from
+    /// `code/lib/sorting/v2.wasm`.
+    pub libraries: Vec<(String, u32)>,
     /// What the model must achieve, each a check crabsim judges on its own (ADR 0030), in the
     /// order the file lists them: exactly what is agreed, the user's own and those of accepted
     /// requests.
@@ -440,6 +444,20 @@ pub fn is_function_name(text: &str) -> bool {
         && !function.is_empty()
         && module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && function.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `text` names a library: lowercase letters, digits and `_`, starting with a letter,
+/// as a module of a model's own code is named, which it is published from.
+pub fn is_library_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase()) && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && text.len() <= 64
+}
+
+impl Model {
+    /// The version the model names of a library, if it names it.
+    pub fn library_version(&self, library: &str) -> Option<u32> {
+        self.libraries.iter().find(|(name, _)| name == library).map(|(_, version)| *version)
+    }
 }
 
 /// A trigger point's name in a file.

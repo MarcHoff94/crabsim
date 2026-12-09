@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<WriteCode>(), entry::<EditCode>(), entry::<UndoCode>(), entry::<AdoptCode>(), entry::<BuildCode>(), entry::<AllowRust>()]
+    vec![entry::<WriteCode>(), entry::<EditCode>(), entry::<UndoCode>(), entry::<AdoptCode>(), entry::<BuildCode>(), entry::<AllowRust>(), entry::<RemoveLibrary>()]
 }
 
 /// The most bytes a source file may hold.
@@ -469,7 +469,15 @@ fn build_module(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str,
     if !crate_folder.join("Cargo.toml").is_file() {
         return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}` has no module `{module}`: write its first file with write_code")));
     }
-    let built = rust::build(toolchain, &crate_folder, module).map_err(OperationError::run_error)?;
+    let key = format!("{}/{module}.wasm", model_code_folder(model));
+    build_crate(toolchain, &crate_folder, module, &folder.join(format!("{module}.wasm")), key)
+}
+
+/// Builds the crate in `crate_folder` as module `name`, writing its `.wasm` to `wasm`, called
+/// `key` in what it says, when it builds and loads.
+fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, name: &str, wasm_file: &std::path::Path, key: String) -> Result<BuiltModule, OperationError> {
+    let module = name;
+    let built = rust::build(toolchain, crate_folder, module).map_err(OperationError::run_error)?;
     let mut problems = built.problems;
     let Some(wasm) = built.wasm else {
         return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
@@ -479,8 +487,7 @@ fn build_module(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str,
         problems.push(rust::BuildProblem { level: "error".to_string(), file: None, line: None, column: None, message: format!("it built, but crabsim can't load it: {error}"), rendered: String::new() });
         return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
     }
-    let key = format!("{}/{module}.wasm", model_code_folder(model));
-    std::fs::write(folder.join(format!("{module}.wasm")), &wasm).map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))?;
+    std::fs::write(wasm_file, &wasm).map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))?;
     let functions = library
         .module(module)
         .map(|loaded| {
@@ -495,6 +502,131 @@ fn build_module(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str,
         })
         .unwrap_or_default();
     Ok(BuiltModule { module: module.to_string(), built: true, wasm: Some(key), functions, problems })
+}
+
+// --- libraries (PR 3b-3) ---
+
+/// The versions of `library` there are in `folder`, a models folder, in order: each `v<N>/`
+/// folder of sources or `v<N>.wasm` in `code/lib/<library>/`.
+pub(crate) fn library_versions(folder: &std::path::Path, library: &str) -> Vec<u32> {
+    let mut versions: Vec<u32> = std::fs::read_dir(folder.join(crabsim_model::library_folder(library)))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let number = name.strip_prefix('v')?;
+            number.strip_suffix(".wasm").unwrap_or(number).parse().ok()
+        })
+        .filter(|version| *version >= 1)
+        .collect();
+    versions.sort_unstable();
+    versions.dedup();
+    versions
+}
+
+/// The libraries in a models folder, by name.
+pub(crate) fn libraries(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder.join(crabsim_model::CODE_FOLDER).join(crabsim_model::LIBRARIES))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| crabsim_model::is_library_name(name))
+        .collect();
+    names.sort();
+    names
+}
+
+/// What publishing a library's version did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Published {
+    pub library: String,
+    pub version: u32,
+    /// Whether its `.wasm` was built: it is built later, before a run naming it, while Rust isn't
+    /// installed.
+    pub built: bool,
+}
+
+/// Publishes `publish.module` of `model`'s own code as `publish.library`'s `publish.version`:
+/// copies its sources into `code/lib/<library>/v<N>/`, frozen, and builds its `.wasm` when Rust is
+/// installed. Refused if that version is there already, or the module doesn't build, leaving
+/// nothing behind.
+pub(crate) fn publish(catalogue: &Catalogue, model: &str, publish: &crabsim_model::Publish) -> Result<Published, OperationError> {
+    let crabsim_model::Publish { module, library, version } = publish;
+    let root = catalogue.folder().root();
+    let source = catalogue.folder().subfolder(&format!("{}/{module}", model_code_folder(model)))?;
+    if !source.join("src").is_dir() {
+        return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}` has no module `{module}` to publish any more")));
+    }
+    if library_versions(root, library).contains(version) {
+        return Err(OperationError::new(
+            ErrorKind::Conflict,
+            format!("library `{library}` has a version {version} already, published since the request was made: decline it, and the agent proposes the next"),
+        ));
+    }
+    let library_key = crabsim_model::library_folder(library);
+    let target = catalogue.folder().subfolder(&format!("{library_key}/v{version}"))?;
+    copy_sources(&source, &target)?;
+    let mut built = false;
+    if let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) {
+        match build_library(&toolchain, root, library, *version) {
+            Ok(()) => built = true,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(error);
+            }
+        }
+    }
+    Ok(Published { library: library.clone(), version: *version, built })
+}
+
+/// Copies a crate's sources, all but what a build left, from one folder into another.
+fn copy_sources(from: &std::path::Path, to: &std::path::Path) -> Result<(), OperationError> {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(relative) = stack.pop() {
+        for entry in std::fs::read_dir(from.join(&relative)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let inner = relative.join(&name);
+            if entry.path().is_dir() {
+                if name != "target" {
+                    stack.push(inner);
+                }
+                continue;
+            }
+            if relative.as_os_str().is_empty() && name == "Cargo.lock" {
+                continue;
+            }
+            let into = to.join(&inner);
+            if let Some(parent) = into.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
+            }
+            std::fs::copy(entry.path(), &into).map_err(|error| OperationError::run_error(format!("`{}` can't be copied: {error}", entry.path().display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds `library`'s `version` from its frozen sources into `code/lib/<library>/v<N>.wasm`.
+fn build_library(toolchain: &rust::Toolchain, root: &std::path::Path, library: &str, version: u32) -> Result<(), OperationError> {
+    let crate_folder = root.join(crabsim_model::library_folder(library)).join(format!("v{version}"));
+    let key = crabsim_model::library_wasm(library, version);
+    let built = build_crate(toolchain, &crate_folder, library, &root.join(&key), key)?;
+    if built.built {
+        return Ok(());
+    }
+    let lines: Vec<String> = built
+        .problems
+        .iter()
+        .filter(|problem| problem.level == "error")
+        .take(5)
+        .map(|problem| match (&problem.file, problem.line) {
+            (Some(file), Some(line)) => format!("{file}:{line}: {}", problem.message),
+            _ => problem.message.clone(),
+        })
+        .collect();
+    Err(OperationError::new(ErrorKind::InvalidModel, format!("library `{library}` version {version} doesn't build: {}", lines.join("; "))))
 }
 
 pub struct BuildCode;
@@ -535,10 +667,12 @@ impl Operation for BuildCode {
             }
             None => own_modules(catalogue, &input.path)?.1,
         };
-        if modules.is_empty() {
+        let names_libraries = std::fs::read_to_string(catalogue.folder().model_file(&input.path)?).ok().and_then(|text| crabsim_model::load(&text).ok()).is_some_and(|model| !model.libraries.is_empty());
+        if modules.is_empty() && !names_libraries {
             return Err(OperationError::new(ErrorKind::NotFound, format!("`{}` has no code of its own to build: write a module with write_code first", input.path)));
         }
         let toolchain = toolchain(catalogue, cancelled)?;
+        build_libraries(catalogue, &input.path)?;
         let built = modules.iter().map(|module| build_module(catalogue, &toolchain, &input.path, module)).collect::<Result<Vec<_>, _>>()?;
         Ok(CodeBuilt { modules: built })
     }
@@ -548,6 +682,7 @@ impl Operation for BuildCode {
 /// `.wasm`, refusing the run if one doesn't build. A caller that may not read the model's code
 /// is told which module, not what its compiler said.
 pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
+    build_libraries(catalogue, model)?;
     let (folder, modules) = own_modules(catalogue, model)?;
     let stale: Vec<&String> = modules.iter().filter(|module| rust::stale(&folder.join(module.as_str()), &folder.join(format!("{module}.wasm")))).collect();
     if stale.is_empty() {
@@ -583,6 +718,102 @@ pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), Oper
         }
     }
     Ok(())
+}
+
+/// Builds each version of a library `model` names whose sources are there but not its `.wasm`,
+/// such as one published while Rust wasn't installed.
+fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
+    let root = catalogue.folder().root();
+    let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
+    let Ok(read) = crabsim_model::load(&text) else { return Ok(()) };
+    let unbuilt: Vec<&(String, u32)> = read
+        .libraries
+        .iter()
+        .filter(|(library, version)| !root.join(crabsim_model::library_wasm(library, *version)).is_file() && root.join(crabsim_model::library_folder(library)).join(format!("v{version}")).is_dir())
+        .collect();
+    if unbuilt.is_empty() {
+        return Ok(());
+    }
+    let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
+        let names: Vec<String> = unbuilt.iter().map(|(library, version)| format!("`{library}` version {version}")).collect();
+        return Err(OperationError::new(ErrorKind::NotAllowed, format!("library {} isn't built yet, and Rust isn't installed to build it: call build_code, which asks the user to allow Rust", names.join(", "))));
+    };
+    for (library, version) in unbuilt {
+        build_library(&toolchain, root, library, *version)?;
+    }
+    Ok(())
+}
+
+// --- remove_library ---
+
+pub struct RemoveLibrary;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveLibraryInput {
+    pub library: String,
+    pub version: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct LibraryRemoved {
+    pub library: String,
+    pub version: u32,
+    /// The library's versions left.
+    pub left: Vec<u32>,
+}
+
+impl Operation for RemoveLibrary {
+    const NAME: &'static str = "remove_library";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library from `code/lib/`, its sources and its module. Refused while a model file names that version in its `libraries`.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    const USER_ONLY: bool = true;
+    type Input = RemoveLibraryInput;
+    type Output = LibraryRemoved;
+
+    fn run(catalogue: &Catalogue, input: RemoveLibraryInput) -> Result<LibraryRemoved, OperationError> {
+        if !catalogue.source().is_user() {
+            return Err(OperationError::invalid_input(format!("`{}` is only for the user, through the UI or the CLI", Self::NAME)));
+        }
+        let RemoveLibraryInput { library, version } = input;
+        if !crabsim_model::is_library_name(&library) {
+            return Err(OperationError::invalid_input(format!("`{library}` isn't a library's name")));
+        }
+        let root = catalogue.folder().root().to_path_buf();
+        if !library_versions(&root, &library).contains(&version) {
+            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}")));
+        }
+        let models = crate::model_files::ListModels::run(catalogue, crate::model_files::ListModelsInput { folder: None })?.models;
+        let naming: Vec<String> = models
+            .into_iter()
+            .filter(|model| {
+                let Ok(path) = catalogue.folder().model_file(model) else { return false };
+                let Ok(text) = std::fs::read_to_string(path) else { return false };
+                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|value| value["libraries"][library.as_str()].as_u64() == Some(u64::from(version)))
+            })
+            .collect();
+        if !naming.is_empty() {
+            return Err(OperationError::new(
+                ErrorKind::Conflict,
+                format!("{} names `{library}` version {version}: change it to another version first", naming.iter().map(|model| format!("`{model}`")).collect::<Vec<_>>().join(", ")),
+            ));
+        }
+        let folder = catalogue.folder().subfolder(&crabsim_model::library_folder(&library))?;
+        let sources = folder.join(format!("v{version}"));
+        if sources.is_dir() {
+            std::fs::remove_dir_all(&sources).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", sources.display())))?;
+        }
+        let wasm = folder.join(format!("v{version}.wasm"));
+        if wasm.is_file() {
+            std::fs::remove_file(&wasm).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", wasm.display())))?;
+        }
+        let left = library_versions(&root, &library);
+        if left.is_empty() {
+            let _ = std::fs::remove_dir(&folder);
+        }
+        Ok(LibraryRemoved { library, version, left })
+    }
 }
 
 // --- allow_rust ---

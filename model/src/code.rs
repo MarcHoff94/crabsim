@@ -26,6 +26,20 @@ pub fn model_code_folder(model: &str) -> String {
     format!("{CODE_FOLDER}/{MODELS_CODE}/{stem}")
 }
 
+/// The folder in `code/` holding the libraries (spec issue 156, PR 3b-3): library `sorting`'s
+/// version 2 is `code/lib/sorting/v2.wasm`, its sources frozen in `code/lib/sorting/v2/`.
+pub const LIBRARIES: &str = "lib";
+
+/// A library's folder, relative to the models folder.
+pub fn library_folder(library: &str) -> String {
+    format!("{CODE_FOLDER}/{LIBRARIES}/{library}")
+}
+
+/// A library version's module, relative to the models folder.
+pub fn library_wasm(library: &str, version: u32) -> String {
+    format!("{}/v{version}.wasm", library_folder(library))
+}
+
 /// A call of code in the file, where it is and whose it is.
 struct Named<'m> {
     call: &'m CodeCall,
@@ -71,7 +85,9 @@ impl Model {
     }
 
     /// Loads the code modules the hooks name, with a problem where each one that can't be loaded
-    /// is first named: from the model's own code folder (`model_code_folder`) when `model`, its
+    /// is first named: a library the model names from its version in `code/lib/` (a problem at
+    /// `/libraries/<name>` if that version isn't there, or the model's own code has a module of
+    /// that name), else from the model's own code folder (`model_code_folder`) when `model`, its
     /// path in the models folder, is given and the module is there, else from `code/`, shared by
     /// every model.
     pub fn load_code(&self, models_folder: &Path, model: Option<&str>) -> (Library, Vec<Problem>) {
@@ -79,8 +95,36 @@ impl Model {
         let own = model.map(|model| models_folder.join(model_code_folder(model)));
         let mut library = Library::new();
         let mut problems = Vec::new();
+        for (name, version) in &self.libraries {
+            let pointer = format!("/libraries/{}", escape(name));
+            if let Some(own) = &own
+                && (own.join(format!("{name}.wasm")).is_file() || own.join(name).is_dir())
+            {
+                problems.push(Problem { pointer, name: None, message: format!("the model's own code has a module `{name}` too, so `{name}.…` would be ambiguous: rename one") });
+                continue;
+            }
+            let path = models_folder.join(library_wasm(name, *version));
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if let Err(message) = library.load_wasm(name, &bytes) {
+                        problems.push(Problem { pointer, name: None, message });
+                    }
+                }
+                Err(_) => {
+                    let message = if models_folder.join(library_folder(name)).join(format!("v{version}")).is_dir() {
+                        format!("library `{name}` version {version} isn't built yet: building the model's code builds it")
+                    } else {
+                        format!("there is no library `{name}` version {version} in {}", library_folder(name))
+                    };
+                    problems.push(Problem { pointer, name: None, message });
+                }
+            }
+        }
         let calls = self.code_calls();
         for module in self.code_modules() {
+            if self.library_version(&module).is_some() {
+                continue;
+            }
             let folder = match &own {
                 Some(own) if own.join(format!("{module}.wasm")).is_file() => own,
                 _ => &shared,

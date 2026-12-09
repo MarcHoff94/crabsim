@@ -38,6 +38,8 @@ pub struct GetCodeInput {
     pub file: Option<String>,
     /// With `file`, the first line to give, from 1.
     pub from_line: Option<usize>,
+    /// A library's.
+    pub version: Option<u32>,
 }
 
 /// A hook function a module declares.
@@ -56,6 +58,9 @@ pub struct CodeModule {
     /// The model's own, in `code/models/<model>/`, rather than shared by every model in `code/`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
+    /// A library's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
     /// The SHA-256 of its `.wasm`, as runs record it, unless it can't be loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
@@ -96,7 +101,7 @@ pub struct GetCodeOutput {
 
 impl Operation for GetCode {
     const NAME: &'static str = "get_code";
-    const DESCRIPTION: &'static str = "Gives the user code in the models folder's `code/` (ADR 0029): each WebAssembly module with its SHA-256, the hook functions it declares with their parameters, why crabsim can't run it if so, and the source files beside it in `code/<module>/`. With `module` and `file`, a source file's text instead, up to 64 KB at a time from `from_line`. With `path`, a model file, its own code in `code/models/<model>/` first (`own`), which only the user and the agent holding the model's claim read; write_code writes it. A model's hooks name a function as `<module>.<function>`, from its own modules, else the shared ones; model_file_format's `code` topic says how.";
+    const DESCRIPTION: &'static str = "Gives the user code in `code/`: each WebAssembly module with its SHA-256, its hook functions with their parameters, why crabsim can't run it if so, and its source files. With `module` and `file`, a source file's text, 64 KB at a time from `from_line`. With `path`, a model file, its own code first (`own`), read only by the user and the agent holding its claim. Libraries (`code/lib/`) come last with their `version`, read by all. Writing it: model_file_format topic `code`.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetCodeInput;
     type Output = GetCodeOutput;
@@ -120,28 +125,41 @@ impl Operation for GetCode {
             let Some(module) = &input.module else {
                 return Err(OperationError::invalid_input("give the `module` whose source `file` is"));
             };
-            let place = match &own {
-                Some((_, relative)) if own_names.contains(module) => relative.clone(),
+            let place = match (&own, input.version) {
+                (_, Some(version)) => format!("{}/v{version}", crabsim_model::library_folder(module)),
+                (Some((_, relative)), None) if own_names.contains(module) => relative.clone(),
                 _ => CODE_FOLDER.to_string(),
             };
+            if input.version.is_some() {
+                let place = place.rsplit_once('/').map_or(place.clone(), |(folder, _)| folder.to_string());
+                let version = format!("v{}", input.version.unwrap_or_default());
+                let mut text = source_text(catalogue, &place, &version, file, input.from_line.unwrap_or(1))?;
+                text.module = module.clone();
+                return Ok(GetCodeOutput { modules: Vec::new(), source: Some(text) });
+            }
             return Ok(GetCodeOutput { modules: Vec::new(), source: Some(source_text(catalogue, &place, module, file, input.from_line.unwrap_or(1))?) });
         }
+        let root = catalogue.folder().root();
         let mut names: Vec<(String, bool)> = own_names.iter().map(|name| (name.clone(), true)).collect();
         names.extend(module_names(&folder, true).into_iter().filter(|name| !own_names.contains(name)).map(|name| (name, false)));
+        let mut libraries: Vec<(String, u32)> =
+            crate::code_files::libraries(root).into_iter().flat_map(|library| crate::code_files::library_versions(root, &library).into_iter().map(move |version| (library.clone(), version))).collect();
         if let Some(module) = &input.module {
-            names.retain(|(name, _)| name == module);
-            if names.is_empty() {
-                let all: Vec<String> = own_names.iter().cloned().chain(module_names(&folder, true)).collect();
-                return Err(OperationError::not_found(format!("there is no module `{module}`: {}", listed(&all))));
+            names.retain(|(name, _)| name == module && input.version.is_none());
+            libraries.retain(|(library, version)| library == module && input.version.is_none_or(|asked| asked == *version));
+            if names.is_empty() && libraries.is_empty() {
+                let all: Vec<String> = own_names.iter().cloned().chain(module_names(&folder, true)).chain(crate::code_files::libraries(root)).collect();
+                return Err(OperationError::not_found(format!("there is no module or library `{module}`{}: {}", input.version.map(|version| format!(" version {version}")).unwrap_or_default(), listed(&all))));
             }
         }
-        let modules = names
+        let mut modules: Vec<CodeModule> = names
             .iter()
             .map(|(name, mine)| {
                 let at = if *mine { own.as_ref().map_or(&folder, |(own, _)| own) } else { &folder };
                 CodeModule { own: *mine, ..describe_module(at, name) }
             })
             .collect();
+        modules.extend(libraries.iter().map(|(library, version)| describe_library(root, library, *version)));
         Ok(GetCodeOutput { modules, source: None })
     }
 }
@@ -179,6 +197,23 @@ fn module_names(folder: &Path, shared: bool) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// A library's version, as a module named as the library.
+fn describe_library(root: &Path, library: &str, version: u32) -> CodeModule {
+    let folder = root.join(crabsim_model::library_folder(library));
+    let mut described = describe_module(&folder, &format!("v{version}"));
+    described.module = library.to_string();
+    described.version = Some(version);
+    for function in &mut described.functions {
+        if let Some((_, name)) = function.function.split_once('.') {
+            function.function = format!("{library}.{name}");
+        }
+    }
+    if described.hash.is_none() {
+        described.problem = Some(format!("not built yet: building the code of a model naming it builds it ({})", crabsim_model::library_wasm(library, version)));
+    }
+    described
 }
 
 fn describe_module(folder: &Path, name: &str) -> CodeModule {
@@ -222,7 +257,7 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
         }
         sources.sort();
     }
-    CodeModule { module: name.to_string(), own: false, hash, functions, problem, sources, more_sources }
+    CodeModule { module: name.to_string(), own: false, version: None, hash, functions, problem, sources, more_sources }
 }
 
 /// A source file of `module`, from `from_line`, up to [`SOURCE_BYTES`].

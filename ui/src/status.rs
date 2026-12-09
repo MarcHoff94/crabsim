@@ -123,6 +123,8 @@ pub struct RequestLine {
     pub reason: Option<String>,
     pub agent: Option<String>,
     pub restatement: Option<String>,
+    /// What it asks to publish as a library, worded.
+    pub publish: Option<String>,
     /// waiting, declined, superseded, met, broken or not_met_yet.
     pub state: String,
     /// While waiting: user or agent.
@@ -486,6 +488,7 @@ impl Status {
                     reason: optional(&request["reason"]),
                     agent: optional(&request["agent"]),
                     restatement: optional(&request["restatement"]),
+                    publish: crabsim_chat::requests::publish_words(&request["publish"]),
                     state: text(&request["state"]),
                     waiting_for: optional(&request["waiting_for"]),
                     drafts: request["drafts"].as_array().into_iter().flatten().map(ExpectationLine::from_json).collect(),

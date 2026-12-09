@@ -30,6 +30,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `instances` is in Init order: ids follow it.
 - `connections` is optional, and its order means nothing.
 - `hooks` is optional: the model's hooks around crabsim's own Init and Reset, `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": "<module>.<function>", "with": {…}}}` (ADR 0029, see "User code" below).
+- `libraries` is optional: each library the model's hooks may call, with the version it uses, such as `{"sorting": 2}`, which lets a hook call `sorting.<function>` from `code/lib/sorting/v2.wasm` (spec issue 156, PR 3b-3). A library can't share its name with a module of the model's own code. A request may carry `publish` (`module`, `library`, `version`): accepted, the module of the model's own code becomes that version of the library.
 - `expectations` is optional: what the model must achieve, checks crabsim judges on its own after a run (ADR 0030, see "Expectations" below).
 - `requests` and `stages` are optional: what the user or an agent proposed, with the draft lines and the user's answers, and how each stage's checks run (ADR 0030, see "Requests, agreeing and stages" below).
 

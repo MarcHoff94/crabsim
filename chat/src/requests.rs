@@ -95,6 +95,9 @@ pub struct RequestCard {
     /// Why, when it is the agent's own suggestion.
     pub reason: Option<String>,
     pub restatement: Option<String>,
+    /// What it asks to publish, worded, such as "Publish module `sorting` as library `sorting`,
+    /// version 2".
+    pub publish: Option<String>,
     pub drafts: Vec<DraftLine>,
     /// The agreed lines its drafts remove, by id.
     pub removes: Vec<String>,
@@ -113,6 +116,12 @@ fn optional(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
+/// A request's publish entry as `get_status` gives it, worded for the user.
+pub fn publish_words(publish: &Value) -> Option<String> {
+    let (module, library, version) = (publish["module"].as_str()?, publish["library"].as_str()?, publish["version"].as_u64()?);
+    Some(format!("Publish module `{module}` as library `{library}`, version {version}, for every model to use"))
+}
+
 impl RequestCard {
     /// A card for a request as `get_status` gives it, in the file at `path`.
     pub fn from_status(path: &str, request: &Value) -> RequestCard {
@@ -123,7 +132,7 @@ impl RequestCard {
             .map(|draft| DraftLine { id: text(&draft["id"]), text: text(&draft["text"]), stage: text(&draft["stage"]), replaces: optional(&draft["replaces"]), cannot_be_met: optional(&draft["cannot_be_met"]) })
             .collect();
         let removes: Vec<String> = request["removes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["drafts"].as_array().map(|drafts| drafts.iter().map(|draft| serde_json::json!([draft["id"], draft["text"], draft["stage"], draft["replaces"]])).collect::<Vec<_>>()), removes]).to_string();
+        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["publish"], request["drafts"].as_array().map(|drafts| drafts.iter().map(|draft| serde_json::json!([draft["id"], draft["text"], draft["stage"], draft["replaces"]])).collect::<Vec<_>>()), removes]).to_string();
         RequestCard {
             path: path.to_string(),
             id: text(&request["id"]),
@@ -131,6 +140,7 @@ impl RequestCard {
             words: optional(&request["words"]),
             reason: optional(&request["reason"]),
             restatement: optional(&request["restatement"]),
+            publish: publish_words(&request["publish"]),
             drafts,
             removes,
             standing: if waits_for_user(request) { Standing::Waiting } else { answered(request).unwrap_or(Standing::Gone) },

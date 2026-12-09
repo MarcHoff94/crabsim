@@ -16,6 +16,7 @@ This document has nine topics after this overview, each a `## ` section, which `
   "instances": [ ... ],
   "connections": [ ... ],
   "hooks": { ... },
+  "libraries": { ... },
   "expectations": [ ... ],
   "requests": [ ... ],
   "stages": { ... }
@@ -27,7 +28,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 - `description` is optional, for the model as a whole.
 - `instances` are the placed objects, in Init order (topic `classes`). `classes` are optional (topic `classes`).
 - `connections` are the edges MUs move along, a list of their own whose order means nothing (topic `objects`).
-- `hooks` are user code around Init and Reset (topic `code`).
+- `hooks` are user code around Init and Reset, `libraries` the published code its hooks may call, each with its version (topic `code`).
 - `expectations`, `requests` and `stages` are what the model must achieve, what was proposed, and how it is checked (topic `expectations`).
 
 **Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included. Instances and classes are separate namespaces.
@@ -323,7 +324,7 @@ This document has nine topics after this overview, each a `## ` section, which `
 ]
 ```
 
-- A request has an `id` (`r1`, `r2` from `add_request`); the user's own `words`, exactly, or for the agent's own suggestion its `reason`; the `agent` that wrote it; a `restatement`; its `drafts`; its `thread`; and its `state`, `waiting` (the default), `accepted` or `declined`.
+- A request has an `id` (`r1`, `r2` from `add_request`); the user's own `words`, exactly, or for the agent's own suggestion its `reason`; the `agent` that wrote it; a `restatement`; its `drafts`; a `publish` entry `{module, library, version}` when it asks to publish a library; its `thread`; and its `state`, `waiting` (the default), `accepted` or `declined`.
 - A draft is a line written as an expectation is, new, naming the agreed line it `replaces`, or a removal, `{"removes": "<id>"}` alone. A waiting request's drafts are checked against the model and judged in checks, but no stage rests on them.
 - The thread holds the user's answers, `accept`, `ask_for_changes` with a comment, or `decline` with a reason, and notes crabsim writes of what changed.
 - Only the user answers (`answer_request`, the Status window, `crabsim answer`): accepting makes the drafts agreed lines with the same ids; asking for changes leaves it waiting for its agent, which alone revises it (`set_request`, `add_draft`, `set_draft`, `remove_draft`); declining keeps it. A request whose lines all went to later requests is superseded.
@@ -375,6 +376,7 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - **What code can do:** read any object, its state, contents, statistics and process time, and an MU's class and place; move an MU into any object that takes it now, connected or not, or place it on a conveyor; set a process time or an MU's own work time; pause or stop an object; and call itself back later. Each object has its own random numbers for code. A call is limited in fuel and memory, and a failing call is a run error.
 - **Checked in two steps:** reading the file checks a hook's shape; building the model with its code checks the module is there and of this interface version, the function exists, and every parameter is given with a value of its type. Each is a problem where it is written, and validate_model checks both. A model with code always runs with it. Its bounds are only range, capacity and contradictions, since code can move MUs and change times, and the analysis takes a distribution by code to reach any successor.
 - **Writing it:** a model's own modules live in `code/models/<model>/<module>/`, written with write_code, edit_code and undo_code while you hold the model's claim, and built with build_code (runs build changed modules themselves); crabsim writes the module's `Cargo.toml`, which uses crabsim-guest alone. Its own module comes ahead of one of the same name directly in `code/`, which you can read but not change.
+- **Libraries:** a module worth sharing is published as a library: propose it with edit_model `add_request` and `publish {module, library?}`; when the user accepts, its sources are frozen as the library's next version in `code/lib/<library>/v<N>/` and built. Any model then names it at a version, `"libraries": {"sorting": 2}`, and its hooks call `sorting.<function>`; a library can't share its name with one of the model's own modules. A new version is proposed the same way from any model's own module; moving a model to it is an ordinary change of its `libraries`. Only the user removes a version, and not while a model names it.
 - **Seeing it:** get_code lists the modules in `code/` with their functions, parameters and sources; a run records each module's SHA-256 (`code_modules`), `start_run` with `code_log` keeps the lines code logs (`log_lines`), and get_performance gives the time each function took at each object, apart from the engine's.
 
 ## Changes through edit_model
@@ -423,7 +425,7 @@ Exits and entrances are numbered again at both ends by `connect`, `disconnect`, 
 - `set_stream {name, stream}`: for the user only: another stream for an instance, which ends its pairing with every earlier run. Not advised.
 
 **Requests and drafts,** the only way an agent proposes lines (see `expectations`):
-- `add_request {id?, words?, reason?, restatement?, drafts?}`: `words` are what the user wants, exactly as said, or for your own suggestion its `reason` instead; `restatement` is your precise reading of it; `drafts` are its lines, each `{id?, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, removes?}`: a line written as an expectation is, new, replacing an agreed line it names in `replaces`, or a removal, `removes` alone. `id` is left out for the first free of `r1`, `r2` and so on, a draft's for the first free of `e1`, `e2`, unique among the agreed lines and waiting drafts. It waits for the user, who accepts it whole, asks for changes or declines it; accepted, its drafts become agreed lines with the same ids.
+- `add_request {id?, words?, reason?, restatement?, drafts?, publish?}`: `words` are what the user wants, exactly as said, or for your own suggestion its `reason` instead; `restatement` is your precise reading of it; `drafts` are its lines, each `{id?, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, removes?}`: a line written as an expectation is, new, replacing an agreed line it names in `replaces`, or a removal, `removes` alone. `id` is left out for the first free of `r1`, `r2` and so on, a draft's for the first free of `e1`, `e2`, unique among the agreed lines and waiting drafts. It waits for the user, who accepts it whole, asks for changes or declines it; accepted, its drafts become agreed lines with the same ids. `publish {module, library?}` asks to publish a module of the model's own code as a library's next version (`library` defaults to the module's name); accepting publishes it.
 - `set_request {id, words?, reason?, restatement?}`: changes a waiting request; giving `words` drops a `reason` and the other way round, `""` removes the restatement.
 - `remove_request {id}`: an agent removes only a waiting request of its own the user hasn't answered yet; an answered one stays as the record. Agreed lines naming it become the user's own.
 - `add_draft {request, id?, text?, stage?, assumptions?, source?, length?, warm_up?, observations?, replaces?, removes?}`: adds a draft to a waiting request, as `add_request`'s `drafts` take it.

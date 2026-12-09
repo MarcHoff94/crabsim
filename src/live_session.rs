@@ -143,6 +143,9 @@ pub enum SessionOutput {
     /// window shows those after shown time greyed, and drops those after the time a full state
     /// goes back to. Lines computed to reach an earlier time again are not sent twice.
     LogLines(Vec<crate::hooks::LoggedLine>),
+    /// How fast the run computes and how much of it is user code's, a few times a second while
+    /// asked for (`set_performance`), for a Performance window.
+    Performance(SessionPerformance),
     /// Long stretches can pass with no occurrences, and shown time still moves.
     ShownTime(SimTime),
     State(RunState),
@@ -253,6 +256,7 @@ enum Command {
     SetEndTime(Option<SimTime>),
     SetAnimation(bool),
     SetLogWhileRacing(bool),
+    SetPerformance(bool),
     GoTo(SimTime),
     RequestState,
     Intervene(Action),
@@ -365,6 +369,12 @@ impl LiveSession {
     /// log window. Off by default, since racing otherwise records nothing.
     pub fn set_log_while_racing(&self, on: bool) -> Result<(), SessionError> {
         self.send(Command::SetLogWhileRacing(on))
+    }
+
+    /// Whether the session reports its performance (`SessionOutput::Performance`) a few times a
+    /// second, and once at once. Off by default.
+    pub fn set_performance(&self, on: bool) -> Result<(), SessionError> {
+        self.send(Command::SetPerformance(on))
     }
 
     /// Goes to `to`. An earlier time, or shown time, goes back there. A later one advances to it
@@ -546,6 +556,25 @@ impl Outbox {
     }
 }
 
+/// How fast a session's run computes, as `SessionOutput::Performance` reports it. Every figure
+/// counts from the session's start, and the code's from the run's: going back gives the code's
+/// figures of the copy computing on, so a view works rates out over the latest stretch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionPerformance {
+    /// Events the run has processed.
+    pub events: u64,
+    /// The simulation time the run has computed to, and shown time, behind it.
+    pub computed_to: SimTime,
+    pub shown: SimTime,
+    /// The wall time spent computing and racing, user code's calls included.
+    pub computing: Duration,
+    /// Each hook function's calls at each object.
+    pub code: Vec<crate::hooks::HookFigures>,
+}
+
+/// How often a session reports its performance while asked.
+const PERFORMANCE_EVERY: Duration = Duration::from_millis(250);
+
 /// Everything computed at one instant, waiting for shown time to reach it.
 struct BufferedInstant {
     time: SimTime,
@@ -627,6 +656,10 @@ struct SessionThread<'a, C> {
     settings: SessionSettings,
     /// Whether a race keeps code's log lines (`set_log_while_racing`).
     log_while_racing: bool,
+    /// While performance is asked for, when it was last reported.
+    performance: Option<std::time::Instant>,
+    /// The wall time spent computing, counted while performance is asked for.
+    computing: Duration,
     speed: f64,
     /// Present while the session is advancing, and absent while it is halted.
     pace: Option<Pace>,
@@ -674,6 +707,8 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             outbox,
             settings,
             log_while_racing: false,
+            performance: None,
+            computing: Duration::ZERO,
             speed: 1.0,
             pace: None,
             waiting_since: None,
@@ -765,12 +800,41 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         } else if let Some(command) = self.deferred.pop_front() {
             self.apply(command);
         } else if self.racing() {
+            let began = self.performance.map(|_| std::time::Instant::now());
             self.race_some();
+            self.computed(began);
         } else {
+            let began = self.performance.map(|_| std::time::Instant::now());
             self.compute_some();
+            self.computed(began);
             self.release();
             self.take_steps();
         }
+    }
+
+    /// Counts the wall time computing took, while performance is asked for, and reports it when due.
+    fn computed(&mut self, began: Option<std::time::Instant>) {
+        if let Some(began) = began {
+            self.computing += began.elapsed();
+            self.report_performance();
+        }
+    }
+
+    /// Reports the performance if asked for and due.
+    fn report_performance(&mut self) {
+        let Some(sent) = self.performance else { return };
+        if sent.elapsed() < PERFORMANCE_EVERY {
+            return;
+        }
+        self.performance = Some(std::time::Instant::now());
+        let performance = SessionPerformance {
+            events: self.run.events_processed(),
+            computed_to: self.run.time(),
+            shown: self.shown,
+            computing: self.computing,
+            code: self.run.hooks().map(|hooks| hooks.figures()).unwrap_or_default(),
+        };
+        self.observe(SessionOutput::Performance(performance));
     }
 
     /// A replay holds other commands back until it is done, except Reset, which makes it pointless.
@@ -804,6 +868,10 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Command::SetResetKeepsChanges(keep) => self.settings.reset_keeps_changes = keep,
             Command::SetEndTime(end) => self.set_end_time(end),
             Command::SetAnimation(on) => self.set_animation(on),
+            Command::SetPerformance(on) => {
+                self.performance = on.then(|| std::time::Instant::now() - PERFORMANCE_EVERY);
+                self.report_performance();
+            }
             Command::SetLogWhileRacing(on) => {
                 self.log_while_racing = on;
                 if self.racing() {

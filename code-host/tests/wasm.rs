@@ -425,3 +425,30 @@ fn a_live_session_sends_code_log_lines_and_going_back_drops_the_later_ones() {
     session.go_to(secs(3 * 3600)).unwrap();
     assert_eq!(look(&mut log), [secs(0), secs(3600), secs(7200), secs(10800)], "computed again, they come again, once");
 }
+
+/// A live session reports how fast it computes while asked, with each hook function's calls.
+#[test]
+fn a_live_session_reports_its_performance_with_codes_calls() {
+    let session = {
+        let fork = every_third(library_with("routing", common::routing()));
+        crabsim::LiveSession::new(move || fork.model.build(0), Still)
+    };
+    session.set_performance(true).unwrap();
+    session.set_animation(false).unwrap();
+    session.go_to(secs(3 * 3600)).unwrap();
+    session.sync().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.set_performance(true).unwrap();
+    session.sync().unwrap();
+    let reports: Vec<crabsim::SessionPerformance> = session.outputs().try_iter().filter_map(|output| match output {
+        crabsim::SessionOutput::Performance(report) => Some(report),
+        _ => None,
+    }).collect();
+    let last = reports.last().expect("a report once asked");
+    assert!(last.events > 0);
+    assert_eq!(last.shown, secs(3 * 3600));
+    assert!(last.computed_to >= last.shown, "it computes ahead of shown time");
+    assert_eq!(last.code.len(), 1);
+    assert_eq!(last.code[0].function, "routing.every_nth");
+    assert!(last.code[0].calls > 0 && last.code[0].fuel > 0);
+}

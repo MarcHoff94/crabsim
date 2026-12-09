@@ -163,6 +163,18 @@ pub enum Decision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookError(pub String);
 
+/// How a hook function's calls went at one object, or at none for the model's hooks and
+/// timers: how many, the fuel they burnt and the wall time they took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookFigures {
+    /// `<module>.<function>`.
+    pub function: String,
+    pub object: Option<u32>,
+    pub calls: u64,
+    pub fuel: u64,
+    pub wall: std::time::Duration,
+}
+
 /// A line user code logged, kept by a run whose recording names `OccurrenceType::Logged`, for a
 /// live session's log window (`SimulationRun::take_log_lines`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +207,11 @@ pub trait Hooks: Send + Sync {
     fn clear(&mut self);
     /// A copy for a checkpoint, which continues exactly as this one would.
     fn clone_hooks(&self) -> Box<dyn Hooks>;
+    /// How each function's calls went at each object so far, for a live session's Performance
+    /// window. None by default.
+    fn figures(&self) -> Vec<HookFigures> {
+        Vec::new()
+    }
     /// The code itself, for a caller that knows its type and reads what it kept, such as how
     /// long its calls took or what it logged. Never asked during a run.
     fn as_any(&self) -> Option<&dyn std::any::Any> {

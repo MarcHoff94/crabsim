@@ -598,6 +598,13 @@ impl Hooks for Code {
         }
     }
 
+    fn figures(&self) -> Vec<crabsim::hooks::HookFigures> {
+        self.performance()
+            .into_iter()
+            .map(|found| crabsim::hooks::HookFigures { function: found.function, object: found.object, calls: found.figures.calls, fuel: found.figures.fuel, wall: found.figures.wall })
+            .collect()
+    }
+
     fn clear(&mut self) {
         for (module, instance) in self.shared.library.modules.iter().zip(&mut self.instances) {
             if instance.is_some() {

@@ -358,6 +358,8 @@ pub struct ViewState {
     picture: Picture,
     /// User code's log lines, as the log window shows them.
     code_log: crabsim::code_log::CodeLog,
+    /// The session's performance reports, for the Performance window.
+    performance: crate::performance::PerformanceView,
     status: SessionStatus,
     initialised: bool,
     error: Option<String>,
@@ -1005,6 +1007,7 @@ impl ViewState {
             mu_kinds: model.mu_kinds().to_vec(),
             picture: Picture::new(),
             code_log: Default::default(),
+            performance: Default::default(),
             status: SessionStatus::Halted,
             initialised: false,
             error: None,
@@ -1248,6 +1251,7 @@ impl ViewState {
             SessionOutput::Decisions(_) => {}
             // The code log keeps them.
             SessionOutput::LogLines(_) => {}
+            SessionOutput::Performance(performance) => self.performance.observe(performance, wall),
             SessionOutput::ShownTime(_) => {}
             SessionOutput::StepBackTarget { shown, to } => self.marks.saw_step_back_target(*shown, *to),
         }
@@ -1387,6 +1391,11 @@ impl ViewState {
     /// User code's log lines, those after shown time computed ahead.
     pub fn code_log(&self) -> &crabsim::code_log::CodeLog {
         &self.code_log
+    }
+
+    /// How fast the run computes, and how much of it is code's, while the Performance window asks.
+    pub fn performance(&self) -> &crate::performance::PerformanceView {
+        &self.performance
     }
 
     /// The smallest rectangle on the floor holding every object whole.

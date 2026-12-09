@@ -218,6 +218,8 @@ fn main() {
             results_sort: SortBy::Model,
             statistics_open: false,
             log_open: false,
+            performance_open: false,
+            performance_asked: false,
             log_while_racing: false,
             confirm_building: None,
             new_model: None,
@@ -274,6 +276,7 @@ fn main() {
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
         .init_resource::<StatusWindowOwn>()
+        .init_resource::<PerformanceWindowOwn>()
         .init_resource::<EguiRepaint>()
         .add_systems(Startup, (setup, watch_the_open_file, set_the_repaint_alarm))
         .add_systems(First, cap_frames.before(bevy::time::TimeSystems))
@@ -295,9 +298,11 @@ fn main() {
         )
         .add_systems(Update, chat_window)
         .add_systems(Update, status_window)
+        .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(StatusWindowPass, status_window_pass)
+        .add_systems(PerformanceWindowPass, performance_window_pass)
         .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems)))
         .run();
 }
@@ -582,6 +587,135 @@ fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWind
     Ok(())
 }
 
+/// The schedule the Performance window's egui context runs in (spec issue 156, PR 4).
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct PerformanceWindowPass;
+
+/// The Performance window and the camera its egui context is on, while it is open.
+#[derive(Resource, Default)]
+struct PerformanceWindowOwn(Option<(Entity, Entity)>);
+
+/// Opens and closes the Performance window, a window of its own on the system for a second
+/// screen, there the first time if there is one. Closing it only closes it.
+fn performance_window(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    mut own: ResMut<PerformanceWindowOwn>,
+    mut closing: MessageReader<WindowCloseRequested>,
+    windows: Query<(Entity, Option<&OnMonitor>, Has<PrimaryWindow>), With<Window>>,
+    monitors: Query<(Entity, &Monitor)>,
+) {
+    for request in closing.read() {
+        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
+            commands.entity(camera).despawn();
+            own.0 = None;
+            ui.performance_open = false;
+            ui.main_wanted = true;
+        }
+    }
+    match (ui.performance_open, own.0) {
+        (true, None) => {
+            let main_screen = windows.iter().find(|(.., primary)| *primary).and_then(|(_, on, _)| on.map(|on| on.0));
+            let other = monitors.iter().map(|(entity, _)| entity).find(|entity| Some(*entity) != main_screen);
+            let position = other.map_or(WindowPosition::Automatic, |screen| WindowPosition::Centered(MonitorSelection::Entity(screen)));
+            let window = commands
+                .spawn(Window {
+                    title: "crabsim: performance".into(),
+                    position,
+                    resolution: WindowResolution::new(620, 520),
+                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: 380.0, min_height: 260.0, ..default() },
+                    focused: false,
+                    ..default()
+                })
+                .id();
+            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(PerformanceWindowPass))).id();
+            own.0 = Some((window, camera));
+        }
+        (false, Some((window, camera))) => {
+            commands.entity(camera).despawn();
+            commands.entity(window).despawn();
+            own.0 = None;
+        }
+        _ => {}
+    }
+}
+
+/// The functions the Performance window lists at most, the slowest.
+const PERFORMANCE_FUNCTIONS: usize = 50;
+
+/// Draws the Performance window: how fast the run computes over the latest seconds, how far it
+/// has computed ahead of shown time, the model's code's share of the computing time apart from
+/// crabsim's own, and each hook function's calls at each object.
+fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<PerformanceWindowOwn>, ui: Res<Ui>) -> Result {
+    let Some((_, camera)) = own.0 else { return Ok(()) };
+    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
+    let ctx = context.get_mut().clone();
+    let view = &ui.view;
+    let mut root = egui::Ui::new(ctx.clone(), "performance window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
+    egui::Frame::new().fill(root.visuals().panel_fill).inner_margin(12.0).show(&mut root, |panel| {
+        let performance = view.performance();
+        let Some(latest) = performance.latest() else {
+            panel.label(egui::RichText::new("Start the model, and how fast it runs shows here: crabsim's own part and your code's.").weak());
+            return;
+        };
+        egui::Grid::new("performance figures").num_columns(2).spacing([24.0, 4.0]).show(panel, |grid| {
+            let mut row = |name: &str, value: String, hint: &str| {
+                grid.label(name).on_hover_text(hint);
+                grid.label(value);
+                grid.end_row();
+            };
+            match performance.rates() {
+                Some(rates) => {
+                    row("Events a second", format!("{:.0}", rates.events_per_second), "Events the run processed a second, over the last two seconds");
+                    row("Simulated time a second", format!("{:.0}×", rates.speed), "Simulated seconds computed a wall second, over the last two seconds");
+                    row("Computing", format!("{:.0}% of the wall time", rates.busy_share * 100.0), "How much of the wall time the run spent computing rather than waiting for shown time");
+                    row("Your code", format!("{:.1}% of the computing time", rates.code_share * 100.0), "The share of the computing time your code's calls took, the actions they made included; the rest is crabsim's own");
+                    row("crabsim", format!("{:.1}% of the computing time", (1.0 - rates.code_share) * 100.0), "The share of the computing time crabsim's engine took");
+                }
+                None => row("Rates", "after a second of running".to_string(), "Rates are worked out over the last two seconds"),
+            }
+            row("Events", latest.events.to_string(), "Events the run has processed");
+            row("Computed to", format_time(latest.computed_to), "The simulation time the run has computed to");
+            if let Some(ahead) = performance.ahead() {
+                row("Ahead of shown time", format_time(ahead), "How far the run has computed beyond what is shown");
+            }
+        });
+        let functions = performance.functions();
+        if functions.is_empty() {
+            return;
+        }
+        panel.separator();
+        panel.label(egui::RichText::new("Your code's functions, the most wall time first").strong());
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |scroll| {
+            egui::Grid::new("performance functions").num_columns(6).striped(true).spacing([16.0, 2.0]).show(scroll, |grid| {
+                for heading in ["Function", "At", "Calls", "Fuel a call", "Wall time", "A call"] {
+                    grid.label(egui::RichText::new(heading).strong());
+                }
+                grid.end_row();
+                for figures in functions.iter().take(PERFORMANCE_FUNCTIONS) {
+                    grid.label(&figures.function);
+                    let at = figures.object.and_then(|id| view.objects().get(id as usize)).map_or("model", |object| object.name.as_str());
+                    grid.label(at);
+                    grid.label(figures.calls.to_string());
+                    let calls = figures.calls.max(1);
+                    grid.label(if figures.fuel > 0 { (figures.fuel / calls).to_string() } else { "native".to_string() });
+                    grid.label(format!("{:.3} s", figures.wall.as_secs_f64()));
+                    grid.label(format!("{:.0} ns", figures.wall.as_nanos() as f64 / calls as f64));
+                    grid.end_row();
+                }
+            });
+            if functions.len() > PERFORMANCE_FUNCTIONS {
+                scroll.label(egui::RichText::new(format!("and {} more", functions.len() - PERFORMANCE_FUNCTIONS)).weak());
+            }
+        });
+    });
+    // Live while the run advances.
+    if view.status() == SessionStatus::Advancing {
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
 /// Writes where the Status window was into crabsim's own folder for the user, once it closed or as
 /// crabsim ends with it open, so moving it isn't written on every step of the move.
 fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
@@ -813,6 +947,10 @@ struct Ui {
     statistics_open: bool,
     /// Whether code's log window is open (spec issue 156, PR 4).
     log_open: bool,
+    /// Whether the Performance window is open.
+    performance_open: bool,
+    /// Whether the session was told to report its performance.
+    performance_asked: bool,
     /// Whether the session was told to keep log lines while racing, as for an open log window.
     log_while_racing: bool,
     /// A building action refused because an agent holds the file or it changed outside crabsim,
@@ -1703,6 +1841,14 @@ fn place_camera(
 /// Asks the session for a full state when the view wants one for the inspector.
 fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
     let wall = ui.clock.elapsed();
+    // An open Performance window has the session report how fast it computes.
+    if ui.performance_open != ui.performance_asked {
+        let sent = session.0.lock().expect("the session lock is never poisoned").set_performance(ui.performance_open);
+        ui.performance_asked = ui.performance_open;
+        if let Err(error) = sent {
+            ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        }
+    }
     // An open log window keeps code's lines coming while a run races with animation off.
     if ui.log_open != ui.log_while_racing {
         let sent = session.0.lock().expect("the session lock is never poisoned").set_log_while_racing(ui.log_open);
@@ -1996,10 +2142,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut chat_toggled = false;
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, chat, status_window, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, chat, status_window, .. } = &mut *ui;
         let mut chat_shown = chat.shown();
         let mut status_clicked = false;
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
+        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
         if chat_shown != chat.shown() {
             chat_toggled = true;
         }
@@ -2663,6 +2809,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.model_generation += 1;
     // A new session keeps no log lines while racing until told again.
     ui.log_while_racing = false;
+    ui.performance_asked = false;
     if new_model {
         ui.paths = ui.paths.for_another_model();
         ui.status_window.another_model();
@@ -3599,6 +3746,7 @@ fn top_bar(
     keep_changes: &mut bool,
     statistics_open: &mut bool,
     log_open: &mut bool,
+    performance_open: &mut bool,
     chat_shown: &mut bool,
     status: (bool, &mut bool),
 ) -> Option<Request> {
@@ -3764,6 +3912,10 @@ fn top_bar(
                 if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
                     *log_open = !*log_open;
                 }
+            }
+            let performance_hint = "How fast the run computes, in a window of its own for a second screen: crabsim's own part and your code's, each function's calls (t8)";
+            if ui.selectable_label(*performance_open, "Performance").on_hover_text(performance_hint).clicked() {
+                *performance_open = !*performance_open;
             }
         });
     });
@@ -6889,7 +7041,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 7) {
+            match place.clamp(1, 8) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -6899,6 +7051,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 4 => ui.tab = Tab::Agents,
                 // Out in its own window, that window comes to the front with the cursor in it.
                 7 => ui.log_open = true,
+                8 => ui.performance_open = true,
                 6 => {
                     ui.chat.open();
                     open_the_chat(ui);
@@ -7330,7 +7483,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];

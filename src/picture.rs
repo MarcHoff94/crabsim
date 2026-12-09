@@ -103,6 +103,7 @@ impl Picture {
             SessionOutput::Occurrences(_) => self.pending.clear(),
             SessionOutput::Status(_)
             | SessionOutput::LogLines(_)
+            | SessionOutput::Performance(_)
             | SessionOutput::Error(_)
             | SessionOutput::StepBackTarget { .. } => {}
         }

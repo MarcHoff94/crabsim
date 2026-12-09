@@ -35,6 +35,7 @@ use crabsim_ui::view::{
 use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
+use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -256,6 +257,8 @@ fn main() {
             confirm_macro: None,
             pending_lines: std::collections::VecDeque::new(),
             history: None,
+            runs: Runs::default(),
+            runs_read: None,
             status: None,
             status_window: remembered_status,
             confirm_undo: None,
@@ -896,6 +899,10 @@ struct Ui {
     /// The open model's change history, as last read, while the Agents tab shows it. `None` reads
     /// it again.
     history: Option<Result<History, String>>,
+    /// The Runs tab: the runs as last read, the experiment whose table is open, and when they were
+    /// read, in wall time, so they are read again while the tab shows them.
+    runs: Runs,
+    runs_read: Option<Duration>,
     /// Where the open model stands, as last read while the Status window is open, and when, in
     /// wall time. `None` reads it again.
     status: Option<(Result<Status, String>, Duration)>,
@@ -1162,6 +1169,7 @@ enum Tab {
     Inspector,
     Paths,
     Agents,
+    Runs,
 }
 
 /// How often the Status window reads the status again while it is open, quicker while a check
@@ -1959,6 +1967,23 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if ui.tab == Tab::Agents && ui.history.is_none() && ui.workspace.opened().is_some() {
         ui.history = Some(ui.workspace.history());
     }
+    // The runs, for the Runs tab, and the open experiment's table, read again every few seconds
+    // on frames drawn anyway, and quickly while any shown is still going, which wakes the window.
+    if ui.tab == Tab::Runs || ui.runs.open.is_some() {
+        let again = if ui.runs.going() { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
+        if ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again) || ui.runs.rows.is_none() || (ui.runs.open.is_some() && ui.runs.table.is_none()) {
+            if ui.tab == Tab::Runs {
+                ui.runs.rows = Some(ui.workspace.runs());
+            }
+            if let Some(experiment) = ui.runs.open.clone() {
+                ui.runs.table = Some(ui.workspace.experiment_table(&experiment));
+            }
+            ui.runs_read = Some(wall);
+        }
+        if ui.runs.going() {
+            ctx.request_repaint_after(STATUS_READ_CHECKING);
+        }
+    }
     // Where the open model stands, for the Status window, read again every few seconds while it
     // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
     if ui.status_window.shown() && ui.workspace.opened().is_some() {
@@ -2116,6 +2141,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 (Tab::Inspector, "Inspector", "A summary of the object clicked on the canvas. Double-click it for a window with everything about it (t1)"),
                 (Tab::Paths, "Paths", "See the model's routes, weights and distribution strategies on the canvas. Values change in the inspector (t3)"),
                 (Tab::Agents, "Agents", "The AI agents changing this folder's models, what they're doing, and your control of them (t4)"),
+                (Tab::Runs, "Runs", "The folder's runs, newest first, an experiment's variants under it. Click an experiment for its table (t7)"),
             ] {
                 if row.selectable_label(ui.tab == tab, label).on_hover_text(hint).clicked() && ui.tab != tab {
                     ui.tab = tab;
@@ -2152,6 +2178,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                 history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
             }
+            Tab::Runs => runs_tab(panel, &mut ui.runs),
         });
     }).1;
     // Full states are asked for while the statistics window is open, or the Paths tab weighs the
@@ -2168,6 +2195,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         _ => {}
     }
     find_paths(ui);
+    experiment_window(&ctx, &mut ui.runs);
     let results_chosen = statistics_window(&ctx, ui);
     match results_chosen {
         Some(Chosen::Select(id)) => {
@@ -6842,7 +6870,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 6) {
+            match place.clamp(1, 7) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -6850,6 +6878,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
+                7 => ui.tab = Tab::Runs,
                 // Out in its own window, that window comes to the front with the cursor in it.
                 6 => {
                     ui.chat.open();
@@ -7282,7 +7311,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the Runs tab, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -8785,6 +8814,121 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
     list.add_space(4.0);
 }
 
+/// The Runs tab (spec issue 255, PR 3): the folder's runs, newest first, an experiment folded with
+/// its variants under it, a click on one opening its table.
+fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs) {
+    let rows = match &runs.rows {
+        None => {
+            panel.label("Reading the runs...");
+            return;
+        }
+        Some(Err(error)) => {
+            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+            return;
+        }
+        Some(Ok(rows)) => rows.clone(),
+    };
+    if rows.is_empty() {
+        panel.label("No runs yet. An agent's or your start_run, or `crabsim run`, puts them here.");
+        return;
+    }
+    let line = |panel: &mut egui::Ui, row: &RunRow, indent: bool| -> bool {
+        let text = format!("{}{}  {}  {}, {} obs.", if indent { "    " } else { "" }, row.name(), row.model, row.state, row.observations);
+        panel.selectable_label(false, text).on_hover_text(format!("Started {}", row.started)).clicked()
+    };
+    for row in &rows {
+        if row.is_experiment() {
+            let unfolded = runs.is_unfolded(&row.id);
+            panel.horizontal(|panel| {
+                if panel.small_button(if unfolded { "v" } else { ">" }).on_hover_text("Show or hide its variants").clicked() {
+                    runs.toggle(&row.id);
+                }
+                let text = format!("{}  {}  {} variants, {}", row.name(), row.model, row.variants.len(), row.state);
+                if panel
+                    .selectable_label(runs.open.as_deref() == Some(row.id.as_str()), text)
+                    .on_hover_text("Open the experiment's table: each variant's figures beside the base's")
+                    .clicked()
+                {
+                    runs.open_table(&row.id);
+                }
+            });
+            if unfolded {
+                for variant in &row.variants {
+                    if line(panel, variant, true) {
+                        runs.open_table(&row.id);
+                    }
+                }
+            }
+        } else {
+            line(panel, row, false);
+        }
+    }
+}
+
+/// An experiment's table, in a window of its own: a row for the base and each variant, a column
+/// per figure with its mean, interval and difference from the base, and whether it meets every
+/// agreed line. A table only, no charts.
+fn experiment_window(ctx: &egui::Context, runs: &mut Runs) {
+    let Some(experiment) = runs.open.clone() else { return };
+    let mut open = true;
+    egui::Window::new(format!("Experiment {experiment}")).id(egui::Id::new("experiment table")).open(&mut open).resizable(true).default_width(640.0).show(ctx, |panel| match &runs.table {
+        None => {
+            panel.label("Reading the table...");
+        }
+        Some(Err(error)) => {
+            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+        }
+        Some(Ok(table)) => experiment_table(panel, table),
+    });
+    if !open {
+        runs.close_table();
+    }
+}
+
+fn experiment_table(panel: &mut egui::Ui, table: &Table) {
+    panel.label(format!("{}, {} observations each, same seeds: a difference is paired by observation", table.model, table.observations));
+    panel.separator();
+    egui::ScrollArea::both().show(panel, |panel| {
+        egui::Grid::new("experiment rows").striped(true).spacing([16.0, 4.0]).show(panel, |grid| {
+            grid.strong("Variant");
+            for figure in &table.figures {
+                grid.strong(figure);
+            }
+            grid.strong("Lines");
+            grid.end_row();
+            for row in &table.rows {
+                let label = if row.state == "done" { row.label.clone() } else { format!("{} ({})", row.label, row.state) };
+                let response = if row.base { grid.strong(label) } else { grid.label(label) };
+                let hover = if row.changes.is_empty() { row.run.clone() } else { format!("{}: {}", row.run, row.changes) };
+                response.on_hover_text(hover);
+                for cell in &row.cells {
+                    match cell {
+                        Some(cell) => {
+                            grid.vertical(|column| {
+                                column.label(cell.text());
+                                if let Some(difference) = cell.difference_text() {
+                                    let text = egui::RichText::new(difference).small();
+                                    let text = if cell.clear() { text.strong() } else { text.weak() };
+                                    column.label(text).on_hover_text(if cell.clear() {
+                                        "Its 95% interval leaves out 0: a clear difference from the base"
+                                    } else {
+                                        "Its 95% interval holds 0: no clear difference from the base"
+                                    });
+                                }
+                            });
+                        }
+                        None => {
+                            grid.label("");
+                        }
+                    }
+                }
+                grid.label(row.lines_text());
+                grid.end_row();
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9623,3 +9767,4 @@ mod tests {
         assert!(missing.is_empty(), "the font lacks {missing:?}");
     }
 }
+

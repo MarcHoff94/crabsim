@@ -908,6 +908,21 @@ impl Workspace {
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
     }
 
+    /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
+    /// (spec issue 255, PR 3).
+    pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("query_results", json!({ "sql": crate::runs::runs_query() })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::grouped(&answer))
+    }
+
+    /// An experiment's table, by its base run's id, as `experiment_table` gives it.
+    pub fn experiment_table(&self, run: &str) -> Result<crate::runs::Table, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("experiment_table", json!({ "run": run })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::table(&answer))
+    }
+
     /// The names of the open model's Drains, in file order.
     pub fn drains(&self) -> Vec<String> {
         (0..self.model.instances.len())

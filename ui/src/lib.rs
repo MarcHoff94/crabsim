@@ -16,6 +16,7 @@ pub mod markdown;
 pub mod marks;
 pub mod pace;
 pub mod paths;
+pub mod runs;
 pub mod status;
 pub mod view;
 pub mod workspace;

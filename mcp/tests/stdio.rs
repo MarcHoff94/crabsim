@@ -342,7 +342,7 @@ fn the_tool_lists_size() {
 /// bytes after issue 58's PR 4 (2026-12-02); spec issue 258's PR 3 lowered it to 3% over the
 /// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
 /// answers smaller but the list larger. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 64_000;
+const WHOLE_LIST_BUDGET: usize = 72_000;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

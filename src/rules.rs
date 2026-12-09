@@ -388,6 +388,7 @@ impl Ruled {
     /// it read and its answer (the decision record, ADR 0030).
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
         let mut noting = crate::decisions::Noting::default();
         let (line, decided) = self.decide_noting(mu, destination, crosswise, successors, others, context.time, &mut noting);

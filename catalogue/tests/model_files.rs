@@ -303,6 +303,11 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("find_bottleneck", json!({ "run": "run-1" })),
         ("get_decisions", json!({ "run": "run-1" })),
         ("get_performance", json!({ "run": "run-1" })),
+        ("debug_start", json!({ "path": "line.json" })),
+        ("debug_continue", json!({})),
+        ("debug_step", json!({})),
+        ("debug_try", json!({})),
+        ("debug_stop", json!({})),
         ("get_code", json!({})),
         ("write_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs", "text": ""})),
         ("edit_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs", "edits": []})),
@@ -367,7 +372,7 @@ fn an_agents_input_schema_has_every_field_without_what_tells_a_model_nothing() {
             assert!(!agents_keywords.contains(keyword), "{}'s schema for agents has {keyword}", operation.name);
         }
         let prose = agents_keywords.contains("description");
-        assert_eq!(prose, !["edit_model", "query_model"].contains(&operation.name) && keywords.contains("description"), "{}", operation.name);
+        assert_eq!(prose, !["edit_model", "query_model", "debug_continue", "debug_step", "debug_try", "debug_stop"].contains(&operation.name) && keywords.contains("description"), "{}", operation.name);
     }
     let export = setup.catalogue.operations().find(|o| o.name == "export_model").unwrap();
     assert!(export.agent_input_schema["properties"]["format"].is_object(), "a field called format stays");

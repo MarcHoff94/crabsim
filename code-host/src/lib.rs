@@ -419,6 +419,7 @@ pub struct FunctionFigures {
 }
 
 /// What every copy of a run's code shares: the library, the bound functions and the model.
+#[derive(Clone)]
 pub(crate) struct Shared {
     library: Arc<Library>,
     /// By `HookFunction`.
@@ -443,6 +444,15 @@ pub struct Code {
     /// they stay flat over a long run. A function's list is made at its first call.
     figures: Vec<Vec<Timed>>,
     kept: KeptLog,
+    /// The fuel and wall time of the latest call, while a debugger times every call.
+    last: Option<LastCall>,
+}
+
+/// The latest call's fuel and wall time, for a debugger (spec issue 156, PR 3c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LastCall {
+    pub fuel: u64,
+    pub wall: std::time::Duration,
 }
 
 enum Instance {
@@ -489,7 +499,7 @@ impl Code {
         }
         let shared = Shared { library, bindings, names, by_name, kinds, successors, predecessors, options };
         let figures = vec![Vec::new(); shared.bindings.len()];
-        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize], figures, kept: KeptLog::default() })
+        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize], figures, kept: KeptLog::default(), last: None })
     }
 
     /// How each hook function's calls went at each object, in the order of the functions and
@@ -502,6 +512,34 @@ impl Code {
             }
         }
         found
+    }
+
+    /// Binds one more function, for a debugger calling it at a stop rather than the model's own
+    /// (spec issue 156, PR 3c): its `HookFunction`, which only this copy of the code knows.
+    pub fn bind_more(&mut self, binding: Binding) -> Result<crabsim::HookFunction, String> {
+        let mut shared = (*self.shared).clone();
+        if self.instances[binding.module].is_none() {
+            self.instances[binding.module] = Some(Instance::new(&shared.library.modules[binding.module], &shared.options)?);
+        }
+        shared.bindings.push(binding);
+        self.figures.push(Vec::new());
+        self.shared = Arc::new(shared);
+        Ok((self.shared.bindings.len() - 1) as crabsim::HookFunction)
+    }
+
+    /// The library the code's modules come from.
+    pub fn library(&self) -> &Library {
+        &self.shared.library
+    }
+
+    /// Times every call from now on, giving each one's fuel and wall time as `last_call`.
+    pub fn time_every_call(&mut self) {
+        self.last.get_or_insert_with(LastCall::default);
+    }
+
+    /// The latest call's fuel and wall time, once `time_every_call` was asked for.
+    pub fn last_call(&self) -> Option<LastCall> {
+        self.last
     }
 
     /// Takes the log lines kept since last taken (`Options::keep_log`).
@@ -573,7 +611,7 @@ impl Hooks for Code {
             CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => *object as usize + 1,
             CallKind::Timer { .. } | CallKind::Lifecycle(_) => 0,
         };
-        let timing = by_object[at].figures.calls.is_multiple_of(TIMED_EVERY);
+        let timing = by_object[at].figures.calls.is_multiple_of(TIMED_EVERY) || self.last.is_some();
         let started = timing.then(Instant::now);
         let (answer, fuel) = match instance {
             Instance::Wasm(instance) => instance.call(binding.function, &mut host, args),
@@ -586,6 +624,9 @@ impl Hooks for Code {
         }
         timed.figures.calls += 1;
         timed.figures.fuel += fuel;
+        if let Some(last) = &mut self.last {
+            *last = LastCall { fuel, wall: started.map(|started| started.elapsed()).unwrap_or_default() };
+        }
         let answer = answer.map_err(|message| HookError(format!("{}: {message}", binding.name)))?;
         if !matches!(call.kind, CallKind::Distribution { .. }) {
             return Ok(None);
@@ -636,6 +677,7 @@ impl Hooks for Code {
             random: self.random.clone(),
             figures: self.figures.clone(),
             kept: self.kept.clone(),
+            last: self.last,
         })
     }
 }

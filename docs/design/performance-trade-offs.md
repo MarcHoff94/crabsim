@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Turning cross conveyors, orientation and a table's cycles, spec issue 256's PR 3 (2026-12-09, ADR 0034)
+- **Chosen:** a cross conveyor's turning sides are a bit per side and its turn time a field in the boxed `Cross`, so no object grows; the stop at the centre is worked out once as the MU is let in. Watching how MUs lie (`entering_mu.orientation`) passes whether the MU lies crosswise into the context's `moved`, inside the `watching` check moves already make, so a run watching nothing pays nothing more; rules take it as one more argument on their cold path. An Indexing table's cycles are counted in its boxed `Indexing` at each indexing's end, which only a table has.
+- **Cost:** none measurable. Callgrind, a year (`reference --bench --reps 1`), against PR 2's head: demo 13,104.16M instructions before, 13,099.37M after (-0.04%); cross line 319,957.4M before, 320,439.7M after (+0.15%). Each ran the same events and left the same MUs.
+- **Decided by** the owner (turning cross conveyors and orientation as a figure, ADR 0034; the table's cycle and dwell as figures for lines, 2026-12-09), measured by Claude.
+
 ### The Indexing table, spec issue 256's PR 2 (2026-12-09, ADR 0034)
 - **Chosen:** an Indexing table runs on the Station-with-capacity code, `MultiStation`, with a boxed `Indexing`, `None` on every other Station: one check at each entry, entrance check, offer, place time and event, the table's own logic in cold functions, its two events of its own `MUExit`s with sentinel MU ids, so no event type is added and a queue entry stays 32 bytes. Each place in a `MultiStation` gained its position and its count of indexes (two `u16`s, in padding the place already had). The box's pointer would have grown `MultiStation` to 600 bytes, past a Buffer, and so every object; a `MultiStation` no longer keeps its capacity apart from its statistics keeper, which holds it, so `ModelObject` stays 592 bytes.
 - **Cost:** none measurable. Callgrind, demo (whose oven is a Station of capacity 6), a year: 13,104.16M instructions before and after (13,104,156,535 against 13,104,162,598). The same events and MUs left.

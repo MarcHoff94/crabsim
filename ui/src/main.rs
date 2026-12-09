@@ -6091,6 +6091,8 @@ fn attribute_label(attribute: &str) -> &str {
         "detour" => "Detour",
         "switch_time" => "Switch time",
         "release_time" => "Release time",
+        "turns" => "Turns at",
+        "turn_time" => "Turn time",
         "exits" => "Exits",
         other => other,
     }

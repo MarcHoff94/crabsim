@@ -826,3 +826,20 @@ fn an_indexing_tables_places_are_one_field_of_times_and_go_round() {
     let place = crabsim_ui::attributes::Form::new("unload_place", Some(&json!(3)));
     assert_eq!(place.value(), Ok(json!(3)));
 }
+
+#[test]
+fn a_cross_conveyors_turning_sides_are_one_field_of_sides() {
+    let turns = json!(["left", "right"]);
+    let mut form = crabsim_ui::attributes::Form::new("turns", Some(&turns));
+    assert_eq!(form.parts[0].text, "left, right");
+    assert_eq!(form.value(), Ok(turns.clone()));
+    assert_eq!(crabsim_ui::attributes::summary(&turns), "left, right");
+    form.parts[0].text = "Left, up".into();
+    assert!(form.value().unwrap_err().contains("`up` isn't a side"));
+    form.parts[0].text = "left, left".into();
+    assert!(form.value().unwrap_err().contains("listed twice"));
+    form.parts[0].text = String::new();
+    assert_eq!(form.value(), Ok(json!([])));
+    let time = crabsim_ui::attributes::Form::new("turn_time", Some(&json!("3")));
+    assert_eq!(time.value(), Ok(json!("3")));
+}

@@ -254,7 +254,7 @@ One position on an Indexing table, holding at most one MU, with its own process 
 _Avoid_: Station (crabsim's own object), nest
 
 **Index time**:
-How long an Indexing table takes to move its places on. **Dwell time** is its longest place time, and its **cycle** the dwell time and the index time: a full table passes on one MU a cycle.
+How long an Indexing table takes to move its places on. **Dwell time** is its longest place time, and its **cycle** the dwell time and the index time: a full table passes on one MU a cycle. In a run, its mean cycle runs from one indexing's end to the next's and its mean dwell is the part before the indexing began (`mean_cycle_time_s`, `mean_dwell_time_s`), longer than its times make them while it waits for MUs or for its unload place to empty.
 
 **Reversible conveyor**:
 A conveyor whose direction can change during a run, its MUs slowing, stopping and moving back, and its two ends trading places as start and end.
@@ -266,7 +266,10 @@ How long an MU turning at a cross conveyor stands at its centre before leaving s
 How long a cross conveyor takes no MU after one that turned has left, such as its lift going back down. 0 by default.
 
 **Turntable**:
-A cross conveyor that turns the MU with it as it changes direction, so the MU leaves in a new orientation.
+A cross conveyor whose exit sides turn the MU (`turns`), so it leaves lengthwise where it would otherwise leave crosswise: it stands at the centre for the **turn time** too, after the switch time when it leaves sideways, 2 s by default. An MU already lengthwise passes without turning.
+
+**Orientation**:
+How an MU lies, **lengthwise** or **crosswise**: crosswise after a cross conveyor sends it out sideways, until a turntable or another cross conveyor turns it again or an object without geometry takes it, which passes MUs on lengthwise. Lines read it of each MU entering an object (`entering_mu.orientation`) and rules as a condition (`orientation = crosswise`).
 
 ### Classes
 

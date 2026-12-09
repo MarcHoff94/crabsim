@@ -56,6 +56,12 @@ pub fn summary(value: &Value) -> String {
     if let Some(times) = place_times(value) {
         return times;
     }
+    // A cross conveyor's sides that turn, such as "left, right".
+    if let Value::Array(sides) = value
+        && sides.iter().all(Value::is_string)
+    {
+        return if sides.is_empty() { "none".to_string() } else { sides.iter().map(&text).collect::<Vec<_>>().join(", ") };
+    }
     // Failure profiles, each by name.
     if let Value::Array(profiles) = value
         && profiles.iter().all(|profile| profile.get("repair_time").is_some())
@@ -954,6 +960,11 @@ impl Form {
             // Each place's time from place 1, separated by commas.
             "places" => (vec![part("times from place 1", value.and_then(place_times).unwrap_or_default())], None),
             "load_place" | "unload_place" => (vec![part("", value.and_then(Value::as_u64).map_or(String::new(), |place| place.to_string()))], None),
+            // The exit sides that turn MUs, separated by commas.
+            "turns" => {
+                let sides = value.and_then(Value::as_array).map(|sides| sides.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                (vec![part("exit sides", sides)], None)
+            }
             _ => (vec![part("", text_of(value))], None),
         };
         let options: &[(&str, &str)] = match attribute {
@@ -1081,7 +1092,20 @@ impl Form {
                 }
                 Ok(json!({ "rules": lines, "default": time(0)? }))
             }
-            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" | "load_time" | "unload_time" | "index_time" => time(0),
+            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" | "turn_time" | "load_time" | "unload_time" | "index_time" => time(0),
+            "turns" => {
+                let mut sides: Vec<&str> = Vec::new();
+                for side in text(0).split(',').map(str::trim).filter(|side| !side.is_empty()) {
+                    let Some(side) = ["front", "back", "left", "right"].into_iter().find(|name| name.eq_ignore_ascii_case(side)) else {
+                        return Err(format!("`{side}` isn't a side: type front, back, left or right, separated by commas"));
+                    };
+                    if sides.contains(&side) {
+                        return Err(format!("the {side} side is listed twice"));
+                    }
+                    sides.push(side);
+                }
+                Ok(json!(sides))
+            }
             "places" => {
                 let times: Vec<&str> = text(0).split(',').map(str::trim).collect();
                 if times.iter().all(|time| time.is_empty()) {

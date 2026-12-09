@@ -2248,6 +2248,40 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
+    if let Some(agent) = ui.workspace.rust_wanted() {
+        let mut answer = None;
+        let shown = egui::Panel::top("rust card")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(40, 80, 60)).inner_margin(6.0))
+            .show(&mut root, |panel| {
+                panel.horizontal_wrapped(|row| {
+                    let words = format!(
+                        "{agent} wants to build code for a model, which needs Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
+                        crabsim_catalogue::rust::RUST_VERSION,
+                        crabsim_catalogue::rust::download_megabytes()
+                    );
+                    row.colored_label(egui::Color32::WHITE, words);
+                    if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
+                        answer = Some(Some(false));
+                    }
+                    if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
+                        answer = Some(Some(true));
+                    }
+                    if row.button("Not now").on_hover_text("Hide this until crabsim starts again; the agent stays refused").clicked() {
+                        answer = Some(None);
+                    }
+                });
+            });
+        bottom_of_bars = shown.response.rect.bottom();
+        match answer {
+            Some(Some(for_good)) => {
+                if let Err(error) = ui.workspace.allow_rust(for_good) {
+                    ui.build_error = Some(format!("Allowing Rust didn't happen: {error}"));
+                }
+            }
+            Some(None) => ui.workspace.rust_not_now(),
+            None => {}
+        }
+    }
     if ui.view.model_changed() {
         let shown = egui::Panel::top("model changed banner")
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(30, 70, 110)).inner_margin(6.0))

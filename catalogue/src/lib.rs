@@ -39,6 +39,7 @@ mod jobs;
 mod model_files;
 mod process;
 mod results;
+pub mod rust;
 mod stages;
 mod store;
 mod syntax;
@@ -344,11 +345,22 @@ pub struct Settings {
     /// For `Source::CliAgent`, the agent's name, such as `claude-code`: the same name is the same
     /// agent in every command, with its claims, changes and macros.
     pub agent: Option<String>,
+    /// crabsim's own folder for the user, where the Rust that builds code is installed
+    /// (spec issue 156, PR 3b-2): `CRABSIM_HOME` if set, else `crabsim` in the local data folder.
+    pub home: Option<PathBuf>,
+}
+
+/// crabsim's own folder for the user when nothing names one.
+pub fn default_home() -> PathBuf {
+    if let Some(home) = std::env::var_os("CRABSIM_HOME") {
+        return PathBuf::from(home);
+    }
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("crabsim")
 }
 
 impl Settings {
     pub fn new(models: impl Into<PathBuf>, source: Source) -> Settings {
-        Settings { models: models.into(), source, threads: None, edit_timeout: EDIT_TIMEOUT, history_changes: HISTORY_CHANGES, history_bytes: HISTORY_BYTES, agent: None }
+        Settings { models: models.into(), source, threads: None, edit_timeout: EDIT_TIMEOUT, history_changes: HISTORY_CHANGES, history_bytes: HISTORY_BYTES, agent: None, home: None }
     }
 }
 
@@ -376,12 +388,30 @@ pub struct Catalogue {
     /// A UI's hold on the models folder, released when the catalogue is dropped or the process
     /// ends however it does.
     _user_lock: Option<std::fs::File>,
+    /// crabsim's own folder for the user, where Rust is installed.
+    home: PathBuf,
+    /// How an install fetches Rust's archives; tests give their own.
+    fetch: Mutex<std::sync::Arc<dyn rust::Fetch>>,
     /// This process's lock, taken with the store. Last, so it is dropped last: until its jobs have
     /// stopped, no other process may take their runs for interrupted.
     process: std::sync::OnceLock<process::ProcessLock>,
 }
 
 impl Catalogue {
+    /// crabsim's own folder for the user.
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
+    /// Fetches Rust's archives with `fetch` from now on, for tests.
+    pub fn set_fetch(&self, fetch: std::sync::Arc<dyn rust::Fetch>) {
+        *self.fetch.lock().expect("fetch lock") = fetch;
+    }
+
+    pub(crate) fn fetcher(&self) -> std::sync::Arc<dyn rust::Fetch> {
+        self.fetch.lock().expect("fetch lock").clone()
+    }
+
     /// The catalogue on a models folder. Refused if the folder can't be opened or holds source
     /// code: see [`ModelsFolder::open`]. A UI's catalogue holds the folder, and is refused with
     /// `folder_in_use` if another UI already does.
@@ -410,6 +440,8 @@ impl Catalogue {
             group: Mutex::new(None),
             _user_lock: user_lock,
             process: std::sync::OnceLock::new(),
+            home: settings.home.unwrap_or_else(default_home),
+            fetch: Mutex::new(std::sync::Arc::new(rust::Https::default())),
         })
     }
 

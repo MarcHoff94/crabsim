@@ -241,6 +241,19 @@ enum Command {
         /// The model file, such as `line.json`.
         path: String,
     },
+    /// Allows crabsim to install the Rust that builds code modules (Rust 1.99.1, about 190 MB,
+    /// from static.rust-lang.org, checked by SHA-256), then installs it, showing its progress:
+    /// for one models folder with --models, or for good without it or with --for-good.
+    Allow {
+        /// What to allow: `rust`.
+        #[arg(value_parser = ["rust"])]
+        what: String,
+        #[arg(long)]
+        models: Option<PathBuf>,
+        /// For every models folder.
+        #[arg(long)]
+        for_good: bool,
+    },
     /// Accepts a model file changed outside crabsim, such as by a text editor or git, as it is,
     /// so crabsim may change it again.
     Adopt {
@@ -617,6 +630,7 @@ fn main() -> ExitCode {
             print!("{}", tables::validated(&validated));
             Ok(validated["valid"] == true)
         }),
+        Some(Command::Allow { what: _, models, for_good }) => allow_rust(models.as_deref(), for_good),
         Some(Command::Adopt { models, path }) => catalogue(&models).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
             print!("{}", tables::adopted(&adopted));
@@ -787,6 +801,43 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     input["query"] = Value::Object(query);
     let answer = catalogue.call("query_model", input)?;
     print!("{}", tables::answer(&answer));
+    Ok(true)
+}
+
+/// Allows the Rust that builds code modules, for a models folder or for good, and installs it.
+fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, OperationError> {
+    use crabsim_catalogue::rust;
+    let home = match models {
+        Some(models) => {
+            let catalogue = catalogue(models)?;
+            catalogue.call("allow_rust", json!({ "for_good": for_good }))?;
+            catalogue.home().to_path_buf()
+        }
+        None => {
+            let home = crabsim_catalogue::default_home();
+            rust::allow_for_good(&home).map_err(OperationError::run_error)?;
+            home
+        }
+    };
+    let whom = if for_good || models.is_none() { "every models folder" } else { "this models folder" };
+    println!("Allowed Rust {} for {whom}.", rust::RUST_VERSION);
+    if rust::Toolchain::installed(&home).is_some() {
+        println!("It is installed in {}.", rust::Toolchain::folder(&home).display());
+        return Ok(true);
+    }
+    let pins = rust::host().and_then(rust::pins_for).ok_or_else(|| OperationError::run_error("Rust has no compiler crabsim installs for this computer".to_string()))?;
+    println!("Installing it into {} (about {} MB) ...", rust::Toolchain::folder(&home).display(), rust::download_megabytes());
+    let mut last = String::new();
+    rust::install_into(&home, &pins, &rust::Https::default(), &mut |step| {
+        if step != last {
+            eprint!("\r{step:<70}");
+            last = step;
+        }
+        true
+    })
+    .map_err(OperationError::run_error)?;
+    eprintln!();
+    println!("Installed. Agents can build code with build_code now.");
     Ok(true)
 }
 

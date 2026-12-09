@@ -697,6 +697,8 @@ pub(crate) struct Prepared {
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
     let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
     let model = crabsim_model::load(text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
+    // Its own code modules changed since they were built are built first (spec issue 156, PR 3b-2).
+    crate::code_files::build_stale(catalogue, path)?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(&format!("`{path}`"), &problems);
     let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));

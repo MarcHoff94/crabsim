@@ -17,10 +17,16 @@ rusqlite = { version = "0.41", default-features = false, features = ["bundled", 
 # The hash of each run's canonical model text.
 sha2 = "0.11"
 log = "0.4"
+# Loads a module built by build_code to list its functions.
+crabsim-code = { path = "../code-host" }
+# Installing the pinned Rust that builds code modules (spec issue 156, PR 3b-2): its archives
+# fetched over HTTPS and unpacked, and crabsim's own folder found.
+ureq = "3"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+dirs = "6"
 
 [dev-dependencies]
-# Builds the example code module for the tests.
-crabsim-code = { path = "../code-host" }
 jsonschema = { version = "0.60", default-features = false }
 # Reading exports back in their tests.
 csv = "1"

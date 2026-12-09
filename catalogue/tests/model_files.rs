@@ -275,6 +275,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("edit_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs", "edits": []})),
         ("undo_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs"})),
         ("adopt_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs"})),
+        ("build_code", json!({"path": "line.json"})),
+        ("allow_rust", json!({})),
         ("label_run", json!({ "run": "run-1" })),
         ("forget_run", json!({ "run": "run-1" })),
         ("query_results", json!({ "sql": "SELECT 1" })),

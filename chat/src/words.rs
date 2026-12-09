@@ -94,6 +94,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             same(format!("{way} a change to {}'s {}", text(input, "module"), text(input, "file")))
         }
         "adopt_code" => same(format!("Adopted {}'s {} as changed outside crabsim", text(input, "module"), text(input, "file"))),
+        "build_code" => match input["module"].as_str() {
+            Some(module) => same(format!("Built {module} for {}", text(input, "path"))),
+            None => same(format!("Built {}'s code", text(input, "path"))),
+        },
         "compare_runs" => same(format!("Compared {} with {}", text(input, "a"), text(input, "b"))),
         "query_results" => same("Queried the results store".to_string()),
         "list_macros" => same("Read the macros".to_string()),

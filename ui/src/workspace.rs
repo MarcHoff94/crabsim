@@ -284,7 +284,20 @@ pub struct Workspace {
     chat: Option<Chat>,
     /// How the agent starts, and the agent chosen and installed (spec issue 174, PR 3).
     agent: ChatAgent,
+    /// An agent's wish for the Rust that builds code, as last read, and whether the user said
+    /// not now (spec issue 156, PR 3b-2).
+    rust_wish: RustWish,
 }
+
+#[derive(Default)]
+struct RustWish {
+    wanted: Option<String>,
+    read_at: Option<std::time::Instant>,
+    not_now: bool,
+}
+
+/// How often the window looks for an agent's wish for Rust.
+const RUST_WISH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub use crate::agents::Starter;
 
@@ -307,6 +320,7 @@ impl Workspace {
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
             agent: ChatAgent::default(),
+            rust_wish: RustWish::default(),
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
             Ok(catalogue) => {
@@ -945,6 +959,34 @@ impl Workspace {
     /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the
     /// CLI's `--code-log` writes them, with each line's object by `name` (spec issue 156, PR 4b).
     /// Returns the file's path relative to the folder.
+    /// The agent that asked for the Rust that builds code, while the user hasn't allowed it or
+    /// said not now, read again every few seconds.
+    pub fn rust_wanted(&mut self) -> Option<String> {
+        let catalogue = self.catalogue.as_ref()?;
+        if self.rust_wish.read_at.is_none_or(|at| at.elapsed() >= RUST_WISH_EVERY) {
+            self.rust_wish.wanted = catalogue.rust_wanted();
+            self.rust_wish.read_at = Some(std::time::Instant::now());
+        }
+        if self.rust_wish.not_now {
+            return None;
+        }
+        self.rust_wish.wanted.clone()
+    }
+
+    /// Allows the Rust that builds code, for this folder or for good: the agent's next build_code
+    /// installs it.
+    pub fn allow_rust(&mut self, for_good: bool) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("allow_rust", serde_json::json!({ "for_good": for_good })).map_err(|error| error.message)?;
+        self.rust_wish = RustWish::default();
+        Ok(())
+    }
+
+    /// Hides the card asking for Rust until crabsim starts again.
+    pub fn rust_not_now(&mut self) {
+        self.rust_wish.not_now = true;
+    }
+
     pub fn save_log<'a>(&self, lines: impl Iterator<Item = &'a crabsim::LoggedLine>, name: impl Fn(Option<u32>) -> String) -> Result<String, String> {
         use std::io::Write;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;

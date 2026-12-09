@@ -47,6 +47,8 @@ pub fn state_code(state: MachineState) -> i32 {
         MachineState::Receiving => 3,
         MachineState::Failed => 4,
         MachineState::Paused => 5,
+        MachineState::Loading => 6,
+        MachineState::Unloading => 7,
     }
 }
 

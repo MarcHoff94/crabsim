@@ -1,7 +1,8 @@
 //! Which MUs an object takes (ADR 0030), at the run's interface: a run told to watch objects
 //! counts the MUs entering each that break its limit, by class or current step, `in` or `not in`,
 //! and keeps the first with its time, MU, kind and step; a warm-up and Reset start it afresh, a
-//! copy carries it on, and a run that watches nothing reports nothing and runs as before.
+//! copy carries it on, and a run that watches nothing reports nothing and runs as before. A count
+//! watch counts the MUs of its classes entering its object.
 
 use crabsim::flows::NO_DESTINATION;
 use crabsim::random_numbers::Distribution;
@@ -74,6 +75,28 @@ fn a_class_limit_counts_the_mus_of_other_classes_and_keeps_the_first() {
     // Both Sources offer at 100 s: the plain MU, from the first, goes first.
     assert_eq!(only.first, Some(Break { time: secs(100), object: l.mill, mu: 1, kind: 0, step: NO_DESTINATION }));
     assert_eq!(none.first.map(|first| (first.mu, first.kind, first.step)), Some((2, l.frame, l.at_mill)));
+}
+
+/// The "needed" line's mix (spec issue 255): a count watch counts the MUs of its classes entering,
+/// and one listing no class every MU, whatever its `inside`, never anywhere else.
+#[test]
+fn a_count_counts_the_classes_entering_its_object_and_nothing_elsewhere() {
+    let l = line();
+    let frames = Watch { object: l.mill, watched: Watched::Count(vec![l.frame]), inside: true };
+    let all = Watch { object: l.mill, watched: Watched::Count(Vec::new()), inside: false };
+    let plain = Watch { object: l.mill, watched: Watched::Count(vec![0]), inside: false };
+    let at_drain = Watch { object: l.drain, watched: Watched::Count(vec![l.frame]), inside: true };
+    let run = watched(&l.model, vec![frames, all, plain, at_drain], 1000);
+    let states = run.state().watches;
+    let total = mus_in(&run, l.mill);
+    assert!(total >= 18, "{total}");
+    assert_eq!(states[1].breaks, total, "every MU entering Mill");
+    assert_eq!(states[0].breaks + states[2].breaks, total, "frames and plain MUs");
+    assert_eq!(states[0].breaks, total / 2, "half of them frames");
+    assert_eq!(states[0].first.map(|first| first.kind), Some(l.frame));
+    // Frames reach the Drain too, counted only by the Drain's own watch.
+    assert!(states[3].breaks > 0 && states[3].breaks <= states[0].breaks);
+    assert_eq!(states[3].first.map(|first| first.object), Some(l.drain));
 }
 
 #[test]

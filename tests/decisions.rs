@@ -41,7 +41,7 @@ fn decisions(occurrences: &[Occurrence], run: &mut SimulationRun) -> Vec<(SimTim
     let taken = run.take_decisions();
     let markers = occurrences.iter().filter(|o| matches!(o.kind, OccurrenceKind::Decided { .. })).count();
     assert_eq!(markers, taken.len(), "one decision for each `Decided` occurrence");
-    crabsim::decisions::made(occurrences, &taken).into_iter().map(|made| (made.time, made.decision)).collect()
+    crabsim::decisions::made(occurrences, &taken).into_iter().map(|made| (made.time, made.decision)).filter(|(_, decision)| decision.by != DecidedBy::Builtin).collect()
 }
 
 /// Where the MU went from `from` next after `since`: the object it moved into.

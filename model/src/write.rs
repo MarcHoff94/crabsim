@@ -240,6 +240,24 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(start) = attributes.start {
         fields.insert("start".into(), json!(crate::start_name(start)));
     }
+    if let Some(load_time) = attributes.load_time {
+        fields.insert("load_time".into(), time(load_time));
+    }
+    if let Some(unload_time) = attributes.unload_time {
+        fields.insert("unload_time".into(), time(unload_time));
+    }
+    if let Some(places) = &attributes.places {
+        fields.insert("places".into(), Value::Array(places.iter().map(|place| json!({ "process_time": time(place.process_time) })).collect()));
+    }
+    if let Some(load_place) = attributes.load_place {
+        fields.insert("load_place".into(), json!(load_place));
+    }
+    if let Some(unload_place) = attributes.unload_place {
+        fields.insert("unload_place".into(), json!(unload_place));
+    }
+    if let Some(index_time) = attributes.index_time {
+        fields.insert("index_time".into(), time(index_time));
+    }
     if let Some(dwelling_time) = attributes.dwelling_time {
         fields.insert("dwelling_time".into(), time(dwelling_time));
     }
@@ -312,6 +330,15 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
         if let Some(value) = value {
             fields.insert(key.into(), time(value));
         }
+    }
+    if let Some(turns) = &attributes.turns {
+        // In the order sides are always written: front, back, left, right.
+        let mut sides = turns.clone();
+        sides.sort();
+        fields.insert("turns".into(), json!(sides.iter().map(|side| side.name()).collect::<Vec<_>>()));
+    }
+    if let Some(turn_time) = attributes.turn_time {
+        fields.insert("turn_time".into(), time(turn_time));
     }
     if let Some(exits) = &attributes.exits {
         fields.insert("exits".into(), crate::write::exits(exits));

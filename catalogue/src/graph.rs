@@ -133,6 +133,13 @@ impl<'m> Graph<'m> {
         self.successors.len()
     }
 
+    /// The same graph with only the connections `keep` keeps, by their ends.
+    fn only(self, keep: impl Fn(usize, usize) -> bool) -> Graph<'m> {
+        let successors = self.successors.iter().enumerate().map(|(at, to)| to.iter().copied().filter(|&to| keep(at, to)).collect()).collect();
+        let predecessors = self.predecessors.iter().enumerate().map(|(at, from)| from.iter().copied().filter(|&from| keep(from, at)).collect()).collect();
+        Graph { successors, predecessors, ..self }
+    }
+
     fn name(&self, index: usize) -> &'m str {
         &self.model.instances[index].name
     }
@@ -729,6 +736,9 @@ pub enum Query {
         weight: Option<Weight>,
         /// With `weight`: `smallest` total first, the default, or `largest`, as for a critical path.
         order: Option<Order>,
+        /// Only the routes MUs of this class can travel, as the model's rules settle them. The
+        /// Source's MU class when `from` is a Source and this is left out.
+        mu_class: Option<String>,
     },
     /// The instances within `steps` connections of this one, following connections either way,
     /// and the connections between them.
@@ -753,6 +763,9 @@ pub enum Query {
     /// How an instance picks the successor for its MU: round robin, or weighted, with its
     /// successors in the order it ranks them, each with its total.
     Distribution { name: String },
+    /// The mix of MU classes the model sends to a class's Stations, or one instance, without a
+    /// run (spec issue 255), with each "needed" line about them.
+    Mix { to: String },
     /// The classes from the built-in classes down, or below one class.
     ClassTree {
         /// Only this class and those derived from it.
@@ -853,6 +866,13 @@ pub enum QueryModelOutput {
         /// With `weight`: the routes by their total weight.
         #[serde(skip_serializing_if = "Option::is_none")]
         weighted: Option<Weighted>,
+        /// The MU class the routes are for, whose rules ruled exits out.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mu_class: Option<String>,
+        /// The steps on these routes that MUs of the class take only when the run lets a rule's
+        /// lines hold, or that user code decides (`code`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        depends_on_run: Vec<RunStep>,
     },
     SubgraphAround {
         name: String,
@@ -890,12 +910,68 @@ pub enum QueryModelOutput {
         /// ranking order for weighted.
         successors: Vec<RankedSuccessor>,
     },
+    Mix {
+        to: String,
+        /// Whether the Sources settle the mix: none sends only some of its MUs there, or makes
+        /// MUs as fast as they leave.
+        settled: bool,
+        /// MUs an hour that surely reach it.
+        per_hour: f64,
+        /// Each class's MUs an hour and share, from the Sources whose every MU reaches it.
+        mix: Vec<MixShare>,
+        /// Every Source, its MU class and rate, and whether its MUs reach it.
+        sources: Vec<MixSource>,
+        /// Each needed line about it, its mix beside the model's.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<MixLine>,
+    },
     ClassTree {
         /// Each class followed by those derived from it.
         classes: Vec<ClassNode>,
         /// More than 1,000 instance names were asked for, so the rest were left out.
         truncated: bool,
     },
+}
+
+/// One class's part of the mix reaching a class's Stations.
+#[derive(Serialize, JsonSchema)]
+pub struct MixShare {
+    pub class: String,
+    pub per_hour: f64,
+    /// From 0 to 1.
+    pub share: f64,
+}
+
+/// A Source and how its MUs reach a class's Stations.
+#[derive(Serialize, JsonSchema)]
+pub struct MixSource {
+    pub source: String,
+    pub mu_class: String,
+    /// Left out for an interval of 0, as many as leave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_hour: Option<f64>,
+    pub reach: crabsim_model::needed::Reach,
+}
+
+/// A needed line about a class's Stations, against the mix the model sends there.
+#[derive(Serialize, JsonSchema)]
+pub struct MixLine {
+    pub id: String,
+    pub text: String,
+    /// The line's mix in words, such as "30% Frame, 70% Door".
+    pub line_mix: String,
+    /// The model's, on the line's classes, when the Sources settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_mix: Option<String>,
+    /// A class's share differs from the line's by more than its tolerance.
+    pub drifts: bool,
+    /// The Stations the class has, and how many the line's rate and mix need.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needed: Option<u64>,
+    /// How needed was worked out, or why it can't be.
+    pub working: String,
 }
 
 /// What is upstream or downstream of an instance.
@@ -925,6 +1001,15 @@ pub struct Weighted {
     /// False when loops on the way stopped crabsim trying every route for the largest totals,
     /// so a heavier route may exist. The smallest totals are always exact.
     pub exact: bool,
+}
+
+/// A step on a route that only the run settles.
+#[derive(Serialize, JsonSchema)]
+pub struct RunStep {
+    pub from: String,
+    pub to: String,
+    /// The lines, as written, whose holding decides whether MUs take this step.
+    pub lines: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -994,7 +1079,7 @@ pub struct ClassNode {
 
 impl Operation for QueryModel {
     const NAME: &'static str = "query_model";
-    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin, weighted (ADR 0016), rules or code, with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is refused with them: describe_model sums it up anyway. Pass the names it gives to run_results or compare_runs as `objects`.";
+    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?, mu_class?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0, and only the routes MUs of mu_class can travel (the Source's MU class when from is a Source) as rules settle them from the model by class, step and destination, giving mu_class and in depends_on_run each step on the routes taken only when a line on the time of day, a state or a figure holds, with its lines, or `code` where user code decides; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin, weighted (ADR 0016), rules or code, with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is refused with them: describe_model sums it up anyway. Pass the names it gives to run_results or compare_runs as `objects`.";
     const EFFECT: Effect = Effect::ReadOnly;
     const FIELD_PROSE: bool = false;
     type Input = QueryModelInput;
@@ -1026,12 +1111,32 @@ impl Operation for QueryModel {
                 let at = graph.find(&name, &what)?;
                 Ok(QueryModelOutput::Downstream(reachable(&graph, at, name, steps, graph.downstream_of(&[at], steps))))
             }
-            Query::Paths { from, to, weight, order } => {
+            Query::Paths { from, to, weight, order, mu_class } => {
                 let start = graph.find(&from, &what)?;
                 let end = graph.find(&to, &what)?;
                 if start == end {
                     return Err(OperationError::invalid_input("`from` and `to` are the same instance: give two different ones"));
                 }
+                let mu_class = mu_class.or_else(|| model.source_mu_class(start));
+                let mut run_steps: HashMap<(usize, usize), Vec<String>> = HashMap::new();
+                let graph = match &mu_class {
+                    Some(class) => {
+                        if !model.is_mu_class(class) {
+                            return Err(OperationError::invalid_input(format!(
+                                "{what} has no MU class called {class}: its MU classes are {}",
+                                model.mu_classes().join(", ")
+                            )));
+                        }
+                        let exits = model.exits_for_class(class, start);
+                        for (at, exits) in exits.iter().enumerate() {
+                            for exit in exits.iter().filter(|exit| !exit.depends_on_run.is_empty()) {
+                                run_steps.insert((at, exit.to), exit.depends_on_run.clone());
+                            }
+                        }
+                        graph.only(|at, to| exits[at].iter().any(|exit| exit.to == to))
+                    }
+                    None => graph,
+                };
                 let weighted = match weight {
                     Some(weight) => {
                         let (by, weights) = weights(catalogue, &graph, weight, run.as_deref())?;
@@ -1042,6 +1147,31 @@ impl Operation for QueryModel {
                 };
                 let (shortest, others) = shortest_paths(&graph, start, end);
                 let (count, more) = count_paths(&graph, start, end);
+                // The steps on the routes given that depend on the run, in the order first met.
+                let mut depends_on_run = Vec::new();
+                let mut met = HashSet::new();
+                let routes = shortest.iter().chain(&others).map(|path| path.as_slice());
+                for path in routes {
+                    for pair in path.windows(2) {
+                        if let Some(lines) = run_steps.get(&(pair[0], pair[1]))
+                            && met.insert((pair[0], pair[1]))
+                        {
+                            depends_on_run.push(RunStep { from: graph.name(pair[0]).to_string(), to: graph.name(pair[1]).to_string(), lines: lines.clone() });
+                        }
+                    }
+                }
+                if let Some(weighted) = &weighted {
+                    for route in &weighted.routes {
+                        for pair in route.instances.windows(2) {
+                            let (Some(&a), Some(&b)) = (graph.by_name.get(pair[0].as_str()), graph.by_name.get(pair[1].as_str())) else { continue };
+                            if let Some(lines) = run_steps.get(&(a, b))
+                                && met.insert((a, b))
+                            {
+                                depends_on_run.push(RunStep { from: pair[0].clone(), to: pair[1].clone(), lines: lines.clone() });
+                            }
+                        }
+                    }
+                }
                 Ok(QueryModelOutput::Paths {
                     from,
                     to,
@@ -1050,6 +1180,8 @@ impl Operation for QueryModel {
                     count,
                     more,
                     weighted,
+                    mu_class,
+                    depends_on_run,
                 })
             }
             Query::SubgraphAround { name, steps } => {
@@ -1088,9 +1220,57 @@ impl Operation for QueryModel {
                 let at = graph.find(&name, &what)?;
                 distribution(&model, at, name)
             }
+            Query::Mix { to } => mix(&model, &what, to),
             Query::ClassTree { class, instances } => class_tree(&model, &what, class, instances),
         }
     }
+}
+
+/// The mix the model sends to `to`'s Stations, and its needed lines about them.
+fn mix(model: &crabsim_model::Model, what: &str, to: String) -> Result<QueryModelOutput, OperationError> {
+    let is_class = crabsim_model::BUILT_IN_OBJECT_CLASSES.contains(&to.as_str()) || model.class(&to).is_some();
+    if !is_class && !model.instances.iter().any(|instance| instance.name == to) {
+        return Err(OperationError::not_found(format!("{what} has no class or instance called `{to}`")));
+    }
+    let reaching = model.mix_reaching(&to);
+    let per_hour = reaching.rate();
+    let mix = reaching.mix.iter().map(|(class, rate)| MixShare { class: class.clone(), per_hour: *rate, share: if per_hour > 0.0 { rate / per_hour } else { 0.0 } }).collect();
+    let sources = reaching.sources.iter().map(|source| MixSource { source: source.source.clone(), mu_class: source.mu_class.clone(), per_hour: source.per_hour, reach: source.reach }).collect();
+    let mut lines = Vec::new();
+    for bound in model.bound_expectations().into_iter().filter(|bound| bound.check.named() == Some(to.as_str())) {
+        let crabsim_model::expect::Target::Needed(needed) = &bound.check.target else { continue };
+        let expectation = model.line(bound.index);
+        let wanted = crabsim_model::needed::NeededFigures::line_shares(needed);
+        let listed: Vec<&str> = needed.mix.iter().map(|share| share.class.as_str()).collect();
+        let found: Vec<f64> = needed.mix.iter().map(|share| reaching.share(Some(&share.class), &[])).chain(std::iter::once(reaching.share(None, &listed))).collect();
+        let settled = reaching.settled && per_hour > 0.0;
+        let drifts = settled && found.iter().zip(&wanted).any(|(found, wanted)| (found - wanted).abs() > bound.check.drift() + 1e-9);
+        let line = match &bound.needed {
+            Some(Ok(figures)) => MixLine {
+                id: expectation.id.clone(),
+                text: expectation.text.clone(),
+                line_mix: figures.mix_words(needed, &wanted),
+                model_mix: settled.then(|| figures.mix_words(needed, &found)),
+                drifts,
+                count: Some(figures.count),
+                needed: Some(figures.needed),
+                working: figures.working(needed),
+            },
+            Some(Err(why)) => MixLine {
+                id: expectation.id.clone(),
+                text: expectation.text.clone(),
+                line_mix: needed.text(),
+                model_mix: None,
+                drifts,
+                count: None,
+                needed: None,
+                working: why.clone(),
+            },
+            None => continue,
+        };
+        lines.push(line);
+    }
+    Ok(QueryModelOutput::Mix { to, settled: reaching.settled, per_hour, mix, sources, lines })
 }
 
 fn reachable(graph: &Graph, at: usize, name: String, steps: Option<usize>, distance: Vec<Option<usize>>) -> Reachable {

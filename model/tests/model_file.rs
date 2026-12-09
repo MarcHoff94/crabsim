@@ -2063,3 +2063,99 @@ fn a_backward_conveyor_attaches_by_where_its_mus_enter_and_leave() {
     let description = model.to_description();
     assert!(description.position(2).is_some());
 }
+
+// ---------- Load and unload times (ADR 0034) ----------
+
+#[test]
+fn a_stations_load_and_unload_times_are_read_saved_and_built() {
+    let text = file(json!([
+        { "name": "In", "class": "Source", "attributes": { "interval": "1" }, "successors": ["Mill"] },
+        { "name": "Mill", "class": "Station", "attributes": { "process_time": "10", "load_time": "2", "unload_time": "3s" }, "successors": ["Out"] },
+        { "name": "Out", "class": "Drain" }
+    ]));
+    let model = load(&text).expect("a valid model");
+    let mill = model.resolve(1).unwrap();
+    assert_eq!((mill.attributes.load_time, mill.attributes.unload_time), (Some(secs(2)), Some(secs(3))));
+    // Saved in its canonical form, as the window shows time.
+    let saved = model.save();
+    assert!(saved.contains("\"load_time\": \"00:00:02\""), "{saved}");
+    assert!(saved.contains("\"unload_time\": \"00:00:03\""), "{saved}");
+    assert_eq!(load(&saved).expect("saved again").save(), saved);
+    // A Station without them has them at 0 from its built-in class.
+    let plain = load(&file(json!([{ "name": "S", "class": "Station" }]))).unwrap();
+    assert_eq!(plain.resolve(0).unwrap().attributes.load_time, Some(SimTime::ZERO));
+    // Built, each MU takes 15 s: the first leaves at 16 s.
+    let (occurrences, state) = run_for(&model.to_description(), 0, secs(40));
+    let left: Vec<u64> = occurrences
+        .iter()
+        .filter(|o| matches!(o.kind, OccurrenceKind::MuLeft { .. }))
+        .map(|o| o.time.as_secs())
+        .collect();
+    assert_eq!(left, [16, 31]);
+    assert_eq!(state.objects[1].statistics.time_loading, secs(6));
+    assert!(State::of("Station").contains(&State::Loading) && State::of("Station").contains(&State::Unloading));
+    assert!(!State::of("Buffer").contains(&State::Loading));
+}
+
+#[test]
+fn only_a_station_of_capacity_1_has_load_and_unload_times() {
+    let station = |attributes: Value| file(json!([{ "name": "S", "class": "Station", "attributes": attributes }]));
+    assert!(load(&station(json!({ "capacity": 1, "load_time": "5", "unload_time": "5" }))).is_ok());
+    assert!(load(&station(json!({ "capacity": 4, "load_time": "0" }))).is_ok());
+    assert_found(&station(json!({ "capacity": 2, "load_time": "5" })), "/instances/0/attributes/load_time", "only a Station of capacity 1");
+    assert_found(&station(json!({ "capacity": 2, "unload_time": "5" })), "/instances/0/attributes/unload_time", "only a Station of capacity 1");
+    assert_found(&station(json!({ "load_time": "soon" })), "/instances/0/attributes/load_time", "");
+    let buffer = file(json!([{ "name": "B", "class": "Buffer", "attributes": { "load_time": "5" } }]));
+    assert_found(&buffer, "/instances/0/attributes/load_time", "a Buffer has no attribute `load_time`");
+}
+
+// ---------- The Indexing table (ADR 0034) ----------
+
+#[test]
+fn an_indexing_tables_places_are_read_saved_and_built() {
+    let text = file(json!([
+        { "name": "In", "class": "Source", "attributes": { "interval": "1" }, "successors": ["Rotor"] },
+        {
+            "name": "Rotor",
+            "class": "IndexingTable",
+            "attributes": { "places": [{ "process_time": "0" }, { "process_time": "10" }, { "process_time": "5s" }, { "process_time": "0" }], "index_time": "2" },
+            "successors": ["Out"]
+        },
+        { "name": "Out", "class": "Drain" }
+    ]));
+    let model = load(&text).expect("a valid model");
+    let rotor = model.resolve(1).unwrap();
+    assert_eq!(rotor.attributes.places.as_ref().map(Vec::len), Some(4));
+    // Loading at place 1 and unloading at the last by default.
+    assert_eq!((rotor.attributes.load_place, rotor.attributes.unload_place, rotor.attributes.index_time), (Some(1), Some(4), Some(secs(2))));
+    let saved = model.save();
+    assert!(saved.contains("\"process_time\": \"00:00:05\""), "{saved}");
+    assert!(saved.contains("\"index_time\": \"00:00:02\""), "{saved}");
+    assert_eq!(load(&saved).expect("saved again").save(), saved);
+    // A table without places has four that only carry.
+    let plain = load(&file(json!([{ "name": "T", "class": "IndexingTable" }]))).unwrap();
+    assert_eq!(plain.resolve(0).unwrap().attributes.places.map(|places| places.len()), Some(4));
+    // Built, the first MU leaves at 27 s, then one every 12 s: its 10 s place and the index.
+    let description = model.to_description();
+    assert_eq!(description.kind(1), crabsim::ObjectKind::Station);
+    let (occurrences, state) = run_for(&description, 0, secs(52));
+    let left: Vec<u64> = occurrences.iter().filter(|o| matches!(o.kind, OccurrenceKind::MuLeft { .. })).map(|o| o.time.as_secs()).collect();
+    assert_eq!(left, [27, 39, 51]);
+    assert!(state.objects[1].table.is_some());
+    assert_eq!(State::of("IndexingTable"), State::of("IndexingTable").iter().copied().filter(|state| !matches!(state, State::Loading | State::Unloading)).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_indexing_table_loads_and_unloads_at_places_it_has() {
+    let table = |attributes: Value| file(json!([{ "name": "T", "class": "IndexingTable", "attributes": attributes }]));
+    let three = json!([{ "process_time": "1" }, { "process_time": "2" }, { "process_time": "3" }]);
+    assert!(load(&table(json!({ "places": three, "load_place": 2, "unload_place": 2 }))).is_ok(), "loading and unloading at one place goes round once");
+    assert_found(&table(json!({ "places": three, "unload_place": 4 })), "/instances/0/attributes/unload_place", "it unloads at place 4, but has only 3 places");
+    assert_found(&table(json!({ "load_place": 5 })), "/instances/0/attributes/load_place", "it loads at place 5, but has only 4 places");
+    assert_found(&table(json!({ "load_place": 0 })), "/instances/0/attributes/load_place", "from 1");
+    assert_found(&table(json!({ "places": [] })), "/instances/0/attributes/places", "at least one");
+    assert_found(&table(json!({ "places": [{}] })), "/instances/0/attributes/places/0", "`process_time` is missing");
+    assert_found(&table(json!({ "capacity": 3 })), "/instances/0/attributes/capacity", "an IndexingTable has no attribute `capacity`");
+    let station = file(json!([{ "name": "S", "class": "Station", "attributes": { "places": three } }]));
+    assert_found(&station, "/instances/0/attributes/places", "a Station has no attribute `places`");
+}

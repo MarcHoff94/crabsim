@@ -136,6 +136,41 @@
           "description": "Station: when it begins work on its MUs. Individual by default.",
           "$ref": "#/$defs/StartFile"
         },
+        "load_time": {
+          "description": "Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "unload_time": {
+          "description": "Station of capacity 1: how long it takes to unload each finished MU once a successor takes it, the successor receiving it meanwhile. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "places": {
+          "description": "IndexingTable: its places, from place 1, moving on together at each index, each with its own process time. Four places of 0 s by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TablePlaceFile"
+          },
+          "minItems": 1,
+          "maxItems": 65535
+        },
+        "load_place": {
+          "description": "IndexingTable: the place it loads MUs at, counted from 1. 1 by default.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "unload_place": {
+          "description": "IndexingTable: the place it unloads MUs at, counted from 1, which may be the load place. The last by default.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "index_time": {
+          "description": "IndexingTable: how long it takes to move its places on together. 2 s by default.",
+          "$ref": "#/$defs/Time"
+        },
         "dwelling_time": {
           "description": "Buffer: how long each MU stays before it may leave, counted from its own entry. 0 by default.",
           "$ref": "#/$defs/Time"
@@ -260,6 +295,18 @@
         "exits": {
           "description": "CrossConveyor: each exit side's destinations. An MU whose next destination one of them stands for leaves by that side, turning at the centre, unless the side straight across takes it too; every other MU goes straight through. None by default. Inherited as a whole.",
           "$ref": "#/$defs/ExitsFile"
+        },
+        "turns": {
+          "description": "CrossConveyor: the exit sides that turn an MU that would leave by them crosswise, so it leaves lengthwise, after any switch. None by default. Inherited as a whole.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SideFile"
+          },
+          "uniqueItems": true
+        },
+        "turn_time": {
+          "description": "CrossConveyor: how long turning an MU takes. 2 s by default.",
+          "$ref": "#/$defs/Time"
         },
         "on_entry": {
           "description": "Any type: user code run as an MU comes in (ADR 0029). None by default. Inherited as a whole.",
@@ -630,6 +677,20 @@
         }
       ]
     },
+    "TablePlaceFile": {
+      "description": "One of an Indexing table's places.",
+      "type": "object",
+      "properties": {
+        "process_time": {
+          "description": "How long an MU on this place is worked on, \"0\" for a place that only carries.",
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "process_time"
+      ]
+    },
     "ExitStrategyFile": {
       "oneOf": [
         {
@@ -721,7 +782,17 @@
           "minLength": 1
         },
         "receiving": {
-          "description": "Station, Buffer, Drain: a place reserved for an MU a conveyor is handing over.",
+          "description": "Station, Buffer, Drain: a place reserved for an MU a conveyor or a Station unloading is handing over.",
+          "type": "string",
+          "minLength": 1
+        },
+        "loading": {
+          "description": "Station: taking an MU in, for its load time.",
+          "type": "string",
+          "minLength": 1
+        },
+        "unloading": {
+          "description": "Station: handing a finished MU over, for its unload time.",
           "type": "string",
           "minLength": 1
         }
@@ -1219,6 +1290,16 @@
       },
       "additionalProperties": false
     },
+    "SideFile": {
+      "description": "One of a cross conveyor's four sides: front, where its own x axis points, back, left, 90° counter-clockwise from the front, and right.",
+      "type": "string",
+      "enum": [
+        "front",
+        "back",
+        "left",
+        "right"
+      ]
+    },
     "CodeHookFile": {
       "description": "A hook on entry or on exit: user code run at each trigger point it names.",
       "type": "object",
@@ -1340,16 +1421,6 @@
         "to",
         "exit",
         "entrance"
-      ]
-    },
-    "SideFile": {
-      "description": "One of a cross conveyor's four sides: front, where its own x axis points, back, left, 90° counter-clockwise from the front, and right.",
-      "type": "string",
-      "enum": [
-        "front",
-        "back",
-        "left",
-        "right"
       ]
     },
     "ModelHooksFile": {

@@ -186,7 +186,9 @@ fn a_distributions_decision_records_what_its_code_read() {
         run.set_recording(Recording::only(&[OccurrenceType::Decided]));
         run.init().unwrap();
         let occurrences = run.advance_to(secs(30)).unwrap();
-        (fork, crabsim::decisions::made(&occurrences, &run.take_decisions()))
+        // The Source's own round robin is recorded too (spec issue 253): only code's are asked about.
+        let made = crabsim::decisions::made(&occurrences, &run.take_decisions()).into_iter().filter(|made| made.decision.by == DecidedBy::Code).collect::<Vec<_>>();
+        (fork, made)
     };
     let (fork, made) = decided(library_with("routing", common::routing()));
     // At 15 s the first MU finds both empty; at 25 s Left, working 20 s, holds it.

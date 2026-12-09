@@ -9,6 +9,11 @@ use std::path::{Component, Path, PathBuf};
 /// crabsim's own folder inside the models folder, holding the results store.
 pub const CRABSIM_FOLDER: &str = ".crabsim";
 
+/// The folder inside `.crabsim` holding each agent's drafts (spec issue 251): a folder per agent,
+/// named as its claims show it, from which `write_model`, `edit_model` and `run_commands` load a
+/// `file`.
+pub const DRAFTS_FOLDER: &str = "drafts";
+
 /// The folder inside the models folder where `export_model` writes. Model operations can't reach
 /// it, and nothing else is written there.
 pub const EXPORTS_FOLDER: &str = "exports";
@@ -52,6 +57,43 @@ impl ModelsFolder {
     /// crabsim's own folder inside it.
     pub fn crabsim_folder(&self) -> PathBuf {
         self.root.join(CRABSIM_FOLDER)
+    }
+
+    /// The drafts folder of the agent named `agent`, such as `claude-code`, which may not exist
+    /// yet: `.crabsim/drafts/<agent>/`, the name made safe as a folder's.
+    pub fn drafts_folder(&self, agent: &str) -> PathBuf {
+        drafts_folder_in(&self.root, agent)
+    }
+
+    /// The draft `file` in the drafts folder of `agent`, which must exist: `file` must be
+    /// relative and stay inside that folder after following links.
+    pub fn draft_file(&self, agent: &str, file: &str) -> Result<PathBuf, OperationError> {
+        let folder = self.drafts_folder(agent);
+        let refused = || {
+            OperationError::new(
+                ErrorKind::OutsideModelsFolder,
+                format!("`{file}` is outside your drafts folder {}: name a file inside it, such as `line.json`, without `..`", folder.display()),
+            )
+        };
+        let given = Path::new(file);
+        let mut relative = PathBuf::new();
+        for part in given.components() {
+            match part {
+                Component::Normal(name) if !name.to_string_lossy().contains(':') => relative.push(name),
+                Component::CurDir => {}
+                _ => return Err(refused()),
+            }
+        }
+        if relative.as_os_str().is_empty() || given.is_absolute() || given.has_root() {
+            return Err(refused());
+        }
+        let full = folder.join(&relative);
+        let real = std::fs::canonicalize(&full).map_err(|_| OperationError::not_found(format!("there is no draft `{file}` in your drafts folder {}", folder.display())))?;
+        let root = std::fs::canonicalize(&folder).map_err(|_| refused())?;
+        if !real.starts_with(&root) || !real.is_file() {
+            return Err(refused());
+        }
+        Ok(real)
     }
 
     /// The model file at `path` inside the folder, which may not exist yet. `path` must be
@@ -155,6 +197,20 @@ fn relative_path(path: &str) -> Result<PathBuf, OperationError> {
         return Err(outside(path));
     }
     Ok(relative)
+}
+
+/// The drafts folder of the agent named `agent` in the models folder `models`, as
+/// `ModelsFolder::drafts_folder` gives it, for a front-end telling the agent where it is.
+pub fn drafts_folder_in(models: &Path, agent: &str) -> PathBuf {
+    models.join(CRABSIM_FOLDER).join(DRAFTS_FOLDER).join(folder_name(agent))
+}
+
+/// An agent's name as a folder's: letters, digits, `.`, `-` and `_` kept, anything else a `-`, so
+/// a name can't lead out of the drafts folder.
+pub fn folder_name(agent: &str) -> String {
+    let name: String = agent.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
+    let name = name.trim_matches('.');
+    if name.is_empty() { "agent".to_string() } else { name.to_string() }
 }
 
 fn is_crabsim_folder(name: &std::ffi::OsStr) -> bool {

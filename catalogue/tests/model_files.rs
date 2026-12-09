@@ -77,15 +77,17 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
     }
     assert!(overview.len() < 8_000, "the overview is short: {} bytes", overview.len());
 
-    // The whole document and the JSON Schema are files in `.crabsim`, the example passing the schema.
+    // The overview and each topic are files in `.crabsim/format`, the JSON Schema beside it, the
+    // example passing the schema (spec issue 258).
     let crabsim = setup.folder.path.join(".crabsim");
-    assert_eq!(Path::new(format["document"].as_str().unwrap()), crabsim.join("model-file-format.md"));
+    assert_eq!(Path::new(format["index"].as_str().unwrap()), crabsim.join("format").join("index.md"));
+    assert_eq!(std::fs::read_to_string(crabsim.join("format/index.md")).unwrap(), format!("{overview}\n"), "the index is the overview");
+    assert!(!crabsim.join("model-file-format.md").exists(), "no one file to read whole");
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(crabsim.join("model-file.schema.json")).unwrap()).unwrap();
     assert_eq!(schema, crabsim_model::schema::schema());
     let validator = jsonschema::validator_for(&schema).unwrap();
     assert!(validator.is_valid(&serde_json::from_str::<Value>(example).unwrap()), "the example passes the schema");
     assert!(!schema.to_string().contains("docs/"), "the schema points to nothing an agent can't reach");
-    let document = std::fs::read_to_string(crabsim.join("model-file-format.md")).unwrap();
     let mut parts = vec![overview.to_string()];
     for name in &names {
         let topic = setup.ok("model_file_format", json!({ "topic": name }));
@@ -93,9 +95,11 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
         let text = topic["text"].as_str().unwrap().to_string();
         assert!(text.starts_with("## "), "{name} is its section: {text}");
         assert!(!text[3..].contains("\n## "), "{name} is one section");
+        assert!(overview.contains(&format!("`{name}.md`")), "the overview names {name}'s file");
+        assert_eq!(std::fs::read_to_string(crabsim.join(format!("format/{name}.md"))).unwrap(), format!("{text}\n"), "{name}'s file is its topic");
         parts.push(text);
     }
-    assert_eq!(parts.join("\n\n") + "\n", document, "the document is the overview and every topic");
+    assert_eq!(parts.len(), 10, "the overview and every topic");
     let refused = setup.err("model_file_format", json!({ "topic": "belts" }));
     assert!(refused["message"].as_str().unwrap().contains("objects, classes, mu_classes"), "{refused}");
 }
@@ -103,14 +107,42 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
 #[test]
 fn the_format_files_are_written_again_when_they_differ() {
     let setup = Setup::new("format-files");
-    let document = setup.folder.path.join(".crabsim").join("model-file-format.md");
+    let document = setup.folder.path.join(".crabsim").join("format").join("index.md");
+    let old = setup.folder.path.join(".crabsim").join("model-file-format.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "the one file an older crabsim wrote").unwrap();
     setup.ok("model_file_format", json!({ "topic": "code" }));
+    assert!(!old.exists(), "the one file goes");
     let written = std::fs::read_to_string(&document).unwrap();
     std::fs::write(&document, "from another build").unwrap();
     setup.ok("model_file_format", json!({}));
     assert_eq!(std::fs::read_to_string(&document).unwrap(), written);
     let files = crabsim_catalogue::write_format_files(setup.catalogue.folder()).unwrap();
     assert_eq!(files.0, document);
+}
+
+/// The `code` topic says how to write a module, showing crabsim's example whole, and links to the
+/// design behind it at the commit this crabsim was built from (spec issue 258).
+#[test]
+fn the_code_topic_shows_the_example_module_and_links_to_files_that_exist() {
+    let setup = Setup::new("code-topic");
+    let topic = setup.ok("model_file_format", json!({ "topic": "code" }));
+    let text = topic["text"].as_str().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let example = std::fs::read_to_string(root.join("code-examples/routing/src/lib.rs")).unwrap().replace("\r\n", "\n");
+    assert!(text.contains(example.trim_end()), "the example module's own source");
+    for word in ["hook!", "crate-type = [\"cdylib\"", "wasm32-unknown-unknown", "with_state", "Answer::Successor", "code/"] {
+        assert!(text.contains(word), "it says {word}");
+    }
+    let commit = crabsim_catalogue::BUILD.trim_end_matches("-dirty");
+    let commit = if commit == "unknown" { "master" } else { commit };
+    assert!(text.contains(&format!("rev = \"{commit}\"")), "crabsim-guest at the build's commit");
+    let links: Vec<&str> = text.split("](https://github.com/MarcHoff94/crabsim/").skip(1).map(|rest| rest.split(')').next().unwrap()).collect();
+    assert_eq!(links.len(), 3, "{links:?}");
+    for link in links {
+        let (_, path) = link.split_once(&format!("/{commit}/")).unwrap_or_else(|| panic!("pinned to {commit}: {link}"));
+        assert!(root.join(path).exists(), "{path} is in the repository");
+    }
 }
 
 /// The format took the place of a schema, a text of how objects behave and an example (issue 58):
@@ -256,6 +288,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("export_model", json!({ "path": "line.json", "format": "cypher" })),
         ("export_model", json!({ "run": "run-1", "format": "neo4j-csv" })),
         ("compare_runs", json!({ "a": "run-1", "b": "run-2" })),
+        ("experiment_table", json!({ "run": "run-1" })),
         ("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "adding a mill" })),
         ("release_model", json!({ "path": "line.json" })),
         ("get_editors", json!({})),

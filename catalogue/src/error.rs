@@ -66,12 +66,56 @@ pub struct ModelProblem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub message: String,
+    /// For a problem an edit_model or run_commands batch made: the change that made it, by its
+    /// place in the batch and its kind, such as `changes/3 (set_attribute)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// For problems grouped as one, the same message about several instances or classes: how
+    /// many, its pointer and `name` the first's, and `names` the first 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 impl From<&crabsim_model::Problem> for ModelProblem {
     fn from(problem: &crabsim_model::Problem) -> ModelProblem {
-        ModelProblem { pointer: problem.pointer.clone(), name: problem.name.clone(), message: problem.message.clone() }
+        ModelProblem { pointer: problem.pointer.clone(), name: problem.name.clone(), message: problem.message.clone(), change: None, count: None, names: Vec::new() }
     }
+}
+
+/// How many names a group of alike problems shows (spec issue 258).
+pub const GROUP_NAMES: usize = 5;
+
+/// What a grouped list of problems says to get every one.
+pub const GROUPED: &str = "Alike problems are grouped as one, with their count and the first 5 names: `full: true` lists every one, as validate_model does";
+
+/// Problems grouped: those with the same message, made by the same change, about more than one
+/// instance or class, as one, with their count and the first `GROUP_NAMES` names, in the order
+/// of each group's first (spec issue 258, PR 2). Whether any were grouped comes with them.
+pub fn group_problems(problems: Vec<ModelProblem>) -> (Vec<ModelProblem>, bool) {
+    let mut grouped: Vec<ModelProblem> = Vec::with_capacity(problems.len());
+    let mut any = false;
+    for problem in problems {
+        let alike = match problem.name {
+            Some(_) => grouped.iter_mut().find(|earlier| earlier.message == problem.message && earlier.change == problem.change && earlier.name.is_some() && earlier.name != problem.name),
+            None => None,
+        };
+        let Some(earlier) = alike else {
+            grouped.push(problem);
+            continue;
+        };
+        any = true;
+        let count = earlier.count.unwrap_or(1) + 1;
+        if earlier.names.is_empty() {
+            earlier.names.extend(earlier.name.clone());
+        }
+        if earlier.names.len() < GROUP_NAMES {
+            earlier.names.extend(problem.name);
+        }
+        earlier.count = Some(count);
+    }
+    (grouped, any)
 }
 
 /// A failed operation.
@@ -125,9 +169,18 @@ impl fmt::Display for OperationError {
         write!(f, "{}", self.message)?;
         for problem in &self.problems {
             let pointer = if problem.pointer.is_empty() { "/" } else { &problem.pointer };
-            match &problem.name {
-                Some(name) => write!(f, "\n{pointer} \"{name}\": {}", problem.message)?,
-                None => write!(f, "\n{pointer}: {}", problem.message)?,
+            match (&problem.count, &problem.name) {
+                (Some(count), _) => {
+                    let names = problem.names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+                    let more = count - problem.names.len();
+                    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                    write!(f, "\n{pointer} {names}{more}: {}", problem.message)?
+                }
+                (None, Some(name)) => write!(f, "\n{pointer} \"{name}\": {}", problem.message)?,
+                (None, None) => write!(f, "\n{pointer}: {}", problem.message)?,
+            }
+            if let Some(change) = &problem.change {
+                write!(f, " ({change})")?;
             }
         }
         Ok(())

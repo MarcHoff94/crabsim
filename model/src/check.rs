@@ -228,6 +228,12 @@ impl<'m> Checker<'m> {
             if built_in == "Buffer" || built_in == "Station" {
                 self.starting_mus_fit(index);
             }
+            if built_in == "Station" {
+                self.handling_fits(index);
+            }
+            if built_in == "IndexingTable" {
+                self.table_places_fit(index);
+            }
             if built_in == "Conveyor" {
                 self.path_limits(index);
             }
@@ -253,6 +259,48 @@ impl<'m> Checker<'m> {
             ""
         };
         self.problem(Owner::Instance(index), at, format!("it starts with {starting} MUs but holds only {capacity}"));
+    }
+
+    /// Only a Station of capacity 1 has load and unload times (ADR 0034), wherever the values come
+    /// from.
+    fn handling_fits(&mut self, index: usize) {
+        let model = self.model;
+        let Some(resolved) = model.resolve(index) else { return };
+        let Some(Capacity::Limited(capacity)) = resolved.attributes.capacity else { return };
+        let handles = |time: Option<SimTime>| time.is_some_and(|time| time > SimTime::ZERO);
+        if capacity <= 1 || !(handles(resolved.attributes.load_time) || handles(resolved.attributes.unload_time)) {
+            return;
+        }
+        let own = &model.instances[index].attributes;
+        let at = if handles(own.load_time) {
+            "/attributes/load_time"
+        } else if handles(own.unload_time) {
+            "/attributes/unload_time"
+        } else if own.capacity.is_some() {
+            "/attributes/capacity"
+        } else {
+            ""
+        };
+        self.problem(Owner::Instance(index), at, format!("only a Station of capacity 1 has a load or unload time, and this one holds {capacity}"));
+    }
+
+    /// An Indexing table loads and unloads at places it has, wherever the values come from.
+    fn table_places_fit(&mut self, index: usize) {
+        let model = self.model;
+        let Some(resolved) = model.resolve(index) else { return };
+        let places = resolved.attributes.places.as_ref().map_or(0, Vec::len);
+        let own = &model.instances[index].attributes;
+        for (what, place, own_place) in [("load", resolved.attributes.load_place, own.load_place), ("unload", resolved.attributes.unload_place, own.unload_place)] {
+            let Some(place) = place.filter(|&place| usize::from(place) > places) else { continue };
+            let at = if own_place.is_some() {
+                format!("/attributes/{what}_place")
+            } else if own.places.is_some() {
+                "/attributes/places".to_owned()
+            } else {
+                String::new()
+            };
+            self.problem(Owner::Instance(index), &at, format!("it {what}s at place {place}, but has only {places} places"));
+        }
     }
 
     /// A conveyor's path within its limits, wherever its path, width and limits come from: no bend

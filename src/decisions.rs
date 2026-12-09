@@ -73,6 +73,9 @@ pub enum DecidedBy {
     ProcessTime,
     /// User code's distribution hook.
     Code,
+    /// The object's own built-in strategy (spec issue 253): round robin, weighted, by destination,
+    /// or a cross conveyor's choice of exit.
+    Builtin,
 }
 
 /// One decision, as the record keeps it.
@@ -112,6 +115,8 @@ pub enum Readout {
     Destination(DestinationId),
     /// The MU's current step, `NO_DESTINATION` without one.
     Step(DestinationId),
+    /// How the MU lay, crosswise or not (ADR 0034).
+    Orientation(bool),
     /// The time of day from the run's start.
     TimeOfDay(SimTime),
     /// An object's state now, as the statistics keep it.
@@ -145,6 +150,58 @@ pub enum Answer {
     Successor(u32),
     /// Code holds the MU until it moves it.
     Hold,
+    /// The object's own built-in strategy decided (spec issue 253).
+    Builtin(Box<BuiltinAnswer>),
+}
+
+/// What a built-in strategy did with an MU: the successors in the order it offered it to them,
+/// and why each that didn't take it refused. Where the MU went is its next move, as for every
+/// decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltinAnswer {
+    pub strategy: Builtin,
+    /// The successors offered the MU, in order: those that refused it, then the one that took it,
+    /// if any did. Empty when no exit could be offered it.
+    pub offered: Vec<u32>,
+    /// Each successor that refused it, in the order offered, and why.
+    pub refused: Vec<(u32, Refused)>,
+    /// Answering a successor's retry: only that one was offered it.
+    pub retry: bool,
+    /// For a cross conveyor, what its exits' lists made of the MU's next destination.
+    pub listed: Option<Listed>,
+}
+
+/// A built-in strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    RoundRobin,
+    Weighted,
+    /// Only the successors from which the MU's next destination can be reached, by round robin or
+    /// the object's ranking among them.
+    ByDestination { weighted: bool },
+}
+
+/// Why a successor refused an MU offered to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// It holds as many MUs as it can, or a conveyor has no room at its start.
+    Full,
+    /// Its entrance is closed: busy, receiving an MU a conveyor hands over, or waiting for a batch
+    /// to empty.
+    Locked,
+    /// It is failed, stopped or paused.
+    Interrupted,
+    /// A conveyor with others waiting for it ahead, which it takes first.
+    OthersWaiting,
+}
+
+/// What a cross conveyor's exits' lists made of an MU's next destination.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Listed {
+    /// These exits' successors list it, straight across included, and the strategy chose among them.
+    Exits(Vec<u32>),
+    /// No exit lists it, so it goes straight across.
+    StraightAcross,
 }
 
 /// Where a decision notes what it reads: nowhere while nobody records decisions, so deciding

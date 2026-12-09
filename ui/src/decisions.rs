@@ -30,11 +30,12 @@ fn words(words: &DecisionWords) -> Shown {
     let by = match words.by {
         "rules" => "by rules",
         "process_time" => "by process-time lines",
+        "strategy" => "by its own strategy",
         _ => "by code",
     };
     let heading = match &words.line {
         Some((number, _)) => format!("{} at {}, {by}, line {number}", crabsim::time::format_time_exact(words.time), words.object),
-        None if words.by == "code" => format!("{} at {}, {by}", crabsim::time::format_time_exact(words.time), words.object),
+        None if words.by == "code" || words.by == "strategy" => format!("{} at {}, {by}", crabsim::time::format_time_exact(words.time), words.object),
         None => format!("{} at {}, {by}, no line held", crabsim::time::format_time_exact(words.time), words.object),
     };
     // A rule's reading begins with its line's number, which the heading and the line give here.
@@ -50,6 +51,6 @@ fn words(words: &DecisionWords) -> Shown {
 /// What an object window says when it has nothing to show for an MU.
 pub fn none(mu: u32) -> String {
     format!(
-        "Nothing has decided anything for MU {mu} yet. Rules, process-time lines and code decide, and the window records it while a run is animated or stepped, not while it races."
+        "Nothing has decided anything for MU {mu} yet. Every object passing it on decides, by its own strategy, rules or code, and the window records it while a run is animated or stepped, not while it races."
     )
 }

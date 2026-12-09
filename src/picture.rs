@@ -8,7 +8,7 @@
 
 use crate::flows::ProcessState;
 use crate::live_session::SessionOutput;
-use crate::report::{ActiveInterruption, ObjectKind, ObjectState, OccurrenceKind, RunState, Interruption};
+use crate::report::{TableState, ActiveInterruption, ObjectKind, ObjectState, OccurrenceKind, RunState, Interruption};
 use crate::time::SimTime;
 
 /// What the user knows about a run at shown time. Feed it every output a session sends, in
@@ -54,6 +54,8 @@ pub struct ObjectPicture {
     motion: Vec<Motion>,
     /// The MUs it reserved a place for, which a conveyor is handing over (ADR 0023).
     reserved: Vec<u32>,
+    /// An Indexing table's places and the MU on each (ADR 0034), once it has a state.
+    table: Option<Box<TableState>>,
 }
 
 /// How an MU on a conveyor moves, from its latest `MotionPlanned`.
@@ -211,10 +213,17 @@ impl Picture {
                     ProcessState::Idle
                 };
                 object.motion.retain(|motion| motion.mu_id != mu_id);
+                if let Some(table) = object.table.as_deref_mut() {
+                    table.places.iter_mut().filter(|place| **place == Some(mu_id)).for_each(|place| *place = None);
+                }
                 object.hold();
                 object.follow_belt();
                 if let Some(object) = objects.get_mut(to as usize) {
                     object.contents.push(mu_id);
+                    if let Some(table) = object.table.as_deref_mut() {
+                        let load = usize::from(table.load_place);
+                        table.places[load] = Some(mu_id);
+                    }
                     // An MU it was receiving has arrived.
                     object.reserved.retain(|&id| id != mu_id);
                     if object.reserved.is_empty() && object.process == ProcessState::Receiving {
@@ -233,6 +242,26 @@ impl Picture {
                 object.process = ProcessState::Processing;
                 // An MU a Station received while interrupted waits with all its work left.
                 object.work.push((mu_id, if object.is_interrupted() { duration } else { now + duration }));
+            }
+            OccurrenceKind::Handling { at, loading, .. } => {
+                objects[at as usize].process = if loading { ProcessState::Loading } else { ProcessState::Unloading };
+            }
+            OccurrenceKind::Indexing { object_id, .. } => {
+                let object = &mut objects[object_id as usize];
+                object.process = ProcessState::Processing;
+                if let Some(table) = object.table.as_deref_mut() {
+                    table.indexing = true;
+                }
+            }
+            OccurrenceKind::Indexed { object_id } => {
+                let object = &mut objects[object_id as usize];
+                // Every MU moves on a place, and its work there starts afresh with the WorkStarted
+                // that follow.
+                object.work.clear();
+                if let Some(table) = object.table.as_deref_mut() {
+                    table.places.rotate_right(1);
+                    table.indexing = false;
+                }
             }
             OccurrenceKind::Reserved { object_id, mu_id } => {
                 let object = &mut objects[object_id as usize];
@@ -341,6 +370,7 @@ impl ObjectPicture {
                 .map(|position| Motion { mu_id: position.mu_id, kind: position.kind, front: position.front, speed: position.speed, since: now, crosswise: position.crosswise, from_side: position.from_side })
                 .collect(),
             reserved: Vec::new(),
+            table: state.table.clone(),
         }
     }
 
@@ -363,6 +393,12 @@ impl ObjectPicture {
                 ProcessState::Blocked
             };
         }
+    }
+
+    /// An Indexing table's places and the MU on each, once it has a state; `None` for any other
+    /// object.
+    pub fn table(&self) -> Option<&TableState> {
+        self.table.as_deref()
     }
 
     /// Each MU on a conveyor, front first, and how it moves.

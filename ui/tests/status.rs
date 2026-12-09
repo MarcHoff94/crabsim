@@ -265,6 +265,27 @@ fn the_next_step_is_worded_for_the_user_with_a_button_when_the_move_is_theirs() 
     assert_eq!(of(json!({ "kind": "a_kind_not_known_yet", "whose": "anyone" })).next_words(), "Something else", "crabsim's own sentence");
 }
 
+/// A check's finding, a gridlock, shows under its stage and words the next step.
+#[test]
+fn a_gridlock_a_check_found_shows_under_its_stage_and_words_the_next_step() {
+    let status = Status::from_json(&json!({
+        "next": "every verification line is met, but …",
+        "next_step": { "kind": "gridlock", "whose": "anyone", "stage": "verification" },
+        "verification": { "passed": true, "findings": [{ "kind": "gridlock", "objects": ["Press A", "Press B"], "says": "gridlock: Press A > Press B > Press A each wait for the next for good" }] }
+    }));
+
+    let findings = &status.check_of("verification").findings;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].objects, ["Press A", "Press B"]);
+    assert!(findings[0].says.contains("Press A > Press B"));
+    assert!(status.check_of("validation").findings.is_empty());
+    assert_eq!(
+        status.next_words(),
+        "Every verification line is met, but its check found `Press A`, `Press B` stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to."
+    );
+    assert_eq!(status.next_button(), None);
+}
+
 /// What the model must do, grouped by stage: not met first, then undecided, not checked and met,
 /// a request's lines all met folded into one row, unfolding when one breaks, and a line's details.
 #[test]

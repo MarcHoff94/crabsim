@@ -84,3 +84,40 @@ fn a_process_time_decision_is_worded_with_its_line_and_time() {
     let frame = at_line_a.iter().find(|words| words.class == "Big frame").unwrap();
     assert_eq!((frame.line.clone(), frame.answer.as_str()), (Some((1, "when class = Frame then 30s".to_string())), "a process time of 00:00:30"));
 }
+
+/// A Split by round robin to A, working 25 s, and B, 1 s, each MU 10 s apart.
+#[test]
+fn a_built_in_strategys_decision_is_worded_with_the_order_offered_and_each_refusal() {
+    let text = json!({
+        "format_version": 3,
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "10" } },
+            { "name": "Split", "class": "Station", "attributes": { "process_time": "0" } },
+            { "name": "A", "class": "Station", "attributes": { "process_time": "25" } },
+            { "name": "B", "class": "Station", "attributes": { "process_time": "1" } },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [
+            { "from": "In", "to": "Split", "exit": 1, "entrance": 1 },
+            { "from": "Split", "to": "A", "exit": 1, "entrance": 1 },
+            { "from": "Split", "to": "B", "exit": 2, "entrance": 1 },
+            { "from": "A", "to": "Out", "exit": 1, "entrance": 1 },
+            { "from": "B", "to": "Out", "exit": 1, "entrance": 2 }
+        ]
+    })
+    .to_string();
+    let model = load(&text).unwrap();
+    let mut run = model.to_description().build(0);
+    run.set_recording(Recording::only(&[OccurrenceType::Decided, OccurrenceType::MuMoved]));
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(SimTime::from_secs(30)).unwrap());
+    let names = model.decision_names();
+    let decided: Vec<DecisionWords> = made(&occurrences, &run.take_decisions()).iter().map(|made| names.words(made)).collect();
+
+    let at_30 = decided.iter().find(|words| words.time == SimTime::from_secs(30) && words.object == "Split").unwrap();
+    assert_eq!(at_30.by, "strategy");
+    assert_eq!(at_30.line, None);
+    assert_eq!(at_30.answer, "round robin: offered to A (full), then B, which took it");
+    assert_eq!(at_30.read, ["A refused it: full"]);
+    assert_eq!(at_30.went_to.as_deref(), Some("B"));
+}

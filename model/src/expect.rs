@@ -173,6 +173,9 @@ pub enum Target {
     /// Classes or instances, for `in` and `not in`: MU classes for `class`, classes of objects
     /// and instances for `step`.
     Names(Vec<String>),
+    /// For a "needed" line (spec issue 255), the rate and mix the Stations of its class are
+    /// sized for: `needed for 60/h, 30% Frame`.
+    Needed(crate::needed::Needed),
 }
 
 impl Target {
@@ -181,6 +184,7 @@ impl Target {
             Target::Number { written, .. } => written.clone(),
             Target::State(state) => state.name().to_string(),
             Target::Names(names) => names.join(", "),
+            Target::Needed(needed) => needed.text(),
         }
     }
 }
@@ -235,13 +239,16 @@ impl fmt::Display for LineError {
 const FORM: &str = "write it as `[every|mean] <instance, class or model>.<figure> <now|since start|last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, with `=` and a tolerance, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, or about each MU entering an object, such as `Weld 1.entering_mu.class = Frame`";
 
 /// How a line about each MU entering an object is written (spec issue 172's PR 3).
-const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`";
+const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step, orientation or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr`, `Weld.entering_mu.orientation = lengthwise` or `Shipping.entering_mu.lead_time_s <= 1h`";
 
 /// What names a line about each MU entering an object, after its subject.
 const ENTERING: &str = ".entering_mu";
 
+/// How an MU can lie as it enters an object (ADR 0034).
+pub const ORIENTATIONS: [&str; 2] = ["lengthwise", "crosswise"];
+
 /// The figures read of each MU as it enters an object.
-const ENTERING_FIGURES: [Figure; 3] = [Figure::MuClass, Figure::Step, Figure::LeadTime];
+const ENTERING_FIGURES: [Figure; 4] = [Figure::MuClass, Figure::Step, Figure::Orientation, Figure::LeadTime];
 
 /// How a tolerance may be typed after an `=` line's value; the first is how it is written.
 const PLUS_MINUS: [&str; 3] = ["±", "+/-", "+-"];
@@ -278,6 +285,9 @@ impl Check {
             let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() == FigureSubject::Object).map(|figure| figure.name()).collect();
             return error(at, format!("no figure after a `.`: {FORM}. The figures are {}", names.join(", ")));
         };
+        if figure == Figure::Count {
+            return parse_needed(&chars, at, aggregate, dot);
+        }
         let name: String = chars[at..dot].iter().collect();
         if name.trim().is_empty() {
             return error(at, format!("the line names no instance, class or model before `.{}`", figure.name()));
@@ -431,7 +441,21 @@ impl Check {
             return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.figure.name(), self.value_text());
         }
         let tolerance = self.tolerance.as_ref().map_or_else(String::new, |tolerance| format!(" {} {}", PLUS_MINUS[0], tolerance.written));
+        if self.is_needed() {
+            return format!("{subject}.count = {}{tolerance}", self.value_text());
+        }
         format!("{aggregate}{subject}.{} {} {} {}{tolerance}", self.figure.name(), self.scope_text(), self.comparison.written(), self.value_text())
+    }
+
+    /// A "needed" line (spec issue 255): `Weld.count = needed for 60/h, 30% Frame ± 2%`.
+    pub fn is_needed(&self) -> bool {
+        matches!(self.target, Target::Needed(_))
+    }
+
+    /// For a "needed" line, how far a class's share of the MUs entering may drift from the line's,
+    /// as a share: its tolerance in percentage points, 5 by default.
+    pub fn drift(&self) -> f64 {
+        self.tolerance.as_ref().map_or(crate::needed::DEFAULT_DRIFT, |tolerance| tolerance.amount)
     }
 
     /// For `=` with a tolerance, the lowest and highest values that meet it, in the figure's unit.
@@ -481,7 +505,7 @@ impl Check {
         match &self.target {
             Target::Number { value, .. } => *value,
             Target::State(_) => 1.0,
-            Target::Names(_) => 0.0,
+            Target::Names(_) | Target::Needed(_) => 0.0,
         }
     }
 
@@ -491,7 +515,7 @@ impl Check {
         match (&self.target, self.comparison) {
             (Target::State(_), Comparison::NotEqual) => Comparison::NotEqual,
             (Target::State(_), _) => Comparison::Equal,
-            (Target::Names(_), _) => Comparison::AtMost,
+            (Target::Names(_) | Target::Needed(_), _) => Comparison::AtMost,
             (_, comparison) => comparison,
         }
     }
@@ -536,13 +560,24 @@ impl Check {
     pub fn renamed(&self, from: &str, to: &str, class: bool) -> Option<Check> {
         let mut check = self.clone();
         let mut changed = false;
-        if self.named() == Some(from) && (self.aggregate != Aggregate::One) == class {
+        if self.named() == Some(from) && (self.aggregate != Aggregate::One) == class && !self.is_needed() {
             check.subject = CheckSubject::Named(to.to_string());
             changed = true;
         }
+        if let Target::Needed(needed) = &mut check.target {
+            if self.named() == Some(from) && class {
+                check.subject = CheckSubject::Named(to.to_string());
+                changed = true;
+            }
+            for share in needed.mix.iter_mut().filter(|share| class && share.class == from) {
+                share.class = to.to_string();
+                changed = true;
+            }
+            return changed.then_some(check);
+        }
         if let Target::Names(names) = &mut check.target {
-            // A step names a class or an instance; a class an MU class.
-            if class || self.figure != Figure::MuClass {
+            // A step names a class or an instance; a class an MU class; an orientation neither.
+            if self.figure != Figure::Orientation && (class || self.figure != Figure::MuClass) {
                 for name in names.iter_mut().filter(|name| name.as_str() == from) {
                     *name = to.to_string();
                     changed = true;
@@ -580,13 +615,13 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     let subject = if name == "model" { CheckSubject::Model } else { CheckSubject::Named(name) };
     let after = dot + ENTERING.chars().count();
     if chars.get(after) != Some(&'.') {
-        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step or lead_time_s: {ENTERING_FORM}"));
+        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step, orientation or lead_time_s: {ENTERING_FORM}"));
     }
     let figure_at = after + 1;
     let typed: String = chars[figure_at..word_end(figure_at)].iter().collect();
     let Some(figure) = ENTERING_FIGURES.into_iter().find(|figure| figure.name() == typed) else {
         let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
-        return error(figure_at, format!("each entering MU is read by its class, step or lead_time_s, not {typed}: {ENTERING_FORM}"));
+        return error(figure_at, format!("each entering MU is read by its class, step, orientation or lead_time_s, not {typed}: {ENTERING_FORM}"));
     };
     if aggregate == Aggregate::Mean {
         return error(0, "a line about each entering MU holds for each instance: write `every`, not `mean`".into());
@@ -609,6 +644,23 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     }
     let rest: String = chars[at..].iter().collect();
     let starts_word = |written: &str| rest.strip_prefix(written).is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace));
+    if figure == Figure::Orientation {
+        // One of two ways an MU lies, `=` or `!=`.
+        let (comparison, written) = if rest.starts_with("!=") {
+            (Comparison::NotIn, "!=")
+        } else if rest.starts_with('=') {
+            (Comparison::In, "=")
+        } else {
+            return error(at, "each entering MU's `orientation` is compared with `=` or `!=`, such as `Weld.entering_mu.orientation = lengthwise`".into());
+        };
+        let value_at = skip_spaces(chars, at + written.chars().count());
+        let typed: String = chars[value_at..].iter().collect::<String>().trim_end().to_string();
+        if !ORIENTATIONS.contains(&typed.as_str()) {
+            let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
+            return error(value_at, format!("an MU lies `lengthwise` or `crosswise`, not {typed}"));
+        }
+        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(vec![typed]), tolerance: None });
+    }
     if figure.unit() == Unit::Name {
         // `=` and `!=` for one name, `in` and `not in` for several.
         let (comparison, written, one) = if starts_word("not in") {
@@ -656,6 +708,96 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
         Ok(target) => Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target, tolerance: None }),
         Err(message) => error(value_at, message),
     }
+}
+
+/// How a "needed" line is written (spec issue 255).
+const NEEDED_FORM: &str = "a needed line is `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: the Stations of class Weld together pass 60 MUs an hour, 30% of them Frames, and there are exactly as many as that needs";
+
+/// Reads a "needed" line, whose subject runs from `at` to the `.count` at `dot`.
+fn parse_needed(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> Result<Check, LineError> {
+    let error = |at: usize, message: String| Err(LineError { at: at + 1, message });
+    let word_end = |from: usize| (from..chars.len()).find(|&i| chars[i].is_whitespace()).unwrap_or(chars.len());
+    if aggregate != Aggregate::One {
+        return error(0, format!("`count` counts a class's Stations: write it without `every` or `mean`: {NEEDED_FORM}"));
+    }
+    let name: String = chars[at..dot].iter().collect();
+    if name.trim().is_empty() || name == "model" {
+        return error(at, format!("the line names no class before `.count`: {NEEDED_FORM}"));
+    }
+    if name.trim() != name {
+        return error(at, "a name can't start or end with spaces".into());
+    }
+    let mut at = skip_spaces(chars, word_end(dot + 1));
+    if chars.get(at) != Some(&'=') || chars.get(at + 1) == Some(&'=') {
+        return error(at, format!("`count` is compared with `= needed for …`: {NEEDED_FORM}"));
+    }
+    at = skip_spaces(chars, at + 1);
+    for word in ["needed", "for"] {
+        let typed: String = chars[at..word_end(at)].iter().collect();
+        if typed != word {
+            return error(at, format!("`count =` goes on with `needed for` and a rate: {NEEDED_FORM}"));
+        }
+        at = skip_spaces(chars, word_end(at));
+    }
+    // The tolerance, after the last `±`, ends the line.
+    let rest: String = chars[at..].iter().collect();
+    let marked = PLUS_MINUS.iter().filter_map(|mark| rest.find(mark).map(|byte| (byte, mark.chars().count()))).min();
+    let (end, tolerance) = match marked {
+        Some((byte, length)) => {
+            let mark_at = at + rest[..byte].chars().count();
+            let from = skip_spaces(chars, mark_at + length);
+            let typed: String = chars[from..].iter().collect::<String>().trim_end().to_string();
+            if typed.is_empty() {
+                return error(from, "the line ends before its tolerance, in percentage points, such as `2%`".into());
+            }
+            match tolerance(Unit::Share, &typed) {
+                Ok(tolerance) => (mark_at, Some(tolerance)),
+                Err(message) => return error(from, format!("{message}: how far a class's share of the MUs entering may drift from the line's")),
+            }
+        }
+        None => (chars.len(), None),
+    };
+    // The rate, then the shares, separated by commas.
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    let mut from = at;
+    for i in at..=end {
+        if i == end || chars[i] == ',' {
+            let typed: String = chars[from..i].iter().collect();
+            let start = skip_spaces(chars, from).min(i);
+            parts.push((start, typed.trim().to_string()));
+            from = i + 1;
+        }
+    }
+    let (rate_at, rate_typed) = parts.remove(0);
+    if rate_typed.is_empty() {
+        return error(rate_at, format!("`needed for` takes the rate the Stations pass together, such as `60/h`: {NEEDED_FORM}"));
+    }
+    let (rate, rate_written) = match target(Unit::PerHour, &rate_typed) {
+        Ok(Target::Number { value, written }) if value > 0.0 => (value, written),
+        Ok(_) => return error(rate_at, "the rate is more than 0".into()),
+        Err(message) => return error(rate_at, message),
+    };
+    let mut mix: Vec<crate::needed::Share> = Vec::new();
+    let mut total = 0.0;
+    for (share_at, typed) in parts {
+        let Some((percent, class)) = typed.split_once(char::is_whitespace) else {
+            return error(share_at, format!("a share of the mix is a percentage and an MU class, such as `30% Frame`, not `{typed}`"));
+        };
+        let Some(value) = percent.strip_suffix('%').and_then(number) else {
+            return error(share_at, format!("a share of the mix is a percentage, such as `30%`, not `{percent}`"));
+        };
+        let class = class.trim().to_string();
+        if mix.iter().any(|share| share.class == class) {
+            return error(share_at, format!("`{class}` has a share already"));
+        }
+        total += value;
+        if total > 100.0 + 1e-9 {
+            return error(share_at, format!("the shares add up to {}%, more than 100%", plain(total)));
+        }
+        mix.push(crate::needed::Share::new(class, value / 100.0, format!("{}%", plain(value))));
+    }
+    let needed = crate::needed::Needed::new(rate, rate_written, mix);
+    Ok(Check { aggregate, subject: CheckSubject::Named(name), figure: Figure::Count, scope: Scope::SinceStart, last_written: None, comparison: Comparison::Equal, target: Target::Needed(needed), tolerance })
 }
 
 /// A number as a line writes it: plain digits with an optional point, so `1.5`, never `1,5`.
@@ -712,7 +854,7 @@ pub(crate) fn target(unit: Unit, typed: &str) -> Result<Target, String> {
         },
         Unit::State => match State::from_name(typed) {
             Some(state) => Ok(Target::State(state)),
-            None => Err(format!("`{typed}` isn't a state: busy, holding, blocked, idle, receiving, failed, stopped or paused")),
+            None => Err(format!("`{typed}` isn't a state: busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused")),
         },
         Unit::Name => Err("an expectation can't compare a name".into()),
     }
@@ -731,7 +873,7 @@ pub(crate) fn tolerance(unit: Unit, typed: &str) -> Result<Tolerance, String> {
     } else {
         match target(unit, typed) {
             Ok(Target::Number { value, written }) => Tolerance { amount: value, relative: false, written },
-            Ok(Target::State(_) | Target::Names(_)) => return Err("a state takes no tolerance".into()),
+            Ok(Target::State(_) | Target::Names(_) | Target::Needed(_)) => return Err("a state takes no tolerance".into()),
             Err(message) => {
                 let also = if unit == Unit::Share { "; for a share, in percentage points" } else { ", or as a percentage of the value, such as `3%`" };
                 return Err(format!("{message}{also}"));
@@ -754,6 +896,11 @@ pub fn written(unit: Unit, value: f64) -> String {
     }
 }
 
+/// `value` to 4 significant digits, written plainly.
+pub(crate) fn plain_rounded(value: f64) -> String {
+    plain(crate_round(value))
+}
+
 /// To 4 significant digits, as results show figures.
 fn crate_round(value: f64) -> f64 {
     if value == 0.0 || !value.is_finite() {
@@ -771,13 +918,19 @@ fn crate_round(value: f64) -> f64 {
 pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
     Some(match built_in {
         "Source" => ObjectKind::Source,
-        "Station" => ObjectKind::Station,
+        "Station" | "IndexingTable" => ObjectKind::Station,
         "Buffer" => ObjectKind::Buffer,
         "Drain" => ObjectKind::Drain,
         "Conveyor" => ObjectKind::Conveyor,
         "CrossConveyor" => ObjectKind::CrossConveyor,
         _ => return None,
     })
+}
+
+/// Whether an object of the built-in class `built_in` has `figure`: an Indexing table's cycle and
+/// dwell only it, though it reports as a Station.
+pub fn has_figure(built_in: &str, figure: Figure) -> bool {
+    kind_of(built_in).is_some_and(|kind| figure.applies_to(kind)) && (!figure.of_table() || built_in == "IndexingTable")
 }
 
 // ---------- Against a model ----------
@@ -792,6 +945,9 @@ pub struct Bound {
     /// The instances it reads, in id order: one for an instance, each of a class's, none for the
     /// model.
     pub subjects: Vec<u32>,
+    /// For a "needed" line, what the model settles: how many Stations it has and needs, or why it
+    /// can't say.
+    pub needed: Option<Result<crate::needed::NeededFigures, String>>,
 }
 
 impl Model {
@@ -854,6 +1010,17 @@ impl Model {
         let CheckSubject::Named(name) = &check.subject else {
             return Ok(());
         };
+        if let Target::Needed(needed) = &check.target {
+            if self.instances.iter().any(|instance| &instance.name == name) && self.class(name).is_none() {
+                return Err(format!("`{name}` is an instance: a needed line counts the Stations of a class"));
+            }
+            for share in &needed.mix {
+                if !self.is_mu_class(&share.class) {
+                    return Err(format!("`{}` isn't an MU class", share.class));
+                }
+            }
+            return self.needed_figures(name, needed).map(|_| ());
+        }
         let built_in = match check.aggregate {
             Aggregate::One => {
                 let Some(index) = self.instances.iter().position(|instance| &instance.name == name) else {
@@ -884,8 +1051,8 @@ impl Model {
         if check.on_entry() {
             return self.fits_entering(check, kind, built_in);
         }
-        if !check.figure.applies_to(kind) {
-            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.applies_to(kind)).map(|figure| figure.name()).collect();
+        if !has_figure(built_in, check.figure) {
+            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| has_figure(built_in, **figure)).map(|figure| figure.name()).collect();
             return Err(format!("{} {built_in} has no `{}`: its figures are {}", crate::article(built_in), check.figure.name(), names.join(", ")));
         }
         if check.is_limit() && !check.figure.limit_kept(kind, check.comparison.upper()) {
@@ -906,6 +1073,9 @@ impl Model {
         }
         let _ = built_in;
         let Target::Names(names) = &check.target else { return Ok(()) };
+        if check.figure == Figure::Orientation {
+            return Ok(());
+        }
         for name in names {
             if check.figure == Figure::MuClass {
                 if !self.is_mu_class(name) {
@@ -926,12 +1096,17 @@ impl Model {
             .enumerate()
             .filter_map(|(index, expectation)| {
                 let check = Check::parse(&expectation.text).ok()?;
+                let needed = match (&check.target, &check.subject) {
+                    (Target::Needed(needed), CheckSubject::Named(name)) => Some(self.needed_figures(name, needed)),
+                    _ => None,
+                };
                 let subjects = match (&check.subject, check.aggregate) {
+                    (CheckSubject::Named(name), _) if needed.is_some() => self.instances_of(name),
                     (CheckSubject::Model, _) => Vec::new(),
                     (CheckSubject::Named(name), Aggregate::One) => self.instances.iter().position(|instance| &instance.name == name).map(|index| index as u32).into_iter().collect(),
                     (CheckSubject::Named(name), _) => self.instances_of(name),
                 };
-                Some(Bound { index, check, subjects })
+                Some(Bound { index, check, subjects, needed })
             })
             .collect()
     }
@@ -1000,19 +1175,46 @@ pub struct EntryWatches {
     classes: Vec<String>,
     /// A name for each destination, by id.
     steps: Vec<String>,
+    /// For a "needed" line, by its place among those bound: each count watch's group (a listed
+    /// class's place in the mix, or past them every MU) and its place in `list`.
+    counted: Vec<(usize, usize, usize)>,
 }
 
 impl Model {
     /// The watches a run needs for these expectations' limits on which MUs an object takes, in the
     /// order `observe` reads them. Costs building the model once more, and only if there is one.
     pub fn entry_watches(&self, bound: &[Bound]) -> EntryWatches {
-        if !bound.iter().any(|bound| bound.check.on_entry()) {
+        if !bound.iter().any(|bound| bound.check.on_entry() || bound.check.is_needed()) {
             return EntryWatches::default();
         }
         let ids = crate::build::ids(self);
         let mut watches = EntryWatches { classes: ids.mu_classes.clone(), steps: ids.destination_names(), ..EntryWatches::default() };
+        for (place, bound) in bound.iter().enumerate().filter(|(_, bound)| bound.check.is_needed()) {
+            let Target::Needed(needed) = &bound.check.target else { continue };
+            // Each listed class's MUs entering each Station, then every MU entering it.
+            let groups: Vec<Vec<crabsim::MuKindId>> = needed.mix.iter().map(|share| ids.kinds.get(&share.class).cloned().unwrap_or_default()).chain(std::iter::once(Vec::new())).collect();
+            for (group, kinds) in groups.into_iter().enumerate() {
+                // A class with no MU kind counts nothing: listing a kind no MU has keeps it from
+                // counting every MU.
+                let kinds = if kinds.is_empty() && group < needed.mix.len() { vec![crabsim::MuKindId::MAX] } else { kinds };
+                for &subject in &bound.subjects {
+                    watches.list.push(crabsim::watch::Watch { object: subject, watched: crabsim::watch::Watched::Count(kinds.clone()), inside: true });
+                    watches.of.push((place, subject));
+                    watches.counted.push((place, group, watches.list.len() - 1));
+                }
+            }
+        }
         for (place, bound) in bound.iter().enumerate().filter(|(_, bound)| bound.check.on_entry()) {
             let Target::Names(names) = &bound.check.target else { continue };
+            if bound.check.figure == crabsim::figures::Figure::Orientation {
+                // `= crosswise` and `!= lengthwise` want each MU crosswise, the others lengthwise.
+                let crosswise = names.first().is_some_and(|name| name == "crosswise") == (bound.check.comparison == Comparison::In);
+                for &subject in &bound.subjects {
+                    watches.list.push(crabsim::watch::Watch { object: subject, watched: crabsim::watch::Watched::Crosswise, inside: crosswise });
+                    watches.of.push((place, subject));
+                }
+                continue;
+            }
             let watched = if bound.check.figure == crabsim::figures::Figure::MuClass {
                 let mut kinds: Vec<crabsim::MuKindId> = names.iter().flat_map(|name| ids.kinds.get(name).cloned().unwrap_or_default()).collect();
                 kinds.sort_unstable();
@@ -1032,6 +1234,18 @@ impl Model {
 }
 
 impl EntryWatches {
+    /// What a "needed" line's watches counted over its Stations: each listed class's MUs, then
+    /// every MU, `None` where the run wasn't given its watches.
+    fn counts(&self, place: usize, groups: usize, end: &RunState) -> Option<Vec<f64>> {
+        let mut counts = vec![0.0; groups];
+        let mut any = false;
+        for &(_, group, at) in self.counted.iter().filter(|(of, _, _)| *of == place) {
+            counts[group] += end.watches.get(at)?.breaks as f64;
+            any = true;
+        }
+        any.then_some(counts)
+    }
+
     /// The value of the expectation at `place` for `subject` in a run's end state: the MUs that
     /// broke it, and the first, `None` where the run wasn't given its watch.
     fn read(&self, place: usize, subject: u32, end: &RunState) -> Option<(f64, Option<Violation>)> {
@@ -1058,6 +1272,14 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
         .enumerate()
         .map(|(place, bound)| {
             let check = &bound.check;
+            if let Target::Needed(needed) = &check.target {
+                // Each listed class's MUs entering the Stations, then every MU.
+                let values = match watches.counts(place, needed.mix.len() + 1, end) {
+                    Some(counts) => counts.into_iter().map(|count| (None, Some(count))).collect(),
+                    None => vec![(None, None)],
+                };
+                return Observed { values, violation: None };
+            }
             if check.on_entry() {
                 let read: Vec<(u32, Option<(f64, Option<Violation>)>)> = bound.subjects.iter().map(|&id| (id, watches.read(place, id, end))).collect();
                 let violation = read.iter().filter_map(|(_, read)| read.as_ref()?.1.clone()).min_by_key(|violation| violation.time);
@@ -1076,7 +1298,7 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
                     Scope::Always => check.figure.extreme(object, check.comparison.upper()),
                     Scope::Now => match &check.target {
                         Target::State(state) => Some(if state_name(object) == state.name() { 1.0 } else { 0.0 }),
-                        Target::Number { .. } | Target::Names(_) => check.figure.value(object),
+                        Target::Number { .. } | Target::Names(_) | Target::Needed(_) => check.figure.value(object),
                     },
                 }
             };
@@ -1233,6 +1455,9 @@ pub struct Judgement {
 /// with randomness the verdict holds for that observation: met so far.
 pub fn judge(bound: &Bound, observations: &[Observed], deterministic: bool, length: SimTime) -> Judgement {
     let check = &bound.check;
+    if let Target::Needed(needed) = &check.target {
+        return judge_needed(bound, needed, observations);
+    }
     if let Scope::Last(stretch) = check.scope
         && stretch > length {
             let why = format!("the run measured {} after its warm-up, shorter than the last {}", format_time(length), format_time(stretch));
@@ -1271,6 +1496,60 @@ pub fn judge(bound: &Bound, observations: &[Observed], deterministic: bool, leng
         _ => None,
     };
     Judgement { verdict, subjects: judged, violation, advice }
+}
+
+/// Judges a "needed" line: not met when the class hasn't exactly as many Stations as needed, or
+/// when the mix entering them over every observation drifts from the line's by more than its
+/// tolerance, naming both mixes.
+fn judge_needed(bound: &Bound, needed: &crate::needed::Needed, observations: &[Observed]) -> Judgement {
+    let error = |why: String| Judgement { verdict: Verdict::Error, subjects: vec![error_judgement(None, why)], violation: None, advice: None };
+    let figures = match &bound.needed {
+        Some(Ok(figures)) => figures,
+        Some(Err(why)) => return error(why.clone()),
+        None => return error("the model wasn't read for what it needs".into()),
+    };
+    if observations.is_empty() {
+        return Judgement { verdict: Verdict::Error, subjects: Vec::new(), violation: None, advice: Some("no observation ran to its end".into()) };
+    }
+    let name = bound.check.named().unwrap_or_default();
+    let groups = needed.mix.len() + 1;
+    let mut counts = vec![0.0; groups];
+    for observed in observations {
+        if observed.values.len() != groups {
+            return error(format!("the MUs entering {name} weren't counted"));
+        }
+        for (sum, (_, value)) in counts.iter_mut().zip(&observed.values) {
+            *sum += value.unwrap_or_default();
+        }
+    }
+    let total = counts[groups - 1];
+    let mut findings = Vec::new();
+    let mut verdict = Verdict::Met;
+    if figures.count as u64 != figures.needed {
+        verdict = Verdict::NotMet;
+        findings.push(format!("{name} has {} Station{}, {} needed: {}", figures.count, if figures.count == 1 { "" } else { "s" }, figures.needed, figures.working(needed)));
+    }
+    if total <= 0.0 {
+        if verdict == Verdict::Met {
+            return error(format!("no MU entered {name}, so its mix can't be judged"));
+        }
+    } else {
+        let listed: f64 = counts[..groups - 1].iter().sum();
+        let observed: Vec<f64> = counts[..groups - 1].iter().map(|count| count / total).chain(std::iter::once(((total - listed) / total).max(0.0))).collect();
+        let line = crate::needed::NeededFigures::line_shares(needed);
+        let drift = observed.iter().zip(&line).map(|(seen, wanted)| (seen - wanted).abs()).fold(0.0, f64::max);
+        if drift > bound.check.drift() + 1e-9 {
+            verdict = Verdict::NotMet;
+            findings.push(format!(
+                "the mix entering {name} was {}, the line's is {}: the line may have to change with the input",
+                figures.mix_words(needed, &observed),
+                figures.mix_words(needed, &line)
+            ));
+        }
+    }
+    let advice = (!findings.is_empty()).then(|| findings.join("; "));
+    let judged = SubjectJudgement { subject: None, verdict, mean: Some(figures.count as f64), ci95: None, extreme: None, why: None, observations_needed: None };
+    Judgement { verdict, subjects: vec![judged], violation: None, advice }
 }
 
 fn error_judgement(subject: Option<u32>, why: String) -> SubjectJudgement {
@@ -1463,7 +1742,7 @@ mod tests {
     }
 
     fn bound(text: &str) -> Bound {
-        Bound { index: 0, check: Check::parse(text).unwrap(), subjects: vec![0] }
+        Bound { index: 0, check: Check::parse(text).unwrap(), subjects: vec![0], needed: None }
     }
 
     fn observed(values: &[f64]) -> Vec<Observed> {

@@ -60,8 +60,6 @@ pub struct Buffer {
     /// How full it was: only a Buffer keeps this, so no other object grows. Boxed, since it is
     /// half a Buffer's size and every object in a run takes the size of the largest.
     fill: Box<FillKeeper>,
-    /// The width of its histogram's bars, or automatic.
-    pub histogram_bar_width: Option<u64>,
     /// Its failures and pauses (ADR 0020). Interrupted, it takes and releases no MU.
     pub interruptions: Interruptions,
     /// An interruption freezes the dwelling time of the MUs dwelling when it began, rather than
@@ -93,7 +91,6 @@ impl Buffer {
             blocked: false,
             statistics: StatisticsKeeper::new(capacity.limit()),
             fill: Box::new(FillKeeper::new(None)),
-            histogram_bar_width: None,
             interruptions: Interruptions::new(None),
             stop_freezes_dwelling: false,
             stop_count: 0,
@@ -389,6 +386,7 @@ impl EventInterface for Buffer {
             belt: None,
             positions: Vec::new(),
             cross: None,
+            table: None,
         }
     }
     fn get_object_id(&self) -> &u32 {
@@ -426,8 +424,9 @@ impl Buffer {
     }
 
     /// Sets the width of its fill histogram's bars, or `None` for automatic.
+    /// Its fill keeper keeps it, so the Buffer, the largest object, has no field of its own for it:
+    /// that made room for the statistics' time loading and unloading (ADR 0034).
     pub fn set_histogram_bar_width(&mut self, width: Option<u64>) {
-        self.histogram_bar_width = width;
         self.fill.set_width(width);
     }
 

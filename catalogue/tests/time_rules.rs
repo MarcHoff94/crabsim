@@ -122,7 +122,7 @@ fn a_store_of_the_ninth_version_gains_the_violations_class_and_step() {
     }
     let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder, crabsim_catalogue::Source::Cli)).unwrap();
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 11);
+    assert_eq!(version["rows"][0][0], 13);
     // The older run's violation has no class or step, and is still judged.
     let results = catalogue.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!(results["expectations"][0]["verdict"], "not_met");

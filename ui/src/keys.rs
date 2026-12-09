@@ -121,7 +121,7 @@ pub enum Command {
     /// `C`: shows or hides the chat, its conversation going on.
     ToggleChat,
     /// To the tab at this place, from 1: Inspector, the statistics window (which was the Results
-    /// tab), Paths, Agents, Status, and 6 the chat, with the cursor in it.
+    /// tab), Paths, Agents, Status, 6 the chat, with the cursor in it, and 7 Runs.
     Tab(usize),
     /// Into the selected object's first field.
     Edit,
@@ -241,7 +241,7 @@ impl Keys {
                 ('g', Key::Char('W')) => vec![Command::CloseAllWindows],
                 ('z', Key::Char('z')) => vec![Command::Centre],
                 // A digit alone begins a count, so a tab is `t` and its place.
-                ('t', Key::Char(tab @ '1'..='8')) => vec![Command::Tab(tab.to_digit(10).expect("a digit") as usize)],
+                ('t', Key::Char(tab @ '1'..='9')) => vec![Command::Tab(tab.to_digit(10).expect("a digit") as usize)],
                 ('@', Key::Char(name)) if name.is_alphanumeric() => vec![Command::RunMacro(name.to_string(), count.unwrap_or(1).max(1))],
                 ('q', Key::Char(name)) if name.is_alphanumeric() => {
                     self.recording = true;

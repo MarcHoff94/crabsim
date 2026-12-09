@@ -107,7 +107,7 @@ fn renaming_a_place_renames_it_in_exits() {
 #[test]
 fn get_attributes_lists_a_cross_conveyors_sides() {
     let setup = setup("cross_sides");
-    let cross = setup.ok("get_attributes", json!({ "path": "fork.json", "target": { "instance": "Cross" } }));
+    let cross = setup.ok("get_attributes", json!({ "path": "fork.json", "target": { "instance": "Cross" }, "all": true }));
     assert_eq!(
         cross["sides"],
         json!([
@@ -123,7 +123,7 @@ fn get_attributes_lists_a_cross_conveyors_sides() {
     }
     let switch = cross["attributes"].as_array().unwrap().iter().find(|attribute| attribute["attribute"] == "switch_time").unwrap().clone();
     assert_eq!((switch["value"].clone(), switch["from"].clone()), (json!("00:00:02"), json!("built_in")));
-    let source = setup.ok("get_attributes", json!({ "path": "fork.json", "target": { "instance": "In" } }));
+    let source = setup.ok("get_attributes", json!({ "path": "fork.json", "target": { "instance": "In" }, "all": true }));
     assert!(source.get("sides").is_none());
 }
 
@@ -164,6 +164,7 @@ fn a_blocked_cross_conveyor_is_no_more_full_for_the_bottleneck_than_a_blocked_st
         idle: 1.0 - working - blocked,
         failed: 0.0,
         paused: 0.0,
+        handling: 0.0,
     };
     // Blocked, what limits it lies after it (#231).
     let objects = [shares("Mill", "Station", 0.6, 0.0), shares("Cross", "CrossConveyor", 0.4, 0.5)];

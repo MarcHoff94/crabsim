@@ -1143,7 +1143,20 @@ impl Draft {
                 };
             }
             Change::AddExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
-                self.agreed_by_user("add")?;
+                if !self.user {
+                    // Shown the change that proposes it, filled from the line (spec issue 251).
+                    let mut draft = json!({ "text": text });
+                    for (field, value) in [("stage", &stage), ("assumptions", &assumptions), ("source", &source), ("length", &length), ("warm_up", &warm_up)] {
+                        if let Some(value) = value {
+                            draft[field] = json!(value);
+                        }
+                    }
+                    if let Some(observations) = observations {
+                        draft["observations"] = json!(observations);
+                    }
+                    let change = json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": [draft] });
+                    return Err(format!("{}. In this batch, instead: {change}", self.agreed_by_user("add").expect_err("refused to an agent")));
+                }
                 let ids = self.line_ids();
                 let id = match id {
                     Some(id) => {
@@ -1353,11 +1366,35 @@ pub struct EditModelInput {
     /// fix an invalid one with write_model.
     pub path: String,
     /// The changes, applied in order, all or nothing. Each names its kind in `change`.
-    pub changes: Vec<Change>,
+    pub changes: Option<Vec<Change>>,
+    /// Instead of `changes`, a file in your drafts folder holding them as a JSON array, removed
+    /// once the model is written.
+    pub file: Option<String>,
     /// The hash of the file as you read it, from read_model or get_attributes: the batch is
     /// refused as a conflict if the file has changed since, other than by the user's answers to
     /// your requests and changes to your drafts.
     pub expected_hash: Option<String>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
+    pub full: bool,
+}
+
+/// A batch of changes to one model file, as `edit_model` applies it.
+pub(crate) struct Batch {
+    pub path: String,
+    pub changes: Vec<Change>,
+    pub expected_hash: Option<String>,
+}
+
+/// A JSON array of changes, or an object holding one as `changes`, as a draft gives a batch.
+fn read_batch(text: String) -> Result<Vec<Change>, String> {
+    let value: Value = serde_json::from_str(&text).map_err(|error| format!("isn't JSON: {error}"))?;
+    let changes = match value {
+        Value::Object(mut fields) if fields.contains_key("changes") => fields.remove("changes").unwrap_or_default(),
+        value => value,
+    };
+    serde_json::from_value(changes).map_err(|error| format!("isn't a batch of changes, a JSON array of them: {error}"))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1373,11 +1410,15 @@ pub struct EditModelOutput {
     /// What the changes removed beyond what they named: connections with an instance, and
     /// instances and classes with a class.
     pub also_removed: AlsoRemoved,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean. Values are written as in a model file, \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
+    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean. Values are written as in a model file, \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, each with the change that made it, so you send that change again rather than the batch, and changes nothing. Alike problems about many instances come as one with their count and first 5 names; `full: true` lists every one. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
     const EFFECT: Effect = Effect::Destructive;
     const FIELD_PROSE: bool = false;
     const CHANGES_MODELS: bool = true;
@@ -1385,13 +1426,17 @@ impl Operation for EditModel {
     type Output = EditModelOutput;
 
     fn run(catalogue: &Catalogue, input: EditModelInput) -> Result<EditModelOutput, OperationError> {
-        edit(catalogue, input, None)
+        let given = crate::drafts::one_of(catalogue, "changes", input.changes, input.file.as_deref(), read_batch)?;
+        let batch = Batch { path: input.path, changes: given.value.clone(), expected_hash: input.expected_hash };
+        let edited = edit(catalogue, batch, None)?;
+        given.written();
+        Ok(edited)
     }
 }
 
 /// `edit_model`, with what the change history calls the batch: `wording`, such as the commands
 /// it came from, or else its changes in the command language.
-pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
+pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
     let wording = wording.unwrap_or_else(|| worded(&input.changes));
     // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
     // claim of the agent waiting for the answer, which keeps it, as an answer does.
@@ -1403,22 +1448,60 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
         error.message = format!("{}, so edit_model can't change it: fix it with write_model first", error.message);
         error
     })?;
-    for change in &input.changes {
-        revised_since(&model, change)?;
-    }
-    let mut draft = Draft {
-        model: serde_json::from_str(&model.save()).expect("a saved model is JSON"),
-        also: AlsoRemoved::default(),
-        user: catalogue.source().is_user(),
-        agent: (!catalogue.source().is_user()).then(|| catalogue.client_name()),
-        folder: catalogue.folder().root().to_path_buf(),
-        path: input.path.clone(),
-    };
+    let user = catalogue.source().is_user();
+    let agent = (!user).then(|| catalogue.client_name());
+    let folder = catalogue.folder().root().to_path_buf();
     let count = input.changes.len();
+    // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
+    let start: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
+    let changes = input.changes.clone();
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, folder: &folder, path: &input.path, changes: &changes[..count] };
+    let (mut edited, also) = apply(&model, input.changes, user, agent.clone(), (folder.clone(), input.path.clone())).map_err(|mut error| {
+        if !error.problems.is_empty() {
+            replay(count).blame(&mut error.problems);
+            error.message += ", each with the change that made it";
+        }
+        error
+    })?;
+    let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
+    crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
+    let next = crate::agreeing::next_step(catalogue, &edited);
+    let edited = edited.save();
+    crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited)).map_err(|mut error| {
+        if error.kind == ErrorKind::Agreed {
+            error.message += &replay(count).agreed(&model, &catalogue.client_name());
+        }
+        error
+    })?;
+    std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+    editing.record(&edited);
+    if drafts_only {
+        editing.carry_claim(&hash(&text), &hash(&edited));
+    }
+    let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
+    crate::history::keep(catalogue, &editing, &input.path, change);
+    Ok(EditModelOutput {
+        path: input.path,
+        file_hash: hash(&edited),
+        model_hash: hash(&edited),
+        changes: count,
+        also_removed: also,
+        next,
+    })
+}
+
+/// The model `changes` make of `model`, all or nothing, as the user or as `agent`, with what went
+/// with what they removed: a refusal names every change that can't apply, or every problem of the
+/// result. Nothing is saved.
+pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bool, agent: Option<String>, (folder, path): (std::path::PathBuf, String)) -> Result<(crabsim_model::Model, AlsoRemoved), OperationError> {
+    for change in &changes {
+        revised_since(model, change)?;
+    }
+    let mut draft = Draft { model: serde_json::from_str(&model.save()).expect("a saved model is JSON"), also: AlsoRemoved::default(), user, agent, folder, path };
     // Every change that can't apply, after which the rest still apply, so the result's own
     // problems can be reported along with them in one go.
     let mut refused = Vec::new();
-    for (place, change) in input.changes.into_iter().enumerate() {
+    for (place, change) in changes.into_iter().enumerate() {
         let kind = change.kind();
         if let Err(why) = draft.apply(change) {
             refused.push(format!("changes/{place} ({kind}): {why}"));
@@ -1432,25 +1515,88 @@ pub(crate) fn edit(catalogue: &Catalogue, input: EditModelInput, wording: Option
         }
         return Err(error);
     }
-    let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
-    let by = draft.agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
-    crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
-    let edited = edited.save();
-    crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited))?;
-    std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
-    editing.record(&edited);
-    if drafts_only {
-        editing.carry_claim(&hash(&text), &hash(&edited));
+    let edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
+    Ok((edited, draft.also))
+}
+
+/// Batches longer than this aren't replayed to name the change behind a refusal: each step reads
+/// the whole model again.
+const REPLAYED_MOST: usize = 300;
+
+/// A batch replayed change by change, to name the change behind a refusal (spec issue 258, PR 2).
+/// Only a refusal replays it, so a batch that applies costs nothing more.
+struct Replay<'a> {
+    start: &'a Value,
+    user: bool,
+    agent: &'a Option<String>,
+    folder: &'a std::path::Path,
+    path: &'a str,
+    changes: &'a [Change],
+}
+
+impl Replay<'_> {
+    /// The model after each change, a change that can't apply leaving it as it was, as the batch
+    /// went on past it.
+    fn models(&self) -> Option<Vec<String>> {
+        if self.changes.len() > REPLAYED_MOST {
+            return None;
+        }
+        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), user: self.user, agent: self.agent.clone(), folder: self.folder.to_path_buf(), path: self.path.to_string() };
+        let mut models = Vec::with_capacity(self.changes.len());
+        for change in self.changes {
+            let before = draft.model.clone();
+            if draft.apply(change.clone()).is_err() {
+                draft.model = before;
+            }
+            models.push(draft.model.to_string());
+        }
+        Some(models)
     }
-    let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-    crate::history::keep(catalogue, &editing, &input.path, change);
-    Ok(EditModelOutput {
-        path: input.path,
-        file_hash: hash(&edited),
-        model_hash: hash(&edited),
-        changes: count,
-        also_removed: draft.also,
-    })
+
+    fn named(&self, place: usize) -> String {
+        format!("changes/{place} ({})", self.changes[place].kind())
+    }
+
+    /// Names on each problem the change that made it: the last change before which the model
+    /// didn't have it, by the problem's message and what it is about, since a pointer moves as
+    /// the batch adds and removes. The model before the batch had none.
+    fn blame(&self, problems: &mut [crate::ModelProblem]) {
+        let Some(models) = self.models() else { return };
+        let had: Vec<std::collections::HashSet<(Option<String>, String)>> = models
+            .iter()
+            .map(|model| match crabsim_model::load(model) {
+                Ok(_) => Default::default(),
+                Err(problems) => problems.into_iter().map(|problem| (problem.name, problem.message)).collect(),
+            })
+            .collect();
+        for problem in problems.iter_mut() {
+            let key = (problem.name.clone(), problem.message.clone());
+            let made = (0..self.changes.len()).rev().find(|&place| place == 0 || !had[place - 1].contains(&key));
+            problem.change = made.map(|place| self.named(place));
+        }
+    }
+
+    /// For a batch refused for touching what the user agreed: the first change that touches
+    /// each thing, as words to add to the refusal.
+    fn agreed(&self, before: &crabsim_model::Model, me: &str) -> String {
+        let Some(models) = self.models() else { return String::new() };
+        let touched_by = |model: &String| crate::agreeing::touches(before, &crabsim_model::load_what_can_be_read(model).0, me);
+        // What the whole batch touches, not what one change did and a later one put back.
+        let in_the_end = models.last().map(touched_by).unwrap_or_default();
+        let mut first: Vec<(String, usize)> = Vec::new();
+        for (place, model) in models.iter().enumerate() {
+            for touched in touched_by(model) {
+                if in_the_end.contains(&touched) && !first.iter().any(|(earlier, _)| *earlier == touched) {
+                    first.push((touched, place));
+                }
+            }
+        }
+        if first.is_empty() {
+            return String::new();
+        }
+        let each: Vec<String> = first.iter().map(|(touched, place)| format!("{} {touched}", self.named(*place))).collect();
+        format!(". By change: {}", each.join("; "))
+    }
 }
 
 /// Refuses `change` as a conflict when it is to a draft whose text it gives as `was`, and the draft
@@ -1483,6 +1629,9 @@ pub struct GetAttributesInput {
     /// The instance or class, such as `{"instance": "Mill 1"}` or `{"class": "CNC mill"}`. A
     /// built-in class, such as `{"class": "Station"}`, gives the defaults.
     pub target: Target,
+    /// Also the attributes set nowhere, and `model_hash` when it equals `file_hash`.
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// Where a value comes from.
@@ -1516,8 +1665,10 @@ pub struct GetAttributesOutput {
     pub path: String,
     /// SHA-256 of the file's bytes, for edit_model's `expected_hash`.
     pub file_hash: String,
-    /// SHA-256 of the model in canonical form, as runs record it.
-    pub model_hash: String,
+    /// SHA-256 of the model in canonical form, as runs record it: left out when it equals
+    /// `file_hash`, as for every file crabsim saved, unless `all` asks for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_hash: Option<String>,
     /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
     /// changing it.
     pub changed_outside: bool,
@@ -1546,6 +1697,17 @@ pub struct GetAttributesOutput {
     /// connection at it, if any, and the destinations it lists as an exit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sides: Option<Vec<SideConnection>>,
+    /// An Indexing table's figures, read-only: its dwell time, the longest place time, and its
+    /// cycle, the dwell time and the index time, in which a full table passes on one MU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableCycle>,
+}
+
+/// An Indexing table's dwell time and cycle (ADR 0034), written as times are.
+#[derive(Serialize, JsonSchema)]
+pub struct TableCycle {
+    pub dwell_time: String,
+    pub cycle_time: String,
 }
 
 /// A cross conveyor's side (spec issue 148): what is connected there and which way, and the
@@ -1638,7 +1800,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named), built_in (the built-in default) or not_set. It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record. Use it to see why an object behaves as it does before changing it with edit_model.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named) or built_in (the built-in default); `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record when it differs (a file not in crabsim's canonical form). Use it to see why an object behaves as it does before changing it with edit_model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -1682,12 +1844,14 @@ impl Operation for GetAttributes {
                 };
                 AttributeValue { attribute: attribute.name().to_string(), value, from, class }
             })
+            .filter(|value: &AttributeValue| input.all || value.from != ComesFrom::NotSet)
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
+        let (file_hash, model_hash) = (hash(&text), hash(&model.save()));
         Ok(GetAttributesOutput {
             path: input.path,
-            file_hash: hash(&text),
-            model_hash: hash(&model.save()),
+            model_hash: (input.all || model_hash != file_hash).then_some(model_hash),
+            file_hash,
             changed_outside,
             built_in_class: built_in.to_string(),
             chain,
@@ -1698,6 +1862,10 @@ impl Operation for GetAttributes {
             successors: instance.map(|instance| model.successors(&instance.name).into_iter().map(str::to_owned).collect()),
             predecessors: instance.map(|instance| model.predecessors(&instance.name).into_iter().map(str::to_owned).collect()),
             stream: instance.and_then(|instance| instance.stream),
+            table: (built_in == "IndexingTable").then(|| {
+                let (dwell, cycle) = crabsim_model::table_cycle(&resolved.attributes);
+                TableCycle { dwell_time: crabsim::time::format_time_exact(dwell), cycle_time: crabsim::time::format_time_exact(cycle) }
+            }),
             geometry: (built_in == "Conveyor").then(|| path_geometry(&resolved, instance.and_then(|instance| instance.position))).flatten(),
             sides: instance.filter(|_| built_in == "CrossConveyor").map(|instance| {
                 let listed = resolved.attributes.exits.clone().unwrap_or_default();

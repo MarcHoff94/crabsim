@@ -49,6 +49,28 @@ pub struct ObjectView {
     /// A cross conveyor's four sides, by `Side::index`: what each is for. Nothing for any other
     /// object.
     pub sides: Option<[SideUse; 4]>,
+    /// An Indexing table's places (ADR 0034), drawn round it. Nothing for any other object.
+    pub table: Option<TableLayout>,
+}
+
+/// An Indexing table's places as the view draws them: how many, and where it loads and unloads,
+/// each counted from 0. Place 1 is at the left, the places following it clockwise, the way the
+/// table turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableLayout {
+    pub places: u16,
+    pub load: u16,
+    pub unload: u16,
+}
+
+/// What a place of an Indexing table is for, as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceRole {
+    Load,
+    Unload,
+    /// Loaded and unloaded at the same place.
+    LoadAndUnload,
+    Work,
 }
 
 /// What a cross conveyor's side is for (spec issue 148): nothing, MUs coming in from `from`, or
@@ -153,8 +175,12 @@ pub enum Shade {
     /// A Buffer with MUs in it, none of which is kept from leaving.
     Holding,
     Blocked,
-    /// A place taken for an MU a conveyor is handing over.
+    /// A place taken for an MU a conveyor or a Station unloading is handing over.
     Receiving,
+    /// A Station taking an MU in, for its load time (ADR 0034).
+    Loading,
+    /// A Station handing a finished MU over, for its unload time (ADR 0034).
+    Unloading,
     Paused,
     Failed,
     Stopped,
@@ -693,6 +719,13 @@ impl Inspection {
                         ("  partly blocked", share(statistics.time_busy_partly_blocked)),
                     ]);
                 }
+                // Only a Station with a load or unload time ever loads or unloads (ADR 0034).
+                if statistics.time_loading > SimTime::ZERO {
+                    rows.push(("Loading", share(statistics.time_loading)));
+                }
+                if statistics.time_unloading > SimTime::ZERO {
+                    rows.push(("Unloading", share(statistics.time_unloading)));
+                }
                 rows.extend([("Blocked", share(statistics.time_blocked)), ("Idle", share(statistics.time_idle))]);
                 rows.extend(receiving);
                 // Only a Station that worked on MUs with somewhere to go counts them.
@@ -806,6 +839,9 @@ pub struct StationResult {
     pub paused: f64,
     /// Receiving an MU a conveyor hands over, with nothing else going on.
     pub receiving: f64,
+    /// Loading and unloading MUs, for its load and unload times (ADR 0034).
+    pub loading: f64,
+    pub unloading: f64,
     /// MUs it worked on for their plan's step or detour, and MUs it didn't (spec issue 148).
     pub on_plan: u64,
     pub off_plan: u64,
@@ -928,6 +964,8 @@ pub struct Results {
     pub with_capacity: bool,
     /// Some Station has been receiving, so the Stations' table has a column for it.
     pub with_receiving: bool,
+    /// Some Station has loaded or unloaded MUs, so the Stations' table has columns for them.
+    pub with_handling: bool,
     /// Some Station worked on MUs with somewhere to go, so the Stations' table counts them on and
     /// off plan.
     pub with_plans: bool,
@@ -947,6 +985,18 @@ pub struct Results {
     /// The model's longest mean time between failures or repair time, when the measuring period
     /// is shorter than `PERIOD_FAILURE_FACTOR` times it.
     pub short_against: Option<SimTime>,
+    /// crabsim's own notes on the run at shown time, never verdicts (ADR 0030, spec issue 253):
+    /// gridlocks, cycles of objects stuck for good.
+    pub gridlocks: Vec<GridlockResult>,
+}
+
+/// A gridlock as the statistics window shows it: the objects in the cycle, each waiting for the
+/// next and the last for the first, with the MUs they hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridlockResult {
+    /// Each object's id and name, in the order of waiting.
+    pub objects: Vec<(u32, String)>,
+    pub mus: Vec<u32>,
 }
 
 /// The interventions a Station offers, and which are on.
@@ -983,6 +1033,7 @@ impl ViewState {
                     z: model.position(id).map_or(0.0, |position| position.z),
                     shape: (kind == ObjectKind::Conveyor).then(|| Shape::straight(size.length, size.width, size.rotation_degrees)),
                     sides: (kind == ObjectKind::CrossConveyor).then(Default::default),
+                    table: model.indexing(id).map(|indexing| TableLayout { places: indexing.times.len() as u16, load: indexing.load, unload: indexing.unload }),
                 }
             })
             .collect();
@@ -1106,6 +1157,30 @@ impl ViewState {
             }
         }
         arrows
+    }
+
+    /// Each Indexing table's ring: its centre and radius, on the floor.
+    pub fn table_rings(&self) -> Vec<(Point, f64)> {
+        self.objects.iter().filter(|object| object.table.is_some()).map(|object| (object.centre, object.table_radius())).collect()
+    }
+
+    /// Each place of every Indexing table: where it is, how big it is drawn and what it is for.
+    pub fn table_places(&self) -> Vec<(Point, f64, PlaceRole)> {
+        let mut places = Vec::new();
+        for object in &self.objects {
+            let Some(table) = object.table else { continue };
+            let size = object.place_radius(table.places);
+            for place in 0..table.places {
+                let role = match (place == table.load, place == table.unload) {
+                    (true, true) => PlaceRole::LoadAndUnload,
+                    (true, false) => PlaceRole::Load,
+                    (false, true) => PlaceRole::Unload,
+                    (false, false) => PlaceRole::Work,
+                };
+                places.push((object.place_spot(place, table.places), size, role));
+            }
+        }
+        places
     }
 
     /// The straight ways across each cross conveyor: from each entry side's middle to the
@@ -1442,6 +1517,8 @@ impl ViewState {
                 ProcessState::Blocked => Shade::Blocked,
                 ProcessState::Idle => Shade::Idle,
                 ProcessState::Receiving => Shade::Receiving,
+                ProcessState::Loading => Shade::Loading,
+                ProcessState::Unloading => Shade::Unloading,
             },
         }
     }
@@ -1580,6 +1657,18 @@ impl ViewState {
                     let (sin, cos) = heading.to_radians().sin_cos();
                     let local = Point { x: start.x + cos * centre, y: start.y + sin * centre };
                     markers.push(MuMarker { mu: motion.mu_id, holder: holder.id, at: holder.from_local(local), length, width, rotation_degrees: holder.rotation_degrees + heading });
+                }
+                continue;
+            }
+            // On an Indexing table each MU is on its place.
+            if let (Some(layout), Some(table)) = (holder.table, pictured.table()) {
+                let room = 2.0 * holder.place_radius(layout.places) * MU_FILL;
+                for (place, mu) in table.places.iter().enumerate() {
+                    let Some(mu) = *mu else { continue };
+                    let kind = size(mu);
+                    let scale = (room / kind.length).min(room / kind.width).min(1.0);
+                    let at = holder.place_spot(place as u16, layout.places);
+                    markers.push(MuMarker { mu, holder: holder.id, at, length: kind.length * scale, width: kind.width * scale, rotation_degrees: holder.rotation_degrees });
                 }
                 continue;
             }
@@ -1845,6 +1934,8 @@ impl ViewState {
                 ProcessState::Idle if object.kind == ObjectKind::Conveyor => "Empty",
                 ProcessState::Idle => "Idle",
                 ProcessState::Receiving => "Receiving",
+                ProcessState::Loading => "Loading",
+                ProcessState::Unloading => "Unloading",
             },
         };
         let blocked = pictured.filter(|pictured| pictured.process() == ProcessState::Blocked).map(|pictured| {
@@ -1958,6 +2049,8 @@ impl ViewState {
                 "idle_share" => share(statistics.time_idle),
                 "failed_share" => share(statistics.time_failed),
                 "receiving_share" => share(statistics.time_receiving),
+                "loading_share" => share(statistics.time_loading),
+                "unloading_share" => share(statistics.time_unloading),
                 "mus_in" => Some(statistics.mus_in as f64),
                 "mus_out" => Some(statistics.mus_out as f64),
                 _ => None,
@@ -1998,6 +2091,7 @@ impl ViewState {
         let mut crosses = Vec::new();
         let mut with_capacity = false;
         let mut with_receiving = false;
+        let mut with_handling = false;
         let mut with_plans = false;
         for object in &state.objects {
             let Some(view) = self.objects.get(object.id as usize) else { continue };
@@ -2014,7 +2108,9 @@ impl ViewState {
                 idle: share(statistics.time_idle),
                 failed: share(statistics.time_failed),
                 paused: share(statistics.time_paused),
+                handling: share(statistics.time_loading + statistics.time_unloading),
             });
+            with_handling |= statistics.time_loading + statistics.time_unloading > SimTime::ZERO;
             with_capacity |= view.kind == ObjectKind::Station && object.capacity.limit() > 1;
             with_receiving |= view.kind == ObjectKind::Station && statistics.time_receiving > SimTime::ZERO;
             let plan = object.plan.unwrap_or_default();
@@ -2058,6 +2154,8 @@ impl ViewState {
                     failed: share(statistics.time_failed),
                     paused: share(statistics.time_paused),
                     receiving: share(statistics.time_receiving),
+                    loading: share(statistics.time_loading),
+                    unloading: share(statistics.time_unloading),
                     on_plan: plan.on_plan,
                     off_plan: plan.off_plan,
                     intervals: intervals(),
@@ -2115,13 +2213,22 @@ impl ViewState {
             .and_then(|periods| Some((periods.length, self.longest_failure_time?)))
             .filter(|&(length, longest)| length < longest.times(PERIOD_FAILURE_FACTOR))
             .map(|(_, longest)| longest);
+        let gridlocks = crabsim::findings::gridlocks(state)
+            .into_iter()
+            .map(|gridlock| GridlockResult {
+                objects: gridlock.objects.iter().filter_map(|&id| Some((id, self.objects.get(id as usize)?.name.clone()))).collect(),
+                mus: gridlock.mus,
+            })
+            .collect();
         Some(Results {
+            gridlocks,
             as_of: state.time,
             since: state.statistics_since,
             drains,
             stations,
             with_capacity,
             with_receiving,
+            with_handling,
             with_plans,
             buffers,
             conveyors,
@@ -2260,6 +2367,8 @@ impl Shade {
             State::Stopped => Shade::Stopped,
             State::Paused => Shade::Paused,
             State::Receiving => Shade::Receiving,
+            State::Loading => Shade::Loading,
+            State::Unloading => Shade::Unloading,
         }
     }
 
@@ -2275,6 +2384,8 @@ impl Shade {
             Shade::Failed => State::Failed.label(),
             Shade::Stopped => State::Stopped.label(),
             Shade::Receiving => State::Receiving.label(),
+            Shade::Loading => State::Loading.label(),
+            Shade::Unloading => State::Unloading.label(),
         }
     }
 }
@@ -2293,6 +2404,10 @@ pub fn rgb(shade: Shade) -> [f32; 3] {
         Shade::Failed => [0.90, 0.15, 0.15],
         Shade::Stopped => [0.55, 0.08, 0.08],
         Shade::Receiving => [0.60, 0.45, 0.85],
+        // Greens beside Busy's, since handling is part of a Station's busy time: a lighter one
+        // loading, a darker one unloading (ADR 0034).
+        Shade::Loading => [0.62, 0.82, 0.30],
+        Shade::Unloading => [0.10, 0.45, 0.22],
     }
 }
 
@@ -2306,7 +2421,9 @@ fn doing(shade: Shade) -> &'static str {
         Shade::Paused => "is paused",
         Shade::Failed => "has failed",
         Shade::Stopped => "is stopped",
-        Shade::Receiving => "is receiving an MU from a conveyor",
+        Shade::Receiving => "is receiving an MU from a conveyor or a Station unloading",
+        Shade::Loading => "is loading an MU",
+        Shade::Unloading => "is unloading an MU",
     }
 }
 
@@ -2418,6 +2535,26 @@ impl ObjectView {
             return self.centre;
         }
         Point { x: self.centre.x + along.x * scale, y: self.centre.y + along.y * scale }
+    }
+
+    /// An Indexing table's radius: the circle within its footprint.
+    pub fn table_radius(&self) -> f64 {
+        self.length.min(self.width) / 2.0
+    }
+
+    /// Where an Indexing table's place is, of `places`: on a circle inside its ring, place 1 at
+    /// the left and the others following clockwise, turned with the table.
+    pub fn place_spot(&self, place: u16, places: u16) -> Point {
+        let radius = self.table_radius() - self.place_radius(places);
+        let angle = (180.0 - f64::from(place) * 360.0 / f64::from(places.max(1))).to_radians();
+        self.from_local(Point { x: radius * angle.cos(), y: radius * angle.sin() })
+    }
+
+    /// How big a place is drawn: as large as fits between its neighbours and inside the ring.
+    pub fn place_radius(&self, places: u16) -> f64 {
+        let outer = self.table_radius();
+        let apart = std::f64::consts::PI / f64::from(places.max(2));
+        (outer * apart.sin() / (1.0 + apart.sin())).min(outer / 3.0)
     }
 
     fn from_local(&self, local: Point) -> Point {

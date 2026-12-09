@@ -729,7 +729,7 @@ impl Conveyor {
 		self.belt_statistics.crossed(context.time.saturating_sub(on.entered));
 		self.taken -= self.along(&on);
 		let from = self.base.object_id;
-		context.moved(&on.mu, from, to);
+		context.moved_lying(&on.mu, from, to, on.crosswise);
 		log::info!("seq={} MU {} moved from conveyor {} to {}", context.seq, on.mu.id, from, to);
 		let to_belt = others.get(to).as_conveyor().is_some();
 		if context.has_hooks() {
@@ -746,6 +746,7 @@ impl Conveyor {
 			cross.turned_last = cross.turning;
 			cross.stage = Stage::Approaching;
 			cross.turning = false;
+			cross.rotating = false;
 			cross.exit = None;
 			cross.decided = false;
 			// Into an object without geometry it is gone whole at once. Onto a conveyor, once its
@@ -755,7 +756,7 @@ impl Conveyor {
 			}
 		}
 		others.get_mut(to).arriving(from, on.crosswise);
-		let entered = if context.decides_times() { self.enter_deciding_time(others, to, on.mu, context) } else { others.get_mut(to).enter(on.mu, context) };
+		let entered = if context.decides_times() { self.enter_deciding_time(others, to, on.mu, on.crosswise, context) } else { others.get_mut(to).enter(on.mu, context) };
 		if let Some(entered) = entered.map_err(|_| RunTimeError {})? {
 			context.schedule(entered);
 		}
@@ -766,10 +767,10 @@ impl Conveyor {
 	/// conveyor read as the giver.
 	#[cold]
 	#[inline(never)]
-	fn enter_deciding_time(&self, others: &mut OtherObjects<'_>, to: u32, mu: MoveableUnit, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+	fn enter_deciding_time(&self, others: &mut OtherObjects<'_>, to: u32, mu: MoveableUnit, crosswise: bool, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
 		let (keeper, kind) = self.statistics_and_kind();
 		let giver = crate::rules::Peer { id: self.base.object_id, keeper, kind };
-		crate::materialflow_objects::model_object::enter_deciding_time(others, to, giver, mu, context)
+		crate::materialflow_objects::model_object::enter_deciding_time(others, to, giver, mu, crosswise, context)
 	}
 
 	/// What user code needs as the MU is handed over: its answer goes with it, and into an object
@@ -1001,7 +1002,7 @@ impl Conveyor {
 		self.plan_mu(0, centre, 0.0, context);
 		let cross = self.cross.as_deref_mut().expect("only a cross conveyor turns MUs");
 		cross.stage = Stage::Switching;
-		cross.switch = Some(Timer::Until(now + cross.switch_time));
+		cross.switch = Some(Timer::Until(now + cross.stop_time()));
 	}
 
 	/// Chooses the exit of the MU on it, or of the one a conveyor before it is handing over, for
@@ -1024,15 +1025,15 @@ impl Conveyor {
 		let mu = mu.clone();
 		let mu = &mu;
 		if matches!(self.distribution, Distributing::Rules(_)) {
-			// Leaving sideways it lies the other way round from how it came in.
-			let mut turns = [false; 8];
+			// How it lies leaving by each exit: the other way round leaving sideways, unless turned.
+			let mut leaves = [false; 8];
 			for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
-				turns[exit] = at != side.opposite();
+				leaves[exit] = cross.leaves_crosswise(side, at, crosswise);
 			}
 			let (mu, from) = (mu.clone(), self.base.object_id);
-			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] };
-			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, &offer, context) {
-				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+			let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: leaves[exit] };
+			if let super::flows::RuleExit::Decided(exit) = super::flows::choose_exit_by_rules(self, others, &mu, destination, crosswise, &offer, context) {
+				self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 				return;
 			}
 		}
@@ -1040,7 +1041,7 @@ impl Conveyor {
 			let mu = mu.clone();
 			match self.exit_by_code(&mu, context) {
 				CodeExit::Decided(exit) => {
-					self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+					self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 					return;
 				}
 				CodeExit::Asked => return,
@@ -1049,18 +1050,20 @@ impl Conveyor {
 		}
 		let Some(cross) = self.cross.as_deref() else { return };
 		let takes = cross.exits_taking(destination);
-		let exit = if takes == 0 {
-			cross.exit_at(side.opposite())
-		} else {
-			// Leaving sideways it lies the other way round from how it came in.
-			let mut turns = [false; 8];
-			for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
-				turns[exit] = at != side.opposite();
-			}
-			let from = self.base.object_id;
-			choose_exit(self, others, takes, &|exit| Offer { kind, from, from_belt: true, crosswise: crosswise != turns[exit] }, context.time)
-		};
-		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit);
+		let from = self.base.object_id;
+		// How it lies leaving by each exit: the other way round leaving sideways, unless turned.
+		let mut leaves = [false; 8];
+		for (exit, &at) in cross.exit_sides.iter().enumerate().take(8) {
+			leaves[exit] = cross.leaves_crosswise(side, at, crosswise);
+		}
+		let offer = |exit: usize| Offer { kind, from, from_belt: true, crosswise: leaves[exit] };
+		if context.records_decisions() && !self.distribution.is_code() {
+			let straight = cross.exit_at(side.opposite());
+			super::flows::record_exit(self, context, others, mu, takes, &offer, straight);
+		}
+		let Some(cross) = self.cross.as_deref() else { return };
+		let exit = if takes == 0 { cross.exit_at(side.opposite()) } else { choose_exit(self, others, takes, &offer, context.time) };
+		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 	}
 
 	/// User code's answer for where the MU it lets in goes: an exit, none for hold, so it stays at
@@ -1102,9 +1105,9 @@ impl Conveyor {
 		self.handing_to.and(self.belt.front()).map(|on| (&on.mu, on.crosswise))
 	}
 
-	/// The switch time is over: the turning MU leaves sideways from the centre, keeping its
-	/// orientation, so it lies crosswise to its new way, or lengthwise again if it came in
-	/// crosswise.
+	/// The switch time, and any turn time, is over: the MU leaves from the centre towards its exit.
+	/// Sideways it keeps its orientation, so it lies crosswise to its new way, or lengthwise again
+	/// if it came in crosswise; turned, it leaves lengthwise (ADR 0034).
 	fn leave_sideways(&mut self, context: &mut EventContext) {
 		// Its rear crossed the side it came in by on its way to the centre.
 		self.flush_rear_in(context);
@@ -1112,9 +1115,11 @@ impl Conveyor {
 		cross.switch = None;
 		cross.stage = Stage::Leaving;
 		let side = cross.exit.map_or(cross.leg_from.opposite(), |exit| cross.exit_sides[exit]);
+		let sideways = side != cross.leg_from.opposite();
 		cross.leg_from = side.opposite();
 		(self.length, self.width) = cross.dimensions_from(side);
-		self.belt[0].crosswise = !self.belt[0].crosswise;
+		// Turned, it leaves lengthwise; otherwise sideways it lies the other way round.
+		self.belt[0].crosswise = if cross.rotating { false } else { self.belt[0].crosswise != sideways };
 		self.belt[0].along = self.extent(self.belt[0].mu.kind(), self.belt[0].crosswise).0;
 		let front = (self.length + self.along(&self.belt[0])) / 2.0;
 		self.plan_mu(0, front, self.speed, context);
@@ -1157,6 +1162,7 @@ impl Conveyor {
 		if let Some(cross) = self.cross.as_deref_mut() {
 			cross.stage = Stage::Approaching;
 			cross.turning = false;
+			cross.rotating = false;
 			cross.exit = None;
 			cross.decided = false;
 			cross.switch = None;
@@ -1355,6 +1361,8 @@ impl Conveyor {
 			ProcessState::Blocked => MachineState::Blocked,
 			ProcessState::Idle => MachineState::Idle,
 			ProcessState::Receiving => MachineState::Receiving,
+			// Only a Station loads and unloads.
+			ProcessState::Loading | ProcessState::Unloading => unreachable!("a conveyor never loads or unloads"),
 		};
 		match self.interruptions.most_serious() {
 			None => machine,
@@ -1573,6 +1581,7 @@ impl EventInterface for Conveyor {
 			fill: Some(Box::new(fill)),
 			belt: Some(Box::new(belt)),
 			cross: self.cross.as_ref().map(|cross| Box::new(cross.statistics.read(now))),
+			table: None,
 			positions: (0..self.belt.len())
 				.map(|at| BeltPosition {
 					mu_id: self.belt[at].mu.id,

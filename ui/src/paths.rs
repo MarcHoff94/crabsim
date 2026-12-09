@@ -74,6 +74,19 @@ pub struct Found {
     /// How many routes there are, counted up to 10,000, and whether there are more.
     pub count: u64,
     pub more: bool,
+    /// The MU class the routes are for, whose rules ruled exits out: the one chosen, or the
+    /// Source's when the route starts at one.
+    pub mu_class: Option<String>,
+    /// The steps on these routes, by ids, that MUs take only when the run lets a rule's lines
+    /// hold, with those lines, or `code` where user code decides. Drawn dashed.
+    pub run_steps: Vec<(u32, u32, Vec<String>)>,
+}
+
+impl Found {
+    /// The lines on which the step from `from` to `to` depends on the run, if it does.
+    pub fn depends_on_run(&self, from: u32, to: u32) -> Option<&[String]> {
+        self.run_steps.iter().find(|(a, b, _)| (*a, *b) == (from, to)).map(|(_, _, lines)| lines.as_slice())
+    }
 }
 
 /// The Paths tab's state: which views are on, what the routes are between, how they're weighed,
@@ -87,6 +100,9 @@ pub struct Paths {
     pub to: Option<u32>,
     pub weigh: Weigh,
     pub largest: bool,
+    /// The MU class whose rules the routes follow: `None` for every route, or the Source's
+    /// class when the route starts at a Source.
+    pub mu_class: Option<String>,
     /// The routes found for the inputs in `found_for`, or why there are none.
     pub found: Option<Result<Found, String>>,
     /// Which route is highlighted, by place in the list.
@@ -101,6 +117,7 @@ struct Inputs {
     to: u32,
     weigh: Weigh,
     largest: bool,
+    mu_class: Option<String>,
     /// For a live figure: the values weighed, which change as the run goes.
     values: Option<Vec<Option<f64>>>,
     model: u64,
@@ -116,6 +133,7 @@ impl Default for Paths {
             to: None,
             weigh: Weigh::Connections,
             largest: false,
+            mu_class: None,
             found: None,
             chosen: 0,
             found_for: None,
@@ -138,13 +156,16 @@ impl Paths {
     }
 
     fn inputs(&self, from: u32, to: u32, model: u64, values: Option<&[Option<f64>]>) -> Inputs {
-        Inputs { from, to, weigh: self.weigh.clone(), largest: self.largest, values: values.map(<[Option<f64>]>::to_vec), model }
+        Inputs { from, to, weigh: self.weigh.clone(), largest: self.largest, mu_class: self.mu_class.clone(), values: values.map(<[Option<f64>]>::to_vec), model }
     }
 
     /// The `query_model` question for the routes, with live `values` by object for a figure.
     pub fn query(&self, objects: &[ObjectView], values: Option<&[Option<f64>]>) -> Option<Value> {
         let (from, to) = (objects.get(self.from? as usize)?, objects.get(self.to? as usize)?);
         let mut query = json!({ "kind": "paths", "from": from.name, "to": to.name });
+        if let Some(class) = &self.mu_class {
+            query["mu_class"] = json!(class);
+        }
         match &self.weigh {
             Weigh::Connections => return Some(query),
             Weigh::Attribute(name) => query["weight"] = json!({ "attribute": name }),
@@ -177,6 +198,11 @@ impl Paths {
         let found = self.found.as_ref()?.as_ref().ok()?;
         found.routes.get(self.chosen).map(|route| route.ids.as_slice())
     }
+
+    /// The lines on which a step of the highlighted route depends on the run, if it does.
+    pub fn depends_on_run(&self, from: u32, to: u32) -> Option<&[String]> {
+        self.found.as_ref()?.as_ref().ok()?.depends_on_run(from, to)
+    }
 }
 
 /// The routes in a `query_model` paths answer, by id: weighted ones with their totals, or the
@@ -186,6 +212,16 @@ fn found(answer: &Value, objects: &[ObjectView]) -> Result<Found, String> {
     let ids = |names: &Value| names.as_array().into_iter().flatten().filter_map(id).collect::<Vec<u32>>();
     let count = answer["count"].as_u64().unwrap_or_default();
     let more = answer["more"] == true;
+    let mu_class = answer["mu_class"].as_str().map(str::to_owned);
+    let run_steps: Vec<(u32, u32, Vec<String>)> = answer["depends_on_run"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let lines = step["lines"].as_array().into_iter().flatten().filter_map(|line| line.as_str().map(str::to_owned)).collect();
+            Some((id(&step["from"])?, id(&step["to"])?, lines))
+        })
+        .collect();
     if let Some(weighted) = answer.get("weighted") {
         let routes = weighted["routes"]
             .as_array()
@@ -193,14 +229,14 @@ fn found(answer: &Value, objects: &[ObjectView]) -> Result<Found, String> {
             .flatten()
             .map(|route| Route { ids: ids(&route["instances"]), total: route["total"].as_f64().unwrap_or_default() })
             .collect();
-        return Ok(Found { routes, weightless: ids(&weighted["weightless"]), exact: weighted["exact"] != false, count, more });
+        return Ok(Found { routes, weightless: ids(&weighted["weightless"]), exact: weighted["exact"] != false, count, more, mu_class, run_steps });
     }
     let mut routes = Vec::new();
     for route in std::iter::once(&answer["shortest"]).filter(|route| !route.is_null()).chain(answer["others"].as_array().into_iter().flatten()) {
         let ids = ids(route);
         routes.push(Route { total: ids.len().saturating_sub(1) as f64, ids });
     }
-    Ok(Found { routes, weightless: Vec::new(), exact: true, count, more })
+    Ok(Found { routes, weightless: Vec::new(), exact: true, count, more, mu_class, run_steps })
 }
 
 /// Each object's weight, by id, `None` where it has none, as `query_model` weighs it: an

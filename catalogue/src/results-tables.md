@@ -28,6 +28,8 @@ One row per run.
 - `check_number`: the number of the first run of the check it is part of, one run for each of the stage's settings
 - `checked_change`: the number of the newest change in the model file's history it checked
 - `expectations`: a JSON list of the ids of the expectations it judged, NULL for all
+- `experiment`: for a run of an experiment with variants (start_run's `variants`), the id of its base run, the base's own included; NULL otherwise
+- `variant`: for a variant, its changes and commands as JSON, `{"changes": [...], "commands": "..."}`; its `label` is the variant's
 
 ## observations
 
@@ -68,6 +70,16 @@ The first moment each limit with `always` was broken in an observation.
 - `mu`: the MU's id
 - `value`
 - `class` and `step`: for a limit on which MUs an object takes, the MU's class and its current step as it entered, `'none'` without one, NULL otherwise
+
+## findings
+
+crabsim's own notes on an observation, never verdicts (ADR 0030): a gridlock, objects stuck for good in a cycle at its end, each blocked by the next, all full and none interrupted.
+
+- `run`, `observation`
+- `kind`: `'gridlock'`
+- `objects`: the objects in the cycle as a JSON list of names, each waiting for the next and the last for the first
+- `mus`: the MUs they held as a JSON list of ids, as get_decisions takes them
+- `began_s`: simulated seconds since Init when it began, the last time an MU moved into or out of them or one finished its work
 
 ## histograms
 
@@ -124,7 +136,8 @@ The lines the model's code logged, for a run started with `code_log`: the first 
 The names in `statistics.statistic`:
 
 - `mus_in`, `mus_out`
-- `working_share`, `blocked_share`, `idle_share`, `receiving_share` (a place reserved for an MU a conveyor is handing over), `failed_share`, `paused_share`: each 0 to 1 of the time measured after the warm-up
+- `working_share`, `blocked_share`, `idle_share`, `receiving_share` (a place reserved for an MU a conveyor or a Station unloading is handing over), `failed_share`, `paused_share`: each 0 to 1 of the time measured after the warm-up
+- for a Station with a load or unload time, `loading_share` and `unloading_share`, 0 to 1 of the time measured
 - for a Station with a capacity above 1 or a Conveyor, `working_full_share`, `working_not_full_share` and `working_partly_blocked_share`: the three parts of `working_share`. For a Conveyor: moving MUs with its start taken so that no MU could enter, moving with room at its start, and moving while the MU at its end waits for a successor
 - `failures`, `availability` (0 to 1)
 - for Drains, `throughput_per_hour` and `mean_lead_time_s`
@@ -132,6 +145,7 @@ The names in `statistics.statistic`:
 - for Buffers with a limit, `full_share`
 - for Conveyors, `mean_length_taken_share` and `max_length_taken_share` (the whole lengths of the MUs on it, over its length, from 0 to 1) and `mean_crossing_time_s` and `max_crossing_time_s` (from an MU's booking point crossing its start to crossing its end, the longest including the MU on it longest)
 - for Stations that worked on MUs with a work plan or a detour, `mus_on_plan` (worked on for their plan's step or their detour) and `mus_off_plan` (on their way somewhere else, which shows routing mistakes)
+- for IndexingTables, `mean_cycle_time_s` (from one indexing's end to the next's) and `mean_dwell_time_s` (the part of it standing before the indexing)
 - for CrossConveyors, `switching_share` (an MU standing at its centre to turn, or the release time after one, part of `working_share`) and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right` (MUs out of each side that had any)
 
 ## Functions

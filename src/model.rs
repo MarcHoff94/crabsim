@@ -9,7 +9,7 @@ use crate::distribution::{DistributionRule, Ranking};
 use crate::flows::{DestinationId, FailureProfile, MoveableUnit, MuKindId, NO_DESTINATION};
 use crate::routing::{PlanStep, Routing};
 use crate::materialflow_objects::cross::Cross;
-use crate::materialflow_objects::{Buffer, Conveyor, Drain, ModelObject, MultiStation, Side, SingleStation, Source, StartMode};
+use crate::materialflow_objects::{Buffer, Conveyor, Drain, Indexing, ModelObject, MultiStation, Side, SingleStation, Source, StartMode};
 use crate::materialflow_objects::ExitStrategy;
 use crate::random_numbers::Distribution;
 use crate::report::{Capacity, ObjectKind};
@@ -285,14 +285,18 @@ impl ModelDescription {
         assert!(capacity >= 1, "a Station's capacity is at least 1");
         let object = self.objects.get_mut(id as usize).unwrap_or_else(|| panic!("object {id} is not in the model"));
         let failures = object.failure_profiles().to_vec();
-        let (proc_time, succ, mus, detour) = match object {
-            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().map(|mu| mu.id).collect(), station.detour),
-            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.clone(), station.detour),
+        let (proc_time, succ, mus, detour, handling) = match object {
+            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().copied().collect(), station.detour, station.handling_times()),
+            ModelObject::MultiStation(station) if station.indexing().is_some() => panic!("object {id} is an Indexing table, whose places are its capacity"),
+            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.to_vec(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
             _ => panic!("object {id} is not a Station"),
         };
+        assert!(capacity == 1 || handling == (SimTime::ZERO, SimTime::ZERO), "only a Station of capacity 1 has load and unload times");
         *object = if capacity == 1 {
             let mu = mus.first().map(|&mu_id| MoveableUnit::starting(mu_id));
-            ModelObject::Station(SingleStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), mu, succ))
+            let mut station = SingleStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), mu, succ);
+            station.set_handling(handling.0, handling.1);
+            ModelObject::Station(station)
         } else {
             let mut station = MultiStation::new(id, proc_time, FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0), capacity, start);
             station.succ = succ;
@@ -301,6 +305,33 @@ impl ModelDescription {
         };
         object.set_failure_profiles(failures);
         self.set_detour(id, detour);
+    }
+
+    /// An Indexing table (ADR 0034): a Station with places that move on together, each with its own
+    /// process time, MUs loaded at one place and unloaded at another. It reports as a Station.
+    pub fn add_indexing_table(&mut self, indexing: Indexing, failures: FailureProfile) -> u32 {
+        self.add(ModelObject::MultiStation(MultiStation::indexing_table(self.next_id(), failures, indexing)))
+    }
+
+    /// What makes the object `id` an Indexing table, if it is one, for views and agents.
+    pub fn indexing(&self, id: u32) -> Option<&Indexing> {
+        match self.objects.get(id as usize) {
+            Some(ModelObject::MultiStation(station)) => station.indexing(),
+            _ => None,
+        }
+    }
+
+    /// Gives a Station of capacity 1 a load time and an unload time (ADR 0034): it loads each MU it
+    /// takes in for the load time before working on it, and unloads each finished MU for the
+    /// unload time once a successor has taken it, that successor receiving it meanwhile. Both 0,
+    /// the default, is a Station without them.
+    pub fn set_handling_times(&mut self, id: u32, load: SimTime, unload: SimTime) {
+        match self.objects.get_mut(id as usize) {
+            Some(ModelObject::Station(station)) => station.set_handling(load, unload),
+            Some(ModelObject::MultiStation(_)) if load == SimTime::ZERO && unload == SimTime::ZERO => {}
+            Some(ModelObject::MultiStation(_)) => panic!("only a Station of capacity 1 has load and unload times, not object {id}"),
+            _ => panic!("object {id} is not a Station"),
+        }
     }
 
     /// Builds every Station with capacity 1 as a `MultiStation`, for tests that check it behaves
@@ -314,7 +345,7 @@ impl ModelDescription {
                 general.interruptions.set_failure_profiles(station.interruptions.failure_profiles().to_vec());
                 general.succ = station.succ.clone();
                 general.detour = station.detour;
-                general.set_starting_mus(station.starting_content.iter().map(|mu| mu.id).collect());
+                general.set_starting_mus(station.starting_content.iter().copied().collect());
                 *object = ModelObject::MultiStation(general);
             }
         }
@@ -335,8 +366,8 @@ impl ModelDescription {
             Some(ModelObject::MultiStation(station)) => station.set_starting_mus(mus.to_vec()),
             Some(ModelObject::Station(station)) => {
                 assert!(mus.len() <= 1, "a Station of capacity 1 holds one MU at most");
-                station.starting_content = mus.first().map(|&mu_id| MoveableUnit::starting(mu_id));
-                station.content = station.starting_content.clone();
+                station.starting_content = mus.first().copied();
+                station.content = station.starting_content.map(MoveableUnit::starting);
             }
             Some(_) => panic!("object {id} can't hold starting MUs"),
             None => panic!("object {id} is not in the model"),
@@ -441,6 +472,14 @@ impl ModelDescription {
     /// How long an MU turning at a cross conveyor stands at its centre.
     pub fn set_switch_time(&mut self, id: u32, switch_time: SimTime) {
         self.cross_mut(id).switch_time = switch_time;
+    }
+
+    /// The exit sides of a cross conveyor that turn an MU that would leave by them crosswise, so
+    /// it leaves lengthwise, and how long turning takes, after any switch (ADR 0034).
+    pub fn set_turns(&mut self, id: u32, sides: &[Side], turn_time: SimTime) {
+        let cross = self.cross_mut(id);
+        cross.turns = sides.iter().fold(0, |bits, side| bits | (1 << side.index()));
+        cross.turn_time = turn_time;
     }
 
     /// How long a cross conveyor takes no MU after one that turned has left.

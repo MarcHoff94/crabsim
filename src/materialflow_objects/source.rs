@@ -182,7 +182,10 @@ impl Source {
 			_ => self.handle_interruption(eventtype, context, others).unwrap_or(Err(RunTimeError {})),
 		}
 	}
-	/// Tells the statistics what the Source ended up doing. It has no MU-level statistics.
+	/// Tells the statistics what the Source ended up doing. It has no MU-level statistics. Inlined,
+	/// as it was until the statistics kept loading and unloading (ADR 0034), which made the compiler
+	/// call it from every event.
+	#[inline(always)]
 	fn update_statistics(&mut self, now: SimTime) {
 		self.statistics.observe(now, MachineState::of(self.interruptions.most_serious(), &self.state), 0);
 	}
@@ -256,6 +259,7 @@ impl EventInterface for Source {
 			belt: None,
 			positions: Vec::new(),
 			cross: None,
+			table: None,
 		}
 	}
 	fn get_object_id(&self) -> &u32 {

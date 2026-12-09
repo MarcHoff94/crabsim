@@ -70,9 +70,16 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 let failures = failure_profile(attributes.failures.as_deref().and_then(<[_]>::first));
                 let starting = attributes.starting_mus.unwrap_or(0) as u32;
                 let capacity = attributes.capacity.map_or(1, crabsim::Capacity::limit);
+                let (load, unload) = (attributes.load_time.unwrap_or(SimTime::ZERO), attributes.unload_time.unwrap_or(SimTime::ZERO));
                 if starting == 1 && capacity == 1 {
                     next_mu += 1;
-                    description.add_station_holding(process_time, failures, next_mu - 1)
+                    let station = description.add_station_holding(process_time, failures, next_mu - 1);
+                    description.set_handling_times(station, load, unload);
+                    station
+                } else if capacity == 1 {
+                    let station = description.add_station(process_time, failures);
+                    description.set_handling_times(station, load, unload);
+                    station
                 } else {
                     let station = description.add_station(process_time, failures);
                     if capacity > 1 {
@@ -95,10 +102,20 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 buffer
             }
             "Drain" => description.add_drain(),
+            "IndexingTable" => {
+                let places = attributes.places.as_deref().unwrap_or(&crate::DEFAULT_PLACES);
+                let last = places.len() as u16;
+                // Checked: both places are on the table.
+                let load = attributes.load_place.unwrap_or(1).clamp(1, last) - 1;
+                let unload = attributes.unload_place.unwrap_or(last).clamp(1, last) - 1;
+                let indexing = crabsim::Indexing::new(places.iter().map(|place| place.process_time).collect(), load, unload, attributes.index_time.unwrap_or(SimTime::from_secs(2)));
+                description.add_indexing_table(indexing, failure_profile(attributes.failures.as_deref().and_then(<[_]>::first)))
+            }
             "CrossConveyor" => {
                 let cross = description.add_cross_conveyor(attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6), attributes.speed.unwrap_or(0.5));
                 description.set_switch_time(cross, attributes.switch_time.unwrap_or(SimTime::from_secs(2)));
                 description.set_release_time(cross, attributes.release_time.unwrap_or(SimTime::ZERO));
+                description.set_turns(cross, attributes.turns.as_deref().unwrap_or_default(), attributes.turn_time.unwrap_or(SimTime::from_secs(2)));
                 cross
             }
             "Conveyor" => {
@@ -171,7 +188,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                     mu_classes[kind as usize] = class;
                 }
             }
-            "Station" => {
+            "Station" | "IndexingTable" => {
                 if let Some(detour) = &resolved.attributes.detour {
                     description.set_detour(id, destinations[detour.as_str()]);
                 }

@@ -35,6 +35,7 @@ use crabsim_ui::view::{
 use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
+use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -106,8 +107,19 @@ fn shade_colour32(shade: Shade) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-const SHADES: [Shade; 9] =
-    [Shade::Unknown, Shade::Idle, Shade::Busy, Shade::Holding, Shade::Blocked, Shade::Receiving, Shade::Paused, Shade::Failed, Shade::Stopped];
+const SHADES: [Shade; 11] = [
+    Shade::Unknown,
+    Shade::Idle,
+    Shade::Busy,
+    Shade::Loading,
+    Shade::Unloading,
+    Shade::Holding,
+    Shade::Blocked,
+    Shade::Receiving,
+    Shade::Paused,
+    Shade::Failed,
+    Shade::Stopped,
+];
 
 fn main() {
     let opts = Opts::parse();
@@ -265,6 +277,8 @@ fn main() {
             confirm_macro: None,
             pending_lines: std::collections::VecDeque::new(),
             history: None,
+            runs: Runs::default(),
+            runs_read: None,
             status: None,
             status_window: remembered_status,
             confirm_undo: None,
@@ -902,6 +916,11 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             ui.status_window.syntax = Some(ui.workspace.syntax());
             return;
         }
+        StatusAction::CheckMix { id, text } => {
+            let found = ui.workspace.check_mix(id, text);
+            ui.status_window.mixes.insert(id.clone(), found);
+            return;
+        }
     };
     match done {
         Ok(note) => {
@@ -1111,6 +1130,10 @@ struct Ui {
     /// The open model's change history, as last read, while the Agents tab shows it. `None` reads
     /// it again.
     history: Option<Result<History, String>>,
+    /// The Runs tab: the runs as last read, the experiment whose table is open, and when they were
+    /// read, in wall time, so they are read again while the tab shows them.
+    runs: Runs,
+    runs_read: Option<Duration>,
     /// Where the open model stands, as last read while the Status window is open, and when, in
     /// wall time. `None` reads it again.
     status: Option<(Result<Status, String>, Duration)>,
@@ -1377,6 +1400,7 @@ enum Tab {
     Inspector,
     Paths,
     Agents,
+    Runs,
 }
 
 /// How often the Status window reads the status again while it is open, quicker while a check
@@ -1416,6 +1440,8 @@ const LIT: Color = Color::srgb(0.45, 0.95, 0.75);
 const LIT_FRAME: Duration = Duration::from_millis(33);
 /// The highlighted route in the Paths tab.
 const ROUTE: Color = Color::srgb(1.0, 0.62, 0.2);
+/// How long a dash of a route's step is that depends on the run, in metres.
+const ROUTE_DASH: f32 = 0.3;
 /// A weighted object's preferred successors in the Paths tab's Strategies view.
 const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
 
@@ -1991,6 +2017,18 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
         let outline = object.outline(0.0);
         gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.05)), BELT_DIRECTION);
     }
+    // Each Indexing table as a ring, with its places round it, those it loads or unloads at ringed
+    // twice.
+    for (centre, radius) in ui.view.table_rings() {
+        gizmos.circle(Isometry3d::from_translation(Vec3::new(centre.x as f32, centre.y as f32, 0.05)), radius as f32, BELT_DIRECTION);
+    }
+    for (spot, radius, role) in ui.view.table_places() {
+        let at = Vec3::new(spot.x as f32, spot.y as f32, 0.05);
+        gizmos.circle(Isometry3d::from_translation(at), radius as f32, STRAIGHT_WAY);
+        if role != crabsim_ui::view::PlaceRole::Work {
+            gizmos.circle(Isometry3d::from_translation(at), (radius * 0.8) as f32, BELT_DIRECTION);
+        }
+    }
     for (start, end) in ui.view.straight_ways() {
         gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.04), Vec3::new(end.x as f32, end.y as f32, 0.04), STRAIGHT_WAY);
     }
@@ -2043,8 +2081,20 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     let between = |from: u32, to: u32| ui.view.connections().iter().find(|connection| connection.from == from && connection.to == to).copied();
     if let Some(route) = ui.paths.highlighted() {
         for pair in route.windows(2) {
-            if let Some(connection) = between(pair[0], pair[1]) {
-                gizmos.arrow(at(connection.start, 0.15), at(connection.end, 0.15), ROUTE).with_tip_length(0.5);
+            let Some(connection) = between(pair[0], pair[1]) else { continue };
+            let (start, end) = (at(connection.start, 0.15), at(connection.end, 0.15));
+            if ui.paths.depends_on_run(pair[0], pair[1]).is_some() {
+                // Dashed: MUs take this step only when the run lets a rule's line hold.
+                let length = start.distance(end);
+                let dashes = (length / ROUTE_DASH).floor().max(1.0) as usize;
+                for dash in (0..dashes).step_by(2) {
+                    let (a, b) = (dash as f32 / dashes as f32, (dash + 1) as f32 / dashes as f32);
+                    gizmos.line(start.lerp(end, a), start.lerp(end, b), ROUTE);
+                }
+                let tip = start.lerp(end, (1.0 - 0.5 / length.max(0.5)).max(0.0));
+                gizmos.arrow(tip, end, ROUTE).with_tip_length(0.5);
+            } else {
+                gizmos.arrow(start, end, ROUTE).with_tip_length(0.5);
             }
         }
         for &id in route {
@@ -2096,6 +2146,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // What the chat's agent sent since the last frame, and its requests as cards.
     if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
         ctx.request_repaint();
+    }
+    // The runs the agent started, for their progress bars, read again each second while they go
+    // on (spec issue 174, PR 6).
+    let (runs_changed, runs_going) = ui.workspace.sync_runs(std::time::Instant::now());
+    if runs_changed {
+        ctx.request_repaint();
+    }
+    if runs_going {
+        ctx.request_repaint_after(crabsim_ui::workspace::RUN_READ_EVERY);
     }
 
     let mut root = egui::Ui::new(
@@ -2175,6 +2234,23 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // The open model's history, for the Agents tab, read again after anything that may change it.
     if ui.tab == Tab::Agents && ui.history.is_none() && ui.workspace.opened().is_some() {
         ui.history = Some(ui.workspace.history());
+    }
+    // The runs, for the Runs tab, and the open experiment's table, read again every few seconds
+    // on frames drawn anyway, and quickly while any shown is still going, which wakes the window.
+    if ui.tab == Tab::Runs || ui.runs.open.is_some() {
+        let again = if ui.runs.going() { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
+        if ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again) || ui.runs.rows.is_none() || (ui.runs.open.is_some() && ui.runs.table.is_none()) {
+            if ui.tab == Tab::Runs {
+                ui.runs.rows = Some(ui.workspace.runs());
+            }
+            if let Some(experiment) = ui.runs.open.clone() {
+                ui.runs.table = Some(ui.workspace.experiment_table(&experiment));
+            }
+            ui.runs_read = Some(wall);
+        }
+        if ui.runs.going() {
+            ctx.request_repaint_after(STATUS_READ_CHECKING);
+        }
     }
     // Where the open model stands, for the Status window, read again every few seconds while it
     // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
@@ -2387,6 +2463,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 (Tab::Inspector, "Inspector", "A summary of the object clicked on the canvas. Double-click it for a window with everything about it (t1)"),
                 (Tab::Paths, "Paths", "See the model's routes, weights and distribution strategies on the canvas. Values change in the inspector (t3)"),
                 (Tab::Agents, "Agents", "The AI agents changing this folder's models, what they're doing, and your control of them (t4)"),
+                (Tab::Runs, "Runs", "The folder's runs, newest first, an experiment's variants under it. Click an experiment for its table (t9)"),
             ] {
                 if row.selectable_label(ui.tab == tab, label).on_hover_text(hint).clicked() && ui.tab != tab {
                     ui.tab = tab;
@@ -2418,11 +2495,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 }
                 _ => dock_asked = dock_summary(panel, inspection.as_ref(), ui.dock.as_ref()),
             },
-            Tab::Paths => paths_tab(panel, &mut ui.paths, ui.view.objects(), ui.view.live_figure("mus_in").is_some()),
+            Tab::Paths => paths_tab(panel, &mut ui.paths, ui.view.objects(), ui.view.live_figure("mus_in").is_some(), &ui.workspace.mu_classes()),
             Tab::Agents => {
                 editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                 history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
             }
+            Tab::Runs => runs_tab(panel, &mut ui.runs),
         });
     }).1;
     // Full states are asked for while the statistics window is open, or the Paths tab weighs the
@@ -2439,6 +2517,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         _ => {}
     }
     find_paths(ui);
+    experiment_window(&ctx, &mut ui.runs);
     let results_chosen = statistics_window(&ctx, ui).or(log_window(&ctx, ui));
     match results_chosen {
         Some(Chosen::Select(id)) => {
@@ -5054,6 +5133,19 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
     chosen
 }
 
+/// What a gridlock is, worded for the user.
+const GRIDLOCK_HOVER: &str = "crabsim's own note, not a verdict: these objects are each blocked by the next in a cycle, all full and none interrupted, so nothing in it can move again. Such as two flows through shared cross conveyors. A buffer in the cycle, or keeping the flows apart, frees it.";
+
+/// MUs by id, as "MU 4 and MU 7".
+fn mus_words(mus: &[u32]) -> String {
+    let named: Vec<String> = mus.iter().map(|mu| format!("MU {mu}")).collect();
+    match named.as_slice() {
+        [] => "nothing".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Results)>, sort: &mut SortBy) -> Option<Chosen> {
     let Some((at, results)) = results else {
         ui.label(egui::RichText::new("Start the model, or go to a time such as 8:00:00, and its results show here.").weak());
@@ -5114,6 +5206,24 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     });
     ui.add_space(8.0);
 
+    // A finding comes first: everything below may read as fine while a cycle is stuck for good.
+    for gridlock in &results.gridlocks {
+        ui.horizontal_wrapped(|row| {
+            row.colored_label(NOTE_COLOUR, "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
+            for (id, name) in &gridlock.objects {
+                pick(row, *id, name, &mut chosen);
+                row.label(">");
+            }
+            if let Some((id, name)) = gridlock.objects.first() {
+                pick(row, *id, name, &mut chosen);
+            }
+            row.colored_label(NOTE_COLOUR, format!("each wait for the next for good, holding {}.", mus_words(&gridlock.mus)));
+        });
+    }
+    if !results.gridlocks.is_empty() {
+        ui.add_space(8.0);
+    }
+
     ui.label(egui::RichText::new("Likely bottleneck").strong()).on_hover_text(crabsim_catalogue::bottleneck::RULE);
     match &results.bottleneck {
         None => {
@@ -5168,12 +5278,14 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     let full = results.with_capacity;
     // Only a Station a conveyor hands MUs to is ever receiving.
     let receiving = results.with_receiving;
+    // Only a Station with a load or unload time ever loads or unloads (ADR 0034).
+    let handling = results.with_handling;
     // Only Stations that worked on MUs with somewhere to go count them on and off plan.
     let plans = results.with_plans;
     // The inspector's width is fixed, and the table with intervals or a Full column is wider, so
     // it scrolls sideways rather than cutting off its last columns.
     egui::ScrollArea::horizontal().id_salt("stations").show(ui, |ui| {
-        egui::Grid::new("stations").num_columns(5 + usize::from(full) + usize::from(receiving) + 2 * usize::from(plans)).spacing([4.0, 2.0]).striped(true).show(ui, |grid| {
+        egui::Grid::new("stations").num_columns(5 + usize::from(full) + usize::from(receiving) + 2 * usize::from(handling) + 2 * usize::from(plans)).spacing([4.0, 2.0]).striped(true).show(ui, |grid| {
             if grid.selectable_label(*sort == SortBy::Model, "Station").on_hover_text("In model order").clicked() {
                 *sort = SortBy::Model;
             }
@@ -5192,7 +5304,12 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             }
             if receiving {
                 grid.label(egui::RichText::new("Receiving").color(shade_colour32(Shade::Receiving)))
-                    .on_hover_text("A place reserved for an MU a conveyor is handing over, with nothing else going on");
+                    .on_hover_text("A place reserved for an MU a conveyor or a Station unloading is handing over, with nothing else going on");
+            }
+            if handling {
+                grid.label(egui::RichText::new("Loading").color(shade_colour32(Shade::Loading))).on_hover_text("Taking an MU in, for its load time, before its work");
+                grid.label(egui::RichText::new("Unloading").color(shade_colour32(Shade::Unloading)))
+                    .on_hover_text("Handing a finished MU over to the successor that took it, for its unload time");
             }
             if plans {
                 grid.label("On plan").on_hover_text("MUs it worked on because their work plan's step or their detour named it");
@@ -5220,6 +5337,10 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
                 }
                 if receiving {
                     grid.label(percent(station.receiving));
+                }
+                if handling {
+                    grid.label(percent(station.loading));
+                    grid.label(percent(station.unloading));
                 }
                 if plans {
                     grid.label(station.on_plan.to_string());
@@ -5794,6 +5915,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         ui.indent(("stage check", stage), |inside| {
             let faint = inside.visuals().weak_text_color();
             prose_in(inside, &latest, faint);
+            for finding in &check.findings {
+                prose_in(inside, &format!("Gridlock: {}", finding.says), NOTE_COLOUR).on_hover_text(GRIDLOCK_HOVER);
+            }
         });
         let wanted = state.take_field_wish(&format!("stage {stage}"));
         if let Some((at, edit)) = state.settings.as_mut().filter(|(at, _)| at == stage) {
@@ -6059,6 +6183,20 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                         ui.indent(("details", &line.id), |inside| {
                             for detail in line.details(&check.settings, check.checked_at.as_deref()) {
                                 prose(inside, &detail);
+                            }
+                            if crabsim_ui::status::is_needed_line(&line.text) {
+                                if inside.small_button("Check the mix").on_hover_text("Work out, without a run, the mix of MU classes the model sends to these Stations, and how many they need").clicked() {
+                                    acted = Some(StatusAction::CheckMix { id: line.id.clone(), text: line.text.clone() });
+                                }
+                                match state.mixes.get(&line.id) {
+                                    Some(Ok(words)) => words.iter().for_each(|said| {
+                                        prose(inside, said);
+                                    }),
+                                    Some(Err(error)) => {
+                                        inside.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+                                    }
+                                    None => {}
+                                }
                             }
                         });
                     }
@@ -6451,6 +6589,12 @@ fn attribute_label(attribute: &str) -> &str {
         "histogram_bar_width" => "Histogram bar width",
         "stop_freezes_dwelling" => "Dwelling in a stop",
         "start" => "Start",
+        "load_time" => "Load time",
+        "unload_time" => "Unload time",
+        "places" => "Places",
+        "load_place" => "Load place",
+        "unload_place" => "Unload place",
+        "index_time" => "Index time",
         "dimensions" => "Dimensions",
         "description" => "Description",
         "state_notes" => "State notes",
@@ -6471,6 +6615,8 @@ fn attribute_label(attribute: &str) -> &str {
         "detour" => "Detour",
         "switch_time" => "Switch time",
         "release_time" => "Release time",
+        "turns" => "Turns at",
+        "turn_time" => "Turn time",
         "exits" => "Exits",
         other => other,
     }
@@ -7218,7 +7364,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
-            match place.clamp(1, 8) {
+            match place.clamp(1, 9) {
                 1 => ui.tab = Tab::Inspector,
                 2 => {
                     ui.statistics_open = true;
@@ -7226,6 +7372,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
                 3 => ui.tab = Tab::Paths,
                 4 => ui.tab = Tab::Agents,
+                9 => ui.tab = Tab::Runs,
                 // Out in its own window, that window comes to the front with the cursor in it.
                 7 => ui.log_open = true,
                 8 => ui.performance_open = true,
@@ -7660,7 +7807,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("t9", "the Runs tab, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -7686,7 +7833,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
-fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool) {
+fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[String]) {
     ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in the inspector.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
@@ -7727,6 +7874,18 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                 });
                 grid.end_row();
             }
+            grid.label("MU class");
+            let shown = paths.mu_class.clone().unwrap_or_else(|| "a Source's, or any".to_string());
+            egui::ComboBox::from_id_salt("paths mu class").selected_text(shown).width(160.0).show_ui(grid, |menu| {
+                menu.selectable_value(&mut paths.mu_class, None, "A Source's, or any")
+                    .on_hover_text("From a Source, the routes its MUs can take; from anywhere else, every route");
+                for class in mu_classes {
+                    menu.selectable_value(&mut paths.mu_class, Some(class.clone()), class).on_hover_text("Only the routes this class's MUs can take, as the rules decide");
+                }
+            })
+            .response
+            .on_hover_text("Follow the rules for one MU class: steps that only the run decides are dashed");
+            grid.end_row();
         });
         if paths.weigh != Weigh::Connections {
             ui.horizontal(|row| {
@@ -7753,6 +7912,16 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                     }
                 }
                 paths.chosen = chosen;
+                if let Some(class) = &found.mu_class {
+                    ui.label(egui::RichText::new(format!("For {class} MUs, as the rules decide.")).weak().small());
+                }
+                if let Some(route) = found.routes.get(paths.chosen) {
+                    for pair in route.ids.windows(2) {
+                        let Some(lines) = found.depends_on_run(pair[0], pair[1]) else { continue };
+                        let name = |id: u32| objects.get(id as usize).map_or("?", |object| object.name.as_str());
+                        ui.label(egui::RichText::new(format!("Dashed, {} to {}: only when the run lets {} hold", name(pair[0]), name(pair[1]), lines.join("; "))).weak().small());
+                    }
+                }
                 if !found.weightless.is_empty() {
                     let names: Vec<&str> = found.weightless.iter().filter_map(|&id| objects.get(id as usize)).map(|object| object.name.as_str()).collect();
                     ui.label(egui::RichText::new(format!("Weighing 0, without the value: {}", names.join(", "))).weak().small());
@@ -8323,6 +8492,21 @@ enum ChatAsk {
     /// Ends the conversation and shows the agents to choose from.
     ChangeAgent,
     ReadRegistry,
+    /// The header's Conversations button: the earlier conversations across the chat, or back.
+    Conversations,
+    /// Folds the conversations sidebar to a strip, or opens it again.
+    Fold,
+    /// Opens an earlier conversation, by the agent's id (spec issue 174, PR 5).
+    OpenEarlier(String),
+    NewConversation,
+    /// Shows more earlier conversations, asking the agent for its next page if needed.
+    MoreConversations,
+    /// The header's Context button, for an agent that lists no conversations: the sidebar or none.
+    Sidebar,
+    /// Folds the sidebar's Context section, or opens it.
+    FoldContext,
+    /// Asks the agent for its own breakdown of its context (spec issue 174, PR 6).
+    Breakdown,
 }
 
 /// Opens the chat: the first time, its agent starts (ADR 0031).
@@ -8420,6 +8604,32 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             ui.chat.consent = None;
         }
         ChatAsk::ReadRegistry => ui.workspace.chat_agent_mut().read_registry(true),
+        ChatAsk::Conversations => ui.chat.toggle_list(),
+        ChatAsk::Sidebar => ui.chat.toggle_sidebar(),
+        ChatAsk::FoldContext => ui.chat.fold_context(),
+        ChatAsk::Fold => ui.chat.fold(),
+        ChatAsk::OpenEarlier(id) => {
+            // Refused only while the agent works, which the list shows.
+            if ui.workspace.chat_mut().is_some_and(|chat| chat.open_earlier(&id).is_ok()) {
+                ui.chat.chose_conversation();
+                ui.chat.want_keyboard();
+            }
+        }
+        ChatAsk::NewConversation => {
+            if ui.workspace.chat_mut().is_some_and(|chat| chat.new_conversation().is_ok()) {
+                ui.chat.chose_conversation();
+                ui.chat.want_keyboard();
+            }
+        }
+        ChatAsk::MoreConversations => {
+            let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
+            ui.chat.listed = shown + crabsim_ui::chat::LISTED;
+            if let Some(chat) = ui.workspace.chat_mut()
+                && chat.conversation().earlier().len() < shown + crabsim_ui::chat::LISTED
+            {
+                chat.list_more();
+            }
+        }
         asked => {
             let Some(chat) = ui.workspace.chat_mut() else { return };
             match asked {
@@ -8430,6 +8640,9 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                     let _ = chat.answer(at, choice);
                 }
                 ChatAsk::Mode(mode) => chat.set_mode(&mode),
+                ChatAsk::Breakdown => {
+                    let _ = chat.ask_breakdown();
+                }
                 ChatAsk::Setting(id, value) => chat.set_setting(&id, &value),
                 _ => {}
             }
@@ -8536,12 +8749,26 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     let header = conversation.header();
     let working = conversation.working();
     let ended = matches!(conversation.phase(), Phase::Ended(_));
+    // Another conversation shows: what was kept by an entry's place goes.
+    state.follow(conversation.generation());
     panel.add_space(4.0);
     panel.horizontal(|row| {
         let name = header.agent.clone().unwrap_or_else(|| "Starting the agent".to_string());
         row.strong(name).on_hover_text(format!("Started with: {}", workspace.agent_line()));
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             where_the_chat_shows(row, state, &mut asked);
+            if conversation.lists_earlier() {
+                let across = state.list() == crabsim_ui::chat::List::Across;
+                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one, with what fills the agent's context beside the conversation" };
+                if row.selectable_label(across, "Conversations").on_hover_text(hover).clicked() {
+                    asked = Some(ChatAsk::Conversations);
+                }
+            } else if header.context.is_some() {
+                let side = state.list() == crabsim_ui::chat::List::Side;
+                if row.selectable_label(side, "Context").on_hover_text("What fills the agent's context, in a sidebar beside the conversation").clicked() {
+                    asked = Some(ChatAsk::Sidebar);
+                }
+            }
             if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
                 asked = Some(ChatAsk::ChangeAgent);
             }
@@ -8602,6 +8829,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
     });
     panel.separator();
+    let lists = conversation.lists_earlier();
+    if state.list() == crabsim_ui::chat::List::Side && (lists || header.context.is_some()) {
+        conversations_sidebar(panel, conversation, state, markdown, &mut asked);
+    }
     egui::Panel::bottom("chat field").show(panel, |foot| {
         foot.add_space(4.0);
         for waiting in conversation.queued() {
@@ -8712,11 +8943,33 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         });
         foot.add_space(4.0);
     });
+    if lists && state.list() == crabsim_ui::chat::List::Across {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |list| conversations_list(list, conversation, state, false, &mut asked));
+        return asked;
+    }
     egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(panel, |list| {
+        // A new conversation offers to carry on the latest, until the user writes (spec issue 174, PR 5).
+        if let Some(latest) = conversation.carry_on() {
+            let ago = latest.ago(unix_now()).map(|ago| format!(", {ago}")).unwrap_or_default();
+            let button = egui::Button::new(format!("Carry on: {}{ago}", latest.name())).truncate();
+            if list.add_sized([list.available_width(), 0.0], button).on_hover_text(format!("Opens “{}” again, with what was said in it, to carry it on", latest.name())).clicked() {
+                asked = Some(ChatAsk::OpenEarlier(latest.id.clone()));
+            }
+        }
         for (at, entry) in conversation.entries().iter().enumerate() {
             chat_entry(list, at, entry, markdown, state, &mut asked);
+            if let ChatEntry::Tool(call) = entry
+                && !call.hidden
+            {
+                run_bars(list, workspace, call);
+            }
         }
-        if *conversation.phase() == Phase::Starting {
+        if conversation.loading() {
+            list.horizontal(|row| {
+                spinner(row);
+                row.weak("Loading the conversation");
+            });
+        } else if *conversation.phase() == Phase::Starting {
             // Wrapped: the agent's command line, with its paths, is often wider than the chat.
             list.horizontal(|row| {
                 spinner(row);
@@ -8725,6 +8978,170 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         }
     });
     asked
+}
+
+/// A progress bar for each run a call of `start_run` or `check_stage` started, under its line, as
+/// the results store says it stands (spec issue 174, PR 6).
+fn run_bars(list: &mut egui::Ui, workspace: &Workspace, call: &crabsim_chat::ToolCall) {
+    for run in call.runs() {
+        let Some(progress) = workspace.run_progress(&run) else { continue };
+        let bar = egui::ProgressBar::new(progress.fraction()).text(progress.text(&run)).desired_width(list.available_width());
+        list.add(bar).on_hover_text("How the run stands in the results store; run_results gives its figures once it is done");
+    }
+}
+
+/// Seconds since 1970, for how long ago a conversation was last active.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+}
+
+/// The conversations sidebar's width, and its strip's when folded.
+const SIDEBAR_WIDTH: f32 = 160.0;
+const SIDEBAR_FOLDED: f32 = 26.0;
+
+/// The conversations in a sidebar at the chat's right edge, beside the conversation, folding to a
+/// strip (spec issue 174, PR 5).
+fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
+    let width = if state.folded() { SIDEBAR_FOLDED } else { SIDEBAR_WIDTH };
+    egui::Panel::right("conversations sidebar").resizable(false).exact_size(width).show(panel, |side| {
+        if state.folded() {
+            if side.button("\u{2039}").on_hover_text("Shows the conversations").clicked() {
+                *asked = Some(ChatAsk::Fold);
+            }
+            return;
+        }
+        let lists = conversation.lists_earlier();
+        side.horizontal(|row| {
+            row.strong(if lists { "Conversations" } else { "Context" });
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                if row.small_button("\u{203a}").on_hover_text("Folds the sidebar away, the chat taking the width").clicked() {
+                    *asked = Some(ChatAsk::Fold);
+                }
+            });
+        });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(side, |list| {
+            if lists {
+                conversations_list(list, conversation, state, true, asked);
+                list.add_space(8.0);
+                list.separator();
+                let open = !state.context_folded();
+                let title = format!("{} Context", if open { "\u{25be}" } else { "\u{25b8}" });
+                if list.add(egui::Label::new(egui::RichText::new(title).strong()).sense(egui::Sense::click())).on_hover_text("What fills the agent's context now: folds or opens").clicked() {
+                    *asked = Some(ChatAsk::FoldContext);
+                }
+                if open {
+                    context_section(list, conversation, markdown, asked);
+                }
+            } else {
+                context_section(list, conversation, markdown, asked);
+            }
+        });
+    });
+}
+
+/// Each part's colour in the Context section.
+fn context_colour(kind: crabsim_chat::ContextKind) -> egui::Color32 {
+    use crabsim_chat::ContextKind;
+    match kind {
+        ContextKind::CrabsimTools => egui::Color32::from_rgb(230, 140, 60),
+        ContextKind::CrabsimResults => egui::Color32::from_rgb(220, 190, 80),
+        ContextKind::AgentTools => egui::Color32::from_rgb(170, 120, 220),
+        ContextKind::Messages => egui::Color32::from_rgb(90, 150, 230),
+        ContextKind::Replies => egui::Color32::from_rgb(110, 190, 110),
+        ContextKind::AgentSetup => egui::Color32::from_rgb(150, 150, 150),
+    }
+}
+
+/// What fills the agent's context now (spec issue 174, PR 6): what the agent says it uses, as it
+/// gives it, then a bar of the parts crabsim works out from what passed through the chat, each in
+/// its colour, the estimated ones lighter and marked ≈, and the agent's own breakdown, asked
+/// between turns.
+fn context_section(list: &mut egui::Ui, conversation: &crabsim_chat::Conversation, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
+    let header = conversation.header();
+    let Some(context) = &header.context else {
+        list.weak("The agent hasn't said how much of its context it uses yet");
+        return;
+    };
+    list.label(context.text()).on_hover_text("As the agent says: exact");
+    let parts = conversation.context_parts(Workspace::tool_list_bytes());
+    let size = context.size.max(context.used).max(1) as f32;
+    let (rect, _) = list.allocate_exact_size(egui::vec2(list.available_width(), 12.0), egui::Sense::hover());
+    let painter = list.painter_at(rect);
+    painter.rect_filled(rect, 2.0, list.visuals().extreme_bg_color);
+    let mut left = rect.left();
+    for part in &parts {
+        let width = rect.width() * part.tokens as f32 / size;
+        let colour = context_colour(part.kind);
+        let colour = if part.estimated { colour.gamma_multiply(0.55) } else { colour };
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2((left + width).min(rect.right()), rect.bottom())), 0.0, colour);
+        left += width;
+    }
+    // What the agent says it uses, drawn solid around the parts.
+    let used = rect.width() * context.used as f32 / size;
+    painter.rect_stroke(egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + used, rect.bottom())), 2.0, egui::Stroke::new(1.0, list.visuals().strong_text_color()), egui::StrokeKind::Inside);
+    for part in &parts {
+        list.horizontal(|row| {
+            let (swatch, _) = row.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let colour = context_colour(part.kind);
+            row.painter().rect_filled(swatch, 2.0, if part.estimated { colour.gamma_multiply(0.55) } else { colour });
+            let amount = if part.estimated { format!("\u{2248}{}", crabsim_chat::conversation::thousands(part.tokens)) } else { crabsim_chat::conversation::thousands(part.tokens) };
+            let hover = if part.estimated { "Estimated by crabsim, about four bytes a token, from what passed through the chat" } else { "As the agent says" };
+            let hover = match part.kind {
+                crabsim_chat::ContextKind::CrabsimTools => format!("{hover}. crabsim's whole tool list and instructions: an agent that loads tools as it needs them, as Claude Code does, may hold less"),
+                crabsim_chat::ContextKind::AgentSetup => format!("{hover}: the rest of what the agent says it uses, its own system prompt, tools and memory"),
+                _ => hover.to_string(),
+            };
+            row.add(egui::Label::new(format!("{amount} {}", part.kind.name())).truncate()).on_hover_text(hover);
+        });
+    }
+    let button = list.add_enabled(conversation.can_ask_breakdown(), egui::Button::new("Exact breakdown"));
+    let button = button.on_hover_text("Asks the agent for its own breakdown, through its /context; it doesn't show in the conversation").on_disabled_hover_text("The agent gives it between turns, if it offers /context");
+    if button.clicked() {
+        *asked = Some(ChatAsk::Breakdown);
+    }
+    if conversation.breakdown_asked() {
+        list.horizontal(|row| {
+            spinner(row);
+            row.weak("Asking the agent");
+        });
+    } else if let Some(breakdown) = conversation.breakdown() {
+        egui_commonmark::CommonMarkViewer::new().show(list, markdown, breakdown);
+    }
+}
+
+/// New conversation, the open one marked, then the earlier ones newest first, each a click away
+/// while the agent waits: across the chat, with when each was last active, or in the sidebar.
+fn conversations_list(list: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &ChatPanel, narrow: bool, asked: &mut Option<ChatAsk>) {
+    let free = conversation.can_switch();
+    let busy = "Wait for the agent's turn to end, or stop it";
+    let new = list.add_enabled(free, egui::Button::new("New conversation")).on_hover_text("Starts a new conversation with the same agent").on_disabled_hover_text(busy);
+    if new.clicked() {
+        *asked = Some(ChatAsk::NewConversation);
+    }
+    list.add_space(4.0);
+    let now = unix_now();
+    let open = conversation.header().title.clone().unwrap_or_else(|| "This conversation".to_string());
+    let width = list.available_width();
+    list.add_sized([width, 0.0], egui::Button::selectable(true, open.clone()).truncate()).on_hover_text(format!("{open}\n\nThe one open"));
+    let earlier = conversation.earlier();
+    let shown = state.listed.max(crabsim_ui::chat::LISTED);
+    for one in earlier.iter().take(shown) {
+        let name = one.name();
+        let ago = one.ago(now).unwrap_or_default();
+        let text = if narrow || ago.is_empty() { name.clone() } else { format!("{name} · {ago}") };
+        let hover = if ago.is_empty() { name.clone() } else { format!("{name}\n\nLast active {ago}") };
+        let button = egui::Button::selectable(false, text).truncate();
+        let clicked = list.add_enabled_ui(free, |inside| inside.add_sized([width, 0.0], button).on_hover_text(&hover).on_disabled_hover_text(busy).clicked()).inner;
+        if clicked {
+            *asked = Some(ChatAsk::OpenEarlier(one.id.clone()));
+        }
+    }
+    if (earlier.len() > shown || conversation.more_earlier()) && list.button("More").on_hover_text("Shows earlier ones").clicked() {
+        *asked = Some(ChatAsk::MoreConversations);
+    }
+    if earlier.is_empty() && !conversation.more_earlier() {
+        list.weak("No earlier conversations in this models folder yet");
+    }
 }
 
 /// Starts a new row of a wrapping `row` unless a combo box showing `text` fits on this one. egui
@@ -8861,18 +9278,26 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 inside.label(text);
             });
         }
-        ChatEntry::User { text, steered, attached } => {
+        ChatEntry::User { text, steered, attached, waits } => {
             list.add_space(6.0);
-            egui::Frame::new().fill(egui::Color32::from_rgb(40, 52, 72)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
+            // A message sent while the agent works shows dimmed until the agent takes it in (#233).
+            let fill = if *waits { egui::Color32::from_rgb(34, 38, 46) } else { egui::Color32::from_rgb(40, 52, 72) };
+            egui::Frame::new().fill(fill).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
                 inside.set_width(inside.available_width());
-                inside.label(text);
+                if *waits {
+                    inside.weak(text);
+                } else {
+                    inside.label(text);
+                }
                 let mut with: Vec<&str> = attached.model.iter().map(String::as_str).collect();
                 with.extend(attached.objects.iter().map(String::as_str));
                 if !with.is_empty() {
                     inside.weak(format!("with {}", with.join(", ")));
                 }
-                if *steered {
-                    inside.weak("into the agent's running turn");
+                if *waits {
+                    inside.weak("waiting for the agent").on_hover_text("Sent while the agent works: it shows plainly once the agent takes it in");
+                } else if *steered {
+                    inside.weak("taken into the agent's running turn");
                 }
             });
             list.add_space(4.0);
@@ -8895,7 +9320,8 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
                 crabsim_chat::ToolStatus::Completed => ("done", egui::Color32::from_rgb(110, 190, 110)),
                 crabsim_chat::ToolStatus::Failed => ("failed", egui::Color32::from_rgb(220, 90, 90)),
             };
-            let line = egui::RichText::new(format!("{}  ({mark})", call.line())).color(colour);
+            // Backticks in the agent's titles, such as Claude Code's, drawn as code (spec issue 174, PR 6).
+            let line = marked(list, &format!("{}  ({mark})", call.line()), colour);
             // Not a `CollapsingHeader`, whose title never wraps or shortens and so would widen the
             // chat: the line is cut short to the chat's width, all of it shown on hover.
             let id = list.make_persistent_id(("chat tool", &call.id));
@@ -9267,6 +9693,121 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
         }
     });
     list.add_space(4.0);
+}
+
+/// The Runs tab (spec issue 255, PR 3): the folder's runs, newest first, an experiment folded with
+/// its variants under it, a click on one opening its table.
+fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs) {
+    let rows = match &runs.rows {
+        None => {
+            panel.label("Reading the runs...");
+            return;
+        }
+        Some(Err(error)) => {
+            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+            return;
+        }
+        Some(Ok(rows)) => rows.clone(),
+    };
+    if rows.is_empty() {
+        panel.label("No runs yet. An agent's or your start_run, or `crabsim run`, puts them here.");
+        return;
+    }
+    let line = |panel: &mut egui::Ui, row: &RunRow, indent: bool| -> bool {
+        let text = format!("{}{}  {}  {}, {} obs.", if indent { "    " } else { "" }, row.name(), row.model, row.state, row.observations);
+        panel.selectable_label(false, text).on_hover_text(format!("Started {}", row.started)).clicked()
+    };
+    for row in &rows {
+        if row.is_experiment() {
+            let unfolded = runs.is_unfolded(&row.id);
+            panel.horizontal(|panel| {
+                if panel.small_button(if unfolded { "v" } else { ">" }).on_hover_text("Show or hide its variants").clicked() {
+                    runs.toggle(&row.id);
+                }
+                let text = format!("{}  {}  {} variants, {}", row.name(), row.model, row.variants.len(), row.state);
+                if panel
+                    .selectable_label(runs.open.as_deref() == Some(row.id.as_str()), text)
+                    .on_hover_text("Open the experiment's table: each variant's figures beside the base's")
+                    .clicked()
+                {
+                    runs.open_table(&row.id);
+                }
+            });
+            if unfolded {
+                for variant in &row.variants {
+                    if line(panel, variant, true) {
+                        runs.open_table(&row.id);
+                    }
+                }
+            }
+        } else {
+            line(panel, row, false);
+        }
+    }
+}
+
+/// An experiment's table, in a window of its own: a row for the base and each variant, a column
+/// per figure with its mean, interval and difference from the base, and whether it meets every
+/// agreed line. A table only, no charts.
+fn experiment_window(ctx: &egui::Context, runs: &mut Runs) {
+    let Some(experiment) = runs.open.clone() else { return };
+    let mut open = true;
+    egui::Window::new(format!("Experiment {experiment}")).id(egui::Id::new("experiment table")).open(&mut open).resizable(true).default_width(640.0).show(ctx, |panel| match &runs.table {
+        None => {
+            panel.label("Reading the table...");
+        }
+        Some(Err(error)) => {
+            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+        }
+        Some(Ok(table)) => experiment_table(panel, table),
+    });
+    if !open {
+        runs.close_table();
+    }
+}
+
+fn experiment_table(panel: &mut egui::Ui, table: &Table) {
+    panel.label(format!("{}, {} observations each, same seeds: a difference is paired by observation", table.model, table.observations));
+    panel.separator();
+    egui::ScrollArea::both().show(panel, |panel| {
+        egui::Grid::new("experiment rows").striped(true).spacing([16.0, 4.0]).show(panel, |grid| {
+            grid.strong("Variant");
+            for figure in &table.figures {
+                grid.strong(figure);
+            }
+            grid.strong("Lines");
+            grid.end_row();
+            for row in &table.rows {
+                let label = if row.state == "done" { row.label.clone() } else { format!("{} ({})", row.label, row.state) };
+                let response = if row.base { grid.strong(label) } else { grid.label(label) };
+                let hover = if row.changes.is_empty() { row.run.clone() } else { format!("{}: {}", row.run, row.changes) };
+                response.on_hover_text(hover);
+                for cell in &row.cells {
+                    match cell {
+                        Some(cell) => {
+                            grid.vertical(|column| {
+                                column.label(cell.text());
+                                if let Some(difference) = cell.difference_text() {
+                                    let text = egui::RichText::new(difference).small();
+                                    let text = if cell.clear() { text.strong() } else { text.weak() };
+                                    column.label(text).on_hover_text(if cell.clear() {
+                                        "Its 95% interval leaves out 0: a clear difference from the base"
+                                    } else {
+                                        "Its 95% interval holds 0: no clear difference from the base"
+                                    });
+                                }
+                            });
+                        }
+                        None => {
+                            grid.label("");
+                        }
+                    }
+                }
+                grid.label(row.lines_text());
+                grid.end_row();
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -9911,6 +10452,167 @@ mod tests {
         problems
     }
 
+    /// A tool's title with backticks, as Claude Code words its own, draws them as code, the line
+    /// cut short to the chat (spec issue 174, PR 6).
+    #[test]
+    fn backticks_in_a_tool_title_are_drawn_as_code() {
+        let call = crabsim_chat::ToolCall {
+            id: "toolu_1".to_string(),
+            title: "Run `cargo test -p crabsim-chat`".to_string(),
+            kind: "execute".to_string(),
+            status: crabsim_chat::ToolStatus::Completed,
+            whose: crabsim_chat::Whose::Agent,
+            content: Vec::new(),
+            locations: Vec::new(),
+            input: serde_json::Value::Null,
+            output: serde_json::Value::Null,
+            hidden: false,
+            note: None,
+        };
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut panel = ChatPanel::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+        let output = ctx.run_ui(input, |root| {
+            let mut asked = None;
+            chat_entry(root, 0, &ChatEntry::Tool(call.clone()), &mut markdown, &mut panel, &mut asked);
+        });
+        let galley = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Text(text) if text.galley.job.text.starts_with("Run ") => Some(text.galley.clone()),
+            _ => None,
+        }).expect("the tool's line is drawn");
+        assert_eq!(galley.job.text, "Run cargo test -p crabsim-chat  (done)", "no backticks shown");
+        let families: Vec<&egui::FontFamily> = galley.job.sections.iter().map(|section| &section.format.font_id.family).collect();
+        assert_eq!(families, [&egui::FontFamily::Proportional, &egui::FontFamily::Monospace, &egui::FontFamily::Proportional], "the code a section of its own");
+    }
+
+    /// The Context section (spec issue 174, PR 6) can be read in the sidebar: what the agent says
+    /// it uses, each part estimated and marked so, and the agent's own breakdown once asked.
+    #[test]
+    fn the_context_section_can_be_read_with_its_estimates_marked() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/breakdown.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let until = |workspace: &mut Workspace, done: &dyn Fn(&crabsim_chat::Conversation) -> bool| {
+            while !done(workspace.chat().unwrap().conversation()) {
+                assert!(std::time::Instant::now() < deadline);
+                workspace.poll_chat();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready);
+        workspace.chat_mut().unwrap().send("Where does line.json stand?");
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready && conversation.header().context.is_some());
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
+            let mut texts = String::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    chat_side_panel(root, workspace, &[], panel, &mut markdown);
+                    inspector_panel(root, |panel| panel.label("Status"));
+                });
+                texts = drawn_text(&output);
+            }
+            texts
+        };
+        let mut panel = ChatPanel::default();
+        assert!(frame(&workspace, &mut panel).contains("Context"), "the header's button, for an agent that lists no conversations");
+        panel.toggle_sidebar();
+        let drawn = frame(&workspace, &mut panel);
+        for shown in ["Context 20k of 200k (10%)", "\u{2248}", "crabsim's tools", "the agent's own setup", "Exact breakdown"] {
+            assert!(drawn.contains(shown), "{shown:?} in {drawn}");
+        }
+        let problems = unreadable_frames(&workspace, &mut panel, "context");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        workspace.chat_mut().unwrap().ask_breakdown().unwrap();
+        until(&mut workspace, &|conversation| !conversation.breakdown_asked());
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Context Usage") && drawn.contains("MCP tools: 9k tokens"), "{drawn}");
+        let problems = unreadable_frames(&workspace, &mut panel, "breakdown");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The earlier conversations (spec issue 174, PR 5) can be read across the chat, as the sidebar
+    /// beside a loaded conversation and folded, with Carry on at the top of a new one.
+    #[test]
+    fn the_conversations_can_be_read_across_the_chat_in_the_sidebar_and_folded() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-conversations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/earlier.acp");
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let until = |workspace: &mut Workspace, done: &dyn Fn(&crabsim_chat::Conversation) -> bool| {
+            while !done(workspace.chat().unwrap().conversation()) {
+                assert!(std::time::Instant::now() < deadline);
+                workspace.poll_chat();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut workspace, &|conversation| conversation.earlier().len() == 2);
+        let ctx = egui::Context::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
+            let mut texts = String::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    chat_side_panel(root, workspace, &[], panel, &mut markdown);
+                    inspector_panel(root, |panel| panel.label("Status"));
+                });
+                texts = drawn_text(&output);
+            }
+            texts
+        };
+        let mut panel = ChatPanel::default();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Carry on: Stator line simulation model"), "{drawn}");
+        assert!(drawn.contains("Conversations"), "the header's button");
+        assert!(unreadable_frames(&workspace, &mut panel, "new").is_empty());
+        panel.toggle_list();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("New conversation") && drawn.contains("A conversation of 2 Dec 2026"), "{drawn}");
+        assert!(!drawn.contains("Carry on"), "the list takes the conversation's place");
+        let problems = unreadable_frames(&workspace, &mut panel, "across");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        workspace.chat_mut().unwrap().list_more();
+        until(&mut workspace, &|conversation| conversation.earlier().len() == 3);
+        workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+        panel.chose_conversation();
+        until(&mut workspace, &|conversation| !conversation.loading());
+        let drawn = frame(&workspace, &mut panel);
+        assert!(drawn.contains("Build the stator line") && drawn.contains("A conversation of 2 Dec 2026"), "the conversation and the sidebar: {drawn}");
+        let problems = unreadable_frames(&workspace, &mut panel, "sidebar");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        panel.fold();
+        let drawn = frame(&workspace, &mut panel);
+        assert!(!drawn.contains("A conversation of 2 Dec 2026"), "folded to a strip");
+        assert!(unreadable_frames(&workspace, &mut panel, "folded").is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_agents_to_choose_from_what_an_install_downloads_and_a_login_card_can_be_read() {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-picker-{}", std::process::id()));
@@ -10107,3 +10809,4 @@ mod tests {
         assert!(missing.is_empty(), "the font lacks {missing:?}");
     }
 }
+

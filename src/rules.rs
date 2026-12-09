@@ -84,6 +84,8 @@ pub enum StateName {
     Blocked,
     Idle,
     Receiving,
+    Loading,
+    Unloading,
     Failed,
     Paused,
 }
@@ -96,6 +98,8 @@ impl StateName {
             MachineState::Blocked => StateName::Blocked,
             MachineState::Idle => StateName::Idle,
             MachineState::Receiving => StateName::Receiving,
+            MachineState::Loading => StateName::Loading,
+            MachineState::Unloading => StateName::Unloading,
             MachineState::Failed => StateName::Failed,
             MachineState::Paused => StateName::Paused,
         }
@@ -112,6 +116,9 @@ pub enum Condition {
     /// The MU's current step, its next destination, is (or isn't) one of these: every destination
     /// a listed class or instance stands for. An MU without a step is on none of them.
     Step { destinations: Vec<DestinationId>, equal: bool },
+    /// The MU lies crosswise (or lengthwise): off a cross conveyor that sent it out sideways
+    /// (ADR 0034). Only a conveyor's MUs can; an object without geometry's lie lengthwise.
+    Orientation { crosswise: bool },
     /// The time of day, from the run's start, against a time between 0 and a day.
     TimeOfDay { compare: Compare, time: SimTime },
     /// A figure against a value or another figure. A figure with no value, such as a share
@@ -373,17 +380,18 @@ impl Ruled {
     /// Decides where the MU goes: reads the lines in order, the first that holds deciding, at
     /// `now`, reading the objects in `others` and the deciding object's successors.
     #[inline]
-    pub(crate) fn decide(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
-        self.decide_noting(mu, destination, successors, others, now, &mut ()).1
+    pub(crate) fn decide(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
+        self.decide_noting(mu, destination, crosswise, successors, others, now, &mut ()).1
     }
 
     /// Decides as `decide` does, and records the decision for the MU `object` passes on, with what
     /// it read and its answer (the decision record, ADR 0030).
     #[cold]
     #[inline(never)]
-    pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
         let mut noting = crate::decisions::Noting::default();
-        let (line, decided) = self.decide_noting(mu, destination, successors, others, context.time, &mut noting);
+        let (line, decided) = self.decide_noting(mu, destination, crosswise, successors, others, context.time, &mut noting);
         let allowed = |mask: &[bool]| successors.iter().enumerate().filter(|&(exit, _)| mask.get(exit).copied().unwrap_or(false)).map(|(_, &successor)| successor).collect();
         let answer = match decided {
             Decided::Listed => crate::decisions::Answer::Offered(self.order.iter().filter_map(|&exit| successors.get(exit).copied()).collect()),
@@ -397,11 +405,12 @@ impl Ruled {
     }
 
     /// Decides, noting what it reads in `note`, and gives the line that held, if one did.
-    fn decide_noting(&mut self, mu: &MoveableUnit, destination: DestinationId, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
+    #[allow(clippy::too_many_arguments)]
+    fn decide_noting(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
         let mut held = None;
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, destination, others, now, &self.stretches, note) {
+            if line_holds(&line.when, mu, destination, crosswise, others, now, &self.stretches, note) {
                 held = Some(at);
                 break;
             }
@@ -493,12 +502,15 @@ impl Reads for Peers<'_> {
 
 /// Whether a line's conditions hold for the MU at `now`: one group of them all holding, or none
 /// at all, as for `otherwise`. Notes what each condition it reads finds, in the order read.
-fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
-    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, destination, reads, now, stretches, note)))
+#[allow(clippy::too_many_arguments)]
+fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, destination, crosswise, reads, now, stretches, note)))
 }
 
-/// Whether one condition holds for the MU, whose next destination is `destination`, at `now`.
-fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+/// Whether one condition holds for the MU, whose next destination is `destination` and which lies
+/// crosswise or not, at `now`.
+#[allow(clippy::too_many_arguments)]
+fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
     use crate::decisions::Readout;
     let mut reading = |reading: &Reading| {
         let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
@@ -518,6 +530,10 @@ fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, r
         Condition::Step { destinations, equal } => {
             note.note(|| Readout::Step(destination));
             destinations.contains(&destination) == *equal
+        }
+        Condition::Orientation { crosswise: wanted } => {
+            note.note(|| Readout::Orientation(crosswise));
+            crosswise == *wanted
         }
         Condition::TimeOfDay { compare, time } => {
             let of_day = now.as_millis() % DAY;
@@ -598,16 +614,16 @@ impl Timed {
     /// The time the first line that holds gives the MU, whose current step is `step`, at `now`:
     /// `None` for the Station's own, by `default` or with no line holding.
     #[inline]
-    pub(crate) fn decide(&self, mu: &MoveableUnit, step: DestinationId, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
-        self.decide_noting(mu, step, reads, now, &mut ()).1
+    pub(crate) fn decide(&self, mu: &MoveableUnit, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
+        self.decide_noting(mu, step, crosswise, reads, now, &mut ()).1
     }
 
     /// Decides as `decide` does, noting what it reads in `note`, and gives the line that held, if
     /// one did.
-    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, step: DestinationId, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
+    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, step, reads, now, &self.stretches, note) {
+            if line_holds(&line.when, mu, step, crosswise, reads, now, &self.stretches, note) {
                 return (Some(at), line.then);
             }
         }
@@ -638,6 +654,8 @@ pub fn readable(figure: Figure) -> bool {
             | Figure::BlockedShare
             | Figure::IdleShare
             | Figure::ReceivingShare
+            | Figure::LoadingShare
+            | Figure::UnloadingShare
             | Figure::FailedShare
             | Figure::PausedShare
             | Figure::WorkingFullShare
@@ -672,6 +690,8 @@ fn of_statistics(figure: Figure, kind: ObjectKind, earlier: Option<&ObjectStatis
         Figure::BlockedShare => share(a.time_blocked, b.time_blocked),
         Figure::IdleShare => share(a.time_idle, b.time_idle),
         Figure::ReceivingShare => share(a.time_receiving, b.time_receiving),
+        Figure::LoadingShare => share(a.time_loading, b.time_loading),
+        Figure::UnloadingShare => share(a.time_unloading, b.time_unloading),
         Figure::FailedShare => share(a.time_failed, b.time_failed),
         Figure::PausedShare => share(a.time_paused, b.time_paused),
         Figure::WorkingFullShare => share(a.time_busy_full(), b.time_busy_full()),

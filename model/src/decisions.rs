@@ -4,7 +4,7 @@
 
 use crate::rules::{Line, TimeLine};
 use crate::{DistributionStrategy, Model};
-use crabsim::decisions::{Answer, DecidedBy, Made, Readout};
+use crabsim::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Readout, Refused};
 use crabsim::rules::{RuleScope, StateName};
 use crabsim::{NO_DESTINATION, SimTime};
 
@@ -20,7 +20,7 @@ pub struct DecisionWords {
     pub class: String,
     /// The MU's current step, where it was going next, if it had one.
     pub step: Option<String>,
-    /// What decided: `rules`, `process_time` or `code`.
+    /// What decided: `rules`, `process_time`, `code` or `strategy`, the object's own built-in one.
     pub by: &'static str,
     /// The line that held, numbered from 1, as the model writes it: `None` when none did, and for
     /// code.
@@ -100,10 +100,10 @@ impl DecisionNames {
         let lines = match decision.by {
             DecidedBy::Rules => self.rules.get(decision.object as usize),
             DecidedBy::ProcessTime => self.times.get(decision.object as usize),
-            DecidedBy::Code => None,
+            DecidedBy::Code | DecidedBy::Builtin => None,
         };
         let line = decision.line.map(|at| (at + 1, lines.and_then(|lines| lines.get(at)).cloned().unwrap_or_default()));
-        let read = decision
+        let mut read: Vec<String> = decision
             .read
             .iter()
             .map(|read| {
@@ -114,6 +114,10 @@ impl DecisionNames {
                 }
             })
             .collect();
+        // A built-in strategy reads no lines: what it found is who refused the MU and why.
+        if let Answer::Builtin(builtin) = &decision.answer {
+            read.extend(builtin.refused.iter().map(|(object, why)| format!("{} refused it: {}", self.object(*object), refusal_words(*why))));
+        }
         DecisionWords {
             time: made.time,
             object: self.object(decision.object),
@@ -124,6 +128,7 @@ impl DecisionNames {
                 DecidedBy::Rules => "rules",
                 DecidedBy::ProcessTime => "process_time",
                 DecidedBy::Code => "code",
+                DecidedBy::Builtin => "strategy",
             },
             line,
             read,
@@ -138,6 +143,7 @@ impl DecisionNames {
             Readout::Class(kind) => format!("class = {}", self.class(*kind)),
             Readout::Destination(destination) => format!("destination = {}", self.destination(*destination).unwrap_or_else(none)),
             Readout::Step(step) => format!("step = {}", self.destination(*step).unwrap_or_else(none)),
+            Readout::Orientation(crosswise) => format!("orientation = {}", if *crosswise { "crosswise" } else { "lengthwise" }),
             Readout::TimeOfDay(time) => format!("time of day = {}", crate::rules::time_of_day_text(*time)),
             Readout::State { object, state } => format!("{}.state now = {}", self.object(*object), state_word(*state)),
             Readout::Figure { object, figure, scope, value } => {
@@ -163,7 +169,53 @@ impl DecisionNames {
             Answer::PlanStep(time) => format!("its work plan step's own time, {}, which wins over the lines", crabsim::time::format_time_exact(*time)),
             Answer::Successor(to) => format!("to {}", self.object(*to)),
             Answer::Hold => "hold it".to_string(),
+            Answer::Builtin(builtin) => self.builtin(builtin),
         }
+    }
+
+    /// A built-in strategy's decision, such as `round robin: offered to Mill 1, refused, then
+    /// Mill 2, which took it`.
+    fn builtin(&self, builtin: &BuiltinAnswer) -> String {
+        let strategy = match builtin.strategy {
+            Builtin::RoundRobin => "round robin".to_string(),
+            Builtin::Weighted => "weighted".to_string(),
+            Builtin::ByDestination { weighted } => format!("by destination, then {}", if weighted { "weighted" } else { "round robin" }),
+        };
+        let mut words = strategy;
+        match &builtin.listed {
+            Some(Listed::Exits(exits)) => words += &format!(", among the exits listing its destination: {}", self.objects(exits)),
+            Some(Listed::StraightAcross) => words += ", straight across, since no exit lists its destination",
+            None => {}
+        }
+        if builtin.retry
+            && let Some(&only) = builtin.offered.first()
+        {
+            words += &format!(", answering {}'s retry", self.object(only));
+        }
+        let took = builtin.offered.len() > builtin.refused.len();
+        let offered: Vec<String> = builtin
+            .offered
+            .iter()
+            .map(|&object| match builtin.refused.iter().find(|(refused, _)| *refused == object) {
+                Some((_, why)) => format!("{} ({})", self.object(object), refusal_words(*why)),
+                None => format!("{}, which took it", self.object(object)),
+            })
+            .collect();
+        match (offered.is_empty(), took) {
+            (true, _) => words + ": no successor could be offered it",
+            (false, true) => format!("{words}: offered to {}", offered.join(", then ")),
+            (false, false) => format!("{words}: offered to {}, none taking it, so it waits", offered.join(", then ")),
+        }
+    }
+}
+
+/// Why a successor refused an MU, in words.
+fn refusal_words(why: Refused) -> &'static str {
+    match why {
+        Refused::Full => "full",
+        Refused::Locked => "its entrance closed",
+        Refused::Interrupted => "failed, stopped or paused",
+        Refused::OthersWaiting => "others waiting for it first",
     }
 }
 
@@ -174,6 +226,8 @@ fn state_word(state: StateName) -> &'static str {
         StateName::Blocked => "blocked",
         StateName::Idle => "idle",
         StateName::Receiving => "receiving",
+        StateName::Loading => "loading",
+        StateName::Unloading => "unloading",
         StateName::Failed => "failed",
         StateName::Paused => "paused",
     }

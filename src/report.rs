@@ -25,6 +25,15 @@ pub enum OccurrenceKind {
     /// `duration` is the process time, not counting any stop.
     WorkStarted { mu_id: u32, at: u32, duration: SimTime },
     WorkFinished { mu_id: u32, at: u32 },
+    /// A Station began to load the MU it took in, before its work, or to unload its finished MU
+    /// to the successor that reserved a place for it, which takes it after `duration`, its
+    /// `MuMoved` (ADR 0034).
+    Handling { mu_id: u32, at: u32, loading: bool, duration: SimTime },
+    /// An Indexing table began to index: every place moves on together, done after `duration`, when
+    /// it records `Indexed` (ADR 0034).
+    Indexing { object_id: u32, duration: SimTime },
+    /// An Indexing table has indexed: every MU on it is one place further on.
+    Indexed { object_id: u32 },
     Blocked { object_id: u32 },
     Unblocked { object_id: u32 },
     /// The object reserved a place for the MU `mu_id`, which a conveyor is handing over, and is
@@ -65,6 +74,9 @@ pub enum OccurrenceType {
     InterruptionEnded,
     Reserved,
     MotionPlanned,
+    Handling,
+    Indexing,
+    Indexed,
     /// A decision of the decision record, which `Recording::ALL` leaves out.
     Decided,
     /// User code's log lines (ADR 0029), which are no occurrences: a run keeps them beside the
@@ -89,6 +101,9 @@ impl OccurrenceKind {
             OccurrenceKind::Reserved { .. } => OccurrenceType::Reserved,
             OccurrenceKind::MotionPlanned { .. } => OccurrenceType::MotionPlanned,
             OccurrenceKind::Decided { .. } => OccurrenceType::Decided,
+            OccurrenceKind::Handling { .. } => OccurrenceType::Handling,
+            OccurrenceKind::Indexing { .. } => OccurrenceType::Indexing,
+            OccurrenceKind::Indexed { .. } => OccurrenceType::Indexed,
         }
     }
 }
@@ -96,33 +111,33 @@ impl OccurrenceKind {
 /// Which kinds of occurrence a run keeps. A run keeps none unless asked, because data per MU is
 /// the only thing that grows with simulated length. It can change at any time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Recording(u16);
+pub struct Recording(u32);
 
 impl Recording {
     pub const NOTHING: Recording = Recording(0);
     /// Every occurrence of the material flow: all but the decision record's and code's log lines,
     /// which a run keeps only when asked for them by name (`with`).
-    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u16 | 1 << OccurrenceType::Logged as u16));
+    pub const ALL: Recording = Recording(!(1 << OccurrenceType::Decided as u32 | 1 << OccurrenceType::Logged as u32));
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
-        Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u16))
+        Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u32))
     }
 
     /// The same, keeping this kind too.
     pub const fn with(self, occurrence_type: OccurrenceType) -> Recording {
-        Recording(self.0 | 1 << occurrence_type as u16)
+        Recording(self.0 | 1 << occurrence_type as u32)
     }
 
     /// Whether it keeps this kind.
     #[inline]
     pub fn keeps(self, occurrence_type: OccurrenceType) -> bool {
-        self.0 & (1 << occurrence_type as u16) != 0
+        self.0 & (1 << occurrence_type as u32) != 0
     }
 
     /// Costs one predictable check on the per-event path when nothing is recorded.
     #[inline]
     pub fn includes(self, kind: &OccurrenceKind) -> bool {
-        self.0 != 0 && self.0 & (1 << kind.occurrence_type() as u16) != 0
+        self.0 != 0 && self.0 & (1 << kind.occurrence_type() as u32) != 0
     }
 }
 
@@ -274,6 +289,39 @@ pub struct ObjectState {
     /// A cross conveyor's own figures: its switching time and the MUs out of each side (spec issue
     /// 148). `None` for every other object, which then allocates nothing for it.
     pub cross: Option<Box<crate::materialflow_objects::CrossStatistics>>,
+    /// An Indexing table's places and the MU on each (ADR 0034). Only an Indexing table has it.
+    pub table: Option<Box<TableState>>,
+}
+
+/// An Indexing table's places as they are now (ADR 0034): the MU on each, from place 1, where
+/// MUs are loaded and unloaded, and whether the table is indexing, its places moving on together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableState {
+    pub places: Vec<Option<u32>>,
+    /// Counted from 0.
+    pub load_place: u16,
+    pub unload_place: u16,
+    pub indexing: bool,
+    pub figures: TableFigures,
+}
+
+/// An Indexing table's cycles since statistics began (ADR 0034): each from one indexing's end to
+/// the next's, its dwell the part before that indexing began, so they add up over a stretch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableFigures {
+    pub cycles: u64,
+    pub time_cycling: SimTime,
+    pub time_dwelling: SimTime,
+}
+
+impl TableFigures {
+    pub fn mean_cycle(&self) -> Option<SimTime> {
+        (self.cycles > 0).then(|| SimTime::from_millis(self.time_cycling.as_millis() / self.cycles))
+    }
+
+    pub fn mean_dwell(&self) -> Option<SimTime> {
+        (self.cycles > 0).then(|| SimTime::from_millis(self.time_dwelling.as_millis() / self.cycles))
+    }
 }
 
 /// Where an MU on a conveyor is at a state's time and how it moves (ADR 0022).

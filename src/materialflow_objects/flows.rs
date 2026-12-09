@@ -834,6 +834,9 @@ pub fn retry_move_to_successor<T: SuccessorContainer + EventInterface>(
 	let Some(index) = obj.successors().iter().position(|&succ| succ == from) else {
 		return Ok(None);
 	};
+	if context.records_decisions() {
+		record_builtin(obj, context, others, Some(index));
+	}
 	match obj.distribution_mut() {
 		Distributing::Code(_) => move_by_code(obj, context, others, Some(from)),
 		Distributing::Rules(_) => move_by_rules(obj, context, others, Some(from)),
@@ -873,6 +876,9 @@ pub fn try_to_reserve_successor<T: SuccessorContainer + EventInterface>(
 		Some(from) => Some(obj.successors().iter().position(|&succ| succ == from)?),
 		None => None,
 	};
+	if context.records_decisions() {
+		record_builtin(obj, context, others, index);
+	}
 	match obj.distribution_mut() {
 		Distributing::RoundRobin => match index {
 			Some(index) => reserve_with_strategy(obj, context, others, mu_id, &mut OnlySuccessor(index, &mut RoundRobinStrategy)),
@@ -1085,6 +1091,10 @@ pub fn try_to_move_to_successor<T: SuccessorContainer + EventInterface>(
 	context: &mut EventContext,
 	others: &mut OtherObjects<'_>,
 ) -> Result<Option<EventTemplate>, MaterialflowError> {
+	// The one check every move pays for the built-in decision record (spec issue 253).
+	if context.records_decisions() {
+		record_builtin(obj, context, others, None);
+	}
 	match obj.distribution_mut() {
 		Distributing::RoundRobin => try_to_move_to_successor_with_strategy(obj, context, others, &mut RoundRobinStrategy),
 		Distributing::Weighted(_) => with_ranked(obj, |obj, ranked| try_to_move_to_successor_with_strategy(obj, context, others, ranked)),
@@ -1372,6 +1382,135 @@ impl<S: DistributionStrategy> DistributionStrategy for ByRules<S> {
 	}
 }
 
+
+// ---------- The built-in decision record (spec issue 253) ----------
+
+/// Records what the object's own strategy does with the MU it offers now, before it does it: the
+/// successors in the order it offers it, each refusal with its reason, the one taking it being
+/// found again by the move itself. Only while the run keeps the decision record, which the callers
+/// check first, so every other run pays that one check; and only for the built-in strategies,
+/// rules and code recording their own. With `only`, it answers that exit's retry.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_builtin(obj: &mut dyn PassesOn, context: &mut EventContext, others: &OtherObjects<'_>, only: Option<usize>) {
+	let Some(mu) = obj.offered_mu(context.time).cloned() else { return };
+	let n = obj.successors().len();
+	if n == 0 {
+		return;
+	}
+	let destination = context.routing.next_destination(&mu);
+	let pointer = obj.succ_pointer();
+	let distribution = std::mem::take(obj.distribution_mut());
+	let ordered: Option<(crate::decisions::Builtin, Vec<usize>)> = match &distribution {
+		Distributing::RoundRobin => Some((crate::decisions::Builtin::RoundRobin, RoundRobinStrategy.order(n, pointer).collect())),
+		Distributing::Weighted(ranked) => Some((crate::decisions::Builtin::Weighted, ranked.order(n, pointer).collect())),
+		Distributing::ByDestination(by) => {
+			let allowed = by.reaching.get(usize::from(destination)).and_then(|exits| exits.as_deref());
+			let (weighted, order): (bool, Vec<usize>) = match &by.then {
+				Distributing::Weighted(ranked) => (true, ranked.order(n, pointer).collect()),
+				_ => (false, RoundRobinStrategy.order(n, pointer).collect()),
+			};
+			let order = order.into_iter().filter(|&idx| allowed.is_none_or(|allowed| allowed[idx])).collect();
+			Some((crate::decisions::Builtin::ByDestination { weighted }, order))
+		}
+		Distributing::Code(_) | Distributing::Rules(_) => None,
+	};
+	*obj.distribution_mut() = distribution;
+	let Some((strategy, mut order)) = ordered else { return };
+	if let Some(only) = only {
+		order.retain(|&idx| idx == only);
+		if matches!(strategy, crate::decisions::Builtin::RoundRobin | crate::decisions::Builtin::Weighted) {
+			order = vec![only];
+		}
+	}
+	let offer = offer_of(&*obj, context.time);
+	let mut offered = Vec::new();
+	let mut refused = Vec::new();
+	for idx in order {
+		let succ_id = obj.successors()[idx];
+		let successor = others.get(succ_id);
+		let takes = if successor.reads_mu_kind() { offer.as_ref().is_some_and(|offer| successor.accepts(offer, context.time)) } else { successor.is_entrance_allowed() };
+		offered.push(succ_id);
+		if takes {
+			break;
+		}
+		refused.push((succ_id, refusal(successor, context.time)));
+	}
+	let answer = crate::decisions::BuiltinAnswer { strategy, offered, refused, retry: only.is_some(), listed: None };
+	context.record_decision(crate::decisions::RecordedDecision {
+		object: *obj.get_object_id(),
+		mu: mu.id,
+		kind: mu.kind(),
+		step: destination,
+		by: crate::decisions::DecidedBy::Builtin,
+		line: None,
+		read: Vec::new(),
+		answer: crate::decisions::Answer::Builtin(Box::new(answer)),
+	});
+}
+
+/// Why `successor` refuses an MU now, read from its state.
+pub(crate) fn refusal(successor: &crate::materialflow_objects::ModelObject, now: SimTime) -> crate::decisions::Refused {
+	use crate::decisions::Refused;
+	use crate::report::ObjectKind;
+	let state = successor.report(now);
+	if state.interrupted.is_some() {
+		return Refused::Interrupted;
+	}
+	match state.kind {
+		// Others waiting while its MUs still move, or none is on it: room comes, and they go first.
+		ObjectKind::Conveyor | ObjectKind::CrossConveyor if !state.blocked_predecessors.is_empty() && state.positions.iter().all(|at| at.speed != 0.0) => Refused::OthersWaiting,
+		ObjectKind::Conveyor | ObjectKind::CrossConveyor => Refused::Full,
+		ObjectKind::Station | ObjectKind::Buffer if state.contents.len() as u64 >= state.capacity.limit() => Refused::Full,
+		_ => Refused::Locked,
+	}
+}
+
+/// Records a cross conveyor's choice of exit for the MU it lets in, before it makes it (spec issue
+/// 253): the exits whose lists take the MU's next destination, `allowed`, a bit per exit, and the
+/// order its own strategy offers them in with each refusal; or, with `allowed` 0, that it goes
+/// straight across, to `straight`. Only while the run keeps the decision record.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_exit<T: SuccessorContainer + EventInterface>(obj: &mut T, context: &mut EventContext, others: &OtherObjects<'_>, mu: &MoveableUnit, allowed: u8, offer: &dyn Fn(usize) -> Offer, straight: Option<usize>) {
+	use crate::decisions::{Builtin, BuiltinAnswer, Listed};
+	let n = obj.successors().len();
+	let pointer = obj.succ_pointer();
+	let usable = |idx: &usize| *idx < 8 && allowed & (1 << *idx) != 0;
+	let mut distribution = std::mem::take(obj.distribution_mut());
+	let (strategy, order): (Builtin, Vec<usize>) = match distribution.builtin_mut() {
+		Distributing::Weighted(ranked) => (Builtin::Weighted, ranked.order(n, pointer).filter(usable).collect()),
+		Distributing::ByDestination(by) => match &by.then {
+			Distributing::Weighted(ranked) => (Builtin::ByDestination { weighted: true }, ranked.order(n, pointer).filter(usable).collect()),
+			_ => (Builtin::ByDestination { weighted: false }, RoundRobinStrategy.order(n, pointer).filter(usable).collect()),
+		},
+		_ => (Builtin::RoundRobin, RoundRobinStrategy.order(n, pointer).filter(usable).collect()),
+	};
+	*obj.distribution_mut() = distribution;
+	let (listed, order) = if allowed == 0 { (Listed::StraightAcross, straight.into_iter().collect()) } else { (Listed::Exits(order.iter().map(|&idx| obj.successors()[idx]).collect()), order) };
+	let mut offered = Vec::new();
+	let mut refused = Vec::new();
+	for idx in order {
+		let succ_id = obj.successors()[idx];
+		let successor = others.get(succ_id);
+		offered.push(succ_id);
+		if successor.accepts(&offer(idx), context.time) {
+			break;
+		}
+		refused.push((succ_id, refusal(successor, context.time)));
+	}
+	let answer = BuiltinAnswer { strategy, offered, refused, retry: false, listed: Some(listed) };
+	context.record_decision(crate::decisions::RecordedDecision {
+		object: *obj.get_object_id(),
+		mu: mu.id,
+		kind: mu.kind(),
+		step: context.routing.next_destination(mu),
+		by: crate::decisions::DecidedBy::Builtin,
+		line: None,
+		read: Vec::new(),
+		answer: crate::decisions::Answer::Builtin(Box::new(answer)),
+	});
+}
 
 #[cfg(test)]
 mod size_tests {

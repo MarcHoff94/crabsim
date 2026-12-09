@@ -1,0 +1,22 @@
+# The agent's own mode skipping crabsim's permission cards, as Claude Code's Auto mode did in the
+# owner's trial of 2026-11-29: crabsim's changes run with no card, and crabsim says so once, and
+# again once the mode changes. A read-only operation says nothing. Written by hand.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-s","modes":{"currentModeId":"auto","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"},{"id":"bypassPermissions","name":"Bypass Permissions"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-s","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"mcp__crabsim__get_status","kind":"other","status":"pending","rawInput":{"path":"line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__get_status"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_2","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"connect","from":"Split","to":"Mill 2"}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_2","status":"in_progress"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_2","status":"completed"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_3","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"remove_instance","name":"Mill 1"}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_3","status":"completed"}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/set_mode","params":{"sessionId":"sess-s","modeId":"bypassPermissions"}}
+<- {"jsonrpc":"2.0","id":4,"result":{}}
+-> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"sess-s","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_4","title":"mcp__crabsim__edit_model","kind":"edit","status":"pending","rawInput":{"path":"line.json","changes":[{"change":"remove_instance","name":"Mill 2"}]},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__edit_model"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-s","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_4","status":"completed"}}}
+<- {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}

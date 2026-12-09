@@ -31,7 +31,7 @@ fn a_file_hash_and_a_model_hash_are_named_apart() {
     assert_eq!(adopted["file_hash"], hash(SMALL));
     let edited = setup.ok("edit_model", json!({ "path": "line.json", "expected_hash": hash(SMALL), "changes": [{ "change": "set_model_description", "description": "x" }] }));
     assert_eq!(edited["file_hash"], edited["model_hash"], "a file crabsim saved is canonical");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" }, "all": true }));
     assert_eq!(got["file_hash"], edited["file_hash"]);
     assert_eq!(got["model_hash"], edited["model_hash"]);
 }
@@ -85,7 +85,7 @@ fn a_store_of_the_second_version_gains_build_and_agent_and_keeps_its_runs() {
     assert_eq!(results["crabsim_build"], "unknown", "a run from before builds were recorded");
     assert_eq!(results["agent"], "unknown");
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 10, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks and violations' classes and steps");
+    assert_eq!(version["rows"][0][0], 12, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings and experiments");
     assert!(catalogue.call("query_results", json!({ "sql": "SELECT COUNT(*) FROM failure_profiles" })).is_ok());
 }
 

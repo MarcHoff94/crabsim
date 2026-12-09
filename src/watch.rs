@@ -7,6 +7,9 @@
 //! expectations are: stage checks, experiments and the CLI's headless run, not the window's live
 //! session. The check is folded into the one every move already makes for recording and user
 //! code (`EventContext::moved`), so a run that watches nothing pays nothing.
+//!
+//! A watch can also only count the MUs of some classes entering its object (`Watched::Count`), as
+//! a "needed" line reads the mix reaching its Stations (spec issue 255).
 
 use crate::flows::{DestinationId, MoveableUnit, MuKindId, NO_DESTINATION};
 use crate::time::SimTime;
@@ -23,6 +26,9 @@ pub enum Watched {
     /// How the MU lies as it enters (ADR 0034): crosswise, having turned at a cross conveyor and
     /// come off a conveyor so, or lengthwise. `inside` with `true` means crosswise.
     Crosswise,
+    /// Counts the MUs of these kinds entering, never a limit: its breaks are the MUs counted, and
+    /// with no kinds listed, every MU entering (spec issue 255, the "needed" line's mix).
+    Count(Vec<MuKindId>),
 }
 
 /// One limit on the MUs entering one object.
@@ -41,6 +47,7 @@ impl Watch {
             Watched::Class(kinds) => kinds.contains(&mu.kind()) == self.inside,
             Watched::Step(destinations) => step != NO_DESTINATION && destinations.contains(&step) == self.inside,
             Watched::Crosswise => crosswise == self.inside,
+            Watched::Count(kinds) => !kinds.is_empty() && !kinds.contains(&mu.kind()),
         }
     }
 }

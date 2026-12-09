@@ -281,7 +281,56 @@ pub struct Workspace {
     chat: Option<Chat>,
     /// How the agent starts, and the agent chosen and installed (spec issue 174, PR 3).
     agent: ChatAgent,
+    /// How the runs the chat's agent started stand, by id, for their progress bars (spec issue
+    /// 174, PR 6).
+    runs: std::collections::HashMap<String, RunProgress>,
 }
+
+/// How a run stands, as `run_status` read from the results store says, for a progress bar under the
+/// tool call that started it (spec issue 174, PR 6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunProgress {
+    /// queued, running, done, failed, cancelled or interrupted.
+    pub state: String,
+    pub observations: u32,
+    /// How many observations have ended.
+    pub ended: u32,
+    /// When it was read.
+    pub read: std::time::Instant,
+}
+
+impl RunProgress {
+    /// It won't change any more.
+    pub fn finished(&self) -> bool {
+        !matches!(self.state.as_str(), "queued" | "running" | UNKNOWN)
+    }
+
+    /// How far it has got, from 0 to 1.
+    pub fn fraction(&self) -> f32 {
+        if self.state == "done" {
+            1.0
+        } else if self.observations == 0 {
+            0.0
+        } else {
+            self.ended as f32 / self.observations as f32
+        }
+    }
+
+    /// Such as "run-3: 2 of 5 observations" or "run-3 done".
+    pub fn text(&self, run: &str) -> String {
+        match self.state.as_str() {
+            "queued" => format!("{run} waits for a free thread"),
+            "running" => format!("{run}: {} of {} observation{} ended", self.ended, self.observations, if self.observations == 1 { "" } else { "s" }),
+            state => format!("{run} {state}"),
+        }
+    }
+}
+
+/// The state of a run the results store doesn't know.
+const UNKNOWN: &str = "unknown";
+
+/// How often a run's progress is read again while it goes on.
+pub const RUN_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub use crate::agents::Starter;
 
@@ -304,6 +353,7 @@ impl Workspace {
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
             agent: ChatAgent::default(),
+            runs: std::collections::HashMap::new(),
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
             Ok(catalogue) => {
@@ -525,6 +575,15 @@ impl Workspace {
         ["expectation", "entering_mu"].iter().map(|kind| catalogue.call("syntax", json!({ "kind": kind })).map(|syntax| Syntax::from_json(&syntax)).map_err(|error| error.to_string())).collect()
     }
 
+    /// The mix the open model sends to the Stations of a needed line, by its id and text, in
+    /// words (spec issue 255), worked out without a run through `query_model`'s `mix`.
+    pub fn check_mix(&self, id: &str, text: &str) -> Result<Vec<String>, String> {
+        let check = crabsim_model::expect::Check::parse(text).map_err(|error| error.to_string())?;
+        let to = check.named().ok_or("the line names no class")?;
+        let answer = self.query(json!({ "kind": "mix", "to": to }))?;
+        Ok(crate::status::mix_words(&answer, id))
+    }
+
     /// How many of the open model's requests wait for the user's answer, from the model file as
     /// the window last read it, so the top bar says so without reading the status.
     pub fn waiting_for_user(&self) -> usize {
@@ -659,7 +718,7 @@ impl Workspace {
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let got = catalogue.call("get_attributes", json!({ "path": path, "target": target })).map_err(|error| error.to_string())?;
+        let got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
         Ok(got["attributes"]
             .as_array()
             .into_iter()
@@ -906,6 +965,21 @@ impl Workspace {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
+    }
+
+    /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
+    /// (spec issue 255, PR 3).
+    pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("query_results", json!({ "sql": crate::runs::runs_query() })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::grouped(&answer))
+    }
+
+    /// An experiment's table, by its base run's id, as `experiment_table` gives it.
+    pub fn experiment_table(&self, run: &str) -> Result<crate::runs::Table, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("experiment_table", json!({ "run": run })).map_err(|error| error.to_string())?;
+        Ok(crate::runs::table(&answer))
     }
 
     /// The names of the open model's Drains, in file order.
@@ -1735,6 +1809,61 @@ impl Workspace {
             changed |= chat.tell(&taken);
         }
         changed
+    }
+
+    /// Reads again how the runs the chat's agent started stand, those that may still change and
+    /// weren't read in the last `RUN_READ_EVERY`, from the results store through `run_status`
+    /// (spec issue 174, PR 6). Whether any changed, and whether any still goes on, so the window
+    /// draws again a second later.
+    pub fn sync_runs(&mut self, now: std::time::Instant) -> (bool, bool) {
+        let (Some(catalogue), Some(chat)) = (self.catalogue.as_ref(), self.chat.as_ref()) else { return (false, false) };
+        let mut changed = false;
+        let mut going = false;
+        let runs: Vec<String> = chat.conversation().entries().iter().filter_map(|entry| if let crabsim_chat::Entry::Tool(call) = entry { Some(call.runs()) } else { None }).flatten().collect();
+        for run in runs {
+            let known = self.runs.get(&run);
+            if known.is_some_and(RunProgress::finished) {
+                continue;
+            }
+            // A run the store doesn't know, such as one the agent made up, is read again only on
+            // frames drawn anyway, so it never keeps an idle window drawing.
+            going |= known.is_none_or(|known| known.state != UNKNOWN);
+            if known.is_some_and(|known| now.duration_since(known.read) < RUN_READ_EVERY) {
+                continue;
+            }
+            let read = match catalogue.call("run_status", json!({ "run": run })) {
+                Ok(status) => RunProgress {
+                    state: status["state"].as_str().unwrap_or("running").to_string(),
+                    observations: status["observations"].as_u64().unwrap_or(0) as u32,
+                    ended: status["ended"].as_u64().unwrap_or(0) as u32,
+                    read: now,
+                },
+                Err(_) => RunProgress { state: UNKNOWN.to_string(), observations: 0, ended: 0, read: now },
+            };
+            changed |= known.is_none_or(|known| (&known.state, known.observations, known.ended) != (&read.state, read.observations, read.ended));
+            self.runs.insert(run, read);
+        }
+        (changed, going)
+    }
+
+    /// The size in bytes of crabsim's tool list and instructions as `crabsim-mcp` offers them to an
+    /// agent: each operation but the user's own, its name, description and input schema, and the
+    /// process (spec issue 174, PR 6). Worked out once.
+    pub fn tool_list_bytes() -> usize {
+        static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *BYTES.get_or_init(|| {
+            let tools: usize = Catalogue::all_operations()
+                .iter()
+                .filter(|operation| !operation.user_only)
+                .map(|operation| json!({ "name": operation.name, "description": operation.description, "inputSchema": operation.agent_input_schema }).to_string().len())
+                .sum();
+            tools + crabsim_catalogue::PROCESS.len()
+        })
+    }
+
+    /// How the run `run` stood when last read, if the store knows it.
+    pub fn run_progress(&self, run: &str) -> Option<&RunProgress> {
+        self.runs.get(run).filter(|progress| progress.state != UNKNOWN)
     }
 
     /// Answers the request on the chat's card at `at`, through `answer_request` as the user: the

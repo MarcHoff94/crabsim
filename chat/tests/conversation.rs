@@ -154,6 +154,26 @@ fn a_message_while_the_agent_works_steers_its_turn_and_stop_cancels_it() {
     assert!(conversation.queued().is_empty());
 }
 
+/// A message sent while the agent works waits until the agent takes it in, which Claude's adapter
+/// shows by answering the running prompt then, as in the owner's stator trial (#233).
+#[test]
+fn a_steered_message_waits_until_the_agent_takes_it_in() {
+    let (mut conversation, mut replay) = replay("steering.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.send("Add a buffer before the Press");
+    replay.exchange(&mut conversation).unwrap();
+    let waits = |conversation: &Conversation| match conversation.entries().iter().rev().find(|entry| matches!(entry, Entry::User { .. })) {
+        Some(Entry::User { text, waits, .. }) => (text.clone(), *waits),
+        other => panic!("{other:?}"),
+    };
+    assert!(!matches!(&conversation.entries()[1], Entry::User { waits: true, .. }), "a turn's own message is taken at once");
+    assert_eq!(conversation.send("Make it hold 5"), Sent::Steered);
+    assert_eq!(waits(&conversation), ("Make it hold 5".to_string(), true), "sent, not taken in yet");
+    conversation.receive(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert_eq!(waits(&conversation), ("Make it hold 5".to_string(), false), "the running prompt ended: the agent took it in");
+    assert!(conversation.working(), "its own turn goes on");
+}
+
 #[test]
 fn an_agent_that_doesnt_steer_gets_waiting_messages_as_one_turn_and_offers_its_settings() {
     let (mut conversation, mut replay) = replay("queued.acp");
@@ -248,4 +268,176 @@ fn a_message_starting_with_a_slash_goes_to_the_agent_alone_as_its_command() {
     replay.exchange(&mut conversation).unwrap();
     assert_eq!(conversation.send_attached("Which Station is the bottleneck?", &attached), Sent::Prompted);
     replay.finished(&mut conversation).unwrap();
+}
+
+// Earlier conversations (spec issue 174, PR 5).
+
+/// 2026-12-08T20:00:00Z, in seconds since 1970.
+const EIGHT_PM: i64 = 1_796_760_000;
+
+fn ids(conversation: &Conversation) -> Vec<&str> {
+    conversation.earlier().iter().map(|earlier| earlier.id.as_str()).collect()
+}
+
+#[test]
+fn earlier_conversations_are_listed_newest_first_without_the_open_one() {
+    let (mut conversation, mut replay) = replay("earlier.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(ids(&conversation), ["sess-2", "sess-1"], "the open one isn't earlier");
+    assert!(conversation.more_earlier(), "the agent has another page");
+    let earlier = &conversation.earlier()[0];
+    assert_eq!(earlier.name(), "Stator line simulation model");
+    assert_eq!(earlier.ago(EIGHT_PM).as_deref(), Some("2 h ago"));
+    // A title that is crabsim's note, as Claude's adapter gives a conversation it hasn't named.
+    assert_eq!(conversation.earlier()[1].name(), "A conversation of 2 Dec 2026");
+    assert_eq!(conversation.earlier()[1].ago(EIGHT_PM).as_deref(), Some("6 d ago"));
+    assert_eq!(conversation.carry_on().map(|earlier| earlier.id.as_str()), Some("sess-2"), "a new conversation offers the latest to carry on");
+    conversation.list_more();
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(ids(&conversation), ["sess-2", "sess-1", "sess-0"]);
+    assert!(!conversation.more_earlier());
+}
+
+#[test]
+fn an_earlier_conversation_is_loaded_with_its_history() {
+    let (mut conversation, mut replay) = replay("earlier.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.list_more();
+    replay.exchange(&mut conversation).unwrap();
+    let generation = conversation.generation();
+    conversation.open_earlier("sess-2").unwrap();
+    assert!(conversation.loading());
+    assert!(!conversation.can_switch(), "not while one is loading");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(!conversation.loading());
+    assert_eq!(*conversation.phase(), Phase::Ready);
+    assert!(conversation.generation() > generation, "the window forgets what it kept of the last one");
+    let entries = conversation.entries();
+    assert_eq!(entries[0], Entry::Note(NOTE.to_string()));
+    let Entry::User { text, steered: false, attached, .. } = &entries[1] else { panic!("{:?}", entries[1]) };
+    assert_eq!(text, "Build the stator line", "crabsim's note and what went with it aren't the user's words");
+    assert_eq!(attached.model.as_deref(), Some("stator_line.json"));
+    assert_eq!(attached.objects, ["Winding 1", "Winding 2", "Press"]);
+    assert!(matches!(&entries[2], Entry::Agent { text, .. } if text == "I'll read where it stands."));
+    let Entry::Tool(status) = &entries[3] else { panic!("{:?}", entries[3]) };
+    assert_eq!(status.line(), "Read where stator_line.json stands");
+    assert_eq!(entries[4], Entry::Crabsim("[crabsim] The user answered your requests. In stator_line.json: carry on.".to_string()));
+    assert!(matches!(&entries[5], Entry::User { text, .. } if text == "and make it fast"));
+    assert!(matches!(&entries[6], Entry::Agent { text, .. } if text == "Done: the line is built."));
+    assert_eq!(entries.len(), 7);
+    assert_eq!(conversation.header().mode.as_deref(), Some("auto"));
+    assert_eq!(conversation.header().title.as_deref(), Some("Stator line simulation model"));
+    assert!(conversation.take_reading(), "its requests are read, for their cards");
+    assert_eq!(ids(&conversation), ["sess-1"]);
+    assert!(conversation.carry_on().is_none(), "it carries on already");
+
+    // A message goes without crabsim's note, which the conversation had.
+    assert_eq!(conversation.send("Is it done?"), Sent::Prompted);
+    assert_eq!(conversation.open_earlier("sess-1"), Err("Wait for the agent's turn to end, or stop it".to_string()));
+    assert_eq!(conversation.new_conversation(), Err("Wait for the agent's turn to end, or stop it".to_string()));
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready);
+
+    conversation.new_conversation().unwrap();
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(conversation.entries(), [Entry::Note(NOTE.to_string())]);
+    assert_eq!(conversation.header().title, None);
+    assert_eq!(conversation.carry_on().map(|earlier| earlier.id.as_str()), Some("sess-2"));
+}
+
+#[test]
+fn an_agent_that_only_resumes_carries_on_without_showing_the_history() {
+    let (mut conversation, mut replay) = replay("resumed.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.open_earlier("s-a").unwrap();
+    replay.exchange(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready);
+    assert_eq!(conversation.entries()[1], Entry::Info("Carrying on “Line A”: the agent remembers it, and the chat shows what follows".to_string()));
+    assert_eq!(conversation.header().title.as_deref(), Some("Line A"));
+    conversation.open_earlier("s-b").unwrap();
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(*conversation.phase(), Phase::Ready, "a new conversation opened instead");
+    let Some(Entry::Info(said)) = conversation.entries().last() else { panic!("{:?}", conversation.entries()) };
+    assert_eq!(said, "The agent couldn't open “Line B”: No conversation found with session ID: s-b. This is a new conversation.");
+}
+
+#[test]
+fn an_agent_that_lists_nothing_offers_no_earlier_conversations() {
+    let (mut conversation, mut replay) = replay("first-turn.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(!conversation.lists_earlier());
+    assert!(conversation.earlier().is_empty());
+    assert!(conversation.open_earlier("sess-0").is_err());
+}
+
+/// The agent's own mode skipping crabsim's cards, as Claude Code's Auto mode did in the owner's
+/// trial of 2026-11-29: crabsim says so once, and again after the mode changes (spec issue 174, PR 6).
+#[test]
+fn crabsim_says_when_the_agents_mode_ran_its_change_without_a_card() {
+    let (mut conversation, mut replay) = replay("skipped.acp");
+    replay.exchange(&mut conversation).unwrap();
+    conversation.send("Connect Split to Mill 2, then remove Mill 1");
+    replay.exchange(&mut conversation).unwrap();
+    let infos = |conversation: &Conversation| -> Vec<String> { conversation.entries().iter().filter_map(|entry| if let Entry::Info(text) = entry { Some(text.clone()) } else { None }).collect() };
+    assert_eq!(infos(&conversation), ["The agent's mode Auto ran a change of crabsim's without asking you: Changed line.json: connect Split > Mill 2. crabsim's changes stay guarded by claims, agreement and undo."], "once, for the first change, not for reading");
+    let at = conversation.entries().iter().position(|entry| matches!(entry, Entry::Info(_))).unwrap();
+    assert!(matches!(&conversation.entries()[at - 1], Entry::Tool(call) if call.id == "toolu_2"), "under the change");
+    conversation.set_mode("bypassPermissions");
+    conversation.send("Remove Mill 2");
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(infos(&conversation).len(), 2, "again once the mode changed");
+    assert!(infos(&conversation)[1].starts_with("The agent's mode Bypass Permissions ran a change"), "{:?}", infos(&conversation));
+}
+
+/// The runs a start_run or check_stage call gave, for their progress bars (spec issue 174, PR 6):
+/// from its output as Claude Code gives it, in the call's content.
+#[test]
+fn a_run_call_names_its_runs() {
+    let call = |operation: &str, content: &str| crabsim_chat::ToolCall {
+        id: "toolu_1".to_string(),
+        title: String::new(),
+        kind: String::new(),
+        status: ToolStatus::Completed,
+        whose: Whose::Crabsim { operation: operation.to_string(), read_only: false },
+        content: vec![content.to_string()],
+        locations: Vec::new(),
+        input: serde_json::Value::Null,
+        output: serde_json::Value::Null,
+        hidden: false,
+        note: None,
+    };
+    assert_eq!(call("check_stage", r#"{"runs":["run-16","run-17"],"started":true}"#).runs(), ["run-16", "run-17"]);
+    assert_eq!(call("start_run", r#"{"run":"run-3","state":"queued","verifying":["run-2"]}"#).runs(), ["run-3", "run-2"]);
+    assert!(call("get_status", r#"{"runs":["run-1"]}"#).runs().is_empty(), "only runs' calls");
+    assert!(call("start_run", "not JSON").runs().is_empty());
+}
+
+/// What fills the agent's context, worked out from what passed through the chat, and the agent's
+/// own breakdown asked between turns, kept out of the conversation (spec issue 174, PR 6).
+#[test]
+fn the_context_is_worked_out_from_the_chat_and_the_agents_breakdown_goes_to_its_section() {
+    use crabsim_chat::{ContextKind, ContextPart};
+    let (mut conversation, mut replay) = replay("breakdown.acp");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(conversation.can_ask_breakdown(), "the agent offers /context");
+    let before = conversation.context_parts(4000);
+    assert_eq!(before.iter().map(|part| part.kind).collect::<Vec<_>>(), [ContextKind::CrabsimTools, ContextKind::CrabsimResults, ContextKind::AgentTools, ContextKind::Messages, ContextKind::Replies], "no usage yet: no rest");
+    assert_eq!(before[0], ContextPart { kind: ContextKind::CrabsimTools, tokens: 1000, estimated: true });
+    conversation.send("Where does line.json stand?");
+    assert!(!conversation.can_ask_breakdown(), "not while the agent works");
+    replay.exchange(&mut conversation).unwrap();
+    let parts = conversation.context_parts(4000);
+    let tokens = |kind: ContextKind| parts.iter().find(|part| part.kind == kind).unwrap().tokens;
+    assert_eq!(tokens(ContextKind::CrabsimResults), (40 + r#"{"path":"line.json"}"#.len() as u64).div_ceil(4), "its result and input");
+    assert_eq!(tokens(ContextKind::Replies), ("It is verified.".len() as u64).div_ceil(4));
+    assert_eq!(tokens(ContextKind::AgentTools), 0);
+    let seen: u64 = parts.iter().filter(|part| part.kind != ContextKind::AgentSetup).map(|part| part.tokens).sum();
+    assert_eq!(tokens(ContextKind::AgentSetup), 20_000 - seen, "the rest of what the agent says it uses");
+    let shown = conversation.entries().len();
+    conversation.ask_breakdown().unwrap();
+    assert!(conversation.breakdown_asked());
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(conversation.breakdown(), Some("## Context Usage\n\n- System prompt: 3k tokens\n- MCP tools: 9k tokens"));
+    assert_eq!(conversation.entries().len(), shown, "nothing of it in the conversation");
+    assert!(!conversation.working());
 }

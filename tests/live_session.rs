@@ -123,7 +123,9 @@ impl Watched {
                 self.picture.observe(&output);
             }
             match output {
-                SessionOutput::Occurrences(new) => self.unread.occurrences.extend(new),
+                // A session keeps the decision record, the built-in strategies' too (spec issue
+                // 253), which a run recording `ALL` to compare with leaves out.
+                SessionOutput::Occurrences(new) => self.unread.occurrences.extend(new.into_iter().filter(|o| !matches!(o.kind, OccurrenceKind::Decided { .. }))),
                 SessionOutput::Decisions(new) => self.unread.decisions.extend(new),
                 SessionOutput::ShownTime(shown) => {
                     self.unread.shown_times += 1;
@@ -2745,17 +2747,18 @@ fn the_picture_keeps_each_mus_decisions_while_it_is_in_the_run() {
     watched.at(15);
     watched.look();
     let first = watched.picture.object(a).unwrap().contents()[0];
-    let made = watched.picture.decisions_of(first);
+    let made: Vec<_> = watched.picture.decisions_of(first).iter().filter(|made| made.decision.by != crabsim::DecidedBy::Builtin).cloned().collect();
     assert_eq!(made.len(), 1, "{made:?}");
     assert_eq!((made[0].time, made[0].decision.object, &made[0].decision.answer, made[0].went_to), (secs(10), split, &crabsim::Answer::Offered(vec![a]), Some(a)));
 
     // A state asked for keeps them, and so does going back to a time after them.
+    let by_rules = |watched: &Watched| watched.picture.decisions_of(first).iter().filter(|made| made.decision.by != crabsim::DecidedBy::Builtin).count();
     watched.session.request_state().unwrap();
     watched.look();
-    assert_eq!(watched.picture.decisions_of(first).len(), 1);
+    assert_eq!(by_rules(&watched), 1);
     watched.session.go_back(secs(12)).unwrap();
     watched.look();
-    assert_eq!(watched.picture.decisions_of(first).len(), 1);
+    assert_eq!(by_rules(&watched), 1);
 
     // Gone once the MU has left the run, at 35 s: shown time is 43 s now.
     watched.session.start().unwrap();

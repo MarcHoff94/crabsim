@@ -34,7 +34,32 @@ pub struct ChatPanel {
     /// one typed couldn't start.
     pub command: String,
     pub command_refused: Option<String>,
+    /// Where the earlier conversations show (spec issue 174, PR 5).
+    list: List,
+    /// The sidebar is folded to a strip.
+    folded: bool,
+    /// The sidebar's Context section is folded (spec issue 174, PR 6).
+    context_folded: bool,
+    /// How many earlier conversations the list shows.
+    pub listed: usize,
+    /// The conversation the window kept things for, by `Conversation::generation`.
+    generation: u64,
 }
+
+/// Where the earlier conversations show (spec issue 174, PR 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum List {
+    /// Only the header's Conversations button.
+    #[default]
+    Hidden,
+    /// Across the chat's whole width, in place of the conversation.
+    Across,
+    /// In a sidebar at the chat's right edge, beside the conversation.
+    Side,
+}
+
+/// How many earlier conversations the list shows at first, and how many more each More shows.
+pub const LISTED: usize = 20;
 
 /// The most objects `@` offers at once.
 pub const AT_OFFERED: usize = 8;
@@ -67,6 +92,11 @@ impl Links {
             self.linked.clear();
         }
         &self.names
+    }
+
+    /// Forgets the messages linked, for another conversation's.
+    pub fn forget(&mut self) {
+        self.linked.clear();
     }
 
     /// The names as last read.
@@ -157,15 +187,78 @@ impl ChatPanel {
         self.place = Some(place);
     }
 
-    /// The chat as crabsim remembered it from the last window: out or docked, and where its own
-    /// window was. Not shown before it is opened, since its agent starts only then.
+    /// The chat as crabsim remembered it from the last window: out or docked, where its own
+    /// window was, and its sidebar. Not shown before it is opened, since its agent starts only then.
     pub fn with_remembered(remembered: Remembered) -> ChatPanel {
-        ChatPanel { out: remembered.out, place: remembered.place, ..ChatPanel::default() }
+        let list = if remembered.sidebar.is_some() { List::Side } else { List::Hidden };
+        ChatPanel { out: remembered.out, place: remembered.place, list, folded: remembered.sidebar == Some(true), context_folded: remembered.context_folded, listed: LISTED, ..ChatPanel::default() }
     }
 
     /// What crabsim remembers of the chat for the next window.
     pub fn remembered(&self) -> Remembered {
-        Remembered { out: self.out, place: self.place.clone() }
+        let sidebar = (self.list != List::Hidden).then_some(self.folded);
+        Remembered { out: self.out, place: self.place.clone(), sidebar, context_folded: self.context_folded }
+    }
+
+    /// The header's Context button, for an agent that lists no earlier conversations: the sidebar
+    /// with the Context section, or none.
+    pub fn toggle_sidebar(&mut self) {
+        self.list = if self.list == List::Side { List::Hidden } else { List::Side };
+        self.folded = false;
+    }
+
+    /// Whether the sidebar's Context section is folded.
+    pub fn context_folded(&self) -> bool {
+        self.context_folded
+    }
+
+    /// Folds the sidebar's Context section, or opens it again.
+    pub fn fold_context(&mut self) {
+        self.context_folded = !self.context_folded;
+    }
+
+    /// Where the earlier conversations show.
+    pub fn list(&self) -> List {
+        self.list
+    }
+
+    /// The header's Conversations button: the list across the chat, or back to the conversation.
+    pub fn toggle_list(&mut self) {
+        self.list = match self.list {
+            List::Across => List::Side,
+            _ => List::Across,
+        };
+        self.folded = false;
+        self.listed = self.listed.max(LISTED);
+    }
+
+    /// A conversation was chosen from the list: it opens, and the list shrinks to the sidebar.
+    pub fn chose_conversation(&mut self) {
+        if self.list == List::Across {
+            self.list = List::Side;
+        }
+    }
+
+    /// Whether the sidebar is folded to a strip.
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    /// Folds the sidebar to a strip, or opens it again.
+    pub fn fold(&mut self) {
+        self.folded = !self.folded;
+    }
+
+    /// Forgets what was kept by an entry's place, such as a comment typed on a card, once another
+    /// conversation shows: whether it did.
+    pub fn follow(&mut self, generation: u64) -> bool {
+        if self.generation == generation {
+            return false;
+        }
+        self.generation = generation;
+        self.comments.clear();
+        self.links.forget();
+        true
     }
 
     /// Asks whichever draws the chat next, docked or in its own window, to give its field the
@@ -288,6 +381,10 @@ pub struct Remembered {
     pub out: bool,
     /// Where its own window was last.
     pub place: Option<WindowPlace>,
+    /// The conversations sidebar showed, folded or not (spec issue 174, PR 5).
+    pub sidebar: Option<bool>,
+    /// The sidebar's Context section was folded (spec issue 174, PR 6).
+    pub context_folded: bool,
 }
 
 impl Remembered {
@@ -295,13 +392,25 @@ impl Remembered {
     /// remembered, so the chat opens docked.
     pub fn read(file: &std::path::Path) -> Remembered {
         let whole = read_whole(file);
-        Remembered { out: whole["chat"]["out"].as_bool().unwrap_or(false), place: place_in(&whole["chat"]) }
+        let sidebar = match whole["chat"]["sidebar"].as_str() {
+            Some("folded") => Some(true),
+            Some("open") => Some(false),
+            _ => None,
+        };
+        let context_folded = whole["chat"]["context"].as_str() == Some("folded");
+        Remembered { out: whole["chat"]["out"].as_bool().unwrap_or(false), place: place_in(&whole["chat"]), sidebar, context_folded }
     }
 
     /// Writes it into `file` as its `chat`, keeping whatever else the file holds.
     pub fn write(&self, file: &std::path::Path) -> Result<(), String> {
         let mut whole = read_whole(file);
         let mut chat = serde_json::json!({ "out": self.out });
+        if let Some(folded) = self.sidebar {
+            chat["sidebar"] = (if folded { "folded" } else { "open" }).into();
+        }
+        if self.context_folded {
+            chat["context"] = "folded".into();
+        }
         if let Some(place) = &self.place {
             put_place(&mut chat, place);
         }

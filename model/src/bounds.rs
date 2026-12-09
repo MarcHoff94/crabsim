@@ -616,6 +616,11 @@ impl<'a> Analysis<'a> {
         let index = expectation.index;
         let stage = self.model.line(index).stage;
         let settings = self.model.settings_of(index);
+        // A needed line can't be met while the class has other than as many Stations as needed.
+        if let (Target::Needed(needed), Some(Ok(figures))) = (&check.target, &expectation.needed) {
+            let name = check.named().unwrap_or_default();
+            return (figures.count as u64 != figures.needed).then(|| format!("{name} has {}, {} needed: {}", figures.count, figures.needed, figures.working(needed)));
+        }
         let accepted = check.accepted()?;
         // A figure's own range first: a share is from 0% to 100%, a count never below 0.
         let unit = check.figure.unit();

@@ -4,6 +4,11 @@
 //! agent was sent before, would have sent instead. The cache isn't built: this keeps the question
 //! open with numbers, for each new trial.
 //!
+//! Besides crabsim's operations it counts the agent's own tools, each call's input as well as its
+//! output, and sums each session up: crabsim's operations, the shell (an `execute` call that isn't
+//! one of crabsim's operations, such as Claude Code's Bash, its crabsim commands counted apart)
+//! and the agent's other tools.
+//!
 //! Sizes are the bytes of the text the agent's harness reported for each call. A harness that
 //! saved a large answer to a file reports a short note instead, which is counted as sent and
 //! marked, with the size the note names.
@@ -22,6 +27,30 @@ pub struct Call {
     pub saved: Option<usize>,
     /// The session it was made in, counted from 0 in the recording.
     pub session: usize,
+    /// The bytes of the input the agent wrote for it, as compact JSON.
+    pub input: usize,
+    /// Who the call is: one of crabsim's operations, the shell, or another tool of the agent's.
+    pub whose: Whose,
+}
+
+/// Whose tool a call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// One of crabsim's operations, through its MCP server.
+    Crabsim,
+    /// A shell command, `crabsim` naming whether it runs crabsim's CLI.
+    Shell { crabsim: bool },
+    /// Any other tool of the agent's own, such as reading a file.
+    Agent,
+}
+
+/// What is known of a call before it ends.
+#[derive(Default)]
+struct Begun {
+    name: Option<String>,
+    crabsim: bool,
+    execute: bool,
+    input: Option<Value>,
 }
 
 impl Call {
@@ -33,7 +62,7 @@ impl Call {
 
 /// Every call that ended in a recording, in order.
 pub fn calls(recording: &str) -> Vec<Call> {
-    let mut names: HashMap<String, String> = HashMap::new();
+    let mut begun: HashMap<String, Begun> = HashMap::new();
     let mut calls = Vec::new();
     let mut session = 0;
     let mut sessions_begun = 0;
@@ -49,16 +78,37 @@ pub fn calls(recording: &str) -> Vec<Call> {
             continue;
         }
         let Some(id) = update["toolCallId"].as_str() else { continue };
+        let of = begun.entry(id.to_string()).or_default();
         let named = update["_meta"]["claudeCode"]["toolName"].as_str().or_else(|| update["name"].as_str()).or_else(|| update["title"].as_str());
-        if let Some(name) = named.filter(|name| !name.is_empty()) {
-            names.entry(id.to_string()).or_insert_with(|| operation_of(name));
+        if let Some(name) = named.filter(|name| !name.is_empty())
+            && of.name.is_none()
+        {
+            let operation = operation_of(name);
+            of.crabsim = operation != name;
+            of.name = Some(operation);
+        }
+        if update["kind"] == "execute" {
+            of.execute = true;
+        }
+        if update["rawInput"].as_object().is_some_and(|input| !input.is_empty()) {
+            of.input = Some(update["rawInput"].clone());
         }
         if !matches!(update["status"].as_str(), Some("completed" | "failed")) {
             continue;
         }
         let Some(text) = text_of(update) else { continue };
         let saved = saved_size(&text);
-        calls.push(Call { operation: names.get(id).cloned().unwrap_or_else(|| "unknown".to_string()), text, saved, session });
+        let Begun { name, crabsim, execute, input } = begun.remove(id).unwrap_or_default();
+        let whose = if crabsim {
+            Whose::Crabsim
+        } else if execute {
+            let command = input.as_ref().and_then(|input| input["command"].as_str()).unwrap_or_default();
+            Whose::Shell { crabsim: runs_crabsim(command) }
+        } else {
+            Whose::Agent
+        };
+        let input = input.map_or(0, |input| compact(&input));
+        calls.push(Call { operation: name.unwrap_or_else(|| "unknown".to_string()), text, saved, session, input, whose });
     }
     calls
 }
@@ -67,6 +117,15 @@ pub fn calls(recording: &str) -> Vec<Call> {
 /// a title's `crabsim: `, Copilot's `crabsim-`.
 fn operation_of(name: &str) -> String {
     ["mcp__crabsim__", "crabsim: ", "crabsim-"].iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name).to_string()
+}
+
+/// Whether a shell command runs crabsim's CLI: a word `crabsim` or `crabsim.exe`, or a path or
+/// `cargo run` ending in it, as a command, not as a folder.
+fn runs_crabsim(command: &str) -> bool {
+    command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | '"' | '\'')).any(|word| {
+        let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        matches!(program, "crabsim" | "crabsim.exe")
+    })
 }
 
 /// The text a call ended with: its raw output, or its content's text.
@@ -98,6 +157,8 @@ pub struct Usage {
     /// Bytes given to the agent, added up.
     pub sent: usize,
     pub largest: usize,
+    /// Bytes of the inputs the agent wrote, added up.
+    pub input: usize,
     /// Calls whose answer the harness saved to a file, and the bytes its notes name.
     pub saved_calls: usize,
     pub saved: usize,
@@ -111,6 +172,7 @@ pub fn by_operation(calls: &[Call]) -> Vec<(String, Usage)> {
         of.calls += 1;
         of.sent += call.sent();
         of.largest = of.largest.max(call.sent());
+        of.input += call.input;
         if let Some(saved) = call.saved {
             of.saved_calls += 1;
             of.saved += saved;
@@ -119,6 +181,43 @@ pub fn by_operation(calls: &[Call]) -> Vec<(String, Usage)> {
     let mut usage: Vec<(String, Usage)> = usage.into_iter().collect();
     usage.sort_by(|(a, x), (b, y)| y.sent.cmp(&x.sent).then(a.cmp(b)));
     usage
+}
+
+/// A session's calls summed up by whose they are.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Session {
+    pub crabsim: Usage,
+    /// Shell commands running crabsim's CLI.
+    pub shell_crabsim: Usage,
+    /// Every other shell command.
+    pub shell: Usage,
+    pub agent: Usage,
+}
+
+/// Each session's calls summed up, in the order the recording begins them.
+pub fn by_session(calls: &[Call]) -> Vec<Session> {
+    let mut sessions: Vec<Session> = Vec::new();
+    for call in calls {
+        if sessions.len() <= call.session {
+            sessions.resize(call.session + 1, Session::default());
+        }
+        let session = &mut sessions[call.session];
+        let of = match call.whose {
+            Whose::Crabsim => &mut session.crabsim,
+            Whose::Shell { crabsim: true } => &mut session.shell_crabsim,
+            Whose::Shell { crabsim: false } => &mut session.shell,
+            Whose::Agent => &mut session.agent,
+        };
+        of.calls += 1;
+        of.sent += call.sent();
+        of.largest = of.largest.max(call.sent());
+        of.input += call.input;
+        if let Some(saved) = call.saved {
+            of.saved_calls += 1;
+            of.saved += saved;
+        }
+    }
+    sessions
 }
 
 /// One status an agent was given, replayed.
@@ -222,11 +321,24 @@ pub fn report(recording: &str) -> String {
     let calls = calls(recording);
     let kb = |bytes: usize| format!("{:.1} KB", bytes as f64 / 1000.0);
     let total: usize = calls.iter().map(Call::sent).sum();
-    let mut text = format!("{} calls, {} sent\n\n", calls.len(), kb(total));
-    text += &format!("{:<24} {:>5} {:>10} {:>10}  {}\n", "Operation", "Calls", "Sent", "Largest", "Saved to a file");
+    let inputs: usize = calls.iter().map(|call| call.input).sum();
+    let mut text = format!("{} calls, {} sent, {} of inputs written\n\n", calls.len(), kb(total), kb(inputs));
+    text += &format!("{:<24} {:>5} {:>10} {:>10} {:>10}  {}\n", "Operation or tool", "Calls", "Sent", "Largest", "Inputs", "Saved to a file");
     for (operation, usage) in by_operation(&calls) {
         let saved = if usage.saved_calls > 0 { format!("{} of them, {}", usage.saved_calls, kb(usage.saved)) } else { String::new() };
-        text += &format!("{operation:<24} {:>5} {:>10} {:>10}  {saved}\n", usage.calls, kb(usage.sent), kb(usage.largest));
+        text += &format!("{operation:<24} {:>5} {:>10} {:>10} {:>10}  {saved}\n", usage.calls, kb(usage.sent), kb(usage.largest), kb(usage.input));
+    }
+    let sessions = by_session(&calls);
+    if !sessions.is_empty() {
+        text += &format!("\n{:<25} {:>5} {:>10} {:>10}\n", "By session", "Calls", "Sent", "Inputs");
+        for (number, session) in sessions.iter().enumerate() {
+            text += &format!("Session {}\n", number + 1);
+            for (whose, usage) in [("crabsim's operations", &session.crabsim), ("shell, crabsim's CLI", &session.shell_crabsim), ("shell, other", &session.shell), ("the agent's other tools", &session.agent)] {
+                if usage.calls > 0 {
+                    text += &format!("  {whose:<23} {:>5} {:>10} {:>10}\n", usage.calls, kb(usage.sent), kb(usage.input));
+                }
+            }
+        }
     }
     let replayed = replay(&calls);
     if !replayed.is_empty() {
@@ -250,6 +362,42 @@ mod tests {
         let begun = serde_json::json!({ "method": "session/update", "params": { "update": { "sessionUpdate": "tool_call", "toolCallId": id, "_meta": { "claudeCode": { "toolName": name } }, "status": "pending" } } });
         let ended = serde_json::json!({ "method": "session/update", "params": { "update": { "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "rawOutput": output.to_string() } } });
         format!("<- {begun}\n<- {ended}\n")
+    }
+
+    /// A shell call as Claude Code's adapter reports it: begun with an empty input, given its
+    /// command in an update, then ended with its output.
+    fn shell(id: &str, command: &str, output: &str) -> String {
+        let begun = serde_json::json!({ "method": "session/update", "params": { "update": { "_meta": { "claudeCode": { "toolName": "Bash" } }, "sessionUpdate": "tool_call", "toolCallId": id, "name": "Bash", "rawInput": {}, "status": "pending", "title": "Terminal", "kind": "execute" } } });
+        let given = serde_json::json!({ "method": "session/update", "params": { "update": { "_meta": { "claudeCode": { "toolName": "Bash" } }, "sessionUpdate": "tool_call_update", "toolCallId": id, "rawInput": { "command": command }, "title": command, "kind": "execute" } } });
+        let ended = serde_json::json!({ "method": "session/update", "params": { "update": { "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "rawOutput": output } } });
+        format!("<- {begun}\n<- {given}\n<- {ended}\n")
+    }
+
+    #[test]
+    fn shell_calls_and_inputs_are_counted_by_session() {
+        let read = serde_json::json!({ "method": "session/update", "params": { "update": { "sessionUpdate": "tool_call", "toolCallId": "4", "_meta": { "claudeCode": { "toolName": "Read" } }, "rawInput": { "file_path": "line.json" }, "kind": "read", "status": "pending" } } });
+        let read_ended = serde_json::json!({ "method": "session/update", "params": { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "4", "status": "completed", "rawOutput": "{}" } } });
+        let recording = format!(
+            "-> {new}\n{}{}<- {read}\n<- {read_ended}\n-> {new}\n{}",
+            shell("1", "cd models && crabsim status line.json", "stage: draft"),
+            shell("2", "python3 make_model.py > drafts/line.json", "written 40 objects, and a long story about them"),
+            shell("3", "C:\\crabsim\\target\\release\\crabsim.exe call get_status '{}'", "{}"),
+            new = serde_json::json!({ "method": "session/new" })
+        );
+        let calls = calls(&recording);
+        assert_eq!(calls.iter().map(|call| call.whose).collect::<Vec<_>>(), [Whose::Shell { crabsim: true }, Whose::Shell { crabsim: false }, Whose::Agent, Whose::Shell { crabsim: true }]);
+        assert_eq!(calls[0].input, serde_json::json!({ "command": "cd models && crabsim status line.json" }).to_string().len());
+        assert_eq!(calls[2].input, serde_json::json!({ "file_path": "line.json" }).to_string().len());
+        let sessions = by_session(&calls);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!((sessions[0].shell_crabsim.calls, sessions[0].shell.calls, sessions[0].agent.calls), (1, 1, 1));
+        assert_eq!(sessions[0].shell.sent, "written 40 objects, and a long story about them".len());
+        assert_eq!(sessions[1].shell_crabsim.calls, 1);
+        let report = report(&recording);
+        assert!(report.contains("Session 2"), "{report}");
+        assert!(report.contains("shell, crabsim's CLI"), "{report}");
+        assert!(!runs_crabsim("ls crabsim-models/"), "a folder isn't crabsim's CLI");
+        assert!(runs_crabsim("cargo run --release --bin crabsim -- status line.json"));
     }
 
     #[test]

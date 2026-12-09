@@ -176,6 +176,15 @@ impl Operation for FindBottleneck {
             .query_row("SELECT model_text FROM runs WHERE number = ?1", [number], |row| row.get(0))
             .optional()?
             .ok_or_else(|| OperationError::not_found(format!("there is no run `{id}` in the results store")))?;
+        let (likely, ranking) = likely_in(connection, &id, &model_text)?;
+        Ok(FindBottleneckOutput { run: id, rule: RULE.to_string(), likely, ranking })
+    }
+}
+
+/// A stored run's likely bottleneck by the rule, from its means, with the Stations and Conveyors
+/// ranked, which find_bottleneck and run_results give.
+pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text: &str) -> Result<(Option<Likely>, Vec<Ranked>), OperationError> {
+    {
 
         // Each object's mean share of every state over the observations that have it, in the order
         // the figures were written: model order.
@@ -185,7 +194,7 @@ impl Operation for FindBottleneck {
              WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share')
              GROUP BY object, statistic ORDER BY min(rowid)",
         )?;
-        let rows = statement.query_map([&id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;
+        let rows = statement.query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;
         let mut index: HashMap<String, usize> = HashMap::new();
         // Only a Station with capacity or a Conveyor has its full share stored: for the rest it is all working.
         let mut full_stored: Vec<bool> = Vec::new();
@@ -215,7 +224,7 @@ impl Operation for FindBottleneck {
                 shares.working_full = shares.working;
             }
         }
-        let connections: Vec<(String, String)> = crabsim_model::load(&model_text)
+        let connections: Vec<(String, String)> = crabsim_model::load(model_text)
             .map(|model| {
                 model.instances.iter().flat_map(|instance| model.successors(&instance.name).into_iter().map(|to| (instance.name.clone(), to.to_string()))).collect()
             })
@@ -236,6 +245,6 @@ impl Operation for FindBottleneck {
             upstream: found.upstream.into_iter().map(|(instance, share)| Upstream { instance, blocked_share: shown(share) }).collect(),
             downstream: found.downstream.into_iter().map(|(instance, share)| Downstream { instance, idle_share: shown(share) }).collect(),
         });
-        Ok(FindBottleneckOutput { run: id, rule: RULE.to_string(), likely, ranking })
+        Ok((likely, ranking))
     }
 }

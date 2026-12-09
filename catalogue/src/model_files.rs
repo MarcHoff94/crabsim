@@ -34,6 +34,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::agreeing::entries());
     entries.extend(crate::answers::entries());
     entries.extend(crate::compare::entries());
+    entries.extend(crate::experiments::entries());
     entries.extend(crate::graph::entries());
     entries.extend(crate::export::entries());
     entries.extend(crate::store::entries());
@@ -247,8 +248,14 @@ pub struct WriteModel;
 pub struct WriteModelInput {
     /// Where to save it in the models folder, such as `line.json`. Missing subfolders are made.
     pub path: String,
+    // Without `expectations`, `requests` and `stages`, the file's own are kept (spec issue 251).
+    #[serde(default)]
     #[schemars(schema_with = "model_text_schema")]
-    pub text: String,
+    pub text: Option<String>,
+    /// Instead of `text`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) holding
+    /// it, such as one your script generated, so the text needn't pass through you. Removed once
+    /// the model is written, kept if the write is refused.
+    pub file: Option<String>,
     /// Replace a file already at `path`. Without it, an existing file is refused: change it with
     /// edit_model instead.
     #[serde(default)]
@@ -257,6 +264,9 @@ pub struct WriteModelInput {
     /// changed since, other than by the user's answers to your requests and changes to your
     /// drafts.
     pub expected_hash: Option<String>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// How a model was saved.
@@ -275,11 +285,18 @@ pub struct WriteModelOutput {
     pub saved: Saved,
     /// Every problem in the model, empty if it's valid.
     pub problems: Vec<ModelProblem>,
+    /// Alike problems were grouped: how to get every one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grouped: Option<&'static str>,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model. A file already at the path is refused unless `overwrite` is true: to change a model, edit_model is usually better. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, edit_model is usually better. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -297,13 +314,20 @@ impl Operation for WriteModel {
                 format!("`{}` already exists: change it with edit_model, or give `overwrite: true` to replace it", input.path),
             ));
         }
-        let (text, saved, problems) = match crabsim_model::load(&input.text) {
-            Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
-            Err(problems) => (input.text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
-        };
+        let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
         let before = std::fs::read_to_string(&file).ok();
+        let text = match &before {
+            Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
+            None => given.value.clone(),
+        };
+        let (text, saved, problems) = match crabsim_model::load(&text) {
+            Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
+            Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
+        };
+        let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
         write(&file, &text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        given.written();
         editing.record(&text);
         match &before {
             Some(before) => {
@@ -313,8 +337,55 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        Ok(WriteModelOutput { path: input.path, saved, problems })
+        let next = crate::agreeing::next_step(catalogue, &crabsim_model::load_what_can_be_read(&text).0);
+        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
     }
+}
+
+/// The parts of a model that hold what the user agreed and how it is checked (ADR 0030).
+const AGREED_PARTS: [&str; 3] = ["expectations", "requests", "stages"];
+
+/// `text`, a whole new model for a file now holding `before`, with what it leaves out of the
+/// file's kept (spec issue 251): the file's `expectations`, `requests` and `stages` when it gives
+/// none of them, and the stream of the file's instance of the same name for each instance it
+/// gives none, so a regenerated model keeps what the user agreed and its instances' random
+/// numbers. `None` when there is nothing to keep, or either isn't a JSON object, which is then
+/// written or refused as given.
+fn keep_agreed(before: &str, text: &str) -> Option<String> {
+    let serde_json::Value::Object(old) = serde_json::from_str::<serde_json::Value>(before).ok()? else { return None };
+    let serde_json::Value::Object(mut new) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
+    let mut kept = false;
+    if AGREED_PARTS.iter().all(|part| !new.contains_key(*part)) {
+        for part in AGREED_PARTS {
+            if let Some(value) = old.get(part) {
+                new.insert(part.to_string(), value.clone());
+                kept = true;
+            }
+        }
+    }
+    let streams: std::collections::HashMap<&str, &serde_json::Value> = old
+        .get("instances")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|instance| Some((instance.get("name")?.as_str()?, instance.get("stream")?)))
+        .collect();
+    if let Some(serde_json::Value::Array(instances)) = new.get_mut("instances") {
+        // A stream the new text gives to another instance isn't handed out twice.
+        let taken: std::collections::HashSet<u64> = instances.iter().filter_map(|instance| instance.get("stream")?.as_u64()).collect();
+        for instance in instances.iter_mut() {
+            let Some(fields) = instance.as_object_mut() else { continue };
+            if fields.contains_key("stream") {
+                continue;
+            }
+            let Some(stream) = fields.get("name").and_then(serde_json::Value::as_str).and_then(|name| streams.get(name)) else { continue };
+            if stream.as_u64().is_some_and(|stream| !taken.contains(&stream)) {
+                fields.insert("stream".to_string(), (*stream).clone());
+                kept = true;
+            }
+        }
+    }
+    kept.then(|| serde_json::Value::Object(new).to_string())
 }
 
 fn write(file: &Path, text: &str) -> std::io::Result<()> {
@@ -457,9 +528,26 @@ const EXAMPLE: &str = r#"{
 /// agent reads a topic at a time through `model_file_format`, or searches as a file in `.crabsim`.
 const DOCUMENT: &str = include_str!("model-file-format.md");
 
-/// The document's file in the models folder's `.crabsim`, and the JSON Schema's beside it.
-pub const FORMAT_DOCUMENT_FILE: &str = "model-file-format.md";
+/// The folder in the models folder's `.crabsim` holding the document as files (spec issue 258):
+/// `index.md`, the overview, and a file per topic, `<topic>.md`. The JSON Schema is beside it.
+pub const FORMAT_FOLDER: &str = "format";
+pub const FORMAT_INDEX_FILE: &str = "index.md";
 pub const FORMAT_SCHEMA_FILE: &str = "model-file.schema.json";
+
+/// The one file the document was before it was split, removed where an older crabsim wrote it.
+const OLD_DOCUMENT_FILE: &str = "model-file-format.md";
+
+/// The example module the `code` topic shows whole, crabsim's own, which its tests build.
+const CODE_EXAMPLE: &str = include_str!("../../code-examples/routing/src/lib.rs");
+
+/// The commit the `code` topic's links and dependency point at: the one this crabsim was built
+/// from, or `master` for a build outside git.
+pub(crate) fn pinned_commit() -> &'static str {
+    match crate::BUILD.trim_end_matches("-dirty") {
+        "unknown" => "master",
+        commit => commit,
+    }
+}
 
 /// The document's topics: the name `model_file_format` takes, the section's heading, and what it
 /// covers, in the document's order.
@@ -471,7 +559,7 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
     ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
     ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
-    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, and what code can do"),
+    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
     ("changes", "Changes through edit_model", "every kind of change edit_model makes, with its fields; batches, refusals, expected_hash and streams"),
 ];
 
@@ -479,9 +567,14 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
 /// `\n` whatever git checked out: with `core.autocrlf` on Windows the file has `\r\n`, which
 /// `include_str!` keeps, and finding a topic's section would panic.
 pub(crate) fn format_document() -> String {
-    let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}`, {heading}: {about}.")).collect();
+    let topics: Vec<String> = FORMAT_TOPICS.iter().map(|(name, heading, about)| format!("- `{name}` (`{name}.md`), {heading}: {about}.")).collect();
     let example = crabsim_model::load(EXAMPLE).expect("the example is a valid model").save();
-    DOCUMENT.replace("\r\n", "\n").replacen("{topics}", &topics.join("\n"), 1).replacen("{example}", example.trim_end(), 1)
+    DOCUMENT
+        .replace("\r\n", "\n")
+        .replacen("{topics}", &topics.join("\n"), 1)
+        .replacen("{example}", example.trim_end(), 1)
+        .replacen("{code_example}", CODE_EXAMPLE.replace("\r\n", "\n").trim_end(), 1)
+        .replace("{build}", pinned_commit())
 }
 
 /// The overview, or a topic's section, of the whole document.
@@ -496,15 +589,25 @@ fn format_part(document: &str, topic: Option<&str>) -> String {
     }
 }
 
-/// Writes the document and the JSON Schema into the models folder's `.crabsim`, each only when it
-/// is missing or differs, as from another build, and gives their paths, for an agent that searches
-/// files rather than calling an operation. Written to a temporary file first and renamed, so a
-/// reader never sees half of one.
+/// Writes the document as files into the models folder's `.crabsim/format/`, the overview as
+/// `index.md` and each topic as `<topic>.md`, the same text `model_file_format` gives, and the
+/// JSON Schema beside that folder, each only when it is missing or differs, as from another build,
+/// and gives the index's path and the schema's, for an agent that reads files rather than calling
+/// an operation (spec issue 258). Written to a temporary file first and renamed, so a reader never
+/// sees half of one.
 pub fn write_format_files(folder: &ModelsFolder) -> std::io::Result<(PathBuf, PathBuf)> {
     let directory = folder.crabsim_folder();
-    std::fs::create_dir_all(&directory)?;
+    let format = directory.join(FORMAT_FOLDER);
+    std::fs::create_dir_all(&format)?;
+    let document = format_document();
+    let index = write_if_different(&format, FORMAT_INDEX_FILE, &(format_part(&document, None) + "\n"))?;
+    for (topic, _, _) in FORMAT_TOPICS {
+        write_if_different(&format, &format!("{topic}.md"), &(format_part(&document, Some(topic)) + "\n"))?;
+    }
+    // One file read whole was what cost agents most (issue 58), so the old one goes.
+    let _ = std::fs::remove_file(directory.join(OLD_DOCUMENT_FILE));
     let schema = serde_json::to_string_pretty(&crabsim_model::schema::schema()).expect("a schema is JSON") + "\n";
-    Ok((write_if_different(&directory, FORMAT_DOCUMENT_FILE, &format_document())?, write_if_different(&directory, FORMAT_SCHEMA_FILE, &schema)?))
+    Ok((index, write_if_different(&directory, FORMAT_SCHEMA_FILE, &schema)?))
 }
 
 /// Writes `text` as the file `name` in `directory` if it is missing or differs, through a
@@ -567,11 +670,10 @@ pub struct ModelFileFormatOutput {
     pub text: String,
     /// Every topic, with what it covers.
     pub topics: Vec<FormatTopic>,
-    /// The whole document, the overview and every topic as `## ` sections, as a file in the
-    /// models folder's `.crabsim`, for an agent that searches files. Left out if it couldn't be
-    /// written.
+    /// The overview as a file, `.crabsim/format/index.md`, with each topic a file beside it,
+    /// named `<topic>.md`, for an agent that reads files. Left out if they couldn't be written.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document: Option<String>,
+    pub index: Option<String>,
     /// The model file's JSON Schema as a file beside it, for checking a file against it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -579,7 +681,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `document` is the whole document as a file, the topics as `## ` sections, which an agent with file tools can search instead, and `schema` the JSON Schema beside it. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code and writing a module) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;
@@ -597,7 +699,7 @@ impl Operation for ModelFileFormat {
             topic: topic.unwrap_or(OVERVIEW).to_string(),
             text: format_part(&document, topic),
             topics: FORMAT_TOPICS.iter().map(|(name, _, about)| FormatTopic { name: name.to_string(), about: about.to_string() }).collect(),
-            document: files.as_ref().map(|(document, _)| document.display().to_string()),
+            index: files.as_ref().map(|(index, _)| index.display().to_string()),
             schema: files.as_ref().map(|(_, schema)| schema.display().to_string()),
         })
     }

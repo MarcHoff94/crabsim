@@ -41,6 +41,23 @@ const D: u32 = 5;
 const OUT: u32 = 6;
 const LOST: u32 = 7;
 
+/// Frames and totes into a Split, whose rules send Frames to the Mill while Weld holds an MU,
+/// Frames otherwise to Weld and everything else to the Mill, then Shipping.
+const RULES: &str = r#"{"format_version":3,"classes":[{"name":"Frame","parent":"MU"}],"instances":[
+  {"name":"Frames","class":"Source","position":{"x":0,"y":2},"attributes":{"interval":"30","mu_class":"Frame"}},
+  {"name":"Totes","class":"Source","position":{"x":0,"y":-2},"attributes":{"interval":"10"}},
+  {"name":"Split","class":"Station","position":{"x":3,"y":0},"attributes":{"process_time":"0","distribution":{"rules":[
+    "when Weld.mus now >= 1 then to Mill","when class = Frame then to Weld","otherwise to Mill"]}}},
+  {"name":"Weld","class":"Station","position":{"x":6,"y":2},"attributes":{"process_time":"4"}},
+  {"name":"Mill","class":"Station","position":{"x":6,"y":-2},"attributes":{"process_time":"4"}},
+  {"name":"Shipping","class":"Drain","position":{"x":9,"y":0}}],"connections":[
+  {"from":"Frames","to":"Split","exit":1,"entrance":1},
+  {"from":"Totes","to":"Split","exit":1,"entrance":2},
+  {"from":"Split","to":"Weld","exit":1,"entrance":1},
+  {"from":"Split","to":"Mill","exit":2,"entrance":1},
+  {"from":"Weld","to":"Shipping","exit":1,"entrance":1},
+  {"from":"Mill","to":"Shipping","exit":1,"entrance":2}]}"#;
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -51,6 +68,7 @@ impl Folder {
         std::fs::create_dir_all(&path).unwrap();
         let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "plan.json", "text": PLAN })).unwrap();
+        user.call("write_model", json!({ "path": "rules.json", "text": RULES })).unwrap();
         Folder(path)
     }
 }
@@ -62,8 +80,12 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> (Workspace, ViewState) {
+    open_file(folder, "plan.json")
+}
+
+fn open_file(folder: &Folder, file: &str) -> (Workspace, ViewState) {
     let mut workspace = Workspace::open(&folder.0);
-    assert!(workspace.open_model("plan.json"));
+    assert!(workspace.open_model(file));
     let view = ViewState::new(workspace.description());
     (workspace, view)
 }
@@ -109,6 +131,42 @@ fn a_route_is_found_once_for_its_inputs_and_the_best_is_highlighted() {
     assert!(paths.needs_finding(2, None));
     paths.route_on = false;
     assert_eq!(paths.highlighted(), None);
+}
+
+#[test]
+fn a_route_follows_the_rules_for_one_mu_class_and_a_step_the_run_decides_is_dashed() {
+    let (frames, totes, split, weld, mill, shipping) = (0, 1, 2, 3, 4, 5);
+    let folder = Folder::new("rules");
+    let (workspace, view) = open_file(&folder, "rules.json");
+    let mut paths = Paths::default();
+    (paths.route_on, paths.from, paths.to) = (true, Some(totes), Some(shipping));
+
+    // From a Source, its own MUs: totes never go to Weld, whatever the figure.
+    find(&mut paths, &workspace, &view, 1);
+    let found = paths.found.clone().unwrap().unwrap();
+    assert_eq!(found.mu_class.as_deref(), Some("MU"));
+    assert_eq!(found.routes.iter().map(|route| route.ids.clone()).collect::<Vec<_>>(), vec![vec![totes, split, mill, shipping]]);
+    assert_eq!(paths.depends_on_run(split, mill), None, "settled by the model");
+
+    // Frames go either way, as Weld's figure decides: both steps out of the Split are dashed.
+    paths.from = Some(frames);
+    find(&mut paths, &workspace, &view, 1);
+    let found = paths.found.clone().unwrap().unwrap();
+    assert_eq!((found.mu_class.as_deref(), found.count), (Some("Frame"), 2));
+    let line = ["when Weld.mus now >= 1 then to Mill".to_string()];
+    assert_eq!(paths.depends_on_run(split, weld), Some(&line[..]));
+    assert_eq!(paths.depends_on_run(split, mill), Some(&line[..]));
+    assert_eq!(paths.depends_on_run(frames, split), None);
+
+    // Choosing a class from the Split: Frames' routes only, found again.
+    paths.from = Some(split);
+    paths.mu_class = Some("MU".to_string());
+    find(&mut paths, &workspace, &view, 1);
+    assert_eq!(paths.found.clone().unwrap().unwrap().count, 1);
+    paths.mu_class = None;
+    find(&mut paths, &workspace, &view, 1);
+    let every = paths.found.clone().unwrap().unwrap();
+    assert_eq!((every.count, every.mu_class), (2, None), "from anywhere else, every route");
 }
 
 #[test]

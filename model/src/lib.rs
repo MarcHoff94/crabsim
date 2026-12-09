@@ -23,8 +23,11 @@ pub use agree::{Answer, Draft, Line, LinePlace, Request, RequestState, RunSettin
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
+pub mod needed;
 pub mod path;
 mod read;
+mod routes;
+pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod rules;
 pub mod schema;
@@ -1168,6 +1171,13 @@ impl Model {
             values.booking_point = own.booking_point.or(values.booking_point);
         }
         Some(mu_kind(&values))
+    }
+
+    /// The MU class the Source at `index` makes. `None` if it isn't a Source, or its MU class
+    /// isn't one.
+    pub fn source_mu_class(&self, index: usize) -> Option<String> {
+        let resolved = self.resolve(index).filter(|resolved| resolved.built_in == "Source")?;
+        resolved.attributes.mu_class.filter(|class| self.is_mu_class(class))
     }
 
     /// The work plan the MUs of the Source at `index` follow: its own, if it gives its MUs one,

@@ -138,6 +138,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example("Press B.state now = busy", "Press B is busy at the run's end"),
                 example("model.mean_lead_time_s last 8h <= 2h", "MUs reaching a Drain in the last 8 hours took 2 hours on average at most"),
                 example("Drain.throughput_per_hour since start = 4100/d ± 3%", "a reference figure from the real line: met once the 95% interval lies within 3% of 4100 a day"),
+                example("Weld.count = needed for 60/h, 30% Frame ± 2%", "the Stations of class Weld pass 60 MUs an hour, 30% of them Frames, and there are exactly as many as that needs; not met either when the mix entering them drifts more than 2 points from the line's"),
             ],
             notes(&[
                 "The subject is an instance by its name, a class with `every` (each of its instances meets it) or `mean` (their mean), or `model`, its Drains together, which has throughput_per_hour, mean_lead_time_s and lead_time_s. A name may hold spaces and dots.",
@@ -147,6 +148,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "The value has its unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time (`300s`, `30min`, `2h`, `1:30`, or a bare number of seconds, saved as `300s`; kind `time`), MUs and counts plainly (`20`), a state by its name (busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused). A bare number for a share or a rate is refused.",
                 "A tolerance follows an `=` value after `±` (or `+-`, `+/-`), for a reference figure measured on the real line, with its `source`: in the figure's unit, or a percentage of the value for a figure not in shares.",
                 "A line about each MU entering an object, its class, step, orientation or lead time, has a form of its own: kind `entering_mu`.",
+                "A needed line, `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, sizes a class of Stations: needed is the rate times the mix's mean process time (the class's time lines on class, a work plan step's own time first) divided by capacity, rounded up, failures not counted; the share left over is the other MU classes reaching them. A run counts the classes entering them, and the line isn't met when a share drifts from the line's by more than the tolerance, 5 points by default. query_model's `mix` works out the mix the model sends there without a run.",
                 "A line that doesn't read is refused saying at which character, and saved in its canonical form once it reads.",
             ]),
         ),

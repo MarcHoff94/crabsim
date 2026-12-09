@@ -360,6 +360,7 @@ fn when_then_text(when: &[Vec<Cond>], then: &str) -> String {
                 Against::Value(Target::Number { written, .. }) => written.clone(),
                 Against::Value(Target::State(state)) => state.name().to_string(),
                 Against::Value(Target::Names(names)) => names.join(", "),
+                Against::Value(Target::Needed(needed)) => needed.text(),
                 Against::Figure(named) => named.text(),
             };
             format!("{} {} {right}", left.text(), written(*comparison))
@@ -621,7 +622,7 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     compare: compare(*comparison),
                     right: match right {
                         Against::Value(Target::Number { value, .. }) => Operand::Number(*value),
-                        Against::Value(Target::State(_) | Target::Names(_)) => unreachable!("a state is handled above, and a rule compares no names"),
+                        Against::Value(Target::State(_) | Target::Names(_) | Target::Needed(_)) => unreachable!("a state is handled above, and a rule compares no names"),
                         Against::Figure(named) => Operand::Figure(context.reading(named)?),
                     },
                 },

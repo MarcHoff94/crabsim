@@ -287,11 +287,11 @@ fn a_built_in_classs_values_are_set_for_the_model_and_go_when_the_last_is_restor
         })
     );
     // Every class built on it inherits it, and the chain names it once.
-    let mill = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 1" } }));
+    let mill = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 1" }, "all": true }));
     assert_eq!(mill["chain"], json!(["Mill", "Station"]));
     let description = mill["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "description").unwrap().clone();
     assert_eq!(description, json!({ "attribute": "description", "value": "ours", "from": "class", "class": "Station" }));
-    let station = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Station" } }));
+    let station = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Station" }, "all": true }));
     assert_eq!(station["chain"], json!(["Station"]));
 
     // A built-in class keeps its name and parent.
@@ -403,7 +403,7 @@ fn removing_or_renaming_an_instance_updates_its_connections_in_the_same_change()
 #[test]
 fn get_attributes_gives_every_attribute_with_its_value_and_origin() {
     let setup = setup("get-instance");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 2" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 2" }, "all": true }));
     assert_eq!(got["built_in_class"], "Station");
     assert_eq!(got["chain"], json!(["Mill", "Station"]));
     assert_eq!(got["position"], json!({ "x": 4.0, "y": -2.0 }));
@@ -435,7 +435,7 @@ fn state_notes_are_set_on_a_class_and_checked_against_its_built_in_class() {
     let notes = json!({ "blocked": "waits for the crane", "failed": "the spindle broke" });
     setup.ok("edit_model", json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "class": "Mill" }, "attribute": "state_notes", "value": notes } ] }));
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 2" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 2" }, "all": true }));
     let state_notes = got["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "state_notes").unwrap().clone();
     assert_eq!(state_notes, json!({ "attribute": "state_notes", "value": notes, "from": "class", "class": "Mill" }));
 
@@ -447,26 +447,26 @@ fn state_notes_are_set_on_a_class_and_checked_against_its_built_in_class() {
 #[test]
 fn get_attributes_of_a_class_and_of_a_source_without_a_value() {
     let setup = setup("get-class");
-    let mill = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Mill" } }));
+    let mill = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Mill" }, "all": true }));
     assert_eq!(mill["chain"], json!(["Station"]));
     assert!(mill.get("position").is_none() && mill.get("successors").is_none() && mill.get("predecessors").is_none());
     let process_time = mill["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "process_time").unwrap().clone();
     assert_eq!(process_time, json!({ "attribute": "process_time", "value": "00:00:45", "from": "class", "class": "Mill" }));
 
-    let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Source" } }));
+    let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Source" }, "all": true }));
     let interval = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "interval").unwrap().clone();
     assert_eq!(interval, json!({ "attribute": "interval", "value": "00:00:00", "from": "built_in" }), "a Source's interval is 0 by default");
 
-    assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "instance": "Nobody" } }))["kind"], "not_found");
-    assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "class": "Lathe" } }))["kind"], "not_found");
+    assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "instance": "Nobody" }, "all": true }))["kind"], "not_found");
+    assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "class": "Lathe" }, "all": true }))["kind"], "not_found");
 }
 
 #[test]
 fn the_hash_after_an_edit_is_what_get_attributes_then_gives() {
     let setup = setup("hashes");
-    let before = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" } }))["file_hash"].clone();
+    let before = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" }, "all": true }))["file_hash"].clone();
     let edited = edit(&setup, json!([{ "change": "move_instance", "name": "In", "position": { "x": -1, "y": 0 } }]));
-    let after = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" } }))["file_hash"].clone();
+    let after = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" }, "all": true }))["file_hash"].clone();
     assert_ne!(before, after);
     assert_eq!(edited["file_hash"], after);
 }
@@ -569,7 +569,7 @@ fn a_new_or_duplicated_instance_gets_a_new_stream_and_a_removed_ones_leaves_a_ga
     let of = |name: &str| streams.iter().find(|(n, _)| n == name).unwrap().1;
     assert_eq!((of("In"), of("Mill 2"), of("Out")), (0, 2, 3), "nobody else's stream changes");
     assert_eq!((of("Mill 3"), of("Spare")), (4, 5), "one more than the highest, and not the original's");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 3" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 3" }, "all": true }));
     assert_eq!(got["stream"], 4, "get_attributes shows an instance's stream");
 }
 
@@ -603,11 +603,11 @@ fn an_mu_class_is_derived_set_and_chosen_for_a_source_and_its_mus_have_its_value
         { "change": "set_attribute", "target": { "instance": "In" }, "attribute": "mu_values", "value": { "width": 0.5 } },
     ]));
 
-    let tote = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Tote" } }));
+    let tote = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Tote" }, "all": true }));
     assert_eq!((tote["built_in_class"].clone(), tote["chain"].clone()), (json!("MU"), json!(["MU"])));
     let names: Vec<&str> = tote["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
     assert_eq!(names, ["description", "length", "width", "booking_point", "work_plan"], "an MU class has only an MU's attributes");
-    let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" } }));
+    let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" }, "all": true }));
     let mu_class = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "mu_class").unwrap().clone();
     assert_eq!(mu_class, json!({ "attribute": "mu_class", "value": "Tote", "from": "instance" }));
 

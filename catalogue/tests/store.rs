@@ -10,7 +10,7 @@ use serde_json::json;
 fn a_new_store_has_the_documented_tables() {
     let setup = Setup::new("tables");
     let tables = setup.ok("query_results", json!({ "sql": "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name" }));
-    assert_eq!(tables["rows"], json!([["expectation_values"], ["failure_profiles"], ["histograms"], ["observations"], ["runs"], ["statistics"], ["violations"]]));
+    assert_eq!(tables["rows"], json!([["expectation_values"], ["failure_profiles"], ["findings"], ["histograms"], ["observations"], ["runs"], ["statistics"], ["violations"]]));
     let columns = |table: &str| {
         let info = setup.ok("query_results", json!({ "sql": format!("SELECT name FROM pragma_table_xinfo('{table}') ORDER BY cid") }));
         info["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().unwrap().to_string()).collect::<Vec<_>>()
@@ -20,7 +20,7 @@ fn a_new_store_has_the_documented_tables() {
         [
             "number", "id", "model_path", "model_text", "model_hash", "seed", "length_s", "warm_up_s", "observations", "label", "source",
             "crabsim_version", "started", "finished", "state", "process", "crabsim_build", "agent", "deterministic", "stage", "check_number",
-            "checked_change", "expectations"
+            "checked_change", "expectations", "experiment", "variant"
         ]
     );
     assert_eq!(columns("observations"), ["run", "number", "seed", "events", "wall_time_s", "error", "error_time_s"]);
@@ -29,6 +29,7 @@ fn a_new_store_has_the_documented_tables() {
     assert_eq!(columns("failure_profiles"), ["run", "observation", "object", "profile", "failures", "failed_s", "time_basis", "availability"]);
     assert_eq!(columns("expectation_values"), ["run", "observation", "expectation", "object", "value"]);
     assert_eq!(columns("violations"), ["run", "observation", "expectation", "time_s", "object", "mu", "value", "class", "step"]);
+    assert_eq!(columns("findings"), ["run", "observation", "kind", "objects", "mus", "began_s"]);
     // Documented for agents in a file of its own (issue 58), every table a section with every
     // column, and every statistic.
     let query = setup.catalogue.operations().find(|o| o.name == "query_results").unwrap();

@@ -428,7 +428,8 @@ impl SimulationRun {
     #[inline(never)]
     fn run_calls(&mut self) -> Result<(), RunError> {
         let outcome = self.make_calls();
-        if outcome.is_err() {
+        // Stopped before a call, the calls not made yet wait for the run to go on.
+        if outcome.is_err() && !(matches!(outcome, Err(RunError::Breakpoint(_))) && self.context.breaks_before()) {
             self.context.drop_calls();
         }
         outcome
@@ -437,8 +438,16 @@ impl SimulationRun {
     fn make_calls(&mut self) -> Result<(), RunError> {
         let mut hit = None;
         while let Some(call) = self.context.next_call() {
-            if hit.is_none() && self.context.breakpoints().iter().any(|breakpoint| breakpoint.holds_for(&call)) {
-                hit = Some(call.clone());
+            if self.context.may_break() && self.context.breaks_at(&call) {
+                if self.context.breaks_before() {
+                    let function = self.hooks.as_ref().and_then(|hooks| hooks.function_name(call.function));
+                    let hit = crate::hooks::BreakHit { call: call.clone(), time: self.time, function };
+                    self.context.stop_before(call);
+                    return Err(RunError::Breakpoint(Box::new(hit)));
+                }
+                if hit.is_none() {
+                    hit = Some(call.clone());
+                }
             }
             self.count_at_this_time()?;
             let Some(mut hooks) = self.hooks.take() else {
@@ -451,7 +460,7 @@ impl SimulationRun {
             };
             // A distribution's decision is recorded with what the code read, if the run keeps them.
             let noted = (matches!(call.kind, CallKind::Distribution { .. }) && self.context.records_decisions()).then(Vec::new);
-            let mut hook_run = HookRun { run: self, access, noted };
+            let mut hook_run = HookRun { run: self, access, noted, actions: None };
             let answer = hooks.call(&call, &mut hook_run);
             let noted = hook_run.noted.take();
             self.hooks = Some(hooks);
@@ -478,6 +487,66 @@ impl SimulationRun {
     /// them.
     pub fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
         self.context.set_breakpoints(breakpoints);
+    }
+
+    /// Makes the calls a stop before a call left waiting, the call stopped before first, before
+    /// anything else happens.
+    fn resume_calls(&mut self) -> Result<(), RunError> {
+        if self.context.has_calls() { self.run_calls() } else { Ok(()) }
+    }
+
+    /// Makes breakpoints stop the run just before the call, rather than once the event that
+    /// made it is done (spec issue 156, PR 3c): `pending_call` then gives the call, the run's
+    /// state is what the code will see, and advancing again makes it and goes on. Init drops it.
+    pub fn set_break_before(&mut self, before: bool) {
+        self.context.set_break_before(before);
+    }
+
+    /// Where the MU goes next, by its plan or detour, if anywhere.
+    pub fn next_destination_of(&self, mu: &crate::flows::MoveableUnit) -> Option<crate::flows::DestinationId> {
+        Some(self.routing.next_destination(mu)).filter(|&destination| destination != crate::flows::NO_DESTINATION)
+    }
+
+    /// Stops the run before the next call of user code, whichever it is, once: a debugger's step
+    /// (spec issue 156, PR 3c). Breakpoints still count that call.
+    pub fn stop_at_next_call(&mut self) {
+        self.context.stop_at_next_call();
+    }
+
+    /// The call the run stopped before.
+    pub fn pending_call(&self) -> Option<&HookCall> {
+        self.context.pending_call()
+    }
+
+    /// Makes the call the run stopped before, alone, as `function` if given, noting what the code
+    /// read and did, and gives that, rather than going on: for a copy of a stopped run, which
+    /// shows what the call does without the run going on (spec issue 156, PR 3c). A
+    /// distribution's answer goes to its object as ever.
+    pub fn make_pending_call(&mut self, function: Option<HookFunction>) -> Result<Option<crate::hooks::CallReport>, RunError> {
+        let Some(mut call) = self.context.take_pending_call() else {
+            return Ok(None);
+        };
+        if let Some(function) = function {
+            call.function = function;
+        }
+        let Some(mut hooks) = self.hooks.take() else {
+            return Ok(Some(crate::hooks::CallReport::default()));
+        };
+        let mut hook_run = HookRun { run: self, access: Access::Running, noted: Some(Vec::new()), actions: Some(Vec::new()) };
+        let answer = hooks.call(&call, &mut hook_run);
+        let read = hook_run.noted.take().unwrap_or_default();
+        let actions = hook_run.actions.take().unwrap_or_default();
+        self.hooks = Some(hooks);
+        let decision = answer.map_err(|HookError(message)| RunError::hook(&call, self.time, message))?;
+        let decision = match &call.kind {
+            CallKind::Distribution { object, mu } => {
+                let decision = decision.unwrap_or(Decision::Default);
+                self.deliver(*object, mu.id, decision, &call)?;
+                Some(decision)
+            }
+            _ => None,
+        };
+        Ok(Some(crate::hooks::CallReport { decision, read, actions }))
     }
 
     /// Records a distribution hook's answer for the MU, with what the code read (the decision
@@ -567,7 +636,7 @@ impl SimulationRun {
 
     /// Processes the next event, if there is one.
     pub fn step(&mut self) -> Result<Vec<Occurrence>, AdvanceFailure> {
-        let outcome = self.require_initialised().and_then(|()| self.process_next());
+        let outcome = self.require_initialised().and_then(|()| self.resume_calls()).and_then(|()| self.process_next());
         self.hand_over(outcome).map(|((), occurrences)| occurrences)
     }
 
@@ -580,14 +649,14 @@ impl SimulationRun {
     /// events due by `until`, the clock stays at the last one processed, and advancing again
     /// continues exactly as if this had not been split up.
     pub fn advance_bounded(&mut self, until: SimTime, max_events: usize) -> Result<BoundedAdvance, AdvanceFailure> {
-        let outcome = self.require_initialised().and_then(|()| self.process_up_to(until, max_events));
+        let outcome = self.require_initialised().and_then(|()| self.resume_calls()).and_then(|()| self.process_up_to(until, max_events));
         self.hand_over(outcome).map(|(reached, occurrences)| BoundedAdvance { occurrences, reached })
     }
 
     /// Processes at most `max_events` events, however far apart in time they are, and leaves the
     /// clock at the last one. Advancing again continues exactly as if this had not been split up.
     pub fn advance_events(&mut self, max_events: usize) -> Result<Vec<Occurrence>, AdvanceFailure> {
-        let outcome = self.require_initialised().and_then(|()| {
+        let outcome = self.require_initialised().and_then(|()| self.resume_calls()).and_then(|()| {
             for _ in 0..max_events {
                 if self.queue.is_empty() {
                     break;
@@ -831,8 +900,11 @@ enum Access {
 pub struct HookRun<'a> {
     run: &'a mut SimulationRun,
     access: Access,
-    /// What a distribution's code read, while the run keeps the decision record: `None` otherwise.
+    /// What a distribution's code read, while the run keeps the decision record, or any call's
+    /// while a debugger watches it: `None` otherwise.
     noted: Option<Vec<crate::decisions::Read>>,
+    /// What the code did, while a debugger watches the call.
+    actions: Option<Vec<crate::hooks::ActionTaken>>,
 }
 
 impl HookRun<'_> {
@@ -891,6 +963,56 @@ impl HookRun<'_> {
         }
     }
 
+    /// What the code did through the run, each with why it was refused, while a debugger watches
+    /// the call (spec issue 156, PR 3c).
+    fn note_action(&mut self, action: crate::hooks::Action, done: &Result<(), Refusal>) {
+        if let Some(actions) = &mut self.actions {
+            actions.push(crate::hooks::ActionTaken { action, refused: done.as_ref().err().map(|refusal| refusal.0.clone()) });
+        }
+    }
+
+    pub fn move_mu(&mut self, mu: u32, to: u32) -> Result<(), Refusal> {
+        let done = self.move_mu_unnoted(mu, to);
+        self.note_action(crate::hooks::Action::MoveMu { mu, to }, &done);
+        done
+    }
+
+    pub fn place_mu(&mut self, mu: u32, to: u32, at: f64, point: crate::hooks::TriggerPoint) -> Result<(), Refusal> {
+        let done = self.place_mu_unnoted(mu, to, at, point);
+        self.note_action(crate::hooks::Action::PlaceMu { mu, to, at, point }, &done);
+        done
+    }
+
+    pub fn set_process_time(&mut self, object: u32, process_time: SimTime) -> Result<(), Refusal> {
+        let done = self.set_process_time_unnoted(object, process_time);
+        self.note_action(crate::hooks::Action::SetProcessTime { object, process_time }, &done);
+        done
+    }
+
+    pub fn set_work_time(&mut self, object: u32, mu: u32, work: SimTime) -> Result<(), Refusal> {
+        let done = self.set_work_time_unnoted(object, mu, work);
+        self.note_action(crate::hooks::Action::SetWorkTime { object, mu, work }, &done);
+        done
+    }
+
+    pub fn pause(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
+        let done = self.pause_unnoted(object, on);
+        self.note_action(crate::hooks::Action::Pause { object, on }, &done);
+        done
+    }
+
+    pub fn stop(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
+        let done = self.stop_unnoted(object, on);
+        self.note_action(crate::hooks::Action::Stop { object, on }, &done);
+        done
+    }
+
+    pub fn call_at(&mut self, after: SimTime, function: HookFunction, data: u32) -> Result<(), Refusal> {
+        let done = self.call_at_unnoted(after, function, data);
+        self.note_action(crate::hooks::Action::CallAt { after, function, data }, &done);
+        done
+    }
+
     fn allow(&self, needs_running: bool) -> Result<(), Refusal> {
         match self.access {
             Access::ReadOnly => Err(Refusal::new("the hook before Reset may only read and log")),
@@ -916,7 +1038,7 @@ impl HookRun<'_> {
     /// Moves the MU from the object holding it into another that takes it now, connected or not,
     /// whatever the MU is doing: work on it stops. Its old object's hook on exit and its new
     /// object's hook on entry run after this call.
-    pub fn move_mu(&mut self, mu: u32, to: u32) -> Result<(), Refusal> {
+    fn move_mu_unnoted(&mut self, mu: u32, to: u32) -> Result<(), Refusal> {
         self.allow(true)?;
         let from = self.holder(mu)?;
         self.exists(to)?;
@@ -973,7 +1095,7 @@ impl HookRun<'_> {
     /// and within the gap of no other MU. `move_mu` puts it on as an object without geometry would,
     /// its booking point at the start. Its hooks run as for `move_mu`, the conveyor's on entry at
     /// the rear once its rear is on if it hangs behind the start.
-    pub fn place_mu(&mut self, mu: u32, to: u32, at: f64, point: crate::hooks::TriggerPoint) -> Result<(), Refusal> {
+    fn place_mu_unnoted(&mut self, mu: u32, to: u32, at: f64, point: crate::hooks::TriggerPoint) -> Result<(), Refusal> {
         self.allow(true)?;
         let from = self.holder(mu)?;
         self.exists(to)?;
@@ -1013,14 +1135,14 @@ impl HookRun<'_> {
     }
 
     /// Changes a Station's process time from its next MU on, as an intervention does.
-    pub fn set_process_time(&mut self, object: u32, process_time: SimTime) -> Result<(), Refusal> {
+    fn set_process_time_unnoted(&mut self, object: u32, process_time: SimTime) -> Result<(), Refusal> {
         self.allow(false)?;
         self.run.set_process_time(object, process_time).map_err(|error| Refusal::new(error.to_string()))
     }
 
     /// Gives the MU in work at a Station this much work from now: from a hook on entry, its own
     /// process time.
-    pub fn set_work_time(&mut self, object: u32, mu: u32, work: SimTime) -> Result<(), Refusal> {
+    fn set_work_time_unnoted(&mut self, object: u32, mu: u32, work: SimTime) -> Result<(), Refusal> {
         self.allow(true)?;
         self.exists(object)?;
         let run = &mut *self.run;
@@ -1030,12 +1152,12 @@ impl HookRun<'_> {
     }
 
     /// Pauses the object, or ends that.
-    pub fn pause(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
+    fn pause_unnoted(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
         self.interrupt(object, if on { EventType::PauseOn } else { EventType::PauseOff })
     }
 
     /// Stops the object by hand, or ends that.
-    pub fn stop(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
+    fn stop_unnoted(&mut self, object: u32, on: bool) -> Result<(), Refusal> {
         self.interrupt(object, if on { EventType::StopOn } else { EventType::StopOff })
     }
 
@@ -1046,7 +1168,7 @@ impl HookRun<'_> {
     }
 
     /// Calls `function` again `after` from now, with `data`.
-    pub fn call_at(&mut self, after: SimTime, function: HookFunction, data: u32) -> Result<(), Refusal> {
+    fn call_at_unnoted(&mut self, after: SimTime, function: HookFunction, data: u32) -> Result<(), Refusal> {
         self.allow(false)?;
         let at = self.run.time + after;
         self.run.push_event(at, EventType::Timer { function, data }, NO_OBJECT);

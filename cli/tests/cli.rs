@@ -953,3 +953,18 @@ fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
     assert!(!refused.status.success(), "{refused:?}");
     assert_ne!(json_of(&refused)["kind"], "invalid_input", "refused for the claim: {}", stdout(&refused));
 }
+
+#[test]
+fn debug_stops_before_a_hook_and_takes_one_letter_commands() {
+    let folder = folder_with_code("debug");
+    let input = "t {\"n\": 1, \"left\": \"Right\", \"right\": \"Left\"}\ns\n\nb hook=timer\nq\n";
+    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", "object=Fork,call=3"], input);
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains("stopped before routing.every_nth (distribution) at Fork"), "{printed}");
+    assert!(printed.contains("will routing.every_nth"), "{printed}");
+    assert!(printed.contains("answer to Left"), "the third MU goes left: {printed}");
+    assert!(printed.contains("tried routing.every_nth") && printed.contains("answer to Right"), "{printed}");
+    assert!(printed.contains("01:00:00  stopped before routing.report (timer)"), "{printed}");
+    assert!(printed.contains("does call again after 01:00:00 with 0"), "{printed}");
+}

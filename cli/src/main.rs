@@ -11,6 +11,7 @@
 //! `describe` sums up a model, `graph` asks about its structure, and `export` writes it for graph
 //! tools.
 
+mod debug;
 mod tables;
 
 use clap::{Args, Parser, Subcommand};
@@ -132,6 +133,32 @@ enum Command {
         /// `verification` or `validation`.
         #[arg(long, default_value = "verification")]
         stage: String,
+    },
+    /// Debugs a model's user code: runs it, stopping just before a hook is called, shows the
+    /// call, the objects around it and what the call will do, then takes commands, one letter
+    /// and Enter each: c continue, s step, b breakpoints, o objects, t try, q quit, ? help.
+    Debug {
+        #[arg(long)]
+        models: PathBuf,
+        /// The model file, such as `line.json`; or give --run.
+        path: Option<String>,
+        /// A stored run to reproduce, such as `run-3`, instead of the model file.
+        #[arg(long)]
+        run: Option<String>,
+        /// With --run, which observation.
+        #[arg(long)]
+        observation: Option<u32>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        deterministic: bool,
+        /// Where the run ends: a day for a model file, its own end for a run.
+        #[arg(long)]
+        to: Option<String>,
+        /// Where to stop, as `key=value,...` with function, object, hook, call and after, or a
+        /// bare function (with a dot) or instance; again for more. Every call if left out.
+        #[arg(long = "break")]
+        breakpoints: Vec<String>,
     },
     /// Runs an experiment on a model file in a models folder, waits for it, prints its results
     /// and keeps them in the folder's results store.
@@ -586,6 +613,25 @@ fn main() -> ExitCode {
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
             Ok(status["stage"] != "draft")
+        }),
+        Some(Command::Debug { models, path, run, observation, seed, deterministic, to, breakpoints }) => catalogue(&models).and_then(|catalogue| {
+            let mut input = which(path, run);
+            if let Some(observation) = observation {
+                input["observation"] = json!(observation);
+            }
+            if let Some(seed) = seed {
+                input["seed"] = json!(seed);
+            }
+            if deterministic {
+                input["deterministic"] = json!(true);
+            }
+            if let Some(to) = to {
+                input["to"] = json!(to);
+            }
+            if !breakpoints.is_empty() {
+                input["breakpoints"] = json!(breakpoints.iter().map(|typed| debug::breakpoint(typed)).collect::<Result<Vec<_>, _>>()?);
+            }
+            debug::run(&catalogue, input, std::io::stdin().lock(), &mut std::io::stdout())
         }),
         Some(Command::Run { models, model, seed, length, warm_up, observations, label, deterministic }) => catalogue(&models).and_then(|catalogue| {
             let mut input = json!({ "model": model, "seed": seed, "length": length, "deterministic": deterministic });

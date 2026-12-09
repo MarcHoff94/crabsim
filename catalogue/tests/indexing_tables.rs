@@ -24,7 +24,8 @@ fn setup(name: &str) -> Setup {
 #[test]
 fn get_attributes_gives_an_indexing_tables_dwell_time_and_cycle() {
     let setup = setup("table_attributes");
-    let rotor = setup.ok("get_attributes", json!({ "path": "rotor.json", "target": { "instance": "Rotor" } }));
+    // `all`, since get_attributes leaves out what is set nowhere by default (spec issue 258, PR 3).
+    let rotor = setup.ok("get_attributes", json!({ "path": "rotor.json", "target": { "instance": "Rotor" }, "all": true }));
     assert_eq!(rotor["built_in_class"], "IndexingTable");
     assert_eq!(rotor["table"], json!({ "dwell_time": "00:00:10", "cycle_time": "00:00:12" }));
     let names: Vec<&str> = rotor["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();

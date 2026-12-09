@@ -281,6 +281,70 @@ fn paths_give_the_shortest_then_the_others_and_how_many_there_are() {
     assert_eq!((none["others"].clone(), none["count"].clone()), (json!([]), json!(0)));
 }
 
+/// Frames and totes into a Split, whose rules send Frames to Weld unless Weld holds an MU, and
+/// everything else to the Mill, then Shipping.
+fn split_by_rules(rules: Value) -> String {
+    json!({
+        "format_version": 3,
+        "classes": [{ "name": "Frame", "parent": "MU" }],
+        "instances": [
+            { "name": "Frames", "class": "Source", "attributes": { "interval": "30", "mu_class": "Frame" } },
+            { "name": "Totes", "class": "Source", "attributes": { "interval": "10" } },
+            { "name": "Split", "class": "Station", "attributes": { "process_time": "0", "distribution": { "rules": rules } } },
+            { "name": "Weld", "class": "Station", "attributes": { "process_time": "4" } },
+            { "name": "Mill", "class": "Station", "attributes": { "process_time": "4" } },
+            { "name": "Shipping", "class": "Drain" }
+        ],
+        "connections": [
+            { "from": "Frames", "to": "Split", "exit": 1, "entrance": 1 },
+            { "from": "Totes", "to": "Split", "exit": 1, "entrance": 2 },
+            { "from": "Split", "to": "Weld", "exit": 1, "entrance": 1 },
+            { "from": "Split", "to": "Mill", "exit": 2, "entrance": 1 },
+            { "from": "Weld", "to": "Shipping", "exit": 1, "entrance": 1 },
+            { "from": "Mill", "to": "Shipping", "exit": 1, "entrance": 2 }
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn paths_follow_the_rules_for_one_mu_class() {
+    let setup = setup("paths-rules");
+    setup.folder.write("split.json", &split_by_rules(json!(["when class = Frame then to Weld", "otherwise to Mill"])));
+    // From a Source, for its MU class: Frames never go to the Mill.
+    let frames = query(&setup, "split.json", json!({ "kind": "paths", "from": "Frames", "to": "Shipping" }));
+    assert_eq!(frames["mu_class"], json!("Frame"));
+    assert_eq!(frames["shortest"], json!(["Frames", "Split", "Weld", "Shipping"]));
+    assert_eq!((frames["others"].clone(), frames["count"].clone()), (json!([]), json!(1)));
+    assert_eq!(frames.get("depends_on_run"), None);
+    // From the Split, for the built-in MU: only the Mill.
+    let totes = query(&setup, "split.json", json!({ "kind": "paths", "from": "Split", "to": "Shipping", "mu_class": "MU" }));
+    assert_eq!(totes["shortest"], json!(["Split", "Mill", "Shipping"]));
+    assert_eq!(totes["count"], json!(1));
+    // From the Split without a class: every route, as before.
+    let all = query(&setup, "split.json", json!({ "kind": "paths", "from": "Split", "to": "Shipping" }));
+    assert_eq!((all["count"].clone(), all.get("mu_class")), (json!(2), None));
+    // A class the model hasn't.
+    let refused = setup.error("query_model", json!({ "path": "split.json", "query": { "kind": "paths", "from": "Split", "to": "Shipping", "mu_class": "Door" } }));
+    assert!(refused.message.contains("no MU class called Door"), "{}", refused.message);
+}
+
+#[test]
+fn a_step_a_figure_decides_depends_on_the_run() {
+    let setup = setup("paths-run");
+    let figure = "when Weld.mus now >= 1 then to Mill";
+    setup.folder.write("split.json", &split_by_rules(json!([figure, "when class = Frame then to Weld", "otherwise to Mill"])));
+    let frames = query(&setup, "split.json", json!({ "kind": "paths", "from": "Frames", "to": "Shipping" }));
+    assert_eq!(frames["count"], json!(2));
+    assert_eq!(
+        frames["depends_on_run"],
+        json!([{ "from": "Split", "to": "Weld", "lines": [figure] }, { "from": "Split", "to": "Mill", "lines": [figure] }])
+    );
+    // Totes go to the Mill whatever the figure.
+    let totes = query(&setup, "split.json", json!({ "kind": "paths", "from": "Totes", "to": "Shipping" }));
+    assert_eq!((totes["count"].clone(), totes.get("depends_on_run")), (json!(1), None));
+}
+
 #[test]
 fn a_path_never_passes_an_object_twice() {
     let setup = setup("paths-loop");

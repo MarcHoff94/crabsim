@@ -392,6 +392,10 @@ enum GraphKind {
         /// The largest totals first, as for a critical path, rather than the smallest.
         #[arg(long)]
         largest: bool,
+        /// Only the routes MUs of this class can take, as the rules decide. From a Source, its
+        /// MU class when left out.
+        #[arg(long)]
+        mu_class: Option<String>,
     },
     /// The instances within some connections of one, either way, and the connections between them.
     SubgraphAround {
@@ -755,14 +759,14 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
         GraphKind::Neighbours { on, name } => (on, json!({ "kind": "neighbours", "name": name })),
         GraphKind::Upstream { on, name, steps } => (on, json!({ "kind": "upstream", "name": name, "steps": steps })),
         GraphKind::Downstream { on, name, steps } => (on, json!({ "kind": "downstream", "name": name, "steps": steps })),
-        GraphKind::Paths { on, from, to, weight, figure, largest } => {
+        GraphKind::Paths { on, from, to, weight, figure, largest, mu_class } => {
             let weight = match (weight, figure) {
                 (Some(attribute), _) => json!({ "attribute": attribute }),
                 (None, Some(figure)) => json!({ "figure": figure }),
                 (None, None) => Value::Null,
             };
             let order = if largest { json!("largest") } else { Value::Null };
-            (on, json!({ "kind": "paths", "from": from, "to": to, "weight": weight, "order": order }))
+            (on, json!({ "kind": "paths", "from": from, "to": to, "weight": weight, "order": order, "mu_class": mu_class }))
         }
         GraphKind::SubgraphAround { on, name, steps } => (on, json!({ "kind": "subgraph_around", "name": name, "steps": steps })),
         GraphKind::FindInstances { on, name_contains, class, description_contains, conditions, set_on_instance } => {

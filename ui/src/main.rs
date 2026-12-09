@@ -1201,6 +1201,8 @@ const LIT: Color = Color::srgb(0.45, 0.95, 0.75);
 const LIT_FRAME: Duration = Duration::from_millis(33);
 /// The highlighted route in the Paths tab.
 const ROUTE: Color = Color::srgb(1.0, 0.62, 0.2);
+/// How long a dash of a route's step is that depends on the run, in metres.
+const ROUTE_DASH: f32 = 0.3;
 /// A weighted object's preferred successors in the Paths tab's Strategies view.
 const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
 
@@ -1812,8 +1814,20 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     let between = |from: u32, to: u32| ui.view.connections().iter().find(|connection| connection.from == from && connection.to == to).copied();
     if let Some(route) = ui.paths.highlighted() {
         for pair in route.windows(2) {
-            if let Some(connection) = between(pair[0], pair[1]) {
-                gizmos.arrow(at(connection.start, 0.15), at(connection.end, 0.15), ROUTE).with_tip_length(0.5);
+            let Some(connection) = between(pair[0], pair[1]) else { continue };
+            let (start, end) = (at(connection.start, 0.15), at(connection.end, 0.15));
+            if ui.paths.depends_on_run(pair[0], pair[1]).is_some() {
+                // Dashed: MUs take this step only when the run lets a rule's line hold.
+                let length = start.distance(end);
+                let dashes = (length / ROUTE_DASH).floor().max(1.0) as usize;
+                for dash in (0..dashes).step_by(2) {
+                    let (a, b) = (dash as f32 / dashes as f32, (dash + 1) as f32 / dashes as f32);
+                    gizmos.line(start.lerp(end, a), start.lerp(end, b), ROUTE);
+                }
+                let tip = start.lerp(end, (1.0 - 0.5 / length.max(0.5)).max(0.0));
+                gizmos.arrow(tip, end, ROUTE).with_tip_length(0.5);
+            } else {
+                gizmos.arrow(start, end, ROUTE).with_tip_length(0.5);
             }
         }
         for &id in route {
@@ -2133,7 +2147,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 }
                 _ => dock_asked = dock_summary(panel, inspection.as_ref(), ui.dock.as_ref()),
             },
-            Tab::Paths => paths_tab(panel, &mut ui.paths, ui.view.objects(), ui.view.live_figure("mus_in").is_some()),
+            Tab::Paths => paths_tab(panel, &mut ui.paths, ui.view.objects(), ui.view.live_figure("mus_in").is_some(), &ui.workspace.mu_classes()),
             Tab::Agents => {
                 editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                 history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
@@ -7294,7 +7308,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
-fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool) {
+fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[String]) {
     ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in the inspector.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
@@ -7335,6 +7349,18 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                 });
                 grid.end_row();
             }
+            grid.label("MU class");
+            let shown = paths.mu_class.clone().unwrap_or_else(|| "a Source's, or any".to_string());
+            egui::ComboBox::from_id_salt("paths mu class").selected_text(shown).width(160.0).show_ui(grid, |menu| {
+                menu.selectable_value(&mut paths.mu_class, None, "A Source's, or any")
+                    .on_hover_text("From a Source, the routes its MUs can take; from anywhere else, every route");
+                for class in mu_classes {
+                    menu.selectable_value(&mut paths.mu_class, Some(class.clone()), class).on_hover_text("Only the routes this class's MUs can take, as the rules decide");
+                }
+            })
+            .response
+            .on_hover_text("Follow the rules for one MU class: steps that only the run decides are dashed");
+            grid.end_row();
         });
         if paths.weigh != Weigh::Connections {
             ui.horizontal(|row| {
@@ -7361,6 +7387,16 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                     }
                 }
                 paths.chosen = chosen;
+                if let Some(class) = &found.mu_class {
+                    ui.label(egui::RichText::new(format!("For {class} MUs, as the rules decide.")).weak().small());
+                }
+                if let Some(route) = found.routes.get(paths.chosen) {
+                    for pair in route.ids.windows(2) {
+                        let Some(lines) = found.depends_on_run(pair[0], pair[1]) else { continue };
+                        let name = |id: u32| objects.get(id as usize).map_or("?", |object| object.name.as_str());
+                        ui.label(egui::RichText::new(format!("Dashed, {} to {}: only when the run lets {} hold", name(pair[0]), name(pair[1]), lines.join("; "))).weak().small());
+                    }
+                }
                 if !found.weightless.is_empty() {
                     let names: Vec<&str> = found.weightless.iter().filter_map(|&id| objects.get(id as usize)).map(|object| object.name.as_str()).collect();
                     ui.label(egui::RichText::new(format!("Weighing 0, without the value: {}", names.join(", "))).weak().small());

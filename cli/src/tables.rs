@@ -572,6 +572,15 @@ pub fn answer(answer: &Value) -> String {
             }
             let count = answer["count"].as_u64().unwrap_or_default();
             let more = if answer["more"] == true { "More than " } else { "" };
+            // For one MU class, and the steps only the run decides.
+            let mut class = String::new();
+            if let Some(name) = answer["mu_class"].as_str() {
+                class += &format!("For {name} MUs, as the rules decide\n");
+            }
+            for step in answer["depends_on_run"].as_array().into_iter().flatten() {
+                let lines: Vec<String> = step["lines"].as_array().into_iter().flatten().map(cell).collect();
+                class += &format!("{} -> {} only when the run lets {} hold\n", cell(&step["from"]), cell(&step["to"]), lines.join("; "));
+            }
             if let Some(weighted) = answer.get("weighted") {
                 let first = if weighted["order"] == "largest" { "largest" } else { "smallest" };
                 let mut text = format!("By {}, {first} total first:\n", cell(&weighted["by"]));
@@ -586,7 +595,7 @@ pub fn answer(answer: &Value) -> String {
                     text += "Loops on the way stopped the search before every route was tried, so a heavier route may exist\n";
                 }
                 text += &format!("{more}{} from {from} to {to}\n", counted(count, "path"));
-                return text;
+                return text + &class;
             }
             let mut text = format!("Shortest: {}\n", path(&answer["shortest"]));
             let others = answer["others"].as_array().map_or(&[][..], Vec::as_slice);
@@ -597,7 +606,7 @@ pub fn answer(answer: &Value) -> String {
                 }
             }
             text += &format!("{more}{} from {from} to {to}\n", counted(count, "path"));
-            text
+            text + &class
         }
         "subgraph_around" => {
             let steps = answer["steps"].as_u64().unwrap_or_default();

@@ -86,7 +86,7 @@ pub(crate) fn shown(value: f64) -> f64 {
 
 /// The mean of `values` and its 95% confidence interval (Student's t), the interval `None` for
 /// fewer than two values.
-fn mean_and_interval(values: &[f64]) -> (f64, Option<[f64; 2]>) {
+pub(crate) fn mean_and_interval(values: &[f64]) -> (f64, Option<[f64; 2]>) {
     let n = values.len() as f64;
     let mean = values.iter().sum::<f64>() / n;
     let interval = (values.len() >= 2).then(|| {

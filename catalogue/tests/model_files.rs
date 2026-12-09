@@ -256,6 +256,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("export_model", json!({ "path": "line.json", "format": "cypher" })),
         ("export_model", json!({ "run": "run-1", "format": "neo4j-csv" })),
         ("compare_runs", json!({ "a": "run-1", "b": "run-2" })),
+        ("experiment_table", json!({ "run": "run-1" })),
         ("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "adding a mill" })),
         ("release_model", json!({ "path": "line.json" })),
         ("get_editors", json!({})),

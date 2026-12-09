@@ -29,6 +29,7 @@ mod edit;
 mod editing;
 mod error;
 mod expectations;
+mod experiments;
 mod findings;
 mod export;
 mod folder;

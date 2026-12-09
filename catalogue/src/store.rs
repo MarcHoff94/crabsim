@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 11;
+const TABLES_VERSION: i64 = 12;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS runs (
     stage TEXT,
     check_number INTEGER,
     checked_change INTEGER,
-    expectations TEXT
+    expectations TEXT,
+    experiment TEXT,
+    variant TEXT
 );
 CREATE TABLE IF NOT EXISTS observations (
     run TEXT NOT NULL,
@@ -198,6 +200,15 @@ impl Store {
                 let has: bool = transaction.query_row("SELECT count(*) FROM pragma_table_info('violations') WHERE name = ?1", [column], |row| row.get(0))?;
                 if !has {
                     transaction.execute_batch(&format!("ALTER TABLE violations ADD COLUMN {column} TEXT"))?;
+                }
+            }
+        }
+        // Versions before 12 had no experiments of variants (spec issue 255).
+        if (1..=11).contains(&version) {
+            for column in ["experiment", "variant"] {
+                let has: bool = transaction.query_row("SELECT count(*) FROM pragma_table_info('runs') WHERE name = ?1", [column], |row| row.get(0))?;
+                if !has {
+                    transaction.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"))?;
                 }
             }
         }

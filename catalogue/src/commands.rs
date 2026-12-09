@@ -1408,3 +1408,18 @@ fn name_commands(message: &str, from_command: &[usize], planned: &[Planned]) -> 
     named.push_str(rest);
     named
 }
+
+/// The `edit_model` changes a line of commands makes of `model`, for changes that are never saved,
+/// such as an experiment's variants: macros aren't expanded, and window and macro commands are
+/// refused.
+pub(crate) fn changes_of(line: &str, model: &Model) -> Result<Vec<Change>, String> {
+    match parse(line, model, &Context::default())? {
+        Parsed::Changes(planned) => Ok(planned
+            .iter()
+            .flat_map(|command| command.changes.iter())
+            .map(|change| serde_json::from_value::<Change>(change.clone()).expect("the parser writes changes edit_model reads"))
+            .collect()),
+        Parsed::Window(_) => Err("goto, speed, seed, open and validate are for the window".to_string()),
+        Parsed::Macro(_) | Parsed::Sequence(_) => Err("macros can't be saved, removed or run here: write their commands out".to_string()),
+    }
+}

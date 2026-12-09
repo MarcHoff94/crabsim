@@ -599,6 +599,31 @@ pub struct StartRunInput {
     /// Seconds to wait, from 1 to 60, for the run to end before answering, as run_status would.
     /// Left out, the answer comes at once.
     pub wait: Option<u32>,
+    /// Variants of the model to run beside it, each a run of its own with the same seed and
+    /// observations, grouped under this run as an experiment. Never saved.
+    #[serde(default)]
+    pub variants: Vec<VariantInput>,
+}
+
+/// A variant of an experiment's model: changes applied to a copy of it, never saved.
+#[derive(Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct VariantInput {
+    /// Its name in the experiment's table, such as "two more mills".
+    pub label: String,
+    /// `edit_model` changes, such as {"change": "set_attribute", ...}, applied in order.
+    #[serde(default)]
+    pub changes: Vec<serde_json::Value>,
+    /// Commands as run_commands reads them, such as `set Buffer 1.capacity 5; set Mill.process_time 50s`,
+    /// applied after `changes`.
+    pub commands: Option<String>,
+}
+
+/// A variant's run.
+#[derive(Serialize, JsonSchema)]
+pub struct VariantRun {
+    pub label: String,
+    pub run: String,
 }
 
 
@@ -617,7 +642,40 @@ pub struct StartRunOutput {
     /// expectations and wasn't verified as it is now: get_status gives its stage once they end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verification: Vec<String>,
+    /// Each variant's run, in the order given: experiment_table gives them as a table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<VariantRun>,
 }
+
+/// The model a variant makes of `base`, refused naming the change or command that can't apply,
+/// or a change to what was agreed: variants are compared on the same lines.
+pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput) -> Result<crabsim_model::Model, OperationError> {
+    let named = |why: String| OperationError::invalid_input(format!("variants/{place} ({}): {why}", variant.label));
+    let mut changes = Vec::new();
+    for (at, change) in variant.changes.iter().enumerate() {
+        let change: crate::edit::Change = serde_json::from_value(change.clone()).map_err(|error| named(format!("changes/{at} isn't a change edit_model reads: {error}")))?;
+        changes.push(change);
+    }
+    let rename = |mut error: OperationError| {
+        error.message = format!("variants/{place} ({}): {}", variant.label, error.message);
+        error
+    };
+    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None).map_err(rename)?.0 };
+    if let Some(commands) = &variant.commands {
+        let changes = crate::commands::changes_of(commands, &model).map_err(|why| named(format!("commands: {why}")))?;
+        model = crate::edit::apply(&model, changes, true, None).map_err(|mut error| {
+            error.message = format!("variants/{place} ({}), its commands: {}", variant.label, error.message);
+            error
+        })?.0;
+    }
+    if model.expectations != base.expectations || model.requests != base.requests || model.stages != base.stages {
+        return Err(named("a variant changes the model, not its expectations, requests or stages, so that every variant is judged on the same lines".to_string()));
+    }
+    Ok(model)
+}
+
+/// The longest an experiment may be: variants, the base included, times observations.
+pub const MAX_EXPERIMENT: u64 = 10_000;
 
 /// A model file read and checked for running.
 pub(crate) struct Prepared {
@@ -633,10 +691,15 @@ pub(crate) struct Prepared {
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
     let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
     let model = crabsim_model::load(text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
+    prepare_model(catalogue, &format!("`{path}`"), model, changed_outside)
+}
+
+/// Checks `model`, called `what` in a refusal, for running, with its code.
+pub(crate) fn prepare_model(catalogue: &Catalogue, what: &str, model: crabsim_model::Model, changed_outside: bool) -> Result<Prepared, OperationError> {
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let description = model
         .to_description_in(catalogue.folder().root(), crabsim_model::crabsim_code::Options::default())
-        .map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
+        .map_err(|problems| OperationError::invalid_model(what, &problems))?;
     let canonical = model.save();
     let hash: String = Sha256::digest(canonical.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(Prepared { model, description, canonical, hash, changed_outside })
@@ -662,6 +725,10 @@ pub(crate) struct Launch {
     pub deterministic: bool,
     pub label: Option<String>,
     pub check: Option<CheckPart>,
+    /// The experiment it is part of, by its base run's id, and for a variant its changes as
+    /// JSON.
+    pub experiment: Option<String>,
+    pub variant: Option<String>,
 }
 
 /// Records a run of a prepared model in the store and queues its observations, giving its id.
@@ -684,8 +751,8 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         }
     };
     store.connection().execute(
-        "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, stage, check_number, checked_change, expectations)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, stage, check_number, checked_change, expectations, experiment, variant)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             path,
             prepared.canonical,
@@ -705,6 +772,8 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
             check_number,
             change,
             judged,
+            launch.experiment,
+            launch.variant,
         ],
     )?;
     let number = store.connection().last_insert_rowid();
@@ -737,7 +806,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
 
 impl Operation for StartRun {
     const NAME: &'static str = "start_run";
-    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the models folder: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Give `wait`, up to 60 seconds, to have a short run's end waited for, saving a call to run_status. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so a variant gets common random numbers with its original, and their difference has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide.";
+    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the models folder: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Give `wait`, up to 60 seconds, to have a short run's end waited for, saving a call to run_status. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so a variant gets common random numbers with its original, and their difference has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide. `variants` runs variants beside it, needing no file or claim: each a label with edit_model `changes` and/or run_commands `commands` on a copy never saved, not touching expectations, requests or stages, its own run with the same seeds; at most 10,000 observations in all. experiment_table compares them.";
     const EFFECT: Effect = Effect::Additive;
     type Input = StartRunInput;
     type Output = StartRunOutput;
@@ -757,6 +826,23 @@ impl Operation for StartRun {
         }
         let (_, text) = read_file(catalogue, &input.model)?;
         let prepared = prepare(catalogue, &input.model, &text)?;
+        let runs = (input.variants.len() as u64 + 1) * u64::from(observations);
+        if !input.variants.is_empty() && runs > MAX_EXPERIMENT {
+            return Err(OperationError::invalid_input(format!(
+                "{} variants and the base of {observations} observations each make {runs} observations: at most {MAX_EXPERIMENT} in one experiment",
+                input.variants.len()
+            )));
+        }
+        let mut labels = std::collections::HashSet::new();
+        let mut variants = Vec::new();
+        for (place, variant) in input.variants.iter().enumerate() {
+            if !labels.insert(variant.label.as_str()) {
+                return Err(OperationError::invalid_input(format!("variants/{place}: another variant is labelled `{}` too: give each its own label", variant.label)));
+            }
+            let model = variant_model(&prepared.model, place, variant)?;
+            let what = format!("variant `{}` of `{}`", variant.label, input.model);
+            variants.push(prepare_model(catalogue, &what, model, prepared.changed_outside)?);
+        }
         // An experiment is verified first, unless its model already is as it is now (ADR 0030).
         let verification = if input.deterministic { Vec::new() } else { crate::stages::verify_if_unchecked(catalogue, &input.model, &prepared)? };
         let launch = Launch {
@@ -767,18 +853,45 @@ impl Operation for StartRun {
             deterministic: input.deterministic,
             label: input.label.clone(),
             check: None,
+            experiment: None,
+            variant: None,
         };
         let id = launch_run(catalogue, &input.model, &prepared, launch)?;
+        let mut runs = Vec::new();
+        if !variants.is_empty() {
+            let store = catalogue.store()?;
+            store.connection().execute("UPDATE runs SET experiment = ?1 WHERE number = ?2", params![id, run_number(&id)?])?;
+            drop(store);
+            for (variant, prepared) in input.variants.iter().zip(&variants) {
+                let changes = serde_json::json!({ "changes": variant.changes, "commands": variant.commands });
+                let launch = Launch {
+                    seed: input.seed,
+                    length,
+                    warm_up,
+                    observations,
+                    deterministic: input.deterministic,
+                    label: Some(variant.label.clone()),
+                    check: None,
+                    experiment: Some(id.clone()),
+                    variant: Some(changes.to_string()),
+                };
+                runs.push(VariantRun { label: variant.label.clone(), run: launch_run(catalogue, &input.model, prepared, launch)? });
+            }
+        }
         let changed_outside = prepared.changed_outside;
         let Some(wait) = input.wait else {
-            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification });
+            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification, variants: runs });
         };
         // Waits for a short run, saving the agent a call to run_status.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(wait));
         loop {
             let status = RunStatus::run(catalogue, RunInput { run: id.clone() })?;
-            if !matches!(status.state, RunState::Queued | RunState::Running) || std::time::Instant::now() >= deadline {
-                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification });
+            let mut ended = !matches!(status.state, RunState::Queued | RunState::Running);
+            for variant in &runs {
+                ended &= !matches!(RunStatus::run(catalogue, RunInput { run: variant.run.clone() })?.state, RunState::Queued | RunState::Running);
+            }
+            if ended || std::time::Instant::now() >= deadline {
+                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification, variants: runs });
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

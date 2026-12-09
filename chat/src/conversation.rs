@@ -33,6 +33,10 @@ pub struct Setup {
     /// The `crabsim-mcp` the agent starts, with the models folder, under its own identity.
     pub mcp: PathBuf,
     pub operations: Operations,
+    /// The first message, with the user's `agents.md` in full (ADR 0035,
+    /// `crabsim_catalogue::FirstMessage::in_full`): appended to the agent's own system prompt where
+    /// it offers that, and otherwise sent with the user's first message, after crabsim's note.
+    pub first_message: String,
 }
 
 /// Where the conversation is.
@@ -323,6 +327,9 @@ pub struct Header {
     pub commands: Vec<SlashCommand>,
     /// A message sent while it works goes into the running turn.
     pub steers: bool,
+    /// Whether the agent takes text appended to its own system prompt (`systemPrompt` in `append`
+    /// mode), where the first message then goes.
+    pub appends: bool,
 }
 
 /// One of the agent's own commands, such as Copilot's `/model`.
@@ -344,6 +351,10 @@ pub fn is_command(text: &str) -> bool {
 /// The agents known to take a prompt sent during a turn into that turn: Claude's ACP adapter, as
 /// the design round found. Others get the message once their turn ends.
 const STEERING_AGENTS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
+
+/// Agents known to take `systemPrompt` in `append` mode without advertising it: Claude's adapter
+/// 0.115 advertises only `override` but appends to Claude Code's own prompt.
+const APPENDING_AGENTS: [&str; 2] = STEERING_AGENTS;
 
 #[derive(Debug, Clone)]
 enum Asked {
@@ -834,17 +845,28 @@ impl Conversation {
         self.agent_name = Some(name.to_string());
     }
 
-    /// crabsim's note as the agent is sent it: `NOTE`, and for an agent crabsim started, where its
-    /// drafts folder is and how to use it (spec issue 251).
+    /// crabsim's note as the agent is sent it with the user's first message: `NOTE`, for an agent
+    /// crabsim started where its drafts folder is (spec issue 251), and the first message when the
+    /// agent's system prompt doesn't take it (ADR 0035).
     pub fn note(&self) -> String {
-        match &self.agent_name {
-            Some(name) => format!(
-                "{NOTE} The model file format is files in {}: index.md, the overview, names each topic's file, so read only the one you need. Your drafts folder is {}: generate a model or a batch with a script if you like, save it there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you.",
-                self.setup.models.join(crabsim_catalogue::CRABSIM_FOLDER).join(crabsim_catalogue::FORMAT_FOLDER).display(),
-                crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display()
-            ),
-            None => NOTE.to_string(),
+        let mut note = NOTE.to_string();
+        if let Some(name) = &self.agent_name {
+            note += &format!(" Your drafts folder is {}. The `crabsim` CLI in your shell acts as you.", crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display());
         }
+        if !self.header.appends && !self.setup.first_message.is_empty() {
+            note += "\n\n";
+            note += &self.setup.first_message;
+        }
+        note
+    }
+
+    /// What a session is opened with beside its folder and MCP server: the first message appended
+    /// to the agent's own system prompt, where it takes that.
+    fn session_params(&self, mut params: Value) -> Value {
+        if self.header.appends && !self.setup.first_message.is_empty() {
+            params["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": self.setup.first_message }] });
+        }
+        params
     }
 
     /// The `crabsim-mcp` the agent starts, as `session/new` gives it.
@@ -868,7 +890,8 @@ impl Conversation {
     fn open_session(&mut self) {
         let models = self.setup.models.display().to_string();
         let server = self.mcp_server();
-        self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
+        let params = self.session_params(json!({ "cwd": models, "mcpServers": [server] }));
+        self.request("session/new", params, Asked::NewSession);
         self.phase = Phase::Starting;
     }
 
@@ -1010,6 +1033,8 @@ impl Conversation {
                 self.header.agent = Some(format!("{name} {}", info["version"].as_str().unwrap_or_default()).trim().to_string());
                 let named = |known: &str| self.header.agent_name.contains(known);
                 self.header.steers = result["agentCapabilities"]["_meta"]["steering"] == true || STEERING_AGENTS.iter().any(|known| named(known));
+                self.header.appends =
+                    result["agentCapabilities"]["sessionCapabilities"]["systemPrompt"]["mode"]["append"].is_object() || APPENDING_AGENTS.iter().any(|known| named(known));
                 if result["protocolVersion"].as_u64().is_some_and(|version| version != PROTOCOL_VERSION) {
                     self.info(format!("The agent speaks protocol version {}; crabsim speaks {PROTOCOL_VERSION}", result["protocolVersion"]));
                 }
@@ -1539,7 +1564,7 @@ impl Conversation {
         self.opening = true;
         self.header.title = Some(earlier.name());
         let models = self.setup.models.display().to_string();
-        let params = json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.mcp_server()] });
+        let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.mcp_server()] }));
         if self.offers.load {
             self.request("session/load", params, Asked::Load { earlier });
         } else {

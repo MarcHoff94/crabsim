@@ -42,16 +42,8 @@ fn timeout(typed: &str) -> Result<std::time::Duration, String> {
         .ok_or_else(|| "not a time: write it as 600s, 10min, 10:00 or 600 for seconds".to_string())
 }
 
-/// What a harness shows its agent about the server as a whole.
-const INSTRUCTIONS: &str = "crabsim is a discrete-event material-flow simulator. Models are JSON files in one models folder, named by their path inside it. \
-How models are written and how their objects behave is the model file format, in an overview and nine topics: model_file_format gives the overview, and one topic with `topic`, such as `code` for writing a module. \
-To understand a model, start with describe_model, a summary whose size doesn't grow with the model, then narrow down with query_model (neighbours, upstream, downstream, paths, subgraph_around, find_instances, class_tree) rather than reading the whole file. \
-Typical work: list_models and describe_model, get_attributes to see an object's values and where they come from, edit_model to change a model with a batch of changes, or write_model for a new one; then start_run, poll run_status until it's done, and read run_results. \
-Every run's results stay in a results store, which query_results reads with SQL to compare runs and models. \
-Starting a session on a model, call get_status first: it gives the model's stage, the user's requests, every expectation's verdict and the next step.";
-
-/// What agents did around crabsim in the trials, and how to do it with it instead (spec issue 251).
-const WORKING_AROUND: &str = "Generate a model or a batch with a script if you like: save it in your drafts folder and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context and sending it again. A whole model written without `expectations`, `requests` and `stages` keeps the file's own. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you where crabsim knows your shell; elsewhere give it `call --agent <your name>`.";
+/// How an agent uses its drafts folder, after its path (spec issue 251).
+const DRAFTS: &str = "save a model or a batch a script of yours writes there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context and sending it again.";
 
 struct Server {
     catalogue: Arc<Catalogue>,
@@ -60,7 +52,8 @@ struct Server {
     /// The agent's name once known, from `--agent` or the harness, which names its drafts folder.
     name: std::sync::Mutex<Option<String>>,
     tools: Vec<Tool>,
-    /// The instructions for agents, with a warning first when this build is out of date.
+    /// The instructions for agents: the first message, with a warning first when this build is out
+    /// of date (ADR 0035).
     instructions: String,
 }
 
@@ -82,10 +75,10 @@ impl Server {
         let drafts = self.catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER);
         let known = self.name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let folder = match (known, self.catalogue.drafts_folder()) {
-            (Some(_), Some(folder)) => format!("Your drafts folder is {}.", folder.display()),
-            _ => format!("Your drafts folder is {}{}<your name>, your name being the one your claims show.", drafts.display(), std::path::MAIN_SEPARATOR),
+            (Some(_), Some(folder)) => folder.display().to_string(),
+            _ => format!("{}{}<your name>, your name being the one your claims show", drafts.display(), std::path::MAIN_SEPARATOR),
         };
-        format!("{} {folder}", self.instructions)
+        with_drafts(&self.instructions, &folder)
     }
 
     /// The harness's name for the agent, unless `--agent` gave one.
@@ -117,35 +110,40 @@ impl Server {
                     .with_annotations(annotations)
             })
             .collect();
+        // The files the first message points at, written for an agent with file tools (issue 58).
+        if let Err(error) = crabsim_catalogue::write_format_files(catalogue.folder()) {
+            eprintln!("the model file format couldn't be written into the models folder's .crabsim: {error}");
+        }
+        if let Err(error) = crabsim_catalogue::write_results_tables(catalogue.folder()) {
+            eprintln!("the results store's tables couldn't be described in the models folder's .crabsim: {error}");
+        }
+        if let Err(error) = crabsim_catalogue::write_defaults(catalogue.folder()) {
+            eprintln!("crabsim's defaults for agents couldn't be written into the models folder's .crabsim: {error}");
+        }
+        // The first message, the user's `agents.md` named in it (ADR 0035).
+        let first = catalogue.first_message().naming_agents();
         let instructions = match staleness(OutOfDate::now()) {
             Some(warning) => {
                 eprintln!("{warning}");
-                format!("{warning}
-
-{INSTRUCTIONS}")
+                format!("{warning}\n\n{first}")
             }
-            None => INSTRUCTIONS.to_string(),
+            None => first,
         };
-        // The format as a file an agent with file tools searches without a call (issue 58).
-        let instructions = match crabsim_catalogue::write_format_files(catalogue.folder()) {
-            Ok((index, _)) => format!("{instructions} The format is also files: the overview {}, naming each topic's file beside it, so read only the topic you need.", index.display()),
-            Err(error) => {
-                eprintln!("the model file format couldn't be written into the models folder's .crabsim: {error}");
-                instructions
-            }
-        };
-        // The results store's tables likewise, for query_results.
-        let instructions = match crabsim_catalogue::write_results_tables(catalogue.folder()) {
-            Ok(tables) => format!("{instructions} The results store's tables, columns and statistics, for query_results, are the file {}.", tables.display()),
-            Err(error) => {
-                eprintln!("the results store's tables couldn't be described in the models folder's .crabsim: {error}");
-                instructions
-            }
-        };
-        let instructions = format!("{instructions} {}", crabsim_catalogue::PROCESS);
-        let instructions = format!("{instructions} {WORKING_AROUND}");
+        let longest = with_drafts(&instructions, &catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER).join("an-agents-name").display().to_string());
+        if longest.chars().count() > crabsim_catalogue::INSTRUCTIONS_LIMIT {
+            eprintln!(
+                "crabsim-mcp's instructions are {} characters, more than the {} a harness such as Claude Code may show its agent: it may cut them short. Shorten the user's own guidance for agents (agent/agents.md).",
+                longest.chars().count(),
+                crabsim_catalogue::INSTRUCTIONS_LIMIT
+            );
+        }
         Server { catalogue: Arc::new(catalogue), named: agent.is_some(), name: std::sync::Mutex::new(agent.map(str::to_string)), tools, instructions }
     }
+}
+
+/// The instructions with the agent's drafts folder `folder` after them.
+fn with_drafts(instructions: &str, folder: &str) -> String {
+    format!("{instructions}\n\nYour drafts folder is {folder}: {DRAFTS}")
 }
 
 fn object(schema: &Value) -> JsonObject {
@@ -225,8 +223,18 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::staleness;
-    use crabsim_catalogue::OutOfDate;
+    use super::{staleness, with_drafts};
+    use crabsim_catalogue::{first_message, OutOfDate, INSTRUCTIONS_LIMIT};
+
+    /// Claude Code is reported to cut a server's instructions at 2,048 characters, so crabsim's own,
+    /// with a long drafts folder and the staleness warning, stay within them (ADR 0035).
+    #[test]
+    fn crabsims_instructions_stay_within_what_a_harness_shows() {
+        let warning = staleness(OutOfDate::of("abc1234", Some("def5678"))).expect("out of date");
+        let drafts = r"C:\Users\someone-with-a-long-name\Documents\crabsim-models\.crabsim\drafts\claude-agent-acp";
+        let instructions = with_drafts(&format!("{warning}\n\n{}", first_message()), drafts);
+        assert!(instructions.chars().count() <= INSTRUCTIONS_LIMIT, "{} characters: {instructions}", instructions.chars().count());
+    }
 
     #[test]
     fn a_server_built_from_another_commit_than_its_source_says_it_is_out_of_date() {

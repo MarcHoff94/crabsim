@@ -48,17 +48,21 @@ impl Server {
         assert_eq!(initialised["serverInfo"]["name"], "crabsim", "{initialised}");
         assert!(initialised["capabilities"]["tools"].is_object(), "{initialised}");
         let instructions = initialised["instructions"].as_str().unwrap_or_default();
-        assert!(instructions.contains("get_status") && instructions.contains("Verify"), "the process is described: {instructions}");
+        assert!(instructions.contains("get_status") && instructions.contains("add_request"), "the first message is given: {instructions}");
+        assert!(instructions.chars().count() <= 2048, "within what Claude Code shows: {}", instructions.chars().count());
         // The model file format as a file an agent searches without a call (issue 58).
         let index = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("format").join("index.md");
-        assert!(index.is_file() && instructions.contains(&index.display().to_string()), "the format's index is a file the instructions name: {instructions}");
+        assert!(index.is_file() && instructions.contains(".crabsim/format/index.md"), "the format's index is a file the instructions name: {instructions}");
         let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
         assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
         // Its own drafts folder, by the name it gave, and how to use it (spec issue 251).
         let drafts = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("drafts").join("crabsim-test");
-        assert!(instructions.contains(&format!("Your drafts folder is {}.", drafts.display())), "{instructions}");
+        assert!(instructions.contains(&format!("Your drafts folder is {}:", drafts.display())), "{instructions}");
         assert!(drafts.is_dir(), "made as the name became known");
         assert!(instructions.contains("never in a scratch copy") && instructions.contains("`file`"), "{instructions}");
+        // crabsim's defaults, to read and copy (ADR 0035).
+        let defaults = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("defaults").join("first-message.md");
+        assert!(defaults.is_file(), "crabsim's first message is written into .crabsim/defaults");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }

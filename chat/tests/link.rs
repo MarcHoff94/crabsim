@@ -13,7 +13,7 @@ fn recording(name: &str) -> PathBuf {
 }
 
 fn setup(models: &Path) -> Setup {
-    Setup { models: models.to_path_buf(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim() }
+    Setup { models: models.to_path_buf(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message() }
 }
 
 /// Polls until `done` holds, or fails after a few seconds.

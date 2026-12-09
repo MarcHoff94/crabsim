@@ -6,7 +6,7 @@ use crabsim_chat::{Conversation, Entry, NOTE, Operations, Phase, Recording, Repl
 use std::path::{Path, PathBuf};
 
 fn setup() -> Setup {
-    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim() }
+    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message() }
 }
 
 fn replay(name: &str) -> (Conversation, Replay) {
@@ -440,4 +440,37 @@ fn the_context_is_worked_out_from_the_chat_and_the_agents_breakdown_goes_to_its_
     assert_eq!(conversation.breakdown(), Some("## Context Usage\n\n- System prompt: 3k tokens\n- MCP tools: 9k tokens"));
     assert_eq!(conversation.entries().len(), shown, "nothing of it in the conversation");
     assert!(!conversation.working());
+}
+
+/// The first message goes where the agent takes it (ADR 0035): appended to Claude's own system
+/// prompt as the session opens, else after crabsim's note with the user's first message.
+#[test]
+fn the_first_message_is_appended_to_the_system_prompt_where_the_agent_takes_it() {
+    fn opened(agent: &str) -> (Conversation, serde_json::Value) {
+        let mut conversation = Conversation::new(setup());
+        conversation.outgoing();
+        let info = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "name": agent, "version": "1" } } });
+        conversation.receive(&info.to_string());
+        let new = conversation.outgoing().pop().unwrap();
+        assert_eq!(new["method"], "session/new");
+        conversation.receive(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "s" } }).to_string());
+        conversation.send("Hello");
+        let prompt = conversation.outgoing().pop().unwrap();
+        assert_eq!(prompt["method"], "session/prompt");
+        (conversation, serde_json::json!({ "new": new, "prompt": prompt }))
+    }
+    let first = crabsim_catalogue::first_message();
+
+    let (conversation, sent) = opened("@agentclientprotocol/claude-agent-acp");
+    assert!(conversation.header().appends);
+    assert_eq!(sent["new"]["params"]["systemPrompt"]["mode"], "append");
+    assert_eq!(sent["new"]["params"]["systemPrompt"]["content"][0]["text"], first.as_str());
+    let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(note.starts_with(NOTE) && !note.contains(&first), "not sent twice: {note}");
+
+    let (conversation, sent) = opened("some-other-agent");
+    assert!(!conversation.header().appends);
+    assert!(sent["new"]["params"].get("systemPrompt").is_none());
+    let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(note.starts_with(NOTE) && note.ends_with(&first), "{note}");
 }

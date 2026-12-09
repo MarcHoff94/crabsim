@@ -44,7 +44,7 @@ mod syntax;
 
 pub use crate::edit::word_change;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
-pub use crate::error::{ErrorKind, ModelProblem, OperationError};
+pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
 pub use crate::folder::{drafts_folder_in, ModelsFolder, CRABSIM_FOLDER, DRAFTS_FOLDER, EXPORTS_FOLDER};
 pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
@@ -459,7 +459,18 @@ impl Catalogue {
                 format!("a crabsim window has this models folder open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
             ));
         }
-        (entry.handler)(self, input, cancelled)
+        // An agent gets alike problems grouped unless it asks for them in `full` (spec issue 258).
+        let grouping = !self.source.is_user() && input.get("full") != Some(&Value::Bool(true));
+        (entry.handler)(self, input, cancelled).map_err(|mut error| {
+            if grouping && !error.problems.is_empty() {
+                let (problems, any) = group_problems(std::mem::take(&mut error.problems));
+                error.problems = problems;
+                if any {
+                    error.message = format!("{}. {}", error.message, error::GROUPED);
+                }
+            }
+            error
+        })
     }
 
     /// The name an agent's harness gave when it connected, such as `claude-code`, which the edit

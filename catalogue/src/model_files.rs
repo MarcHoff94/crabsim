@@ -263,6 +263,9 @@ pub struct WriteModelInput {
     /// changed since, other than by the user's answers to your requests and changes to your
     /// drafts.
     pub expected_hash: Option<String>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// How a model was saved.
@@ -281,6 +284,9 @@ pub struct WriteModelOutput {
     pub saved: Saved,
     /// Every problem in the model, empty if it's valid.
     pub problems: Vec<ModelProblem>,
+    /// Alike problems were grouped: how to get every one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grouped: Option<&'static str>,
     /// For an agent, while nothing is agreed about the model and no request waits: what to do
     /// next, which is to read get_status and propose a request.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -317,6 +323,7 @@ impl Operation for WriteModel {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
             Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
         };
+        let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
         write(&file, &text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         given.written();
@@ -330,7 +337,7 @@ impl Operation for WriteModel {
             None => crate::history::forget(catalogue, &input.path),
         }
         let next = crate::agreeing::next_step(catalogue, &crabsim_model::load_what_can_be_read(&text).0);
-        Ok(WriteModelOutput { path: input.path, saved, problems, next })
+        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
     }
 }
 

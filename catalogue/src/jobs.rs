@@ -584,6 +584,10 @@ pub struct StartRunInput {
     /// Seconds to wait, from 1 to 60, for the run to end before answering, as run_status would.
     /// Left out, the answer comes at once.
     pub wait: Option<u32>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
+    pub full: bool,
 }
 
 

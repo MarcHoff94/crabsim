@@ -1332,6 +1332,10 @@ pub struct EditModelInput {
     /// refused as a conflict if the file has changed since, other than by the user's answers to
     /// your requests and changes to your drafts.
     pub expected_hash: Option<String>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
+    pub full: bool,
 }
 
 /// A batch of changes to one model file, as `edit_model` applies it.
@@ -1372,7 +1376,7 @@ pub struct EditModelOutput {
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean (also the file .crabsim/format/changes.md). Values are written as in a model file, such as \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
+    const DESCRIPTION: &'static str = "Changes a valid model file in the models folder by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), such as one your script wrote, removed once the model is written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean (also the file .crabsim/format/changes.md). Values are written as in a model file, such as \"0:45\" for a time. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result, each with the change that made it, so you send that change again rather than the batch, and changes nothing. Alike problems about many instances come as one with their count and first 5 names; `full: true` lists every one. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
     const EFFECT: Effect = Effect::Destructive;
     const FIELD_PROSE: bool = false;
     const CHANGES_MODELS: bool = true;
@@ -1412,6 +1416,9 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         agent: (!catalogue.source().is_user()).then(|| catalogue.client_name()),
     };
     let count = input.changes.len();
+    // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
+    let (start, changes, user, agent) = (draft.model.clone(), input.changes.clone(), draft.user, draft.agent.clone());
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, changes: &changes[..count] };
     // Every change that can't apply, after which the rest still apply, so the result's own
     // problems can be reported along with them in one go.
     let mut refused = Vec::new();
@@ -1425,16 +1432,27 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         let mut error = OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; ")));
         if let Err(problems) = crabsim_model::load(&draft.model.to_string()) {
             error.problems = problems.iter().map(crate::ModelProblem::from).collect();
-            error.message += ". The problems are those of the model the other changes would make";
+            replay(count).blame(&mut error.problems);
+            error.message += ". The problems are those of the model the other changes would make, each with the change that made it";
         }
         return Err(error);
     }
-    let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| OperationError::invalid_model("the model these changes would make", &problems))?;
+    let mut edited = crabsim_model::load(&draft.model.to_string()).map_err(|problems| {
+        let mut error = OperationError::invalid_model("the model these changes would make", &problems);
+        replay(count).blame(&mut error.problems);
+        error.message += ", each with the change that made it";
+        error
+    })?;
     let by = draft.agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     crate::agreeing::note_changes(&model, &mut edited, &by, &crate::editing::iso(editing.now()));
     let next = crate::agreeing::next_step(catalogue, &edited);
     let edited = edited.save();
-    crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited))?;
+    crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited)).map_err(|mut error| {
+        if error.kind == ErrorKind::Agreed {
+            error.message += &replay(count).agreed(&model, &catalogue.client_name());
+        }
+        error
+    })?;
     std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
     editing.record(&edited);
     if drafts_only {
@@ -1450,6 +1468,84 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         also_removed: draft.also,
         next,
     })
+}
+
+/// Batches longer than this aren't replayed to name the change behind a refusal: each step reads
+/// the whole model again.
+const REPLAYED_MOST: usize = 300;
+
+/// A batch replayed change by change, to name the change behind a refusal (spec issue 258, PR 2).
+/// Only a refusal replays it, so a batch that applies costs nothing more.
+struct Replay<'a> {
+    start: &'a Value,
+    user: bool,
+    agent: &'a Option<String>,
+    changes: &'a [Change],
+}
+
+impl Replay<'_> {
+    /// The model after each change, a change that can't apply leaving it as it was, as the batch
+    /// went on past it.
+    fn models(&self) -> Option<Vec<String>> {
+        if self.changes.len() > REPLAYED_MOST {
+            return None;
+        }
+        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), user: self.user, agent: self.agent.clone() };
+        let mut models = Vec::with_capacity(self.changes.len());
+        for change in self.changes {
+            let before = draft.model.clone();
+            if draft.apply(change.clone()).is_err() {
+                draft.model = before;
+            }
+            models.push(draft.model.to_string());
+        }
+        Some(models)
+    }
+
+    fn named(&self, place: usize) -> String {
+        format!("changes/{place} ({})", self.changes[place].kind())
+    }
+
+    /// Names on each problem the change that made it: the last change before which the model
+    /// didn't have it, by the problem's message and what it is about, since a pointer moves as
+    /// the batch adds and removes. The model before the batch had none.
+    fn blame(&self, problems: &mut [crate::ModelProblem]) {
+        let Some(models) = self.models() else { return };
+        let had: Vec<std::collections::HashSet<(Option<String>, String)>> = models
+            .iter()
+            .map(|model| match crabsim_model::load(model) {
+                Ok(_) => Default::default(),
+                Err(problems) => problems.into_iter().map(|problem| (problem.name, problem.message)).collect(),
+            })
+            .collect();
+        for problem in problems.iter_mut() {
+            let key = (problem.name.clone(), problem.message.clone());
+            let made = (0..self.changes.len()).rev().find(|&place| place == 0 || !had[place - 1].contains(&key));
+            problem.change = made.map(|place| self.named(place));
+        }
+    }
+
+    /// For a batch refused for touching what the user agreed: the first change that touches
+    /// each thing, as words to add to the refusal.
+    fn agreed(&self, before: &crabsim_model::Model, me: &str) -> String {
+        let Some(models) = self.models() else { return String::new() };
+        let touched_by = |model: &String| crate::agreeing::touches(before, &crabsim_model::load_what_can_be_read(model).0, me);
+        // What the whole batch touches, not what one change did and a later one put back.
+        let in_the_end = models.last().map(touched_by).unwrap_or_default();
+        let mut first: Vec<(String, usize)> = Vec::new();
+        for (place, model) in models.iter().enumerate() {
+            for touched in touched_by(model) {
+                if in_the_end.contains(&touched) && !first.iter().any(|(earlier, _)| *earlier == touched) {
+                    first.push((touched, place));
+                }
+            }
+        }
+        if first.is_empty() {
+            return String::new();
+        }
+        let each: Vec<String> = first.iter().map(|(touched, place)| format!("{} {touched}", self.named(*place))).collect();
+        format!(". By change: {}", each.join("; "))
+    }
 }
 
 /// Refuses `change` as a conflict when it is to a draft whose text it gives as `was`, and the draft

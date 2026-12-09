@@ -1298,6 +1298,9 @@ pub struct RunCommandsInput {
     pub selected: Option<String>,
     /// Where `add` places with nothing to place beside, in metres. (0, 0) if left out.
     pub at: Option<[f64; 2]>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    pub full: bool,
     /// The hash of the file as you read it: the line is refused as a conflict if the file has
     /// changed since.
     pub expected_hash: Option<String>,
@@ -1392,6 +1395,11 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
     let wording = crate::edit::shortened(&planned.iter().map(|command| command.command.as_str()).collect::<Vec<_>>().join("; "), changes.len());
     let edited = crate::edit::edit(catalogue, crate::edit::Batch { path: input.path, changes, expected_hash: input.expected_hash }, Some(wording)).map_err(|mut error| {
         error.message = name_commands(&error.message, &from_command, &planned);
+        for problem in &mut error.problems {
+            if let Some(change) = &problem.change {
+                problem.change = Some(name_commands(change, &from_command, &planned));
+            }
+        }
         error
     })?;
     let run = macros_run(commands);

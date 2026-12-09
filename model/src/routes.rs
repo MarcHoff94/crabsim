@@ -200,7 +200,8 @@ impl Model {
                 None => Truth::Unsure,
                 Some(step) => of(step == Some(name.as_str()), *equal),
             },
-            Cond::TimeOfDay { .. } | Cond::Compare { .. } => Truth::Run,
+            // How an MU lies changes along its way (ADR 0034), so the run decides.
+            Cond::TimeOfDay { .. } | Cond::Compare { .. } | Cond::Orientation { .. } => Truth::Run,
         }
     }
 }

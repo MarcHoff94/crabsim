@@ -1243,22 +1243,28 @@ fn line_completions(typed: &str, model: &Model, names: &Names) -> Vec<String> {
             return offered;
         }
     }
+    for operator in ["orientation != ", "orientation = "] {
+        if let Some(typed) = clause.strip_prefix(operator) {
+            offered.extend(["lengthwise", "crosswise"].into_iter().filter(|way| starts(way, typed)).map(|way| format!("{lead}{operator}{way} ")));
+            return offered;
+        }
+    }
     // A figure or the state of an instance, by the longest instance name before a dot.
     if let Some(instance) = instances.iter().filter(|name| clause.starts_with(&format!("{name}."))).max_by_key(|name| name.len()) {
         let after = &clause[instance.len() + 1..];
         let kept = format!("{instance}.");
         for state in ["state now = ", "state now != "] {
             if let Some(typed) = after.strip_prefix(state) {
-                let states = ["busy", "blocked", "idle", "receiving", "failed", "paused"].iter().map(|state| format!("{state} ")).collect();
+                let states = ["busy", "blocked", "idle", "receiving", "loading", "unloading", "failed", "paused"].iter().map(|state| format!("{state} ")).collect();
                 return offer(states, &format!("{kept}{state}"), typed);
             }
         }
         return match after.split_once(' ') {
             None => {
-                let kind = model.instances.iter().position(|placed| placed.name == *instance).and_then(|index| model.resolve(index)).and_then(|resolved| crabsim_model::expect::kind_of(resolved.built_in));
+                let built_in = model.instances.iter().position(|placed| placed.name == *instance).and_then(|index| model.resolve(index)).map(|resolved| resolved.built_in);
                 let mut choices: Vec<String> = crabsim::figures::Figure::ALL
                     .into_iter()
-                    .filter(|figure| crabsim::rules::readable(*figure) && *figure != crabsim::figures::Figure::State && kind.is_none_or(|kind| figure.applies_to(kind)))
+                    .filter(|figure| crabsim::rules::readable(*figure) && *figure != crabsim::figures::Figure::State && built_in.is_none_or(|built_in| crabsim_model::expect::has_figure(built_in, *figure)))
                     .map(|figure| format!("{} ", figure.name()))
                     .collect();
                 choices.push("state now = ".to_string());
@@ -1271,7 +1277,7 @@ fn line_completions(typed: &str, model: &Model, names: &Names) -> Vec<String> {
         };
     }
     if !ends_a_value || word.len() == clause.len() {
-        let mut choices: Vec<String> = ["class = ", "class != ", "step = ", "step != ", "time of day "].iter().map(|start| start.to_string()).collect();
+        let mut choices: Vec<String> = ["class = ", "class != ", "step = ", "step != ", "orientation = ", "orientation != ", "time of day "].iter().map(|start| start.to_string()).collect();
         choices.extend(instances.iter().map(|name| format!("{name}.")));
         offered.extend(offer(choices, "", clause));
     }

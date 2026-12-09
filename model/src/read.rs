@@ -46,13 +46,19 @@ const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 33] = [
+const ATTRIBUTES: [&str; 41] = [
     "interval",
     "process_time",
     "failures",
     "starting_mus",
     "capacity",
     "start",
+    "load_time",
+    "unload_time",
+    "places",
+    "load_place",
+    "unload_place",
+    "index_time",
     "dwelling_time",
     "exit_strategy",
     "histogram_bar_width",
@@ -77,6 +83,8 @@ const ATTRIBUTES: [&str; 33] = [
     "detour",
     "switch_time",
     "release_time",
+    "turns",
+    "turn_time",
     "exits",
     "on_entry",
     "on_exit",
@@ -564,6 +572,27 @@ impl Reader {
         side
     }
 
+    /// The sides of a cross conveyor that turn MUs, such as `["left", "front"]`, each once.
+    fn turns(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<Side>> {
+        let Some(items) = value.as_array() else {
+            self.problem(pointer.to_owned(), name, r#"turns is a list of sides, such as ["left"]"#);
+            return None;
+        };
+        let mut sides = Vec::new();
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            match self.side(item, &format!("{pointer}/{index}"), name) {
+                Some(side) if sides.contains(&side) => {
+                    self.problem(format!("{pointer}/{index}"), name, format!("the {} side is listed twice", side.name()));
+                    ok = false;
+                }
+                Some(side) => sides.push(side),
+                None => ok = false,
+            }
+        }
+        ok.then_some(sides)
+    }
+
     /// A cross conveyor's exits: each side's list of destinations, such as
     /// `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`.
     fn exits(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Exits> {
@@ -708,6 +737,12 @@ impl Reader {
                 "capacity" => self.capacity(value, &at, name).map(|capacity| attributes.capacity = Some(capacity)),
                 "start" => self.start(value, &at, name).map(|start| attributes.start = Some(start)),
                 "dwelling_time" => self.time(value, &at, name).map(|time| attributes.dwelling_time = Some(time)),
+                "load_time" => self.time(value, &at, name).map(|time| attributes.load_time = Some(time)),
+                "unload_time" => self.time(value, &at, name).map(|time| attributes.unload_time = Some(time)),
+                "places" => self.places(value, &at, name).map(|places| attributes.places = Some(places)),
+                "load_place" => self.place_number(value, &at, name).map(|place| attributes.load_place = Some(place)),
+                "unload_place" => self.place_number(value, &at, name).map(|place| attributes.unload_place = Some(place)),
+                "index_time" => self.time(value, &at, name).map(|time| attributes.index_time = Some(time)),
                 "exit_strategy" => self.exit_strategy(value, &at, name).map(|strategy| attributes.exit_strategy = Some(strategy)),
                 "histogram_bar_width" => self.count(value, &at, name).map(|width| attributes.histogram_bar_width = Some(width)),
                 "stop_freezes_dwelling" => self.yes_or_no(value, &at, name).map(|freezes| attributes.stop_freezes_dwelling = Some(freezes)),
@@ -732,6 +767,8 @@ impl Reader {
                 "switch_time" => self.time(value, &at, name).map(|time| attributes.switch_time = Some(time)),
                 "release_time" => self.time(value, &at, name).map(|time| attributes.release_time = Some(time)),
                 "exits" => self.exits(value, &at, name).map(|exits| attributes.exits = Some(exits)),
+                "turns" => self.turns(value, &at, name).map(|turns| attributes.turns = Some(turns)),
+                "turn_time" => self.time(value, &at, name).map(|time| attributes.turn_time = Some(time)),
                 "on_entry" => self.code_hook(value, &at, name).map(|hook| attributes.on_entry = Some(hook)),
                 "on_exit" => self.code_hook(value, &at, name).map(|hook| attributes.on_exit = Some(hook)),
                 _ => unreachable!("every attribute is read"),
@@ -976,6 +1013,48 @@ impl Reader {
             }
         }
         ok.then_some(plan)
+    }
+
+    /// An Indexing table's places, each `{"process_time": ...}`, at least one.
+    fn places(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::TablePlace>> {
+        const SAY: &str = r#"an Indexing table's places are a list of at least one, each with its process time, such as [{"process_time": "0"}, {"process_time": "40s"}, {"process_time": "0"}]"#;
+        let Some(items) = value.as_array().filter(|items| !items.is_empty()) else {
+            self.problem(pointer.to_owned(), name, SAY);
+            return None;
+        };
+        if items.len() > usize::from(u16::MAX) {
+            self.problem(pointer.to_owned(), name, format!("an Indexing table has at most {} places", u16::MAX));
+            return None;
+        }
+        let mut places = Vec::new();
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("{pointer}/{index}");
+            let Some(fields) = self.object(item, &at, name, "a place", &["process_time"]) else {
+                ok = false;
+                continue;
+            };
+            match fields.get("process_time") {
+                None => {
+                    self.problem(at.clone(), name, "`process_time` is missing: give each place its time, \"0\" for a place that only carries");
+                    ok = false;
+                }
+                Some(time) => match self.time(time, &format!("{at}/process_time"), name) {
+                    Some(process_time) => places.push(crate::TablePlace { process_time }),
+                    None => ok = false,
+                },
+            }
+        }
+        ok.then_some(places)
+    }
+
+    /// A place of an Indexing table, counted from 1.
+    fn place_number(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<u16> {
+        let place = value.as_u64().filter(|&place| place >= 1).and_then(|place| u16::try_from(place).ok());
+        if place.is_none() {
+            self.problem(pointer.to_owned(), name, format!("{value} should be a place's number, from 1"));
+        }
+        place
     }
 
     fn position(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Position> {

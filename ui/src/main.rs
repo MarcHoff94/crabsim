@@ -107,8 +107,19 @@ fn shade_colour32(shade: Shade) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-const SHADES: [Shade; 9] =
-    [Shade::Unknown, Shade::Idle, Shade::Busy, Shade::Holding, Shade::Blocked, Shade::Receiving, Shade::Paused, Shade::Failed, Shade::Stopped];
+const SHADES: [Shade; 11] = [
+    Shade::Unknown,
+    Shade::Idle,
+    Shade::Busy,
+    Shade::Loading,
+    Shade::Unloading,
+    Shade::Holding,
+    Shade::Blocked,
+    Shade::Receiving,
+    Shade::Paused,
+    Shade::Failed,
+    Shade::Stopped,
+];
 
 fn main() {
     let opts = Opts::parse();
@@ -1774,6 +1785,18 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     for object in ui.view.objects().iter().filter(|object| object.sides.is_some()) {
         let outline = object.outline(0.0);
         gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.05)), BELT_DIRECTION);
+    }
+    // Each Indexing table as a ring, with its places round it, those it loads or unloads at ringed
+    // twice.
+    for (centre, radius) in ui.view.table_rings() {
+        gizmos.circle(Isometry3d::from_translation(Vec3::new(centre.x as f32, centre.y as f32, 0.05)), radius as f32, BELT_DIRECTION);
+    }
+    for (spot, radius, role) in ui.view.table_places() {
+        let at = Vec3::new(spot.x as f32, spot.y as f32, 0.05);
+        gizmos.circle(Isometry3d::from_translation(at), radius as f32, STRAIGHT_WAY);
+        if role != crabsim_ui::view::PlaceRole::Work {
+            gizmos.circle(Isometry3d::from_translation(at), (radius * 0.8) as f32, BELT_DIRECTION);
+        }
     }
     for (start, end) in ui.view.straight_ways() {
         gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.04), Vec3::new(end.x as f32, end.y as f32, 0.04), STRAIGHT_WAY);
@@ -4841,12 +4864,14 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     let full = results.with_capacity;
     // Only a Station a conveyor hands MUs to is ever receiving.
     let receiving = results.with_receiving;
+    // Only a Station with a load or unload time ever loads or unloads (ADR 0034).
+    let handling = results.with_handling;
     // Only Stations that worked on MUs with somewhere to go count them on and off plan.
     let plans = results.with_plans;
     // The inspector's width is fixed, and the table with intervals or a Full column is wider, so
     // it scrolls sideways rather than cutting off its last columns.
     egui::ScrollArea::horizontal().id_salt("stations").show(ui, |ui| {
-        egui::Grid::new("stations").num_columns(5 + usize::from(full) + usize::from(receiving) + 2 * usize::from(plans)).spacing([4.0, 2.0]).striped(true).show(ui, |grid| {
+        egui::Grid::new("stations").num_columns(5 + usize::from(full) + usize::from(receiving) + 2 * usize::from(handling) + 2 * usize::from(plans)).spacing([4.0, 2.0]).striped(true).show(ui, |grid| {
             if grid.selectable_label(*sort == SortBy::Model, "Station").on_hover_text("In model order").clicked() {
                 *sort = SortBy::Model;
             }
@@ -4865,7 +4890,12 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             }
             if receiving {
                 grid.label(egui::RichText::new("Receiving").color(shade_colour32(Shade::Receiving)))
-                    .on_hover_text("A place reserved for an MU a conveyor is handing over, with nothing else going on");
+                    .on_hover_text("A place reserved for an MU a conveyor or a Station unloading is handing over, with nothing else going on");
+            }
+            if handling {
+                grid.label(egui::RichText::new("Loading").color(shade_colour32(Shade::Loading))).on_hover_text("Taking an MU in, for its load time, before its work");
+                grid.label(egui::RichText::new("Unloading").color(shade_colour32(Shade::Unloading)))
+                    .on_hover_text("Handing a finished MU over to the successor that took it, for its unload time");
             }
             if plans {
                 grid.label("On plan").on_hover_text("MUs it worked on because their work plan's step or their detour named it");
@@ -4893,6 +4923,10 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
                 }
                 if receiving {
                     grid.label(percent(station.receiving));
+                }
+                if handling {
+                    grid.label(percent(station.loading));
+                    grid.label(percent(station.unloading));
                 }
                 if plans {
                     grid.label(station.on_plan.to_string());
@@ -6135,6 +6169,12 @@ fn attribute_label(attribute: &str) -> &str {
         "histogram_bar_width" => "Histogram bar width",
         "stop_freezes_dwelling" => "Dwelling in a stop",
         "start" => "Start",
+        "load_time" => "Load time",
+        "unload_time" => "Unload time",
+        "places" => "Places",
+        "load_place" => "Load place",
+        "unload_place" => "Unload place",
+        "index_time" => "Index time",
         "dimensions" => "Dimensions",
         "description" => "Description",
         "state_notes" => "State notes",
@@ -6155,6 +6195,8 @@ fn attribute_label(attribute: &str) -> &str {
         "detour" => "Detour",
         "switch_time" => "Switch time",
         "release_time" => "Release time",
+        "turns" => "Turns at",
+        "turn_time" => "Turn time",
         "exits" => "Exits",
         other => other,
     }

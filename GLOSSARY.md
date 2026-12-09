@@ -236,7 +236,25 @@ One of a cross conveyor's four physical sides: front, back, left or right. Conne
 _Avoid_: Entrance, exit (a connection's place in an order)
 
 **Receiving**:
-What an object without geometry, such as a Station, is doing between accepting an MU from a conveyor and that MU's booking point arriving. It is a state of its own, with its own colour and share of time. Its place is taken from the acceptance. A transfer once begun always finishes, even if that object is interrupted meanwhile.
+What an object without geometry, such as a Station, is doing between accepting an MU from a conveyor and that MU's booking point arriving, or from a Station unloading and its unload time ending. It is a state of its own, with its own colour and share of time. Its place is taken from the acceptance. A transfer once begun always finishes, even if that object is interrupted meanwhile.
+
+**Load time**:
+How long a Station takes to take in each MU it is handed, such as a robot or a person putting it into the fixture, before its process time begins. The Station is **Loading** meanwhile, a state of its own with its own colour and share of time, which the likely bottleneck counts as busy. An interruption makes the loading wait.
+
+**Unload time**:
+How long a Station takes to hand a finished MU over, which begins only once a successor takes the MU: the Station is **Unloading** and the successor Receiving until it ends. A state of its own, with its own colour and share of time, which the likely bottleneck counts as busy. Like every transfer, once begun it always finishes. Handling, loading and unloading together, is never part of the process time, which is the work alone.
+_Avoid_: Handling time inside the process time
+
+**Indexing table**:
+A machine whose places move on together, a place at each index, as a rotary table does: MUs are loaded at its load place, worked on at each place for that place's own process time, and unloaded at its unload place, which may be the load place, an MU then going once round. It indexes once every place's work is done, its unload place is empty and its load place filled, or with its load place empty if no MU waits, a gap going round. It is one machine, so a failure stops all of it. In a model it is the class `IndexingTable`, and it reports as a Station.
+_Avoid_: Station (of the table's places), rotary Station
+
+**Place**:
+One position on an Indexing table, holding at most one MU, with its own process time, 0 for a place that only carries. Counted from 1.
+_Avoid_: Station (crabsim's own object), nest
+
+**Index time**:
+How long an Indexing table takes to move its places on. **Dwell time** is its longest place time, and its **cycle** the dwell time and the index time: a full table passes on one MU a cycle. In a run, its mean cycle runs from one indexing's end to the next's and its mean dwell is the part before the indexing began (`mean_cycle_time_s`, `mean_dwell_time_s`), longer than its times make them while it waits for MUs or for its unload place to empty.
 
 **Reversible conveyor**:
 A conveyor whose direction can change during a run, its MUs slowing, stopping and moving back, and its two ends trading places as start and end.
@@ -248,7 +266,10 @@ How long an MU turning at a cross conveyor stands at its centre before leaving s
 How long a cross conveyor takes no MU after one that turned has left, such as its lift going back down. 0 by default.
 
 **Turntable**:
-A cross conveyor that turns the MU with it as it changes direction, so the MU leaves in a new orientation.
+A cross conveyor whose exit sides turn the MU (`turns`), so it leaves lengthwise where it would otherwise leave crosswise: it stands at the centre for the **turn time** too, after the switch time when it leaves sideways, 2 s by default. An MU already lengthwise passes without turning.
+
+**Orientation**:
+How an MU lies, **lengthwise** or **crosswise**: crosswise after a cross conveyor sends it out sideways, until a turntable or another cross conveyor turns it again or an object without geometry takes it, which passes MUs on lengthwise. Lines read it of each MU entering an object (`entering_mu.orientation`) and rules as a condition (`orientation = crosswise`).
 
 ### Classes
 

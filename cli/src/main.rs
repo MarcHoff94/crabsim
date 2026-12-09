@@ -1131,6 +1131,19 @@ fn report(model: &ModelDescription, state: &RunState) -> String {
         );
     }
     text += "\n";
+    // Only a Station with a load or unload time loads or unloads (ADR 0034).
+    for object in state.objects.iter().filter(|object| object.statistics.time_loading + object.statistics.time_unloading > SimTime::ZERO) {
+        let statistics = &object.statistics;
+        let measured = statistics.measured_time().as_millis().max(1) as f64;
+        let percent = |time: SimTime| time.as_millis() as f64 * 100.0 / measured;
+        text += &format!(
+            "{}: loading {:.1} %, unloading {:.1} % (part of its time handling MUs, besides working {:.1} %)\n",
+            model.name(object.id).unwrap_or("Station"),
+            percent(statistics.time_loading),
+            percent(statistics.time_unloading),
+            percent(statistics.time_busy)
+        );
+    }
     for object in state.objects.iter().filter(|object| object.statistics.drain.is_some()) {
         text += &drain_line(model.name(object.id).unwrap_or("Drain"), &object.statistics);
     }

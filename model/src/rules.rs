@@ -70,6 +70,8 @@ pub enum Cond {
     Destination { name: String, equal: bool },
     /// The MU's current step names one of these classes or instances (ADR 0030).
     Step { names: Vec<String>, equal: bool },
+    /// How the MU lies, `lengthwise` or `crosswise` (ADR 0034).
+    Orientation { crosswise: bool, equal: bool },
     TimeOfDay { comparison: Comparison, time: SimTime },
     Compare { left: Named, comparison: Comparison, right: Against },
 }
@@ -220,6 +222,17 @@ fn condition(text: &str) -> Result<Cond, String> {
             });
         }
     }
+    if let Some(rest) = text.strip_prefix("orientation").filter(|rest| rest.starts_with([' ', '=', '!'])) {
+        let Some((comparison, value)) = comparison(rest).filter(|(comparison, _)| matches!(comparison, Comparison::Equal | Comparison::NotEqual)) else {
+            return Err("`orientation` is compared with = or !=, such as `orientation = crosswise`".into());
+        };
+        let crosswise = match value {
+            "crosswise" => true,
+            "lengthwise" => false,
+            _ => return Err(format!("an MU lies `lengthwise` or `crosswise`, not `{value}`")),
+        };
+        return Ok(Cond::Orientation { crosswise, equal: comparison == Comparison::Equal });
+    }
     if let Some(rest) = text.strip_prefix("time of day") {
         let Some((comparison, value)) = comparison(rest) else {
             return Err("`time of day` is compared with >=, <=, >, <, = or !=, such as `time of day >= 06:00`".into());
@@ -340,6 +353,7 @@ fn when_then_text(when: &[Vec<Cond>], then: &str) -> String {
         Cond::Class { names, equal } => format!("class {} {}", if *equal { "=" } else { "!=" }, names.join(", ")),
         Cond::Destination { name, equal } => format!("destination {} {name}", if *equal { "=" } else { "!=" }),
         Cond::Step { names, equal } => format!("step {} {}", if *equal { "=" } else { "!=" }, names.join(", ")),
+        Cond::Orientation { crosswise, equal } => format!("orientation {} {}", if *equal { "=" } else { "!=" }, if *crosswise { "crosswise" } else { "lengthwise" }),
         Cond::TimeOfDay { comparison, time } => format!("time of day {} {}", written(*comparison), time_of_day_text(*time)),
         Cond::Compare { left, comparison, right } => {
             let right = match right {
@@ -498,8 +512,7 @@ impl Context<'_> {
     fn reading(&self, named: &Named) -> Result<Reading, String> {
         let index = self.instance(&named.name)?;
         let built_in = self.model.resolve(index).map_or("Station", |resolved| resolved.built_in);
-        let kind = crate::expect::kind_of(built_in).expect("an instance is an object");
-        if !named.figure.applies_to(kind) {
+        if !crate::expect::has_figure(built_in, named.figure) {
             return Err(format!("{} {built_in} has no `{}`", crate::article(built_in), named.figure.name()));
         }
         Ok(Reading { object: index as u32, figure: named.figure, scope: rule_scope(named.scope) })
@@ -543,6 +556,8 @@ fn state_name(state: State) -> Option<StateName> {
         State::Blocked => StateName::Blocked,
         State::Idle => StateName::Idle,
         State::Receiving => StateName::Receiving,
+        State::Loading => StateName::Loading,
+        State::Unloading => StateName::Unloading,
         State::Failed | State::Stopped => StateName::Failed,
         State::Paused => StateName::Paused,
     })
@@ -592,6 +607,7 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     let destinations = ids.map_or_else(Vec::new, |ids| context.model.step_destinations(names, ids.destinations));
                     Condition::Step { destinations, equal: *equal }
                 }
+                Cond::Orientation { crosswise, equal } => Condition::Orientation { crosswise: crosswise == equal },
                 Cond::TimeOfDay { comparison, time } => Condition::TimeOfDay { compare: compare(*comparison), time: *time },
                 Cond::Compare { left, comparison, right: Against::Value(Target::State(state)) } => {
                     let reading = context.reading(left)?;
@@ -630,8 +646,7 @@ impl Line {
                 for exit in exits {
                     let index = context.model.instances.iter().position(|instance| instance.name == context.successors[exit]).expect("a successor is an instance");
                     let built_in = context.model.resolve(index).map_or("Station", |resolved| resolved.built_in);
-                    let kind = crate::expect::kind_of(built_in).expect("an instance is an object");
-                    if !figure.applies_to(kind) {
+                    if !crate::expect::has_figure(built_in, *figure) {
                         return Err(format!("the successor `{}` is {} {built_in}, which has no `{}`", context.successors[exit], crate::article(built_in), figure.name()));
                     }
                 }
@@ -774,6 +789,8 @@ mod tests {
             ("when Line A.working_share last 1h < Line B.working_share last 1h then to Line A", "when Line A.working_share last 1h < Line B.working_share last 1h then to Line A"),
             ("when Mill.state now != failed then round robin among Mill, Saw", "when Mill.state now != failed then round robin among Mill, Saw"),
             ("when class != Frame, Panel then weighted among A, B", "when class != Frame, Panel then weighted among A, B"),
+            ("when orientation = crosswise then to Turner", "when orientation = crosswise then to Turner"),
+            ("when orientation!=lengthwise and class = Frame then to Turner", "when orientation != lengthwise and class = Frame then to Turner"),
             ("otherwise default", "otherwise default"),
             ("otherwise round robin", "otherwise round robin"),
             ("when Mill.working_share last 300 >= 50% then to A", "when Mill.working_share last 300s >= 50% then to A"),
@@ -795,6 +812,8 @@ mod tests {
             ("when class = Frame to A", "followed by ` then"),
             ("when class > Frame then to A", "= or !="),
             ("when time of day >= 25:00 then to A", "hours and minutes"),
+            ("when orientation = sideways then to A", "`lengthwise` or `crosswise`"),
+            ("when orientation in crosswise then to A", "= or !="),
             ("when Mill.working_share always >= 50% then to A", "`always` is for expectations"),
             ("when Mill.working_share since start >= 50 then to A", "percentage"),
             ("when Mill.median_mus since start >= 3 then to A", "can't read"),

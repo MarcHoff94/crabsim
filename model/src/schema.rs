@@ -439,6 +439,25 @@ pub struct AttributesFile {
     pub capacity: Option<CapacityFile>,
     /// Station: when it begins work on its MUs. Individual by default.
     pub start: Option<StartFile>,
+    /// Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0
+    /// by default.
+    pub load_time: Option<Time>,
+    /// Station of capacity 1: how long it takes to unload each finished MU once a successor takes
+    /// it, the successor receiving it meanwhile. 0 by default.
+    pub unload_time: Option<Time>,
+    /// IndexingTable: its places, from place 1, moving on together at each index, each with its
+    /// own process time. Four places of 0 s by default.
+    #[schemars(length(min = 1, max = 65535))]
+    pub places: Option<Vec<TablePlaceFile>>,
+    /// IndexingTable: the place it loads MUs at, counted from 1. 1 by default.
+    #[schemars(range(min = 1, max = 65535))]
+    pub load_place: Option<u16>,
+    /// IndexingTable: the place it unloads MUs at, counted from 1, which may be the load place. The
+    /// last by default.
+    #[schemars(range(min = 1, max = 65535))]
+    pub unload_place: Option<u16>,
+    /// IndexingTable: how long it takes to move its places on together. 2 s by default.
+    pub index_time: Option<Time>,
     /// Buffer: how long each MU stays before it may leave, counted from its own entry. 0 by
     /// default.
     pub dwelling_time: Option<Time>,
@@ -526,12 +545,26 @@ pub struct AttributesFile {
     /// stands for leaves by that side, turning at the centre, unless the side straight across
     /// takes it too; every other MU goes straight through. None by default. Inherited as a whole.
     pub exits: Option<ExitsFile>,
+    /// CrossConveyor: the exit sides that turn an MU that would leave by them crosswise, so it
+    /// leaves lengthwise, after any switch. None by default. Inherited as a whole.
+    #[schemars(extend("uniqueItems" = true))]
+    pub turns: Option<Vec<SideFile>>,
+    /// CrossConveyor: how long turning an MU takes. 2 s by default.
+    pub turn_time: Option<Time>,
     /// Any type: user code run as an MU comes in (ADR 0029). None by default. Inherited as a
     /// whole.
     pub on_entry: Option<CodeHookFile>,
     /// Any type but Drain: user code run as an MU leaves, after it has moved on. None by
     /// default. Inherited as a whole.
     pub on_exit: Option<CodeHookFile>,
+}
+
+/// One of an Indexing table's places.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TablePlaceFile {
+    /// How long an MU on this place is worked on, "0" for a place that only carries.
+    pub process_time: Time,
 }
 
 /// One step of a work plan.
@@ -865,9 +898,16 @@ pub struct StateNotesFile {
     /// Any object.
     #[schemars(length(min = 1))]
     pub paused: Option<String>,
-    /// Station, Buffer, Drain: a place reserved for an MU a conveyor is handing over.
+    /// Station, Buffer, Drain: a place reserved for an MU a conveyor or a Station unloading is
+    /// handing over.
     #[schemars(length(min = 1))]
     pub receiving: Option<String>,
+    /// Station: taking an MU in, for its load time.
+    #[schemars(length(min = 1))]
+    pub loading: Option<String>,
+    /// Station: handing a finished MU over, for its unload time.
+    #[schemars(length(min = 1))]
+    pub unloading: Option<String>,
 }
 
 /// Failure profiles: a list of named ones, which are independent of each other, or, as older files

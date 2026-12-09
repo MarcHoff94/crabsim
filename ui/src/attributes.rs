@@ -52,6 +52,16 @@ pub fn summary(value: &Value) -> String {
     {
         return work_plan_summary(steps);
     }
+    // An Indexing table's places, each its time, such as "0, 0:10, 0:05, 0".
+    if let Some(times) = place_times(value) {
+        return times;
+    }
+    // A cross conveyor's sides that turn, such as "left, right".
+    if let Value::Array(sides) = value
+        && sides.iter().all(Value::is_string)
+    {
+        return if sides.is_empty() { "none".to_string() } else { sides.iter().map(&text).collect::<Vec<_>>().join(", ") };
+    }
     // Failure profiles, each by name.
     if let Value::Array(profiles) = value
         && profiles.iter().all(|profile| profile.get("repair_time").is_some())
@@ -873,6 +883,14 @@ fn number(x: f64) -> String {
     format!("{rounded}")
 }
 
+/// An Indexing table's places as one line, each place's time from place 1, or `None` for a value
+/// that isn't a list of places.
+fn place_times(value: &Value) -> Option<String> {
+    let Value::Array(places) = value else { return None };
+    let all_places = !places.is_empty() && places.iter().all(|place| place.as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("process_time")));
+    all_places.then(|| places.iter().map(|place| place["process_time"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>().join(", "))
+}
+
 fn text_of(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.clone(),
@@ -939,6 +957,14 @@ impl Form {
             }
             // Rows of its segments instead of parts.
             "path" => (Vec::new(), None),
+            // Each place's time from place 1, separated by commas.
+            "places" => (vec![part("times from place 1", value.and_then(place_times).unwrap_or_default())], None),
+            "load_place" | "unload_place" => (vec![part("", value.and_then(Value::as_u64).map_or(String::new(), |place| place.to_string()))], None),
+            // The exit sides that turn MUs, separated by commas.
+            "turns" => {
+                let sides = value.and_then(Value::as_array).map(|sides| sides.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                (vec![part("exit sides", sides)], None)
+            }
             _ => (vec![part("", text_of(value))], None),
         };
         let options: &[(&str, &str)] = match attribute {
@@ -1066,7 +1092,35 @@ impl Form {
                 }
                 Ok(json!({ "rules": lines, "default": time(0)? }))
             }
-            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" => time(0),
+            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" | "turn_time" | "load_time" | "unload_time" | "index_time" => time(0),
+            "turns" => {
+                let mut sides: Vec<&str> = Vec::new();
+                for side in text(0).split(',').map(str::trim).filter(|side| !side.is_empty()) {
+                    let Some(side) = ["front", "back", "left", "right"].into_iter().find(|name| name.eq_ignore_ascii_case(side)) else {
+                        return Err(format!("`{side}` isn't a side: type front, back, left or right, separated by commas"));
+                    };
+                    if sides.contains(&side) {
+                        return Err(format!("the {side} side is listed twice"));
+                    }
+                    sides.push(side);
+                }
+                Ok(json!(sides))
+            }
+            "places" => {
+                let times: Vec<&str> = text(0).split(',').map(str::trim).collect();
+                if times.iter().all(|time| time.is_empty()) {
+                    return Err("type each place's time from place 1, separated by commas, such as 0, 40s, 0".to_string());
+                }
+                times
+                    .iter()
+                    .map(|time| parse_time(time).map(|_| json!({ "process_time": time })).ok_or_else(|| format!("`{time}` isn't a time: type each place's time, separated by commas, such as 0, 40s, 0")))
+                    .collect::<Result<Vec<Value>, String>>()
+                    .map(Value::Array)
+            }
+            "load_place" | "unload_place" => match text(0).parse::<u64>() {
+                Ok(place) if place >= 1 => Ok(json!(place)),
+                _ => Err(format!("`{}` isn't a place: type its number, from 1", text(0))),
+            },
             "starting_mus" => whole(0).map(|n| json!(n)),
             // Automatic is no value at all, which a model file says by leaving it out.
             "histogram_bar_width" if text(0).is_empty() || text(0).eq_ignore_ascii_case("automatic") => Ok(Value::Null),

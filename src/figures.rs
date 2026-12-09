@@ -107,6 +107,8 @@ pub enum Figure {
     BlockedShare,
     IdleShare,
     ReceivingShare,
+    LoadingShare,
+    UnloadingShare,
     FailedShare,
     PausedShare,
     WorkingFullShare,
@@ -132,6 +134,10 @@ pub enum Figure {
     MusOutBack,
     MusOutLeft,
     MusOutRight,
+    /// An Indexing table's mean time from one indexing's end to the next's (ADR 0034).
+    MeanCycleTime,
+    /// An Indexing table's mean time standing between indexings.
+    MeanDwellTime,
     /// The MUs an object holds.
     Mus,
     /// Each MU's lead time as it enters a Drain.
@@ -146,6 +152,8 @@ pub enum Figure {
     PlanStep,
     /// The MU's current step, by the class or instance it names (ADR 0030).
     Step,
+    /// How the MU lies, lengthwise or crosswise (ADR 0034).
+    Orientation,
     /// How many instances a class of Stations has, for a "needed" line (spec issue 255): read from
     /// the model, never from a run.
     Count,
@@ -171,13 +179,15 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 39] = [
+    pub const ALL: [Figure; 44] = [
         MusIn,
         MusOut,
         WorkingShare,
         BlockedShare,
         IdleShare,
         ReceivingShare,
+        LoadingShare,
+        UnloadingShare,
         FailedShare,
         PausedShare,
         WorkingFullShare,
@@ -203,6 +213,8 @@ impl Figure {
         MusOutBack,
         MusOutLeft,
         MusOutRight,
+        MeanCycleTime,
+        MeanDwellTime,
         Mus,
         LeadTime,
         State,
@@ -210,6 +222,7 @@ impl Figure {
         NextDestination,
         PlanStep,
         Step,
+        Orientation,
         Count,
     ];
 
@@ -227,6 +240,8 @@ impl Figure {
             BlockedShare => "blocked_share",
             IdleShare => "idle_share",
             ReceivingShare => "receiving_share",
+            LoadingShare => "loading_share",
+            UnloadingShare => "unloading_share",
             FailedShare => "failed_share",
             PausedShare => "paused_share",
             WorkingFullShare => "working_full_share",
@@ -248,6 +263,8 @@ impl Figure {
             MeanCrossingTime => "mean_crossing_time_s",
             MaxCrossingTime => "max_crossing_time_s",
             SwitchingShare => "switching_share",
+            MeanCycleTime => "mean_cycle_time_s",
+            MeanDwellTime => "mean_dwell_time_s",
             MusOutFront => "mus_out_front",
             MusOutBack => "mus_out_back",
             MusOutLeft => "mus_out_left",
@@ -259,6 +276,7 @@ impl Figure {
             NextDestination => "next_destination",
             PlanStep => "plan_step",
             Step => "step",
+            Orientation => "orientation",
             Count => "count",
         }
     }
@@ -271,7 +289,9 @@ impl Figure {
             WorkingShare => "share of the time it was busy (a Buffer: holding), in three parts for a Station or Conveyor: full, not full and partly blocked",
             BlockedShare => "share of the time an MU that was ready couldn't leave",
             IdleShare => "share of the time it had nothing to do",
-            ReceivingShare => "share of the time it had a place reserved for an MU a conveyor was handing over, and nothing else going on",
+            ReceivingShare => "share of the time it had a place reserved for an MU a conveyor or a Station unloading was handing over, and nothing else going on",
+            LoadingShare => "share of the time a Station spent loading MUs, its load time before each MU's work",
+            UnloadingShare => "share of the time a Station spent unloading finished MUs to the successors that took them, its unload time",
             FailedShare => "share of the time it was failed or stopped by hand",
             PausedShare => "share of the time it was paused",
             WorkingFullShare => "share of the time it was busy with every place in work; for a Conveyor, with its start taken so that no MU could enter",
@@ -292,6 +312,8 @@ impl Figure {
             MaxLengthTakenShare => "the most share of its length its MUs took",
             MeanCrossingTime => "mean time from an MU's booking point crossing its start to crossing its end",
             MaxCrossingTime => "the longest crossing, including the MU on it longest",
+            MeanCycleTime => "an Indexing table's mean cycle: from one indexing's end to the next's, its dwell and its index time, longer than its slowest place's work while it waits for MUs or for its unload place to empty",
+            MeanDwellTime => "an Indexing table's mean time standing between indexings, while its places work",
             SwitchingShare => "share of the time an MU stood at its centre to turn, or the release time after one ran",
             MusOutFront => "MUs out of its front side",
             MusOutBack => "MUs out of its back side",
@@ -299,12 +321,13 @@ impl Figure {
             MusOutRight => "MUs out of its right side",
             Mus => "the MUs it holds; always: the most at any moment, for an upper limit",
             LeadTime => "each MU's time from leaving its Source to entering this Drain, as a limit; for the model, at every Drain",
-            State => "what it is doing: busy, holding, blocked, idle, receiving, failed, stopped or paused",
+            State => "what it is doing: busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused",
             MuClass => "the MU's class; always: each MU's as it enters an object, as a limit on which it takes",
             NextDestination => "where the MU goes next: its detour, or else its work plan's step",
             PlanStep => "the step of its work plan the MU is on, from 1",
             Count => "how many instances a class of Stations has, only in a needed line, `Weld.count = needed for 60/h, 30% Frame`: met when it has exactly as many as the rate and mix need",
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
+            Orientation => "how the MU lies, `lengthwise` or `crosswise`, as it enters an object: crosswise off a conveyor it lies across, having turned at a cross conveyor; an object without geometry passes MUs on lengthwise; always: each MU's as it enters, as a limit on which it takes",
         }
     }
 
@@ -312,18 +335,18 @@ impl Figure {
         match self {
             MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count => Unit::Count,
             MeanMus => Unit::Mus,
-            WorkingShare | BlockedShare | IdleShare | ReceivingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
+            WorkingShare | BlockedShare | IdleShare | ReceivingShare | LoadingShare | UnloadingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
             | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare => Unit::Share,
             ThroughputPerHour => Unit::PerHour,
-            MeanLeadTime | MeanCrossingTime | MaxCrossingTime | LeadTime => Unit::Time,
+            MeanLeadTime | MeanCrossingTime | MaxCrossingTime | MeanCycleTime | MeanDwellTime | LeadTime => Unit::Time,
             State => Unit::State,
-            MuClass | NextDestination | Step => Unit::Name,
+            MuClass | NextDestination | Step | Orientation => Unit::Name,
         }
     }
 
     pub fn subject(self) -> Subject {
         match self {
-            MuClass | NextDestination | PlanStep | Step => Subject::Mu,
+            MuClass | NextDestination | PlanStep | Step | Orientation => Subject::Mu,
             _ => Subject::Object,
         }
     }
@@ -336,12 +359,17 @@ impl Figure {
             ThroughputPerHour | MeanLeadTime | LeadTime => DRAIN,
             MeanMus | MinMus | MaxMus | MedianMus => FILL_KINDS,
             FullShare => &[ObjectKind::Buffer],
-            MusOnPlan | MusOffPlan | Count => STATION,
+            MusOnPlan | MusOffPlan | LoadingShare | UnloadingShare | MeanCycleTime | MeanDwellTime | Count => STATION,
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
-            MuClass | NextDestination | PlanStep | Step => NONE,
+            MuClass | NextDestination | PlanStep | Step | Orientation => NONE,
         }
+    }
+
+    /// Whether only an Indexing table has it, which reports as a Station.
+    pub fn of_table(self) -> bool {
+        matches!(self, MeanCycleTime | MeanDwellTime)
     }
 
     pub fn applies_to(self, kind: ObjectKind) -> bool {
@@ -351,7 +379,7 @@ impl Figure {
     /// Whether an expectation reads it of each MU entering an object, with `always`: a limit on
     /// which MUs the object takes (ADR 0030).
     pub fn of_entering(self) -> bool {
-        matches!(self, MuClass | Step)
+        matches!(self, MuClass | Step | Orientation)
     }
 
     /// Whether the model as a whole has it: its Drains' together.
@@ -366,6 +394,7 @@ impl Figure {
             Mus => NOW_AND_ALWAYS,
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
+            Orientation => ALWAYS,
             State | NextDestination | PlanStep => NOW,
             _ => SINCE_AND_LAST,
         }
@@ -392,6 +421,8 @@ impl Figure {
             BlockedShare => share(statistics.time_blocked),
             IdleShare => share(statistics.time_idle),
             ReceivingShare => share(statistics.time_receiving),
+            LoadingShare => share(statistics.time_loading),
+            UnloadingShare => share(statistics.time_unloading),
             FailedShare => share(statistics.time_failed),
             PausedShare => share(statistics.time_paused),
             WorkingFullShare => share(statistics.time_busy_full()),
@@ -414,9 +445,11 @@ impl Figure {
             MeanCrossingTime => object.belt.as_ref().and_then(|belt| belt.crossing_mean()).map(SimTime::as_secs_f64),
             MaxCrossingTime => object.belt.as_ref().map(|belt| belt.crossing_max.as_secs_f64()),
             SwitchingShare => object.cross.as_ref().and_then(|cross| share(cross.time_switching)),
+            MeanCycleTime => object.table.as_ref().and_then(|table| table.figures.mean_cycle()).map(SimTime::as_secs_f64),
+            MeanDwellTime => object.table.as_ref().and_then(|table| table.figures.mean_dwell()).map(SimTime::as_secs_f64),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Count => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count => None,
         }
     }
 
@@ -432,7 +465,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Count => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }
@@ -458,6 +491,8 @@ impl Figure {
             BlockedShare => share(a.time_blocked, b.time_blocked),
             IdleShare => share(a.time_idle, b.time_idle),
             ReceivingShare => share(a.time_receiving, b.time_receiving),
+            LoadingShare => share(a.time_loading, b.time_loading),
+            UnloadingShare => share(a.time_unloading, b.time_unloading),
             FailedShare => share(a.time_failed, b.time_failed),
             PausedShare => share(a.time_paused, b.time_paused),
             WorkingFullShare => share(a.time_busy_full(), b.time_busy_full()),
@@ -489,6 +524,12 @@ impl Figure {
                 (crossings > 0).then(|| mean_time(difference(from.crossing_total, to.crossing_total), crossings))
             }
             SwitchingShare => share(earlier.cross.as_ref()?.time_switching, later.cross.as_ref()?.time_switching),
+            MeanCycleTime | MeanDwellTime => {
+                let (from, to) = (earlier.table.as_ref()?.figures, later.table.as_ref()?.figures);
+                let cycles = to.cycles.saturating_sub(from.cycles);
+                let (a, b) = if self == MeanCycleTime { (from.time_cycling, to.time_cycling) } else { (from.time_dwelling, to.time_dwelling) };
+                (cycles > 0).then(|| mean_time(difference(a, b), cycles))
+            }
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => {
                 let side = self.side().index();
                 count(earlier.cross.as_ref()?.mus_out[side], later.cross.as_ref()?.mus_out[side])
@@ -581,7 +622,8 @@ fn mean_time(total: SimTime, count: u64) -> f64 {
 }
 
 /// What the object is doing at its state's time, by the name of one of the model file's states:
-/// busy, holding (a Buffer's busy), blocked, idle, receiving, failed, stopped or paused.
+/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, failed, stopped
+/// or paused.
 pub fn state_name(object: &ObjectState) -> &'static str {
     match object.interrupted {
         Some(Interruption::Failed) => return "failed",
@@ -595,6 +637,8 @@ pub fn state_name(object: &ObjectState) -> &'static str {
         ProcessState::Blocked => "blocked",
         ProcessState::Idle => "idle",
         ProcessState::Receiving => "receiving",
+        ProcessState::Loading => "loading",
+        ProcessState::Unloading => "unloading",
     }
 }
 

@@ -66,8 +66,15 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 - `start` `"individual"`, the default, starts each MU on entry; `"batch"` begins work once the Station is full, all finishing together, and takes no MU until it is completely empty again.
 - A finished MU waiting to leave keeps its place, and finished MUs leave earliest finished first. Work outranks blocking: a Station is blocked only when nothing is in work and a finished MU can't leave.
 - A Station with a process time of 0 is a dummy Station that passes MUs straight on; it can still fail.
+- `load_time` and `unload_time`, 0 by default and only for a Station of capacity 1, are handling, never part of `process_time`, which is the work alone: the Station is loading for its load time after it takes an MU in, then works on it, and once a successor takes the finished MU it is unloading for its unload time, that successor receiving it meanwhile, before the MU moves. An interruption makes loading wait, but unloading, like every transfer, always finishes. Loading and unloading are states of their own (`loading_share`, `unloading_share`).
 - `starting_mus` puts that many MUs in it at the start, at most its capacity: a full starting batch begins work at once, a part of one waits. Starting MUs are of the built-in MU class and have no work plan.
 - `process_time` can also differ by MU, as when/then lines (topic `rules`), and a work plan step can give its own (topic `mu_classes`). `detour` sends every MU it works on somewhere first (topic `mu_classes`).
+
+**IndexingTable** is a rotary or indexing table: one machine whose `places` move on together, a place to an index. It reports as a Station, in a Station's figures and states.
+- `places` lists them from place 1, each `{ "process_time": "40s" }`, `"0"` for a place that only carries; four places of 0 s by default. An MU is loaded at `load_place` (1 by default), worked on at each place it reaches for that place's time, moved on a place at each index, and unloaded at `unload_place` (the last by default). If both are the same place, an MU goes once round.
+- It indexes, taking `index_time` (2 s by default), once every place's work is done, its unload place is empty and its load place filled. If no MU waits at that moment, it indexes with the load place empty, a gap going round; an empty table waits for an MU. If the MU at the unload place can't leave, the table waits, blocked once every other place's work is done.
+- Its dwell time is its longest place time, and its cycle the dwell time plus the index time: a full table passes on one MU a cycle. `get_attributes` gives both.
+- A failure stops the whole table, work and indexing alike. Each place has its own time, so a work plan step's time and process-time lines don't apply to it; it has a `distribution` and a `detour` as a Station does, but no `capacity`, `start`, `starting_mus` or handling times.
 
 **Buffer** holds MUs, up to its `capacity`: a whole number from 1, or `"unlimited"`, the default, which takes every MU and grows as far as it is filled (`-1` is read as unlimited).
 - Each MU stays for the `dwelling_time`, 0 by default, counted from its own entry; then the Buffer offers on one MU at a time, chosen by its `exit_strategy` among those whose dwelling time is over: `"first_in_first_out"`, the default, or `"last_in_first_out"`.
@@ -129,7 +136,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor` and `CrossConveyor`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor` and `IndexingTable`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `edit_model` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
 
@@ -145,18 +152,20 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 | `process_time` | Station | 0 | objects, rules |
 | `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | objects |
 | `start` | Station | `"individual"` | objects |
+| `load_time`, `unload_time` | Station of capacity 1 | 0 | objects |
 | `starting_mus` | Station, Buffer | 0 | objects |
-| `detour` | Station | none | mu_classes |
+| `detour` | Station, IndexingTable | none | mu_classes |
+| `places`, `load_place`, `unload_place`, `index_time` | IndexingTable | four places of 0 s, 1, the last, 2 s | objects |
 | `dwelling_time` | Buffer | 0 | objects |
 | `exit_strategy` | Buffer | `"first_in_first_out"` | objects |
 | `histogram_bar_width` | Buffer | automatic | objects |
 | `stop_freezes_dwelling` | Buffer | false | objects |
-| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor | `"round_robin"` | objects, mu_classes, rules, code |
+| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor, IndexingTable | `"round_robin"` | objects, mu_classes, rules, code |
 | `failures` | any | none | objects |
 | `on_entry` | any | none | code |
 | `on_exit` | any but Drain | none | code |
 | `path`, `direction`, `min_radius`, `max_incline`, `width`, `speed`, `gap`, `accumulating` | Conveyor | see topic | conveyors |
-| `length`, `width`, `speed`, `switch_time`, `release_time`, `exits` | CrossConveyor | see topic | conveyors |
+| `length`, `width`, `speed`, `switch_time`, `release_time`, `exits`, `turns`, `turn_time` | CrossConveyor | see topic | conveyors |
 | `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 0.5, none | mu_classes |
 | `dimensions`, `description`, `state_notes` | all | by type, none, none | objects |
 
@@ -232,9 +241,10 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 
 - `length` (back to front) and `width` (right to left), 0.6 m each, so default conveyors meet every side; `speed`, 0.5 m/s.
 - `switch_time`, `"2"`: how long an MU turning there stands at its centre, such as a lift raising it onto cross rollers. `release_time`, `"0"`: how long it takes no MU after one that turned has left.
+- `turns`, unset by default: the exit sides that turn an MU so it leaves lengthwise, such as `["left"]`, a turntable. An MU that would leave such a side crosswise stands at the centre for the `turn_time` too, `"2"`, after the switch time when it leaves sideways; one that would leave lengthwise anyway passes as before. Straight across, an MU that came in crosswise is turned back.
 - Each connection to or from it names its side, `to_side` or `from_side`, one connection a side, so a side is an entry or an exit, never both, and MUs pass at its middle: `{ "from": "Feed", "to": "Cross", "to_side": "back", "exit": 1, "entrance": 1 }`. In the command language: `connect Feed > Cross.back`.
 - `exits` lists, by side, the destinations each exit side takes, as a work plan's steps name them: `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`, inherited as a whole (`set Cross.exits.left Mill, Rework` in the command language).
-- It carries one MU at a time. An MU whose next destination an exit side's list stands for leaves by that side: it runs to the centre, stands for the switch time and leaves sideways, keeping its orientation, so it lies crosswise on what comes next until another cross conveyor turns it again or an object without geometry takes it. Several sides listing it, straight across included, are chosen among by its `distribution` as the MU is let in: the first in its order whose successor would take it then, otherwise the first, which it then waits for. Every MU no exit side lists goes straight across, without stopping. It takes the next MU once the last one's rear has left, and after a turned MU, once the release time is over.
+- It carries one MU at a time. An MU whose next destination an exit side's list stands for leaves by that side: it runs to the centre, stands for the switch time and leaves sideways, keeping its orientation, so it lies crosswise on what comes next until a side that `turns` or another cross conveyor turns it again or an object without geometry takes it. Several sides listing it, straight across included, are chosen among by its `distribution` as the MU is let in: the first in its order whose successor would take it then, otherwise the first, which it then waits for. Every MU no exit side lists goes straight across, without stopping. It takes the next MU once the last one's rear has left, and after a turned MU, once the release time is over.
 - `validate_model` warns about an entry side with no exit straight across where MUs can arrive going somewhere no exit lists, exits at a side no connection leaves by, and MUs that fit no way across. `get_attributes` gives its `sides`, each side's way, neighbour and exits.
 
 ## Rules
@@ -257,6 +267,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
   - `class = <MU class>` or `!=`, a comma-separated list for any, each standing for the MU classes derived from it;
   - `destination = <destination>` or `!=`, the MU's next one, an instance or a class of objects;
   - `step = <class or instance>` or `!=`, a list for any, the MU's current step as an expectation reads it; an MU without one is on none;
+  - `orientation = lengthwise` or `crosswise`, or `!=`, how the MU lies: crosswise only on a conveyor after a cross conveyor sent it out sideways, and as such a conveyor hands it to a Station with process-time lines;
   - `time of day <comparison> <hh:mm>`, counted from the run's start, a day long;
   - `<instance>.state now = <state>` or `!=`, a state its class can be in, a stop by hand reading as failed;
   - `<instance>.<figure> <scope> <comparison> <value>`, the value with its unit as in an expectation, or another `<instance>.<figure> <scope>` in the same unit.
@@ -306,6 +317,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
   - the comparison is `>=`, `<=`, `>`, `<`, `=` or `!=`, a state only `=` or `!=`;
   - the value has an explicit unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time with its unit (`90s`, `30min`, `2h`, `1:30`), MUs and counts plainly (`20`), a state by its name (`busy`). A bare number for a share or a time is a problem.
   - Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h`, `model.mean_lead_time_s last 8h <= 2h`.
+- **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step, orientation or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Weld 1.entering_mu.orientation = lengthwise`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `orientation` takes `=` or `!=` with `lengthwise` or `crosswise`, how the MU lies as it enters, crosswise only off a conveyor it lies across, having turned at a cross conveyor; `lead_time_s` takes `<=`, `<`, `>=` or `>`. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
 - **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `lead_time_s` takes `<=`, `<`, `>=` or `>`. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
 - **Stations needed:** `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: met when the class has exactly as many Stations as the rate and mix need (the rate times the mix's mean process time, divided by capacity, rounded up; failures don't count; the share left over is the other MU classes reaching them), and the mix entering them in a run is the line's, each share within the tolerance, 5 points by default. Not met, it names both mixes. `query_model` `mix` works out the mix the model sends there without a run.
 - **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Validation lines should be reference figures with their `source`: a bound (`>=`, `<=`, `>`, `<`) at validation is a target rather than a measurement, and `validate_model` warns of it.
@@ -345,13 +357,15 @@ What a run measures for each object, named as the results store, `run_results`, 
 
 - **Every object:** `mus_in` and `mus_out`; the shares of time `working_share`, `blocked_share`, `idle_share`, `receiving_share`, `failed_share` and `paused_share`, from 0 to 1 in results and as percentages in lines; `failures`, how many; and `availability`, achieved. A stop by hand counts as failed.
 - **A Station with a capacity above 1, and a Conveyor:** working's three parts, which add up to it: `working_full_share` (every place in work, or a conveyor's start taken), `working_not_full_share` (working with room), `working_partly_blocked_share` (working while a finished MU can't leave).
+- **A Station with a load or unload time:** `loading_share` and `unloading_share`, which count as busy for the bottleneck.
 - **A Station working MUs with plans or detours:** `mus_on_plan`, those worked on for their step or detour, and `mus_off_plan`, those on their way somewhere else, which shows MUs going the wrong way.
 - **A Drain, and the model's Drains together:** `throughput_per_hour` and `mean_lead_time_s`, lead time being from leaving the Source to entering the Drain; `lead_time_s`, each MU's, for limits.
 - **A Buffer and a Conveyor:** `mean_mus`, `min_mus`, `max_mus` and `median_mus`, and their fill histogram, how long they held each number of MUs, which `run_results` gives for one named in `objects`. A Buffer with a limit also has `full_share`.
 - **A Conveyor:** `mean_length_taken_share` and `max_length_taken_share`, the length its MUs take, and `mean_crossing_time_s` and `max_crossing_time_s`, booking point to booking point.
+- **An Indexing table:** `mean_cycle_time_s`, from one indexing's end to the next's, and `mean_dwell_time_s`, the part of it standing before the indexing, longer than its places' work while it waits for MUs or for its unload place to empty. `get_attributes` gives the cycle and dwell its times make, which they are when nothing holds it up.
 - **A cross conveyor:** `switching_share`, part of its working, and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right`.
-- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, and receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor is handing over.
-- **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
+- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, and `loading` and `unloading` for a Station's load and unload times.
+- **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full, loading or unloading, or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
 - **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
 
 ## User code

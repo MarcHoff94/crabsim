@@ -74,6 +74,13 @@ impl Model {
                             // MU depends on which come.
                             "Station" if has.process_time_rules.is_some() => (None, 1),
                             "Station" => (has.process_time, has.capacity.map_or(1, crate::Capacity::limit)),
+                            // An Indexing table passes on one MU at an index, after its work at the
+                            // unload place.
+                            "IndexingTable" => {
+                                let places = has.places.as_deref().unwrap_or(&crate::DEFAULT_PLACES);
+                                let unload = usize::from(has.unload_place.unwrap_or(places.len() as u16).max(1) - 1).min(places.len() - 1);
+                                (Some(has.index_time.unwrap_or(crabsim::SimTime::from_secs(2)) + places[unload].process_time), 1)
+                            }
                             _ => (None, 1),
                         };
                         Some(sum + at_once as f64 * 3_600_000.0 / time?.as_millis() as f64)
@@ -399,11 +406,14 @@ impl Model {
                     }
                     continue;
                 }
-                // Straight across it lies as it came in, and turned it lies the other way.
+                // Straight across it lies as it came in, and sideways the other way, unless the side
+                // it leaves by turns it, when it leaves lengthwise.
+                let turns = self.resolve(at).and_then(|resolved| resolved.attributes.turns).unwrap_or_default();
                 for &next in &successors[at] {
                     let exit = side_between(at, next).and_then(|(side, _)| side);
-                    let turned = exit.is_some_and(|exit| exit != entry.opposite());
-                    queue.push_back((next, at, crosswise != turned));
+                    let sideways = exit.is_some_and(|exit| exit != entry.opposite());
+                    let turned = exit.is_some_and(|exit| turns.contains(&exit));
+                    queue.push_back((next, at, (crosswise != sideways) && !turned));
                 }
                 continue;
             }

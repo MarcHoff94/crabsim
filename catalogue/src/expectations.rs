@@ -81,7 +81,7 @@ impl Operation for ListFigures {
             of
         };
         if let Some(wanted) = &input.of {
-            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "model", "MU"];
+            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "model", "MU"];
             if !known.contains(&wanted.as_str()) {
                 return Err(OperationError::invalid_input(format!("`of` is one of {}, not `{wanted}`", known.join(", "))));
             }

@@ -908,7 +908,7 @@ impl HookRun<'_> {
         }
         let entered = if run.context.decides_times() {
             let giver = crate::rules::Peer { id: from, keeper: object[0].statistics_keeper(), kind: object[0].kind() };
-            crate::materialflow_objects::model_object::enter_deciding_time(&mut others, to, giver, taken, &mut run.context)
+            crate::materialflow_objects::model_object::enter_deciding_time(&mut others, to, giver, taken, false, &mut run.context)
         } else {
             others.get_mut(to).enter(taken, &mut run.context)
         };

@@ -69,7 +69,7 @@ fn every_attribute_comes_with_its_value_and_where_it_comes_from() {
     let names: Vec<String> = workspace.attributes("P1").unwrap().into_iter().map(|view| view.attribute).collect();
     assert_eq!(
         names,
-        ["process_time", "failures", "starting_mus", "capacity", "start", "dimensions", "description", "state_notes", "distribution", "detour", "on_entry", "on_exit"],
+        ["process_time", "failures", "starting_mus", "capacity", "start", "load_time", "unload_time", "dimensions", "description", "state_notes", "distribution", "detour", "on_entry", "on_exit"],
         "a Station's attributes, in a fixed order"
     );
     assert_eq!(of(&workspace, "P1", "process_time"), (Some(json!("00:00:05")), ValueFrom::Class("Press".into())));
@@ -812,4 +812,34 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
     assert_eq!(of(&workspace, "P1", "process_time"), (Some(json!({ "rules": ["otherwise 90s"], "default": "00:05:00" })), ValueFrom::Instance), "any form, saved in each place's own");
     let refused = workspace.set_attribute("P1", "process_time", json!({ "rules": ["otherwise soon"], "default": "0:30" }), false).unwrap_err();
     assert!(matches!(&refused, Refusal::Invalid(message) if message.contains("isn't a time")), "{refused:?}");
+}
+
+#[test]
+fn an_indexing_tables_places_are_one_field_of_times_and_go_round() {
+    let places = json!([{ "process_time": "0" }, { "process_time": "40s" }, { "process_time": "0:05" }]);
+    let mut form = crabsim_ui::attributes::Form::new("places", Some(&places));
+    assert_eq!(form.parts[0].text, "0, 40s, 0:05");
+    assert_eq!(form.value(), Ok(places.clone()));
+    assert_eq!(crabsim_ui::attributes::summary(&places), "0, 40s, 0:05");
+    form.parts[0].text = "0, soon".into();
+    assert!(form.value().unwrap_err().contains("`soon` isn't a time"));
+    let place = crabsim_ui::attributes::Form::new("unload_place", Some(&json!(3)));
+    assert_eq!(place.value(), Ok(json!(3)));
+}
+
+#[test]
+fn a_cross_conveyors_turning_sides_are_one_field_of_sides() {
+    let turns = json!(["left", "right"]);
+    let mut form = crabsim_ui::attributes::Form::new("turns", Some(&turns));
+    assert_eq!(form.parts[0].text, "left, right");
+    assert_eq!(form.value(), Ok(turns.clone()));
+    assert_eq!(crabsim_ui::attributes::summary(&turns), "left, right");
+    form.parts[0].text = "Left, up".into();
+    assert!(form.value().unwrap_err().contains("`up` isn't a side"));
+    form.parts[0].text = "left, left".into();
+    assert!(form.value().unwrap_err().contains("listed twice"));
+    form.parts[0].text = String::new();
+    assert_eq!(form.value(), Ok(json!([])));
+    let time = crabsim_ui::attributes::Form::new("turn_time", Some(&json!("3")));
+    assert_eq!(time.value(), Ok(json!("3")));
 }

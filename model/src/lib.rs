@@ -79,10 +79,10 @@ pub fn start_from_name(name: &str) -> Option<StartMode> {
 
 /// The built-in classes every chain of classes ends in: the material-flow objects, and the
 /// built-in MU class (ADR 0021).
-pub const BUILT_IN_CLASSES: [&str; 7] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", BUILT_IN_MU_CLASS];
+pub const BUILT_IN_CLASSES: [&str; 8] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", BUILT_IN_MU_CLASS];
 
 /// The built-in classes of material-flow objects, which instances are made from.
-pub const BUILT_IN_OBJECT_CLASSES: [&str; 6] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor"];
+pub const BUILT_IN_OBJECT_CLASSES: [&str; 7] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable"];
 
 /// The built-in classes whose geometry counts (ADR 0021): MUs must fit them.
 pub fn geometry_aware(built_in: &str) -> bool {
@@ -98,7 +98,7 @@ pub const BUILT_IN_MU_CLASS: &str = "MU";
 
 /// "a" or "an" before a built-in class's name, as in "an MU" or "a Station".
 pub fn article(built_in: &str) -> &'static str {
-    if built_in == BUILT_IN_MU_CLASS { "an" } else { "a" }
+    if built_in == BUILT_IN_MU_CLASS || built_in == "IndexingTable" { "an" } else { "a" }
 }
 
 /// A model, as a file holds it: valid once `load` or `check` finds no problem.
@@ -234,6 +234,22 @@ pub struct Attributes {
     pub capacity: Option<Capacity>,
     /// When a Station with capacity begins work: on each MU's entry, the default, or once full.
     pub start: Option<StartMode>,
+    /// How long a Station takes to load each MU it takes in, before working on it (ADR 0034). 0 by
+    /// default. Only for a Station of capacity 1.
+    pub load_time: Option<SimTime>,
+    /// How long a Station takes to unload each finished MU once a successor takes it, that
+    /// successor receiving it meanwhile (ADR 0034). 0 by default. Only for a Station of capacity 1.
+    pub unload_time: Option<SimTime>,
+    /// An Indexing table's places, from place 1, each with its own process time (ADR 0034). Four
+    /// places of 0 s by default.
+    pub places: Option<Vec<TablePlace>>,
+    /// The place an Indexing table loads MUs at, counted from 1. 1 by default.
+    pub load_place: Option<u16>,
+    /// The place an Indexing table unloads MUs at, counted from 1, which may be its load place.
+    /// The last by default.
+    pub unload_place: Option<u16>,
+    /// How long an Indexing table takes to move its places on. 2 s by default.
+    pub index_time: Option<SimTime>,
     /// How long each MU stays in a Buffer before it may leave, counted from its entry. 0 by
     /// default.
     pub dwelling_time: Option<SimTime>,
@@ -294,6 +310,11 @@ pub struct Attributes {
     pub switch_time: Option<SimTime>,
     /// How long a cross conveyor takes no MU after one that turned has left. 0 by default.
     pub release_time: Option<SimTime>,
+    /// A cross conveyor's exit sides that turn an MU that would leave by them crosswise, so it
+    /// leaves lengthwise (ADR 0034). None by default. Inherited as a whole.
+    pub turns: Option<Vec<Side>>,
+    /// How long a cross conveyor takes to turn an MU, after any switch. 2 s by default.
+    pub turn_time: Option<SimTime>,
     /// A cross conveyor's exit sides and the destinations each takes. An MU whose next destination
     /// one of them stands for turns there, unless the side straight across takes it too; any other
     /// goes straight through. None by default. Inherited as a whole.
@@ -308,6 +329,24 @@ pub struct Attributes {
 /// One step of a work plan: where the MU goes, an instance or a class standing for any of its
 /// instances (ADR 0025), and how long a Station there works on it. Without a time, the Station's
 /// own.
+/// One of an Indexing table's places (ADR 0034): how long an MU on it is worked on there, 0 for a
+/// place that only carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TablePlace {
+    pub process_time: SimTime,
+}
+
+/// An Indexing table's dwell time, its longest place time, and its cycle, the dwell time and its
+/// index time, as manufacturers size them (ADR 0034), from its resolved attributes.
+pub fn table_cycle(attributes: &Attributes) -> (SimTime, SimTime) {
+    let places = attributes.places.as_deref().unwrap_or(&DEFAULT_PLACES);
+    let dwell = places.iter().map(|place| place.process_time).max().unwrap_or(SimTime::ZERO);
+    (dwell, dwell + attributes.index_time.unwrap_or(SimTime::from_secs(2)))
+}
+
+/// An Indexing table's places when its file gives none: four that only carry.
+pub const DEFAULT_PLACES: [TablePlace; 4] = [TablePlace { process_time: SimTime::ZERO }; 4];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkStep {
     pub at: String,
@@ -499,6 +538,12 @@ impl Attributes {
             Attribute::StartingMus => self.starting_mus.is_some(),
             Attribute::Capacity => self.capacity.is_some(),
             Attribute::Start => self.start.is_some(),
+            Attribute::LoadTime => self.load_time.is_some(),
+            Attribute::UnloadTime => self.unload_time.is_some(),
+            Attribute::Places => self.places.is_some(),
+            Attribute::LoadPlace => self.load_place.is_some(),
+            Attribute::UnloadPlace => self.unload_place.is_some(),
+            Attribute::IndexTime => self.index_time.is_some(),
             Attribute::DwellingTime => self.dwelling_time.is_some(),
             Attribute::ExitStrategy => self.exit_strategy.is_some(),
             Attribute::HistogramBarWidth => self.histogram_bar_width.is_some(),
@@ -523,6 +568,8 @@ impl Attributes {
             Attribute::Detour => self.detour.is_some(),
             Attribute::SwitchTime => self.switch_time.is_some(),
             Attribute::ReleaseTime => self.release_time.is_some(),
+            Attribute::Turns => self.turns.is_some(),
+            Attribute::TurnTime => self.turn_time.is_some(),
             Attribute::Exits => self.exits.is_some(),
             Attribute::OnEntry => self.on_entry.is_some(),
             Attribute::OnExit => self.on_exit.is_some(),
@@ -541,6 +588,12 @@ impl Attributes {
             Attribute::StartingMus => self.starting_mus = from.starting_mus,
             Attribute::Capacity => self.capacity = from.capacity,
             Attribute::Start => self.start = from.start,
+            Attribute::LoadTime => self.load_time = from.load_time,
+            Attribute::UnloadTime => self.unload_time = from.unload_time,
+            Attribute::Places => self.places = from.places.clone(),
+            Attribute::LoadPlace => self.load_place = from.load_place,
+            Attribute::UnloadPlace => self.unload_place = from.unload_place,
+            Attribute::IndexTime => self.index_time = from.index_time,
             Attribute::DwellingTime => self.dwelling_time = from.dwelling_time,
             Attribute::ExitStrategy => self.exit_strategy = from.exit_strategy,
             Attribute::HistogramBarWidth => self.histogram_bar_width = from.histogram_bar_width,
@@ -565,6 +618,8 @@ impl Attributes {
             Attribute::Detour => self.detour = from.detour.clone(),
             Attribute::SwitchTime => self.switch_time = from.switch_time,
             Attribute::ReleaseTime => self.release_time = from.release_time,
+            Attribute::Turns => self.turns = from.turns.clone(),
+            Attribute::TurnTime => self.turn_time = from.turn_time,
             Attribute::Exits => self.exits = from.exits.clone(),
             Attribute::OnEntry => self.on_entry = from.on_entry.clone(),
             Attribute::OnExit => self.on_exit = from.on_exit.clone(),
@@ -581,6 +636,12 @@ pub enum Attribute {
     StartingMus,
     Capacity,
     Start,
+    LoadTime,
+    UnloadTime,
+    Places,
+    LoadPlace,
+    UnloadPlace,
+    IndexTime,
     DwellingTime,
     ExitStrategy,
     HistogramBarWidth,
@@ -605,19 +666,27 @@ pub enum Attribute {
     Detour,
     SwitchTime,
     ReleaseTime,
+    Turns,
+    TurnTime,
     Exits,
     OnEntry,
     OnExit,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 33] = [
+    pub const ALL: [Attribute; 41] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
         Attribute::StartingMus,
         Attribute::Capacity,
         Attribute::Start,
+        Attribute::LoadTime,
+        Attribute::UnloadTime,
+        Attribute::Places,
+        Attribute::LoadPlace,
+        Attribute::UnloadPlace,
+        Attribute::IndexTime,
         Attribute::DwellingTime,
         Attribute::ExitStrategy,
         Attribute::HistogramBarWidth,
@@ -642,6 +711,8 @@ impl Attribute {
         Attribute::Detour,
         Attribute::SwitchTime,
         Attribute::ReleaseTime,
+        Attribute::Turns,
+        Attribute::TurnTime,
         Attribute::Exits,
         Attribute::OnEntry,
         Attribute::OnExit,
@@ -656,6 +727,12 @@ impl Attribute {
             Attribute::StartingMus => "starting_mus",
             Attribute::Capacity => "capacity",
             Attribute::Start => "start",
+            Attribute::LoadTime => "load_time",
+            Attribute::UnloadTime => "unload_time",
+            Attribute::Places => "places",
+            Attribute::LoadPlace => "load_place",
+            Attribute::UnloadPlace => "unload_place",
+            Attribute::IndexTime => "index_time",
             Attribute::DwellingTime => "dwelling_time",
             Attribute::ExitStrategy => "exit_strategy",
             Attribute::HistogramBarWidth => "histogram_bar_width",
@@ -680,6 +757,8 @@ impl Attribute {
             Attribute::Detour => "detour",
             Attribute::SwitchTime => "switch_time",
             Attribute::ReleaseTime => "release_time",
+            Attribute::Turns => "turns",
+            Attribute::TurnTime => "turn_time",
             Attribute::Exits => "exits",
             Attribute::OnEntry => "on_entry",
             Attribute::OnExit => "on_exit",
@@ -691,11 +770,15 @@ impl Attribute {
         matches!(
             (built_in, self),
             (BUILT_IN_MU_CLASS, Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan)
-                | ("Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor", Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry)
-                | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor", Attribute::OnExit)
+                | ("Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor" | "IndexingTable", Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry)
+                | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable", Attribute::OnExit)
+                | (
+                    "IndexingTable",
+                    Attribute::Places | Attribute::LoadPlace | Attribute::UnloadPlace | Attribute::IndexTime | Attribute::Distribution | Attribute::Detour
+                )
                 | (
                     "CrossConveyor",
-                    Attribute::Length | Attribute::Width | Attribute::Speed | Attribute::SwitchTime | Attribute::ReleaseTime | Attribute::Exits | Attribute::Distribution
+                    Attribute::Length | Attribute::Width | Attribute::Speed | Attribute::SwitchTime | Attribute::ReleaseTime | Attribute::Turns | Attribute::TurnTime | Attribute::Exits | Attribute::Distribution
                 )
                 | (
                     "Conveyor",
@@ -710,7 +793,17 @@ impl Attribute {
                         | Attribute::Distribution
                 )
                 | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues)
-                | ("Station", Attribute::ProcessTime | Attribute::StartingMus | Attribute::Capacity | Attribute::Start | Attribute::Distribution | Attribute::Detour)
+                | (
+                    "Station",
+                    Attribute::ProcessTime
+                        | Attribute::StartingMus
+                        | Attribute::Capacity
+                        | Attribute::Start
+                        | Attribute::LoadTime
+                        | Attribute::UnloadTime
+                        | Attribute::Distribution
+                        | Attribute::Detour
+                )
                 | (
                     "Buffer",
                     Attribute::Distribution
@@ -738,16 +831,32 @@ pub enum State {
     /// Interrupted by hand, called "forced failure" before ADR 0020.
     Stopped,
     Paused,
-    /// A place reserved for an MU a conveyor is handing over, and nothing else going on
-    /// (ADR 0023).
+    /// A place reserved for an MU a conveyor or a Station unloading is handing over, and nothing
+    /// else going on (ADR 0023).
     Receiving,
+    /// A Station taking an MU in, for its load time, before its work (ADR 0034).
+    Loading,
+    /// A Station handing a finished MU over to the successor that took it, for its unload time
+    /// (ADR 0034).
+    Unloading,
 }
 
 /// A model's own notes on what states mean for a class or instance, by state.
 pub type StateNotes = std::collections::BTreeMap<State, String>;
 
 impl State {
-    pub const ALL: [State; 8] = [State::Busy, State::Holding, State::Blocked, State::Idle, State::Failed, State::Stopped, State::Paused, State::Receiving];
+    pub const ALL: [State; 10] = [
+        State::Busy,
+        State::Holding,
+        State::Blocked,
+        State::Idle,
+        State::Failed,
+        State::Stopped,
+        State::Paused,
+        State::Receiving,
+        State::Loading,
+        State::Unloading,
+    ];
 
     /// Its name in a file.
     pub fn name(self) -> &'static str {
@@ -760,6 +869,8 @@ impl State {
             State::Stopped => "stopped",
             State::Paused => "paused",
             State::Receiving => "receiving",
+            State::Loading => "loading",
+            State::Unloading => "unloading",
         }
     }
 
@@ -782,6 +893,8 @@ impl State {
             State::Stopped => "Stopped",
             State::Paused => "Paused",
             State::Receiving => "Receiving",
+            State::Loading => "Loading",
+            State::Unloading => "Unloading",
         }
     }
 
@@ -792,13 +905,16 @@ impl State {
     pub fn of(built_in: &str) -> &'static [State] {
         match built_in {
             "Source" => &[State::Busy, State::Blocked, State::Failed, State::Stopped, State::Paused],
-            "Station" => &[State::Busy, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
+            "Station" => &[State::Busy, State::Loading, State::Unloading, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             "Buffer" => &[State::Holding, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             "Drain" => &[State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             // Moving MUs, every MU standing, or empty.
             "Conveyor" => &[State::Busy, State::Blocked, State::Idle, State::Failed, State::Stopped, State::Paused],
             // Moving, switching or releasing its MU, its MU standing at a side, or empty.
             "CrossConveyor" => &[State::Busy, State::Blocked, State::Idle, State::Failed, State::Stopped, State::Paused],
+            // Working or indexing, its unloaded MU unable to leave, empty, or waiting for an MU a
+            // conveyor hands over.
+            "IndexingTable" => &[State::Busy, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             _ => &[],
         }
     }
@@ -814,6 +930,8 @@ impl State {
             State::Stopped => "stopped",
             State::Paused => "paused",
             State::Receiving => "receiving",
+            State::Loading => "loading",
+            State::Unloading => "unloading",
         }
     }
 }
@@ -1225,6 +1343,14 @@ impl Model {
             attributes.starting_mus.get_or_insert(0);
             attributes.capacity.get_or_insert(Capacity::Limited(1));
             attributes.start.get_or_insert(StartMode::Individual);
+            attributes.load_time.get_or_insert(SimTime::ZERO);
+            attributes.unload_time.get_or_insert(SimTime::ZERO);
+        }
+        if built_in == "IndexingTable" {
+            let places = attributes.places.get_or_insert_with(|| DEFAULT_PLACES.to_vec()).len() as u16;
+            attributes.load_place.get_or_insert(1);
+            attributes.unload_place.get_or_insert(places.max(1));
+            attributes.index_time.get_or_insert(SimTime::from_secs(2));
         }
         if built_in == "Buffer" {
             attributes.starting_mus.get_or_insert(0);
@@ -1264,6 +1390,7 @@ impl Model {
             attributes.speed.get_or_insert(0.5);
             attributes.switch_time.get_or_insert(SimTime::from_secs(2));
             attributes.release_time.get_or_insert(SimTime::ZERO);
+            attributes.turn_time.get_or_insert(SimTime::from_secs(2));
             // Its size is its own length and width, whatever its dimensions say.
             let (length, width) = (attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6));
             let size = attributes.dimensions.get_or_insert(Dimensions::default_for(ObjectKind::CrossConveyor));
@@ -1272,7 +1399,7 @@ impl Model {
         }
         let kind = match built_in {
             "Source" => ObjectKind::Source,
-            "Station" => ObjectKind::Station,
+            "Station" | "IndexingTable" => ObjectKind::Station,
             "Buffer" => ObjectKind::Buffer,
             _ => ObjectKind::Drain,
         };

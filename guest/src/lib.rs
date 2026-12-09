@@ -242,6 +242,10 @@ pub enum State {
     /// Failed, or stopped by hand.
     Failed,
     Paused,
+    /// A Station taking an MU in, for its load time.
+    Loading,
+    /// A Station handing a finished MU over, for its unload time.
+    Unloading,
 }
 
 impl Object {
@@ -296,6 +300,8 @@ impl Object {
             3 => State::Receiving,
             4 => State::Failed,
             5 => State::Paused,
+            6 => State::Loading,
+            7 => State::Unloading,
             _ => State::Idle,
         }
     }

@@ -26,6 +26,7 @@ mod answers;
 mod code;
 mod code_files;
 mod compare;
+mod debug;
 mod decisions;
 mod drafts;
 mod edit;
@@ -399,6 +400,8 @@ pub struct Catalogue {
     home: PathBuf,
     /// How an install fetches Rust's archives; tests give their own.
     fetch: Mutex<std::sync::Arc<dyn rust::Fetch>>,
+    /// The caller's paused run for debugging user code (spec issue 156, PR 3c).
+    debug: Mutex<Option<debug::Session>>,
     /// This process's lock, taken with the store. Last, so it is dropped last: until its jobs have
     /// stopped, no other process may take their runs for interrupted.
     process: std::sync::OnceLock<process::ProcessLock>,
@@ -413,6 +416,10 @@ impl Catalogue {
     /// Fetches Rust's archives with `fetch` from now on, for tests.
     pub fn set_fetch(&self, fetch: std::sync::Arc<dyn rust::Fetch>) {
         *self.fetch.lock().expect("fetch lock") = fetch;
+    }
+
+    pub(crate) fn debugging(&self) -> std::sync::MutexGuard<'_, Option<debug::Session>> {
+        self.debug.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn fetcher(&self) -> std::sync::Arc<dyn rust::Fetch> {
@@ -457,6 +464,7 @@ impl Catalogue {
             group: Mutex::new(None),
             _user_lock: user_lock,
             process: std::sync::OnceLock::new(),
+            debug: Mutex::new(None),
             home: settings.home.unwrap_or_else(default_home),
             fetch: Mutex::new(std::sync::Arc::new(rust::Https::default())),
         })

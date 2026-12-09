@@ -82,11 +82,11 @@ impl DecisionNames {
         self.instances.get(id as usize).cloned().unwrap_or_else(|| format!("object {id}"))
     }
 
-    fn class(&self, kind: crabsim::MuKindId) -> String {
+    pub fn class(&self, kind: crabsim::MuKindId) -> String {
         self.mu_classes.get(usize::from(kind)).filter(|class| !class.is_empty()).cloned().unwrap_or_else(|| format!("MU kind {kind}"))
     }
 
-    fn destination(&self, destination: crabsim::DestinationId) -> Option<String> {
+    pub fn destination(&self, destination: crabsim::DestinationId) -> Option<String> {
         (destination != NO_DESTINATION).then(|| self.destinations.get(usize::from(destination)).cloned().unwrap_or_else(|| format!("destination {destination}")))
     }
 
@@ -137,7 +137,7 @@ impl DecisionNames {
         }
     }
 
-    fn readout(&self, what: &Readout) -> String {
+    pub fn readout(&self, what: &Readout) -> String {
         let none = || "none".to_string();
         match what {
             Readout::Class(kind) => format!("class = {}", self.class(*kind)),
@@ -154,7 +154,7 @@ impl DecisionNames {
         }
     }
 
-    fn answer(&self, answer: &Answer) -> String {
+    pub fn answer(&self, answer: &Answer) -> String {
         match answer {
             Answer::Offered(successors) => match successors.as_slice() {
                 [] => "to none of its successors".to_string(),

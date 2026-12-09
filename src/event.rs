@@ -73,6 +73,14 @@ struct Extras {
     logs: Vec<crate::hooks::LoggedLine>,
     /// Where the run stops when user code is called.
     breakpoints: Vec<crate::hooks::Breakpoint>,
+    /// How many matching calls each breakpoint has seen.
+    break_counts: Vec<u64>,
+    /// The run stops before the call rather than after its event's calls (spec issue 156, PR 3c).
+    break_before: bool,
+    /// The call the run stopped before is made without stopping again when it goes on.
+    resuming: bool,
+    /// The run stops before the next call, whatever it is: a debugger's step.
+    stop_next: bool,
 }
 
 impl EventContext {
@@ -117,7 +125,7 @@ impl EventContext {
 
     /// Drops the extras if they hold nothing, so a run without them checks one pointer.
     fn tidy_extras(&mut self) {
-        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty() && extras.logs.is_empty() && extras.breakpoints.is_empty()) {
+        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty() && extras.logs.is_empty() && extras.breakpoints.is_empty() && !extras.break_before && !extras.resuming && !extras.stop_next) {
             self.expectations = None;
         }
     }
@@ -423,13 +431,68 @@ impl EventContext {
     }
 
     /// Where the run stops when user code is called.
-    pub(crate) fn breakpoints(&self) -> &[crate::hooks::Breakpoint] {
-        self.expectations.as_ref().map_or(&[], |extras| &extras.breakpoints)
+    pub(crate) fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
+        let extras = self.extras();
+        extras.break_counts = vec![0; breakpoints.len()];
+        extras.breakpoints = breakpoints;
+        self.tidy_extras();
     }
 
-    pub(crate) fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
-        self.extras().breakpoints = breakpoints;
+    pub(crate) fn set_break_before(&mut self, before: bool) {
+        self.extras().break_before = before;
         self.tidy_extras();
+    }
+
+    /// Stops the run before the next call, whatever breakpoints say.
+    pub(crate) fn stop_at_next_call(&mut self) {
+        self.extras().stop_next = true;
+    }
+
+    /// Whether any call could stop the run.
+    #[inline]
+    pub(crate) fn may_break(&self) -> bool {
+        self.expectations.as_ref().is_some_and(|extras| !extras.breakpoints.is_empty() || extras.stop_next || extras.resuming)
+    }
+
+    pub(crate) fn breaks_before(&self) -> bool {
+        self.expectations.as_ref().is_some_and(|extras| extras.break_before)
+    }
+
+    /// Whether the run stops at this call, counting it for every breakpoint it matches. The call
+    /// it stopped before, made as the run goes on, is neither counted nor stopped at again.
+    pub(crate) fn breaks_at(&mut self, call: &crate::hooks::HookCall) -> bool {
+        let time = self.time;
+        let Some(extras) = self.expectations.as_mut() else { return false };
+        if std::mem::take(&mut extras.resuming) {
+            return false;
+        }
+        let mut stops = std::mem::take(&mut extras.stop_next);
+        for (breakpoint, count) in extras.breakpoints.iter().zip(extras.break_counts.iter_mut()) {
+            if breakpoint.holds_for(call, time) {
+                *count += 1;
+                stops |= breakpoint.nth.is_none_or(|nth| nth == *count);
+            }
+        }
+        stops
+    }
+
+    /// Puts back the call the run stopped before, to be made first as it goes on.
+    pub(crate) fn stop_before(&mut self, call: crate::hooks::HookCall) {
+        self.calls.push_front(call);
+        self.extras().resuming = true;
+    }
+
+    /// The call the run stopped before, if it stopped before one.
+    pub(crate) fn pending_call(&self) -> Option<&crate::hooks::HookCall> {
+        self.calls.front()
+    }
+
+    /// Takes the call the run stopped before, to be made on its own.
+    pub(crate) fn take_pending_call(&mut self) -> Option<crate::hooks::HookCall> {
+        if let Some(extras) = self.expectations.as_mut() {
+            extras.resuming = false;
+        }
+        self.calls.pop_front()
     }
 
     /// Whether the run keeps user code's log lines.

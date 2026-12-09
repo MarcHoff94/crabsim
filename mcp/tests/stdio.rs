@@ -158,11 +158,11 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 46, "{listed}");
+    assert_eq!(tools.len(), 51, "{listed}");
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
-    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table"] {
+    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop"] {
         assert_eq!(tool(read_only)["annotations"]["readOnlyHint"], true, "{read_only}");
     }
     for destructive in ["write_model", "edit_model", "write_code", "edit_code", "undo_code", "delete_model", "export_model", "forget_run"] {
@@ -341,8 +341,9 @@ fn the_tool_lists_size() {
 /// What the whole tool list may cost a model, and what any one tool may. It was 10% over 58,927
 /// bytes after issue 58's PR 4 (2026-12-02); spec issue 258's PR 3 lowered it to 3% over the
 /// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
-/// answers smaller but the list larger. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 72_000;
+/// answers smaller but the list larger. The stacks merged on 2026-12-09 took it to 72,000, and
+/// spec issue 156's debugging tools (PR 3c-1) to 73,700, about 1,700 bytes more, as Marcus agreed. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 73_700;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

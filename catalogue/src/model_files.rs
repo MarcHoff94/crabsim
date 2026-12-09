@@ -31,6 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::bottleneck::entries());
     entries.extend(crate::results::entries());
     entries.extend(crate::decisions::entries());
+    entries.extend(crate::debug::entries());
     entries.extend(crate::expectations::entries());
     entries.extend(crate::stages::entries());
     entries.extend(crate::agreeing::entries());

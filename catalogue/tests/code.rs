@@ -210,7 +210,7 @@ fn a_store_of_the_tenth_version_gains_the_tables_for_code() {
     }
     let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 11);
+    assert_eq!(version["rows"][0][0], 13);
     // A run from before has no figures of its own.
     let performance = catalogue.call("get_performance", json!({ "run": run })).unwrap();
     assert_eq!(performance["observations"], 0, "{performance}");

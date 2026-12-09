@@ -42,6 +42,7 @@ mod history;
 mod jobs;
 mod model_files;
 mod process;
+mod profiles;
 mod results;
 pub mod rust;
 mod stages;
@@ -61,6 +62,7 @@ pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,
 };
+pub use crate::profiles::{parse_header, profile, profiles, McpServer, Operations, Profile, ProfileOrigin, DEFAULT_PROFILE, PROFILES_FOLDER};
 pub use crate::model_files::{write_format_files, FORMAT_FOLDER, FORMAT_INDEX_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
@@ -424,6 +426,17 @@ impl Catalogue {
     /// of the same name in their crabsim folder's `agent/skills/`, and those by this folder's.
     pub fn skills(&self) -> Vec<Skill> {
         crate::defaults::skills(self.folder.root(), &self.home)
+    }
+
+    /// The agent profiles on this folder (ADR 0035): crabsim's first, replaced by the user's of the
+    /// same name in their crabsim folder's `agent/profiles/`, and those by this folder's.
+    pub fn profiles(&self) -> Vec<Profile> {
+        crate::profiles::profiles(self.folder.root(), &self.home)
+    }
+
+    /// The profile named `name` on this folder, if there is one.
+    pub fn profile(&self, name: &str) -> Option<Profile> {
+        crate::profiles::profile(self.folder.root(), &self.home, name)
     }
 
     /// Fetches Rust's archives with `fetch` from now on, for tests.

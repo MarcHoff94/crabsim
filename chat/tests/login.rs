@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn setup() -> Setup {
-    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message() }
+    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn recording(name: &str) -> PathBuf {

@@ -67,6 +67,9 @@ pub fn write_defaults(folder: &ModelsFolder) -> std::io::Result<PathBuf> {
             crate::model_files::write_if_different(&skill, SKILL_FILE, &text.replace("\r\n", "\n"))?;
         }
     }
+    let profiles = directory.join(crate::profiles::PROFILES_FOLDER);
+    std::fs::create_dir_all(&profiles)?;
+    crate::model_files::write_if_different(&profiles, &format!("{}.md", crate::profiles::DEFAULT_PROFILE), &crate::profiles::Profile::crabsims_text())?;
     Ok(directory)
 }
 
@@ -98,7 +101,7 @@ impl FirstMessage {
     /// The first message with the user's `agents.md` in full after it, as crabsim's chat gives it.
     pub fn in_full(&self) -> String {
         match &self.agents {
-            Some((file, text)) => format!("{}\n\nThe user's own guidance for agents, from {}:\n\n{text}", self.text, plain(file)),
+            Some((file, text)) => format!("{}\n\nThe user's own guidance for agents, from {}:\n\n{text}", self.text, plain(file)).trim_start().to_string(),
             None => self.text.clone(),
         }
     }
@@ -107,7 +110,7 @@ impl FirstMessage {
     /// instructions give it within `INSTRUCTIONS_LIMIT`.
     pub fn naming_agents(&self) -> String {
         match &self.agents {
-            Some((file, _)) => format!("{}\n\nThe user's own guidance for agents is {}: read it before you start.", self.text, plain(file)),
+            Some((file, _)) => format!("{}\n\nThe user's own guidance for agents is {}: read it before you start.", self.text, plain(file)).trim_start().to_string(),
             None => self.text.clone(),
         }
     }

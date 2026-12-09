@@ -162,8 +162,25 @@ impl ChatAgent {
             self.line = line.clone();
             return Some(starter(setup, waker));
         }
+        // The profile's agent (ADR 0035): one installed from the registry by its id, else a
+        // command line. `--agent` wins over it.
+        let profiled = setup.profile.as_ref().and_then(|profile| profile.agent.clone()).filter(|_| self.given.is_none());
         let command = match (&self.given, &self.home) {
             (Some(given), _) => given.clone(),
+            (None, home) if profiled.is_some() => {
+                let agent = profiled.unwrap_or_default();
+                match home.as_ref().and_then(|home| home.agents().installed(&agent).map(|installed| installed.command())) {
+                    Some(command) => command,
+                    None => match AgentCommand::parse(&agent) {
+                        Ok(command) => command,
+                        Err(why) => {
+                            self.choosing = Some(Choosing { why: Some(format!("The profile's agent {agent} can't start: {why}")), failed: None });
+                            self.read_registry(false);
+                            return None;
+                        }
+                    },
+                }
+            }
             (None, None) => AgentCommand::claude(),
             (None, Some(home)) => {
                 let agents = home.agents();

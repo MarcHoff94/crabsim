@@ -359,3 +359,36 @@ fn the_tool_list_stays_within_its_budget() {
         assert!(*bytes <= ONE_TOOL_BUDGET, "{name} costs a model {bytes} bytes, over the {ONE_TOOL_BUDGET} any one tool may");
     }
 }
+
+/// An agent profile narrows crabsim's operations and gives its own first message (ADR 0035), and
+/// a profile there is none of keeps the server from starting.
+#[test]
+fn a_profile_gives_its_first_message_and_only_its_operations() {
+    let models = Models::new("profile");
+    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let profiles = models.0.join("agent").join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(profiles.join("reader.md"), "---\nname: reader\ntools:\n  - Read\n  - crabsim: [get_status, describe_model]\n---\nYou only read models.\n").unwrap();
+    let mut server = Server::spawn_with(&models, &["--profile", "reader"]);
+    let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "reader-test", "version": "1" } }));
+    let instructions = initialised["instructions"].as_str().unwrap_or_default();
+    assert!(instructions.starts_with("You only read models.") && !instructions.contains("add_request"), "{instructions}");
+    server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let tools = server.request("tools/list", json!({}));
+    let mut names: Vec<_> = tools["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["describe_model", "get_status"]);
+    let refused = server.call("claim_model", json!({ "path": "small.json", "goal": "change it", "doing": "claiming" }));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("not_allowed"), "{refused}");
+    let narrowed = server.call("describe_model", json!({ "path": "small.json" }));
+    assert_ne!(narrowed["isError"], true, "{narrowed}");
+    drop(server);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--models").arg(&models.0).args(["--profile", "nobody"]).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("no agent profile `nobody`") && said.contains("crabsim, reader"), "{said}");
+    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--models").arg(&models.0).args(["--operations", "get_status,revoke_claim"]).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("revoke_claim"), "the user's own operation is never an agent's: {said}");
+}

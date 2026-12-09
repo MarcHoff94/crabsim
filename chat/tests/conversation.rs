@@ -6,7 +6,7 @@ use crabsim_chat::{Conversation, Entry, NOTE, Operations, Phase, Recording, Repl
 use std::path::{Path, PathBuf};
 
 fn setup() -> Setup {
-    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message() }
+    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn replay(name: &str) -> (Conversation, Replay) {
@@ -473,4 +473,48 @@ fn the_first_message_is_appended_to_the_system_prompt_where_the_agent_takes_it()
     assert!(sent["new"]["params"].get("systemPrompt").is_none());
     let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
     assert!(note.starts_with(NOTE) && note.ends_with(&first), "{note}");
+}
+
+/// A profile chooses Claude's built-in tools, narrows crabsim's server and adds another, whose
+/// tools outside its list crabsim refuses; an agent that can't have its built-in tools chosen
+/// says so (ADR 0035, spec issue 254, PR 3).
+#[test]
+fn a_profile_chooses_the_agents_tools_and_servers() {
+    const ANALYST: &str = "---\nname: analyst\ntools:\n  - Read\n  - Grep\n  - crabsim: [get_status, describe_model]\n  - mcp: github\n    command: npx\n    args: [-y, server-github]\n    tools: [list_issues]\n---\nYou read.\n";
+    fn opened(agent: &str) -> (Conversation, serde_json::Value) {
+        let profile = crabsim_catalogue::Profile::read(ANALYST, "analyst", crabsim_catalogue::SkillOrigin::Folder, None);
+        assert!(profile.problems.is_empty(), "{:?}", profile.problems);
+        let mut conversation = Conversation::new(Setup { profile: Some(profile), ..setup() });
+        conversation.outgoing();
+        let info = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "name": agent, "version": "1" } } });
+        conversation.receive(&info.to_string());
+        let new = conversation.outgoing().pop().unwrap();
+        assert_eq!(new["method"], "session/new");
+        conversation.receive(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "s" } }).to_string());
+        (conversation, new)
+    }
+
+    let (mut conversation, new) = opened("@agentclientprotocol/claude-agent-acp");
+    assert_eq!(new["params"]["_meta"]["claudeCode"]["options"]["tools"], serde_json::json!(["Read", "Grep", "ToolSearch"]), "ToolSearch kept, so crabsim's deferred tools are reached");
+    let servers = new["params"]["mcpServers"].as_array().unwrap();
+    assert_eq!(servers.len(), 2);
+    let crabsim: Vec<&str> = servers[0]["args"].as_array().unwrap().iter().filter_map(|arg| arg.as_str()).collect();
+    assert!(crabsim.windows(2).any(|pair| pair == ["--profile", "analyst"]), "{crabsim:?}");
+    assert_eq!((servers[1]["name"].as_str(), servers[1]["command"].as_str()), (Some("github"), Some("npx")));
+    assert!(!conversation.entries().iter().any(|entry| matches!(entry, Entry::Info(text) if text.contains("built-in tools"))));
+    let options = serde_json::json!([{ "optionId": "yes", "name": "Allow", "kind": "allow_once" }, { "optionId": "no", "name": "Reject", "kind": "reject_once" }]);
+    for (id, tool, refused) in [(10, "mcp__github__create_issue", true), (11, "mcp__github__list_issues", false)] {
+        let asked = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": { "sessionId": "s", "toolCall": { "toolCallId": format!("t{id}"), "title": tool }, "options": options } });
+        conversation.receive(&asked.to_string());
+        let replied = conversation.outgoing();
+        if refused {
+            assert_eq!(replied[0]["result"]["outcome"]["optionId"], "no", "{replied:?}");
+        } else {
+            assert!(replied.is_empty(), "the user is asked, as for any of the agent's tools: {replied:?}");
+        }
+    }
+
+    let (conversation, new) = opened("some-other-agent");
+    assert!(new["params"].get("_meta").is_none());
+    assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Info(text) if text == crabsim_chat::TOOLS_NOT_CHOSEN)));
 }

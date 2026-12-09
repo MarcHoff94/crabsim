@@ -71,7 +71,7 @@ fn the_summary_stays_the_same_size_whatever_the_number_of_observations() {
     let summary = |observations: u32| {
         let run = setup.start(json!({ "model": "demo.json", "seed": 4, "length": "2:00:00", "observations": observations }));
         setup.finished(&run);
-        (run.clone(), setup.ok("run_results", json!({ "run": run })))
+        (run.clone(), setup.ok("run_results", json!({ "run": run, "figures": "all" })))
     };
     let (_, few) = summary(2);
     let (many_run, many) = summary(24);
@@ -89,7 +89,7 @@ fn the_summary_stays_the_same_size_whatever_the_number_of_observations() {
     let (few_size, many_size) = (few["objects"].to_string().len() as f64, many["objects"].to_string().len() as f64);
     assert!((many_size / few_size - 1.0).abs() < 0.1, "{few_size} bytes for 2 observations, {many_size} for 24");
 
-    let detailed = setup.ok("run_results", json!({ "run": many_run, "values": true }));
+    let detailed = setup.ok("run_results", json!({ "run": many_run, "values": true, "figures": "all" }));
     assert_eq!(detailed["observation_runs"].as_array().unwrap().len(), 24);
     assert_eq!(detailed["objects"][0]["figures"]["mus_in"]["values"].as_array().unwrap().len(), 24);
 }
@@ -167,7 +167,7 @@ fn a_single_observation_gives_each_figure_alone_and_several_their_mean_and_inter
     let figure = results["objects"][0]["figures"]["mus_in"].as_object().unwrap();
     assert_eq!(figure.keys().collect::<Vec<_>>(), ["mean", "ci95", "min", "max"]);
     // A model this small is shown whole.
-    let summary = setup.ok("run_results", json!({ "run": run }));
+    let summary = setup.ok("run_results", json!({ "run": run, "figures": "all" }));
     let names: Vec<&str> = summary["objects"].as_array().unwrap().iter().map(|object| object["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["In", "Work", "Out"]);
     assert!(summary["objects"].as_array().unwrap().iter().all(|object| object["why"] == json!(["all"])));
@@ -216,7 +216,7 @@ fn the_default_summary_holds_every_drain_the_busiest_the_most_blocked_and_the_cl
     write_models(&setup.folder);
     let run = setup.start(json!({ "model": "wide-line.json", "seed": 2, "length": "1d", "observations": 5 }));
     setup.finished(&run);
-    let results = setup.ok("run_results", json!({ "run": run }));
+    let results = setup.ok("run_results", json!({ "run": run, "figures": "all" }));
 
     let busiest = top(&setup, &run, "working_share", 0.0);
     let blocked = top(&setup, &run, "blocked_share", 0.01);
@@ -315,12 +315,12 @@ fn the_store_survives_a_restart() {
     let run = first["run"].as_str().unwrap().to_string();
     let setup = common::Setup { folder, catalogue };
     setup.finished(&run);
-    let before = setup.ok("run_results", json!({ "run": run }));
+    let before = setup.ok("run_results", json!({ "run": run, "figures": "all" }));
     let Setup { folder, catalogue } = setup;
     drop(catalogue);
 
     let setup = common::Setup { catalogue: Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap(), folder };
-    assert_eq!(setup.ok("run_results", json!({ "run": run })), before);
+    assert_eq!(setup.ok("run_results", json!({ "run": run, "figures": "all" })), before);
     let status = setup.ok("run_status", json!({ "run": run }));
     assert_eq!(status, json!({ "run": run, "state": "done", "observations": 2, "ended": 2, "failed": 0, "running": [], "here": false }));
     assert_eq!(setup.start(json!({ "model": "small.json", "seed": 1, "length": "1:00", "observations": 1 })), "run-2");
@@ -334,11 +334,11 @@ fn a_label_can_be_set_changed_and_removed() {
     let run = setup.start(json!({ "model": "small.json", "seed": 1, "length": "1:00", "observations": 1 }));
     setup.finished(&run);
     assert_eq!(setup.ok("label_run", json!({ "run": run, "label": "baseline" })), json!({ "run": run, "label": "baseline" }));
-    assert_eq!(setup.ok("run_results", json!({ "run": run }))["label"], "baseline");
+    assert_eq!(setup.ok("run_results", json!({ "run": run, "figures": "all" }))["label"], "baseline");
     setup.ok("label_run", json!({ "run": run, "label": "two more mills" }));
-    assert_eq!(setup.ok("run_results", json!({ "run": run }))["label"], "two more mills");
+    assert_eq!(setup.ok("run_results", json!({ "run": run, "figures": "all" }))["label"], "two more mills");
     setup.ok("label_run", json!({ "run": run }));
-    assert_eq!(setup.ok("run_results", json!({ "run": run }))["label"], Value::Null);
+    assert_eq!(setup.ok("run_results", json!({ "run": run, "figures": "all" }))["label"], Value::Null);
     assert_eq!(setup.err("label_run", json!({ "run": "run-9", "label": "x" }))["kind"], "not_found");
 }
 

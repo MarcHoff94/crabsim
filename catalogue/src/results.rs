@@ -276,9 +276,13 @@ pub struct RunResultsOutput {
     /// Every observation that ended, in order. Only when asked for with `values`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observation_runs: Option<Vec<ObservationResults>>,
-    /// The objects asked for, or by default every Drain and the most blocked and most failed
-    /// objects, in model order.
+    /// The objects asked for, in model order: by default every Drain with its throughput and
+    /// mean lead time alone, with `figures: "all"` a summary of every figure.
     pub objects: Vec<ObjectResults>,
+    /// By default, the likely bottleneck, as find_bottleneck names it, with its neighbours'
+    /// blocked and idle shares as evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottleneck: Option<crate::bottleneck::Likely>,
     /// The verdict on each of the model's expectations, judged on the observations that ran to
     /// their end, in the model's order. Left out for a model without any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -307,11 +311,26 @@ pub struct RunResultsInput {
     /// Also each figure's minimum and maximum over the observations.
     #[serde(default)]
     pub min_max: bool,
+    /// `all` for the summary of every figure of a small model's every object, or else every
+    /// Drain, the busiest, the most blocked and the most failed. Left out, and with neither
+    /// `objects` nor `classes`, only what decides: each Drain's throughput and mean lead time,
+    /// the verdicts and the likely bottleneck with its neighbours.
+    pub figures: Option<FiguresWanted>,
 }
+
+/// Which figures run_results gives when no objects or classes are named.
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FiguresWanted {
+    All,
+}
+
+/// What run_results gives of each Drain by default (spec issue 258, PR 3).
+const DECIDING: [&str; 2] = ["throughput_per_hour", "mean_lead_time_s"];
 
 impl Operation for RunResults {
     const NAME: &'static str = "run_results";
-    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default a short summary whatever the model's size or number of observations: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest (highest working share, where a bottleneck is), the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. For full precision, comparing runs, or anything else, use query_results.";
+    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default only what decides: each Drain's throughput_per_hour and mean_lead_time_s, the expectations' verdicts and the likely `bottleneck` with its neighbours' blocked and idle shares. `figures: \"all\"` gives a summary of every figure whatever the model's size: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest, the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. For full precision, comparing runs, or anything else, use query_results.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = RunResultsInput;
     type Output = RunResultsOutput;
@@ -370,8 +389,13 @@ impl Operation for RunResults {
         let failed_observations: Vec<ObservationResults> = observation_runs.iter().filter(|observation| observation.error.is_some()).cloned().collect();
         let observation_runs = input.values.then_some(observation_runs);
 
-        // Which objects, and why.
-        let chosen = choose_objects(connection, &id, &model_text, input.objects.as_deref(), input.classes.as_deref())?;
+        // Which objects, and why: by default only the Drains, with what decides.
+        let deciding = input.objects.is_none() && input.classes.is_none() && input.figures.is_none();
+        let chosen = if deciding {
+            drains(connection, &id)?.into_iter().map(|name| (name, Why::Drain)).collect()
+        } else {
+            choose_objects(connection, &id, &model_text, input.objects.as_deref(), input.classes.as_deref())?
+        };
         let mut why: HashMap<String, Vec<Why>> = HashMap::new();
         for (name, reason) in chosen {
             let reasons = why.entry(name).or_default();
@@ -415,6 +439,9 @@ impl Operation for RunResults {
             }
             let mut figures = BTreeMap::new();
             for statistic in STATISTICS {
+                if deciding && !DECIDING.contains(&statistic) {
+                    continue;
+                }
                 let Some(values) = values.get(statistic) else { continue };
                 if let Some(figure) = Figure::of(values, input.values, input.min_max) {
                     figures.insert(statistic.to_string(), figure);
@@ -433,7 +460,9 @@ impl Operation for RunResults {
         }
 
         let expectations = crate::expectations::verdicts(connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
+        let bottleneck = if deciding { crate::bottleneck::likely_in(connection, &id, &model_text)?.0 } else { None };
         Ok(RunResultsOutput {
+            bottleneck,
             run: id,
             label,
             state,
@@ -476,8 +505,7 @@ pub(crate) fn choose_objects(
     if objects.is_none() && classes.is_none() && instances <= SMALL_MODEL {
         chosen.extend(read_back()?.instances.iter().map(|instance| (instance.name.clone(), Why::All)));
     } else if objects.is_none() && classes.is_none() {
-        let drains = connection.prepare("SELECT DISTINCT object FROM statistics WHERE run = ?1 AND built_in_class = 'Drain'")?.query_map([id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
-        chosen.extend(drains.into_iter().map(|name| (name, Why::Drain)));
+        chosen.extend(drains(connection, id)?.into_iter().map(|name| (name, Why::Drain)));
         for (statistic, floor, why) in [("working_share", 0.0, Why::Busiest), ("blocked_share", BLOCKED_FLOOR, Why::MostBlocked)] {
             let top = connection
                 .prepare(
@@ -510,6 +538,11 @@ pub(crate) fn choose_objects(
         }
     }
     Ok(chosen)
+}
+
+/// The run's Drains, as its figures name them.
+fn drains(connection: &rusqlite::Connection, id: &str) -> Result<Vec<String>, OperationError> {
+    Ok(connection.prepare("SELECT DISTINCT object FROM statistics WHERE run = ?1 AND built_in_class = 'Drain'")?.query_map([id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?)
 }
 
 /// The objects, at most 10, whose failed share's 95% interval lies wholly above that of the median
@@ -625,9 +658,11 @@ impl Operation for ForgetRun {
             let who = catalogue.who()?;
             let found: Option<(Option<String>, Option<String>)> =
                 catalogue.store()?.connection().query_row("SELECT process, agent FROM runs WHERE number = ?1", [number], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            // An agent over MCP and its CLI of the same name are one agent (ADR 0033), so their
+            // runs share the name the agent column records.
             let own = |(process, agent): &(Option<String>, Option<String>)| match catalogue.source() {
                 crate::Source::CliAgent => agent.as_deref() == Some(who.as_str()),
-                _ => process.as_deref() == Some(catalogue.process_id()),
+                _ => process.as_deref() == Some(catalogue.process_id()) || agent.as_deref() == Some(who.as_str()),
             };
             if let Some(found) = found
                 && !own(&found)

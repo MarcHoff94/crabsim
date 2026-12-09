@@ -44,13 +44,56 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
             if names.len() == 1 { "it" } else { "them" },
         ),
     };
+    let instead = match proposal(&before, &after) {
+        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: in an edit_model batch, {change}"),
+        None => String::new(),
+    };
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it",
+            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
             touched.join(", ")
         ),
     ))
+}
+
+/// What an agent is told after changing or running a model nothing is agreed about yet, and no
+/// request of which waits for the user (spec issue 251): agents that skipped `get_status` never
+/// learnt crabsim's process. `None` for the user, and once anything is agreed or waits.
+pub(crate) fn next_step(catalogue: &Catalogue, model: &Model) -> Option<String> {
+    if catalogue.source().is_user() || !model.expectations.is_empty() || model.requests.iter().any(|request| request.state == RequestState::Waiting) {
+        return None;
+    }
+    Some(NOTHING_AGREED.to_string())
+}
+
+/// `next_step`'s words.
+pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (edit_model add_request, its drafts the lines) for the user to answer before you build on it.";
+
+/// The `add_request` change that would propose the expectations a change from `before` to
+/// `after` adds to the agreed ones, as an agent writing expectations into a file is shown it.
+fn proposal(before: &Model, after: &Model) -> Option<String> {
+    let added: Vec<&Expectation> = after.expectations.iter().filter(|now| !before.expectations.iter().any(|was| was.id == now.id)).collect();
+    if added.is_empty() {
+        return None;
+    }
+    let drafts: Vec<serde_json::Value> = added
+        .iter()
+        .map(|line| {
+            let mut draft = serde_json::json!({ "text": line.text });
+            if line.stage == crabsim_model::expect::CheckStage::Validation {
+                draft["stage"] = serde_json::json!(line.stage.name());
+            }
+            if let Some(assumptions) = &line.assumptions {
+                draft["assumptions"] = serde_json::json!(assumptions);
+            }
+            if let Some(source) = &line.source {
+                draft["source"] = serde_json::json!(source);
+            }
+            draft
+        })
+        .collect();
+    Some(serde_json::json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": drafts }).to_string())
 }
 
 /// The instances an agreed expectation names that are in both `before` and `after` under the same

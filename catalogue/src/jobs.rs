@@ -584,6 +584,10 @@ pub struct StartRunInput {
     /// Seconds to wait, from 1 to 60, for the run to end before answering, as run_status would.
     /// Left out, the answer comes at once.
     pub wait: Option<u32>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
+    pub full: bool,
 }
 
 
@@ -602,6 +606,10 @@ pub struct StartRunOutput {
     /// expectations and wasn't verified as it is now: get_status gives its stage once they end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verification: Vec<String>,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// A model file read and checked for running.
@@ -755,15 +763,16 @@ impl Operation for StartRun {
         };
         let id = launch_run(catalogue, &input.model, &prepared, launch)?;
         let changed_outside = prepared.changed_outside;
+        let next = crate::agreeing::next_step(catalogue, &prepared.model);
         let Some(wait) = input.wait else {
-            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification });
+            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, verification, next });
         };
         // Waits for a short run, saving the agent a call to run_status.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(wait));
         loop {
             let status = RunStatus::run(catalogue, RunInput { run: id.clone() })?;
             if !matches!(status.state, RunState::Queued | RunState::Running) || std::time::Instant::now() >= deadline {
-                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification });
+                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), verification, next });
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

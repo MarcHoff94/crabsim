@@ -22,7 +22,7 @@ fn setup(name: &str) -> Setup {
 }
 
 fn attribute(setup: &Setup, name: &str) -> Value {
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Store" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Store" }, "all": true }));
     got["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == name).unwrap_or_else(|| panic!("no {name} in {got}")).clone()
 }
 
@@ -34,7 +34,7 @@ fn set(setup: &Setup, name: &str, value: Value) {
 #[test]
 fn a_buffer_has_its_attributes_with_defaults_and_takes_minus_1_for_no_limit() {
     let setup = setup("buffer-attributes");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Store" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Store" }, "all": true }));
     let names: Vec<&str> = got["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
     assert_eq!(names, ["failures", "starting_mus", "capacity", "dwelling_time", "exit_strategy", "histogram_bar_width", "stop_freezes_dwelling", "dimensions", "description", "state_notes", "distribution", "on_entry", "on_exit"], "every attribute a Buffer has");
     assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "value": "unlimited", "from": "built_in" }));

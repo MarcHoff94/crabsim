@@ -460,6 +460,9 @@ struct Offers {
 #[derive(Debug)]
 pub struct Conversation {
     setup: Setup,
+    /// The name the agent goes by, given to the `crabsim-mcp` it starts (ADR 0033): set for an
+    /// agent crabsim started, so it is the name in the agent's `CRABSIM_AGENT`.
+    agent_name: Option<String>,
     next_id: u64,
     asked: HashMap<u64, Asked>,
     outbox: Vec<Value>,
@@ -582,6 +585,7 @@ impl Conversation {
     pub fn new(setup: Setup) -> Conversation {
         let mut conversation = Conversation {
             setup,
+            agent_name: None,
             next_id: 1,
             asked: HashMap::new(),
             outbox: Vec::new(),
@@ -745,7 +749,7 @@ impl Conversation {
         let Some(session) = self.session.clone() else { return };
         let mut blocks = Vec::new();
         if !self.note_sent && !is_command(&text) {
-            blocks.push(json!({ "type": "text", "text": NOTE }));
+            blocks.push(json!({ "type": "text", "text": self.note() }));
             self.note_sent = true;
         }
         if let Some(said) = said {
@@ -824,6 +828,35 @@ impl Conversation {
         }
     }
 
+    /// The name the agent goes by, which the `crabsim-mcp` it starts is told with `--agent`, so it
+    /// is the agent its shell's CLI acts as (ADR 0033).
+    pub fn set_agent_name(&mut self, name: &str) {
+        self.agent_name = Some(name.to_string());
+    }
+
+    /// crabsim's note as the agent is sent it: `NOTE`, and for an agent crabsim started, where its
+    /// drafts folder is and how to use it (spec issue 251).
+    pub fn note(&self) -> String {
+        match &self.agent_name {
+            Some(name) => format!(
+                "{NOTE} The model file format is files in {}: index.md, the overview, names each topic's file, so read only the one you need. Your drafts folder is {}: generate a model or a batch with a script if you like, save it there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context. Run experiments in this models folder, never in a scratch copy, so the user sees them. The `crabsim` CLI in your shell acts as you.",
+                self.setup.models.join(crabsim_catalogue::CRABSIM_FOLDER).join(crabsim_catalogue::FORMAT_FOLDER).display(),
+                crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display()
+            ),
+            None => NOTE.to_string(),
+        }
+    }
+
+    /// The `crabsim-mcp` the agent starts, as `session/new` gives it.
+    pub fn mcp_server(&self) -> Value {
+        let models = self.setup.models.display().to_string();
+        let mut args = vec![json!("--models"), json!(models)];
+        if let Some(name) = &self.agent_name {
+            args.extend([json!("--agent"), json!(name)]);
+        }
+        json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": args, "env": [] })
+    }
+
     /// The models folder, the agent's working directory.
     pub fn models(&self) -> &std::path::Path {
         &self.setup.models
@@ -834,15 +867,9 @@ impl Conversation {
     /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
         let models = self.setup.models.display().to_string();
-        let server = self.server();
+        let server = self.mcp_server();
         self.request("session/new", json!({ "cwd": models, "mcpServers": [server] }), Asked::NewSession);
         self.phase = Phase::Starting;
-    }
-
-    /// `crabsim-mcp` on the models folder, as the agent is to start it.
-    fn server(&self) -> Value {
-        let models = self.setup.models.display().to_string();
-        json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": ["--models", models], "env": [] })
     }
 
     /// Shows the agent's logins on a card: for its session, which opens once the user logged in,
@@ -1512,7 +1539,7 @@ impl Conversation {
         self.opening = true;
         self.header.title = Some(earlier.name());
         let models = self.setup.models.display().to_string();
-        let params = json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.server()] });
+        let params = json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.mcp_server()] });
         if self.offers.load {
             self.request("session/load", params, Asked::Load { earlier });
         } else {

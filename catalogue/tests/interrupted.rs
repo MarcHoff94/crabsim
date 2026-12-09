@@ -70,7 +70,7 @@ fn a_run_left_by_a_store_of_the_first_version_is_interrupted_and_keeps_what_it_f
 
     let setup = open(&path);
     assert_eq!(status(&setup, &stuck), json!({ "run": stuck, "state": "interrupted", "observations": 2, "ended": 1, "failed": 0, "running": [], "here": false }));
-    let results = setup.ok("run_results", json!({ "run": stuck, "values": true }));
+    let results = setup.ok("run_results", json!({ "run": stuck, "values": true, "figures": "all" }));
     assert_eq!(results["state"], "interrupted");
     assert!(results["finished"].is_string(), "{results}");
     let out = results["objects"].as_array().unwrap().iter().find(|object| object["name"] == "Out").expect("a small model is shown whole");

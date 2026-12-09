@@ -80,6 +80,8 @@ fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_rec
     assert!(recorded.steps.len() > 10, "{recorded:?}");
     let (fake, link) = FakeAgent::start(recorded, Arc::new(|| {}));
     let mut again = Chat::on(link, setup(&models));
+    // As started, it went by its name, which the recording holds (ADR 0033).
+    again.conversation_mut().set_agent_name(&command.agent_name());
     until(&mut again, |chat| *chat.conversation().phase() == Phase::Ready);
     again.send("Which station is the bottleneck in line.json?");
     until(&mut again, |chat| matches!(chat.conversation().phase(), Phase::Ended(_)));
@@ -136,4 +138,23 @@ fn dropping_the_chat_ends_the_agent() {
     drop(chat);
     assert!(started.elapsed() < Duration::from_secs(2), "it ended on its stdin closing, not by being killed");
     let _ = std::fs::remove_dir_all(&models);
+}
+
+/// The agent crabsim starts and the `crabsim-mcp` it starts go by one name, which the CLI in the
+/// agent's shell acts as (ADR 0033).
+#[test]
+fn the_agent_and_its_crabsim_mcp_go_by_one_name() {
+    let claude = AgentCommand::claude();
+    assert_eq!(claude.agent_name(), "claude-code");
+    assert_eq!(AgentCommand::parse("C:/agents/copilot/copilot.exe --acp").unwrap().agent_name(), "copilot-cli");
+    assert_eq!(AgentCommand::parse("/usr/local/bin/Gemini --experimental-acp").unwrap().agent_name(), "gemini");
+    let started = claude.started();
+    assert_eq!(started.env.iter().filter(|(key, _)| key == "CRABSIM_AGENT").collect::<Vec<_>>(), [&("CRABSIM_AGENT".to_string(), "claude-code".to_string())]);
+    let mut conversation = crabsim_chat::Conversation::new(setup(&std::env::temp_dir()));
+    conversation.set_agent_name(&claude.agent_name());
+    let args = conversation.mcp_server()["args"].clone();
+    let note = conversation.note();
+    let drafts = std::env::temp_dir().join(".crabsim").join("drafts").join("claude-code");
+    assert!(note.starts_with(crabsim_chat::NOTE) && note.contains(&drafts.display().to_string()) && note.contains("scratch copy") && note.contains(".crabsim/format"), "{note}");
+    assert_eq!(args.as_array().unwrap()[2..], [serde_json::json!("--agent"), serde_json::json!("claude-code")], "{args}");
 }

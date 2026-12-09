@@ -23,14 +23,14 @@ fn setup(name: &str) -> Setup {
 }
 
 fn attribute(setup: &Setup, name: &str) -> Value {
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" }, "all": true }));
     got["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == name).unwrap_or_else(|| panic!("no {name} in {got}")).clone()
 }
 
 #[test]
 fn a_conveyor_has_its_attributes_with_defaults_and_they_change_through_edit_model() {
     let setup = setup("conveyor-attributes");
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" }, "all": true }));
     let names: Vec<&str> = got["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
     assert_eq!(names, ["failures", "dimensions", "description", "state_notes", "distribution", "width", "path", "speed", "gap", "accumulating", "direction", "min_radius", "max_incline", "on_entry", "on_exit"], "every attribute a Conveyor has");
     assert_eq!(attribute(&setup, "accumulating"), json!({ "attribute": "accumulating", "value": true, "from": "built_in" }));
@@ -195,7 +195,7 @@ fn get_attributes_gives_a_conveyors_worked_out_path() {
         { "change": "move_instance", "name": "Belt", "position": { "x": 1, "y": 2, "z": 0.5 } },
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "path",
           "value": [{ "straight": 4 }, { "arc": { "radius": 2, "angle": 90, "rise": 1 } }] } ] }));
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" }, "all": true }));
     let geometry = &got["geometry"];
     // 4 m on to (5, 2), then a quarter circle to the left of radius 2 to (7, 4), heading up.
     assert_eq!(geometry["start"], json!({ "x": 1.0, "y": 2.0, "z": 0.5, "heading_degrees": 0.0 }), "{got}");
@@ -208,13 +208,13 @@ fn get_attributes_gives_a_conveyors_worked_out_path() {
     assert_eq!(geometry["placed"], json!(true));
     // Backward, its MUs enter at the arc's end, heading back down.
     setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Belt.direction backward" }));
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" }, "all": true }));
     assert_eq!(got["geometry"]["start"], json!({ "x": 7.0, "y": 4.0, "z": 1.5, "heading_degrees": -90.0 }), "{got}");
     // A class has no place, so its path is laid from (0, 0).
-    let class = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Conveyor" } }));
+    let class = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Conveyor" }, "all": true }));
     assert_eq!(class["geometry"]["end"], json!({ "x": 5.0, "y": 0.0, "z": 0.0, "heading_degrees": 0.0 }), "{class}");
     assert_eq!(class["geometry"]["placed"], json!(false));
-    let station = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill" } }));
+    let station = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill" }, "all": true }));
     assert!(station.get("geometry").is_none(), "{station}");
 }
 
@@ -234,7 +234,7 @@ const APART: &str = r#"{"format_version":2,"instances":[
   {"from":"Mill","to":"Out","exit":1,"entrance":1}]}"#;
 
 fn place_of(setup: &Setup, name: &str) -> (Value, Option<Value>) {
-    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": name } }));
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": name }, "all": true }));
     let dimensions = got["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "dimensions").and_then(|a| a["value"].get("rotation_degrees").cloned());
     (got["position"].clone(), dimensions)
 }

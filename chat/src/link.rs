@@ -80,6 +80,32 @@ impl AgentCommand {
     }
 
     /// As one line, for showing.
+    /// The name the agent goes by in crabsim (ADR 0033): set in its environment as
+    /// `CRABSIM_AGENT`, so the CLI in its shell acts as it, and given to the `crabsim-mcp` it
+    /// starts, so both are the same agent. The name its harness gives crabsim's MCP server when
+    /// crabsim knows it, `claude-code` for Claude Code's adapter and `copilot-cli` for GitHub
+    /// Copilot's, else the program's name.
+    pub fn agent_name(&self) -> String {
+        let words: Vec<String> = std::iter::once(&self.program).chain(&self.args).map(|word| word.to_ascii_lowercase()).collect();
+        if words.iter().any(|word| word.contains("claude-agent-acp") || word.contains("claude-code")) {
+            return "claude-code".to_string();
+        }
+        if words.iter().any(|word| word.contains("copilot")) {
+            return "copilot-cli".to_string();
+        }
+        let stem = Path::new(&self.program).file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+        if name.is_empty() { "agent".to_string() } else { name }
+    }
+
+    /// The command as crabsim starts it: with `CRABSIM_AGENT` set to its `agent_name` (ADR 0033).
+    pub fn started(&self) -> AgentCommand {
+        let mut started = self.clone();
+        started.env.retain(|(key, _)| key != "CRABSIM_AGENT");
+        started.env.push(("CRABSIM_AGENT".to_string(), self.agent_name()));
+        started
+    }
+
     pub fn line(&self) -> String {
         std::iter::once(&self.program).chain(&self.args).map(|word| if word.contains(' ') { format!("\"{word}\"") } else { word.clone() }).collect::<Vec<_>>().join(" ")
     }
@@ -267,8 +293,13 @@ impl Chat {
     /// conversation with it, keeping every line both ways in `log` if given (`record_to`). One
     /// that can't start is a conversation that ended, saying why.
     pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
-        let link = Link::spawn(command, &setup.models, waker.clone());
-        let mut chat = Chat { conversation: Conversation::new(setup), link: None, log: None, stamped: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
+        // The agent and the crabsim-mcp it starts go by one name, which its shell's CLI acts as
+        // (ADR 0033).
+        let name = command.agent_name();
+        let link = Link::spawn(&command.started(), &setup.models, waker.clone());
+        let mut conversation = Conversation::new(setup);
+        conversation.set_agent_name(&name);
+        let mut chat = Chat { conversation, link: None, log: None, stamped: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
         if let Some(log) = log
             && let Err(error) = chat.record_to(log) {
                 chat.conversation.ended(format!("The chat's log {} can't be written: {error}", log.display()));

@@ -1298,6 +1298,9 @@ pub struct RunCommandsInput {
     pub selected: Option<String>,
     /// Where `add` places with nothing to place beside, in metres. (0, 0) if left out.
     pub at: Option<[f64; 2]>,
+    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    #[serde(default)]
+    pub full: bool,
     /// The hash of the file as you read it: the line is refused as a conflict if the file has
     /// changed since.
     pub expected_hash: Option<String>,
@@ -1318,6 +1321,10 @@ pub struct RunCommandsOutput {
     /// What the commands removed beyond what they named, such as a removed instance's
     /// connections.
     pub also_removed: crate::edit::AlsoRemoved,
+    /// For an agent, while nothing is agreed about the model and no request waits: what to do
+    /// next, which is to read get_status and propose a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Operation for RunCommands {
@@ -1361,7 +1368,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
                 }
                 MacroCommand::Keep { .. } => return Err(OperationError::invalid_input("keeping a macro is the user's own: ask the user to keep it")),
             }
-            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default() });
+            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), next: None });
         }
         Parsed::Sequence(_) => {
             return Err(OperationError::invalid_input("that macro also holds commands for the window, such as goto: run its model changes alone, or the macro in the window"));
@@ -1388,6 +1395,11 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
     let wording = crate::edit::shortened(&planned.iter().map(|command| command.command.as_str()).collect::<Vec<_>>().join("; "), changes.len());
     let edited = crate::edit::edit(catalogue, crate::edit::Batch { path: input.path, changes, expected_hash: input.expected_hash }, Some(wording)).map_err(|mut error| {
         error.message = name_commands(&error.message, &from_command, &planned);
+        for problem in &mut error.problems {
+            if let Some(change) = &problem.change {
+                problem.change = Some(name_commands(change, &from_command, &planned));
+            }
+        }
         error
     })?;
     let run = macros_run(commands);
@@ -1401,6 +1413,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
         placed: planned.iter().filter_map(|command| command.placed.clone()).collect(),
         notes: planned.iter().flat_map(|command| command.notes.clone()).collect(),
         also_removed: edited.also_removed,
+        next: edited.next,
     })
 }
 

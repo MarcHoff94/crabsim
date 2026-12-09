@@ -709,7 +709,7 @@ impl Workspace {
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let got = catalogue.call("get_attributes", json!({ "path": path, "target": target })).map_err(|error| error.to_string())?;
+        let got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
         Ok(got["attributes"]
             .as_array()
             .into_iter()

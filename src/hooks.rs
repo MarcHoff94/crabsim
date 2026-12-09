@@ -175,24 +175,85 @@ pub struct HookFigures {
     pub wall: std::time::Duration,
 }
 
-/// Where a run stops when user code is called (spec issue 156, PR 4): on calls of one hook
-/// function, at one object, or both; neither is every call. Never the model's hooks around Init
-/// and Reset.
+/// Where a run stops when user code is called (spec issue 156, PRs 4 and 3c): on calls of one
+/// hook function, at one object, of one kind of hook, from a time on, or any of them together;
+/// none is every call. With `nth`, only at the nth call that matches. Never the model's hooks
+/// around Init and Reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Breakpoint {
     pub function: Option<HookFunction>,
     pub object: Option<u32>,
+    /// Only calls of this kind of hook.
+    pub hook: Option<HookPoint>,
+    /// Only calls at this time or later.
+    pub from: SimTime,
+    /// Only the nth matching call, counted from 1.
+    pub nth: Option<u64>,
+}
+
+/// Something user code did through the run during a call a debugger watched.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    MoveMu { mu: u32, to: u32 },
+    PlaceMu { mu: u32, to: u32, at: f64, point: TriggerPoint },
+    SetProcessTime { object: u32, process_time: SimTime },
+    SetWorkTime { object: u32, mu: u32, work: SimTime },
+    Pause { object: u32, on: bool },
+    Stop { object: u32, on: bool },
+    CallAt { after: SimTime, function: HookFunction, data: u32 },
+}
+
+/// An action, with why the run refused it if it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionTaken {
+    pub action: Action,
+    pub refused: Option<String>,
+}
+
+/// What one call did, as a debugger is shown it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallReport {
+    /// A distribution's answer.
+    pub decision: Option<Decision>,
+    /// What the code read, with what it found.
+    pub read: Vec<crate::decisions::Read>,
+    pub actions: Vec<ActionTaken>,
+}
+
+/// A kind of hook, as a breakpoint names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoint {
+    Entry,
+    Exit,
+    Distribution,
+    Timer,
+}
+
+impl HookPoint {
+    /// The kind of hook a call is of, none for the model's hooks around Init and Reset.
+    pub fn of(kind: &CallKind) -> Option<HookPoint> {
+        match kind {
+            CallKind::Entry { .. } => Some(HookPoint::Entry),
+            CallKind::Exit { .. } => Some(HookPoint::Exit),
+            CallKind::Distribution { .. } => Some(HookPoint::Distribution),
+            CallKind::Timer { .. } => Some(HookPoint::Timer),
+            CallKind::Lifecycle(_) => None,
+        }
+    }
 }
 
 impl Breakpoint {
-    /// Whether the run stops at this call.
-    pub fn holds_for(&self, call: &HookCall) -> bool {
+    /// Whether this call, at `time`, matches the breakpoint, its count aside.
+    pub fn holds_for(&self, call: &HookCall, time: SimTime) -> bool {
+        let Some(point) = HookPoint::of(&call.kind) else { return false };
         let object = match &call.kind {
             CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
-            CallKind::Timer { .. } => None,
-            CallKind::Lifecycle(_) => return false,
+            _ => None,
         };
-        self.function.is_none_or(|function| function == call.function) && self.object.is_none_or(|wanted| object == Some(wanted))
+        self.function.is_none_or(|function| function == call.function)
+            && self.object.is_none_or(|wanted| object == Some(wanted))
+            && self.hook.is_none_or(|hook| hook == point)
+            && time >= self.from
     }
 }
 

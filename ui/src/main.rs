@@ -4525,7 +4525,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             WindowAsk::Breakpoint(on) => {
                 ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id));
                 if on {
-                    ui.breakpoints.push(crabsim::Breakpoint { function: None, object: Some(id) });
+                    ui.breakpoints.push(crabsim::Breakpoint { object: Some(id), ..Default::default() });
                 }
                 let sent = session.0.lock().expect("the session lock is never poisoned").set_breakpoints(ui.breakpoints.clone());
                 if let Err(error) = sent {

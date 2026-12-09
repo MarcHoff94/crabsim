@@ -485,7 +485,7 @@ fn a_breakpoint_halts_the_session_at_a_hook_and_the_next_hook_after_it() {
     let at_fork = fork.fork;
     let session = crabsim::LiveSession::new(move || fork.model.build(0), Still);
     session.set_animation(false).unwrap();
-    session.set_breakpoints(vec![crabsim::Breakpoint { function: None, object: Some(at_fork) }]).unwrap();
+    session.set_breakpoints(vec![crabsim::Breakpoint { object: Some(at_fork), ..Default::default() }]).unwrap();
     session.go_to(secs(3600)).unwrap();
     let (first, state) = hits(&session);
     assert_eq!(first.len(), 1, "halted at the first call");
@@ -505,4 +505,57 @@ fn a_breakpoint_halts_the_session_at_a_hook_and_the_next_hook_after_it() {
     let (none, state) = hits(&session);
     assert!(none.is_empty());
     assert_eq!(state.expect("a state at the end of the race").time, secs(3600));
+}
+
+#[test]
+fn a_run_stops_before_the_nth_call_and_a_copy_shows_what_it_does() {
+    let fork = every_third(library_with("routing", common::routing()));
+    let mut whole = fork.model.build(0);
+    whole.set_recording(Recording::ALL);
+    let mut expected = whole.init().unwrap();
+    expected.extend(whole.advance_to(secs(3600)).unwrap());
+
+    let mut run = fork.model.build(0);
+    run.set_recording(Recording::ALL);
+    let mut occurrences = run.init().unwrap();
+    run.set_break_before(true);
+    run.set_breakpoints(vec![crabsim::Breakpoint { object: Some(fork.fork), hook: Some(crabsim::HookPoint::Distribution), nth: Some(3), ..Default::default() }]);
+    let failure = run.advance_to(secs(3600)).unwrap_err();
+    occurrences.extend(failure.occurrences);
+    let RunError::Breakpoint(hit) = failure.error else { panic!("{:?}", failure.error) };
+    assert_eq!(hit.function.as_deref(), Some("routing.every_nth"));
+    let pending = run.pending_call().cloned().expect("stopped before a call");
+    assert_eq!(pending, hit.call);
+    // Two MUs have left the fork; the third waits for its answer.
+    assert_eq!(moves_to(&occurrences, fork.fork).len(), 2);
+
+    // A copy makes the call alone: the third MU goes left.
+    let mut copy = run.clone();
+    let report = copy.make_pending_call(None).unwrap().expect("a call");
+    assert_eq!(report.decision, Some(crabsim::Decision::Successor(fork.left)));
+    assert!(copy.pending_call().is_none());
+
+    // Going on makes it and gives exactly what a run without stopping gives.
+    occurrences.extend(run.advance_to(secs(3600)).unwrap());
+    assert_eq!(occurrences, expected);
+}
+
+#[test]
+fn a_copy_of_a_stopped_run_calls_another_function_instead() {
+    let fork = every_third(library_with("routing", common::routing()));
+    let mut run = fork.model.build(0);
+    run.init().unwrap();
+    run.set_break_before(true);
+    run.set_breakpoints(vec![crabsim::Breakpoint { object: Some(fork.fork), ..Default::default() }]);
+    assert!(matches!(run.advance_to(secs(3600)).unwrap_err().error, RunError::Breakpoint(_)));
+    let mut copy = run.clone();
+    let code = copy.hooks_mut().and_then(|hooks| hooks.as_any_mut()).and_then(|any| any.downcast_mut::<Code>()).expect("the run's code");
+    let model = &fork.model;
+    let binding = code.library().bind("routing.every_nth", json!({"n": 1, "left": "Left", "right": "Right"}).as_object().unwrap(), &names(model)).unwrap();
+    let other = code.bind_more(binding).unwrap();
+    code.time_every_call();
+    let report = copy.make_pending_call(Some(other)).unwrap().unwrap();
+    assert_eq!(report.decision, Some(crabsim::Decision::Successor(fork.left)), "every first MU goes left");
+    let code = copy.hooks().and_then(|hooks| hooks.as_any()).and_then(|any| any.downcast_ref::<Code>()).unwrap();
+    assert!(code.last_call().unwrap().fuel > 0);
 }

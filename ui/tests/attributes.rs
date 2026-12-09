@@ -813,3 +813,11 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
     let refused = workspace.set_attribute("P1", "process_time", json!({ "rules": ["otherwise soon"], "default": "0:30" }), false).unwrap_err();
     assert!(matches!(&refused, Refusal::Invalid(message) if message.contains("isn't a time")), "{refused:?}");
 }
+
+#[test]
+fn code_reads_as_its_function_and_values() {
+    use crabsim_ui::attributes::summary;
+    let distribution = serde_json::json!({"code": {"function": "routing.every_nth", "with": {"n": 3, "left": "Left"}}, "default": "round_robin"});
+    assert_eq!(summary(&distribution), "code: routing.every_nth with n 3, left Left; else round robin");
+    assert_eq!(summary(&serde_json::json!({"function": "routing.pass"})), "routing.pass");
+}

@@ -16,6 +16,17 @@ pub fn summary(value: &Value) -> String {
     if value == "round_robin" {
         return "round robin".to_string();
     }
+    // User code (ADR 0029): a distribution by code, with its default, or a hook on entry or exit.
+    if let Some(code) = value.get("code") {
+        let then = value.get("default").map_or_else(|| "round robin".to_string(), summary);
+        return format!("code: {}; else {then}", summary(code));
+    }
+    if let Some(function) = value.get("function").and_then(Value::as_str) {
+        let with = value.get("with").and_then(Value::as_object).map_or(String::new(), |with| {
+            with.iter().map(|(name, value)| format!("{name} {}", text(value))).collect::<Vec<_>>().join(", ")
+        });
+        return if with.is_empty() { function.to_string() } else { format!("{function} with {with}") };
+    }
     if let Some(by_destination) = value.get("by_destination") {
         let then = by_destination.get("then").map_or_else(|| "round robin".to_string(), summary);
         return format!("by destination, then {then}");

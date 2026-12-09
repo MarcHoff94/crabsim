@@ -7663,7 +7663,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
     if paths.strategies_on {
         ui.label(
             egui::RichText::new(
-                "RR takes its successors round robin, in turn. W ranks them: the green arrows go to its best-ranked, and each exit shows its place. Those sharing a place take turns.",
+                "RR takes its successors round robin, in turn. W ranks them: the green arrows go to its best-ranked, and each exit shows its place. Those sharing a place take turns. R decides by its rules first, C by its code first.",
             )
             .weak(),
         );
@@ -7717,7 +7717,9 @@ fn paths_labels(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui:
         {
             let corner = screen(Point { x: object.centre.x - half_width, y: object.centre.y + half_height });
             // Rules choose first (ADR 0030), their default after them.
-            let (mark, colour) = if !strategy.rules.is_empty() {
+            let (mark, colour) = if strategy.code.is_some() {
+                ("C", egui::Color32::from_rgb(120, 200, 240))
+            } else if !strategy.rules.is_empty() {
                 ("R", egui::Color32::from_rgb(240, 200, 80))
             } else if strategy.weighted {
                 ("W", green)

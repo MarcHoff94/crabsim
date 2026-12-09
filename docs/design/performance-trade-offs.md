@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### User code in the window, PR 4a (2026-12-09, spec issue 156)
+- **Chosen:** log lines kept beside occurrences only when a recording names them, breakpoints checked only where code is called, and a live session's wall time measured only while its Performance window asks.
+- **Cost on runs without them: none measured, none expected.** The per-event path is unchanged: the breakpoint check is in `make_calls`, which runs only for calls of code, and `Recording::includes` is unchanged. A live session checks one `Option` per slice of work.
+- **Decided by** Claude while building.
+
 ### Counting code's calls, PR 3a (2026-12-08, spec issue 156)
 - **Chosen:** every hook function's calls, fuel and wall time kept per object in the run's `Code` (`CallFigures`), for `get_performance` and the store's `performance` table. Calls and fuel are counted on every call. Wall time is read on one call in 16 (`TIMED_EVERY`, the first included) and scaled to the calls.
 - **Cost on models without code: none.** Nothing on the engine's path changed; `Hooks::as_any` is read once after a run.

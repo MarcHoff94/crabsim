@@ -16,6 +16,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Line breakpoints in user code, PR 3c-2 (2026-12-10, spec issue 156)
+- **Chosen:** wasmtime's `debug` feature (guest debugging, which brings `async`) built into every crabsim, but `Config::guest_debug` and a debug handler only on the engine of a debugged run, which instruments its modules and calls them through `call_async`. Plain runs compile and call as before.
+- **Cost on plain runs: none measured.** The calls benchmark (`cargo bench -p crabsim-code --bench calls`, 30 days of the demo, once each, in the container): `pass` as WebAssembly 172 ns a call against 168 on `master`, `cycle` 203 against 202, without code 14.7 M events/s against 15.2 M, all within the container's run-to-run noise.
+- **Cost of a debugged run:** its modules built in the dev profile with debug information (no overflow checks or debug assertions, so they behave as release), and instrumented code; each call gets 100 times the fuel. Only `debug_start` makes one, so no stored run pays it.
+- **Decided by** Claude while building.
+
 ### User code in the window, PR 4a (2026-12-09, spec issue 156)
 - **Chosen:** log lines kept beside occurrences only when a recording names them, breakpoints checked only where code is called, and a live session's wall time measured only while its Performance window asks.
 - **Cost on runs without them: none measured, none expected.** The per-event path is unchanged: the breakpoint check is in `make_calls`, which runs only for calls of code, and `Recording::includes` is unchanged. A live session checks one `Option` per slice of work.

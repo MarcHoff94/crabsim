@@ -1,24 +1,32 @@
-//! Debugging user code for agents (spec issue 156, PR 3c-1): a paused run per agent that stops
-//! just before a hook is called. `debug_start` builds it, from a model file and a seed or a stored
-//! run's observation, and runs to the first stop; `debug_continue` and `debug_step` go on;
-//! `debug_try` calls another function, or the same one with other values, at the stop on a copy;
-//! `debug_stop` ends it. At each stop the answer shows the situation, the call, and what the call
-//! does, worked out on a copy of the run, so the run itself goes on exactly as it would have.
-//! Nothing is stored.
+//! Debugging user code for agents (spec issue 156, PRs 3c-1 and 3c-2): a paused run per agent
+//! that stops just before a hook is called, or at a line of a module's sources. `debug_start`
+//! builds it, from a model file and a seed or a stored run's observation, and runs to the first
+//! stop; `debug_continue` and `debug_step` go on; `debug_try` calls another function, or the same
+//! one with other values, at a stop before a call, on a copy; `debug_stop` ends it. At each stop
+//! the answer shows the situation and the call: before a call, what the call does, worked out on
+//! a copy of the run, so the run itself goes on exactly as it would have; at a line, the lines
+//! around it, the call stack and the variables. Nothing is stored.
 //!
-//! The run lives in the catalogue, so in the process: an agent over MCP keeps it between calls,
-//! the CLI's `crabsim debug` while it runs. It ends after `IDLE` unused.
+//! The run lives on a thread of its own, since a stop at a line is inside the call, with the code
+//! on the stack: each operation sends that thread a command and waits for its answer. It ends with
+//! the catalogue, so the process, or after `IDLE` unused. Modules are run from a build with debug
+//! information: their `.wasm` if it has it, else for a model's own modules and libraries a build of
+//! their sources, made once each changes (`rust::build_for_debugging`).
 
 use crate::error::OperationError;
 use crate::jobs::{observation_seed, run_number};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::{format_time_exact, parse_time};
-use crabsim::{Breakpoint, CallKind, Decision, HookCall, HookFunction, HookPoint, RunError, SimTime, SimulationRun};
-use crabsim_model::crabsim_code::{Code, Options};
+use crabsim::{Breakpoint, CallKind, Decision, HookCall, HookFunction, HookPoint, HookRun, RunError, SimTime, SimulationRun};
+use crabsim_model::crabsim_code::debug::{CodeLine, Debugger, Debugging, LineStop, Resume};
+use crabsim_model::crabsim_code::{Code, Library, Options};
 use crabsim_model::{DecisionNames, Model};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) fn entries() -> Vec<Entry> {
@@ -37,25 +45,91 @@ const MUS_GIVEN: usize = 10;
 /// The log lines a debugged run keeps between stops.
 const LOG_KEPT: usize = 1_000;
 
-/// One agent's paused run.
+/// The fuel a call of a debugged run may burn: a build with debug information runs many more
+/// instructions than the build runs use.
+const DEBUG_FUEL: u64 = 100 * crabsim_model::crabsim_code::DEFAULT_FUEL_PER_CALL;
+
+/// The lines of source shown before and after a stop's line.
+const AROUND: u32 = 3;
+
+/// One agent's paused run: the way to the thread it lives on.
 pub(crate) struct Session {
+    commands: Sender<Command>,
+    replies: Receiver<Reply>,
+    used: Instant,
+}
+
+/// What an operation asks of the paused run.
+enum Command {
+    Continue { breakpoints: Option<Vec<BreakpointInput>>, objects: Option<Vec<String>> },
+    Step { into: bool, objects: Option<Vec<String>> },
+    Try { function: Option<String>, with: serde_json::Map<String, serde_json::Value> },
+    Stop,
+}
+
+enum Reply {
+    Stop(Box<Result<StopOutput, OperationError>>),
+    Tried(Result<Outcome, OperationError>),
+    Stopped,
+}
+
+impl Session {
+    /// Sends a command and waits for the run's answer.
+    fn ask(&mut self, command: Command) -> Result<Reply, OperationError> {
+        self.used = Instant::now();
+        self.commands.send(command).map_err(|_| ended())?;
+        self.replies.recv().map_err(|_| ended())
+    }
+}
+
+fn ended() -> OperationError {
+    OperationError::not_found("the paused run has ended: start again with debug_start")
+}
+
+/// What the run's thread and its stops at lines share.
+struct Shared {
     path: String,
     model: Model,
     names: DecisionNames,
+    /// The run's hook functions by name, each binding of one.
+    functions: Vec<(HookFunction, String)>,
+    /// Each module's crate folder, where its sources are.
+    sources: Vec<(String, PathBuf)>,
+    commands: Mutex<Receiver<Command>>,
+    replies: Sender<Reply>,
+    /// The instances to show besides the call's, as last asked.
+    asked: Mutex<Vec<u32>>,
+    /// The breakpoints as last given.
+    breakpoints: Mutex<Vec<BreakpointInput>>,
+    /// Notes for the next answer, such as a breakpoint moved to the next line with code.
+    notes: Mutex<Vec<String>>,
+    /// Whether debug_stop ended the run inside a call.
+    stopped: Mutex<bool>,
+}
+
+/// The paused run itself, on its own thread.
+struct Runner {
+    shared: Arc<Shared>,
+    debugging: Arc<Debugging>,
     run: SimulationRun,
-    breakpoints: Vec<BreakpointInput>,
     /// Where statistics are cleared, for a stored run's warm-up, until they are.
     warm_up: Option<SimTime>,
     end: SimTime,
     /// Why it can't go on, once it can't.
     ended: Option<String>,
-    used: Instant,
 }
 
 // Where the run stops, as `debug_start` describes it.
 #[derive(Deserialize, Serialize, JsonSchema, Clone, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct BreakpointInput {
+    /// A line of a module's sources, with `file` (`src/lib.rs` by default) and `module`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +177,7 @@ pub struct DebugStep;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DebugStepInput {
+    pub into: Option<bool>,
     pub objects: Option<Vec<String>>,
 }
 
@@ -135,9 +210,12 @@ pub struct StopOutput {
     pub model: String,
     /// Simulated time since Init.
     pub time: String,
-    /// The call the run stopped just before: left out once it ended.
+    /// The call the run stopped just before, or in: left out once it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CallOutput>,
+    /// Where in the call it stopped, at a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<LineOutput>,
     /// What that call does, made on a copy of the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
@@ -151,6 +229,21 @@ pub struct StopOutput {
     pub log: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+/// A stop at a line of a module's sources.
+#[derive(Serialize, JsonSchema)]
+pub struct LineOutput {
+    pub module: String,
+    /// `src/lib.rs:12`.
+    pub at: String,
+    /// The lines around it, numbered, `>` marking its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Vec<String>,
+    /// The module's own functions on the stack, innermost first.
+    pub stack: Vec<String>,
+    /// `name: type = value`.
+    pub variables: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -221,7 +314,7 @@ pub struct ObjectOutput {
     pub work_left: Option<String>,
 }
 
-const START: &str = "Debugs user code: a run paused just before a hook call, ended by debug_stop or 10 min unused. A breakpoint narrows by `function`, `object`, `hook` (on_entry, on_exit, distribution, timer), nth `call` or first call `after` a time; `{}` or none: every call. A stop gives the call, objects near it, and its `outcome` on a copy: answer, reads, actions, log, fuel. Own code: claim holder only.";
+const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
 
 impl Operation for DebugStart {
     const NAME: &'static str = "debug_start";
@@ -232,7 +325,7 @@ impl Operation for DebugStart {
 
     fn run(catalogue: &Catalogue, input: DebugStartInput) -> Result<StopOutput, OperationError> {
         let mut notes = Vec::new();
-        let (path, model, description, seed, deterministic, warm_up, end) = match (&input.path, &input.run) {
+        let (path, model, seed, deterministic, warm_up, end) = match (&input.path, &input.run) {
             (Some(path), None) => {
                 if input.observation.is_some() {
                     return Err(OperationError::invalid_input("`observation` goes with `run`"));
@@ -243,7 +336,7 @@ impl Operation for DebugStart {
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
                 let end = time("to", input.to.as_deref())?.unwrap_or(SimTime::from_secs(86_400));
-                (path.clone(), prepared.model, prepared.description, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end)
+                (path.clone(), prepared.model, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end)
             }
             (None, Some(id)) => {
                 if input.seed.is_some() || input.deterministic.is_some() {
@@ -266,32 +359,64 @@ impl Operation for DebugStart {
                 }
                 let model = crabsim_model::load(&model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
                 own_code(catalogue, &model_path, &model)?;
-                let options = Options { keep_log: LOG_KEPT, ..Options::default() };
-                let description = model
-                    .to_description_in(catalogue.folder().root(), Some(&model_path), options)
-                    .map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model with the code in `code/` now"), &problems))?;
                 notes.push("The run's model runs with its code as it is in `code/` now.".to_string());
                 let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;
                 let warm_up = SimTime::from_secs_f64(warm_up);
                 let end = warm_up + SimTime::from_secs_f64(length);
                 let end = time("to", input.to.as_deref())?.map_or(end, |to| to.min(end));
-                (model_path, model, description, observation_seed(seed, observation), deterministic, Some(warm_up).filter(|&at| at > SimTime::ZERO), end)
+                (model_path, model, observation_seed(seed, observation), deterministic, Some(warm_up).filter(|&at| at > SimTime::ZERO), end)
             }
             _ => return Err(OperationError::invalid_input("give either `path` or `run`")),
         };
         if !model.has_code() {
             return Err(OperationError::invalid_input(format!("`{path}` calls no user code, so there is nothing to stop at")));
         }
+        // The code, built with debug information where it can be, so it can stop at lines.
+        let (library, problems) = model.load_code(catalogue.folder().root(), Some(&path));
+        if !problems.is_empty() {
+            return Err(OperationError::invalid_model(&format!("`{path}` with the code in `code/` now"), &problems));
+        }
+        let (library, sources) = debug_library(catalogue, &path, &model, &library, &mut notes)?;
+        let options = Options { keep_log: LOG_KEPT, fuel_per_call: DEBUG_FUEL, ..Options::default() };
+        let description = model
+            .to_description_with_code(Arc::new(library), options)
+            .map_err(|problems| OperationError::invalid_model(&format!("`{path}` with the code in `code/` now"), &problems))?;
         let mut run = if deterministic { description.build_deterministic(seed) } else { description.build(seed) };
-        let names = model.decision_names();
         run.init().map_err(|error| OperationError::run_error(format!("Init failed: {error}")))?;
         run.set_break_before(true);
-        let mut session = Session { path, model, names, run, breakpoints: Vec::new(), warm_up, end, ended: None, used: Instant::now() };
-        session.set_breakpoints(input.breakpoints.unwrap_or_else(|| vec![BreakpointInput::default()]))?;
-        let mut output = session.go_on(input.objects.as_deref())?;
-        output.notes.splice(0..0, notes);
+        let functions = run.hooks().map(|hooks| (0..).map_while(|function: HookFunction| hooks.function_name(function).map(|name| (function, name))).collect()).unwrap_or_default();
+        let (command_sender, commands) = channel();
+        let (replies, reply_receiver) = channel();
+        let shared = Arc::new(Shared {
+            path,
+            names: model.decision_names(),
+            model,
+            functions,
+            sources,
+            commands: Mutex::new(commands),
+            replies,
+            asked: Mutex::new(Vec::new()),
+            breakpoints: Mutex::new(Vec::new()),
+            notes: Mutex::new(notes),
+            stopped: Mutex::new(false),
+        });
+        shared.set_asked(input.objects)?;
+        let code = code_of(&mut run)?;
+        let debugging = Debugging::new(code.library(), Box::new(LineStops(shared.clone())));
+        code.debug_with(debugging.clone());
+        let mut runner = Runner { shared, debugging, run, warm_up, end, ended: None };
+        runner.set_breakpoints(input.breakpoints.unwrap_or_else(|| vec![BreakpointInput::default()]))?;
+        std::thread::Builder::new()
+            .name("crabsim debug".to_string())
+            .spawn(move || runner.serve())
+            .map_err(|error| OperationError::run_error(format!("the paused run's thread can't start: {error}")))?;
+        let session = Session { commands: command_sender, replies: reply_receiver, used: Instant::now() };
+        let first = session.replies.recv().map_err(|_| ended())?;
         *catalogue.debugging() = Some(session);
-        Ok(output)
+        match first {
+            Reply::Stop(output) => *output,
+            _ => Err(ended()),
+        }
     }
 }
 
@@ -304,63 +429,44 @@ impl Operation for DebugContinue {
     type Output = StopOutput;
 
     fn run(catalogue: &Catalogue, input: DebugContinueInput) -> Result<StopOutput, OperationError> {
-        with_session(catalogue, |session| {
-            if let Some(breakpoints) = input.breakpoints {
-                let breakpoints = breakpoints
+        let breakpoints = input
+            .breakpoints
+            .map(|breakpoints| {
+                breakpoints
                     .into_iter()
-                    .map(|breakpoint| serde_json::from_value(breakpoint).map_err(|error| OperationError::invalid_input(format!("a breakpoint has `function`, `object`, `hook`, `call` and `after`: {error}"))))
-                    .collect::<Result<Vec<BreakpointInput>, _>>()?;
-                session.set_breakpoints(breakpoints)?;
-            }
-            session.go_on(input.objects.as_deref())
-        })
+                    .map(|breakpoint| serde_json::from_value(breakpoint).map_err(|error| OperationError::invalid_input(format!("a breakpoint has `function`, `object`, `hook`, `call` and `after`, or `line`, `file` and `module`: {error}"))))
+                    .collect::<Result<Vec<BreakpointInput>, _>>()
+            })
+            .transpose()?;
+        with_session(catalogue, |session| stop_of(session.ask(Command::Continue { breakpoints, objects: input.objects })?))
     }
 }
 
 impl Operation for DebugStep {
     const FIELD_PROSE: bool = false;
     const NAME: &'static str = "debug_step";
-    const DESCRIPTION: &'static str = "Runs the paused run on to the next call of user code, whatever it is.";
+    const DESCRIPTION: &'static str = "At a line: on to the next line, `into` calls too. Before a call: into its first line, or the next call for a module without debug information.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = DebugStepInput;
     type Output = StopOutput;
 
     fn run(catalogue: &Catalogue, input: DebugStepInput) -> Result<StopOutput, OperationError> {
-        with_session(catalogue, |session| {
-            session.run.stop_at_next_call();
-            session.go_on(input.objects.as_deref())
-        })
+        with_session(catalogue, |session| stop_of(session.ask(Command::Step { into: input.into.unwrap_or(false), objects: input.objects })?))
     }
 }
 
 impl Operation for DebugTry {
     const FIELD_PROSE: bool = false;
     const NAME: &'static str = "debug_try";
-    const DESCRIPTION: &'static str = "At the stop, makes the call as another `function` (`module.fn`) or with other `with` values, on a copy: neither run nor model changes.";
+    const DESCRIPTION: &'static str = "At a stop before a call, makes it as another `function` (`module.fn`) or with other `with` values, on a copy: neither run nor model changes.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = DebugTryInput;
     type Output = Outcome;
 
     fn run(catalogue: &Catalogue, input: DebugTryInput) -> Result<Outcome, OperationError> {
-        with_session(catalogue, |session| {
-            let Some(pending) = session.run.pending_call().cloned() else {
-                return Err(OperationError::invalid_input("the run isn't stopped at a call"));
-            };
-            let own = session.run.hooks().and_then(|hooks| hooks.function_name(pending.function)).unwrap_or_default();
-            let function = input.function.unwrap_or(own);
-            let with = input.with.unwrap_or_default();
-            let mut copy = session.run.clone();
-            let model = &session.model;
-            let code = code_of(&mut copy)?;
-            let binding = code
-                .library()
-                .bind(&function, &with, &|name| model.instances.iter().position(|instance| instance.name == name).map(|id| id as u32))
-                .map_err(|problems| OperationError::invalid_input(problems.iter().map(|problem| match &problem.parameter {
-                    Some(parameter) => format!("`{parameter}`: {}", problem.message),
-                    None => problem.message.clone(),
-                }).collect::<Vec<_>>().join("; ")))?;
-            let other = code.bind_more(binding).map_err(OperationError::run_error)?;
-            Ok(outcome(copy, Some(other), &session.names, function))
+        with_session(catalogue, |session| match session.ask(Command::Try { function: input.function, with: input.with.unwrap_or_default() })? {
+            Reply::Tried(outcome) => outcome,
+            _ => Err(ended()),
         })
     }
 }
@@ -374,7 +480,19 @@ impl Operation for DebugStop {
     type Output = DebugStopOutput;
 
     fn run(catalogue: &Catalogue, _: DebugStopInput) -> Result<DebugStopOutput, OperationError> {
-        Ok(DebugStopOutput { stopped: catalogue.debugging().take().is_some() })
+        let Some(mut session) = catalogue.debugging().take() else {
+            return Ok(DebugStopOutput { stopped: false });
+        };
+        // A run that already ended has no thread left to answer.
+        let _ = session.ask(Command::Stop);
+        Ok(DebugStopOutput { stopped: true })
+    }
+}
+
+fn stop_of(reply: Reply) -> Result<StopOutput, OperationError> {
+    match reply {
+        Reply::Stop(output) => *output,
+        _ => Err(ended()),
     }
 }
 
@@ -388,7 +506,6 @@ fn with_session<T>(catalogue: &Catalogue, act: impl FnOnce(&mut Session) -> Resu
     let Some(session) = debugging.as_mut() else {
         return Err(OperationError::not_found("there is no paused run: start one with debug_start"));
     };
-    session.used = Instant::now();
     act(session)
 }
 
@@ -398,6 +515,46 @@ fn own_code(catalogue: &Catalogue, path: &str, model: &Model) -> Result<(), Oper
     let own = catalogue.folder().root().join(crabsim_model::model_code_folder(path));
     let uses_own = model.code_modules().iter().any(|module| own.join(format!("{module}.wasm")).is_file() || own.join(module).is_dir());
     if uses_own { crate::code_files::may_read(catalogue, path) } else { Ok(()) }
+}
+
+/// The model's code for debugging: each module from a build with debug information where there
+/// is one or one can be made, with each module's crate folder, where its sources are. Says in
+/// `notes` which modules can't stop at lines, and why.
+fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Library, notes: &mut Vec<String>) -> Result<(Library, Vec<(String, PathBuf)>), OperationError> {
+    let root = catalogue.folder().root();
+    let own = root.join(crabsim_model::model_code_folder(path));
+    let toolchain = crate::rust::Toolchain::installed(catalogue.home());
+    let mut builds: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut sources = Vec::new();
+    for module in library.modules().iter().filter(|module| !module.is_native()) {
+        let name = module.name();
+        let (wasm, folder, ours) = match model.library_version(name) {
+            Some(version) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
+            None if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
+            None => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
+        };
+        sources.push((name.to_string(), folder.clone()));
+        if Library::has_debug_information(&std::fs::read(&wasm).unwrap_or_default()) {
+            continue;
+        }
+        // crabsim builds a model's own modules and the libraries itself, so it can build them
+        // with debug information too; a shared module is built by whoever put it in `code/`.
+        if !ours || !folder.join("src").is_dir() {
+            notes.push(format!("Code module `{name}` has no debug information, so it doesn't stop at lines: build it with `debug = true` in its Cargo profile."));
+            continue;
+        }
+        let Some(toolchain) = &toolchain else {
+            notes.push(format!("Rust isn't installed, so code module `{name}` can't be built with debug information and doesn't stop at lines: build_code asks the user to allow it."));
+            continue;
+        };
+        match crate::rust::build_for_debugging(toolchain, &folder, name) {
+            Ok(crate::rust::Built { wasm: Some(wasm), .. }) => builds.push((name.to_string(), wasm)),
+            Ok(_) => notes.push(format!("Code module `{name}` doesn't build with debug information, so it doesn't stop at lines.")),
+            Err(message) => notes.push(format!("Code module `{name}` can't be built with debug information, so it doesn't stop at lines: {message}")),
+        }
+    }
+    let library = library.for_debugging(&|name| builds.iter().find(|(built, _)| built == name).map(|(_, wasm)| wasm.clone())).map_err(OperationError::run_error)?;
+    Ok((library, sources))
 }
 
 fn time(name: &str, typed: Option<&str>) -> Result<Option<SimTime>, OperationError> {
@@ -428,11 +585,24 @@ fn point_name(point: crabsim::TriggerPoint) -> &'static str {
     }
 }
 
-impl Session {
-    /// The run's hook functions by name, each binding of one.
-    fn functions(&self) -> Vec<(HookFunction, String)> {
-        let Some(hooks) = self.run.hooks() else { return Vec::new() };
-        (0..).map_while(|function: HookFunction| hooks.function_name(function).map(|name| (function, name))).collect()
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The latest of a stop's log lines, as given.
+fn given(lines: Vec<String>, dropped: u64) -> Vec<String> {
+    let mut lines = lines;
+    let dropped = dropped + lines.len().saturating_sub(LOG_GIVEN) as u64;
+    lines.drain(..lines.len().saturating_sub(LOG_GIVEN));
+    if dropped > 0 {
+        lines.insert(0, format!("… {dropped} earlier lines left out"));
+    }
+    lines
+}
+
+impl Shared {
+    fn send(&self, reply: Reply) -> bool {
+        self.replies.send(reply).is_ok()
     }
 
     fn object(&self, name: &str) -> Result<u32, OperationError> {
@@ -444,10 +614,56 @@ impl Session {
             .ok_or_else(|| OperationError::not_found(format!("`{}` has no instance called `{name}`", self.path)))
     }
 
-    fn set_breakpoints(&mut self, inputs: Vec<BreakpointInput>) -> Result<(), OperationError> {
-        let functions = self.functions();
+    /// Notes the instances to show from now on, if given.
+    fn set_asked(&self, objects: Option<Vec<String>>) -> Result<(), OperationError> {
+        if let Some(objects) = objects {
+            let ids = objects.iter().map(|name| self.object(name)).collect::<Result<Vec<_>, _>>()?;
+            *lock(&self.asked) = ids;
+        }
+        Ok(())
+    }
+
+    /// Works out breakpoints: those before calls for the run, and lines for the code.
+    fn resolve(&self, inputs: &[BreakpointInput], debugging: &Debugging) -> Result<(Vec<Breakpoint>, Vec<(String, CodeLine)>), OperationError> {
         let mut breakpoints = Vec::new();
-        for input in &inputs {
+        let mut lines = Vec::new();
+        let mut notes = Vec::new();
+        for input in inputs {
+            if let Some(line) = input.line {
+                if input.function.is_some() || input.object.is_some() || input.hook.is_some() || input.call.is_some() || input.after.is_some() {
+                    return Err(OperationError::invalid_input("a breakpoint at a `line` takes only `file` and `module`"));
+                }
+                let file = input.file.as_deref().unwrap_or("src/lib.rs");
+                let modules = match &input.module {
+                    Some(module) => vec![module.clone()],
+                    None => debugging.modules(),
+                };
+                if modules.is_empty() {
+                    let why = lock(&self.notes).iter().find(|note| note.contains("doesn't stop at lines")).cloned().unwrap_or_default();
+                    return Err(OperationError::invalid_input(format!("no code module of `{}` can stop at lines. {why}", self.path).trim_end().to_string()));
+                }
+                let mut found = Vec::new();
+                let mut refused = Vec::new();
+                for module in modules {
+                    match debugging.code_line(&module, file, line) {
+                        Ok(code_line) => found.push((module, code_line)),
+                        Err(message) => refused.push(message),
+                    }
+                }
+                if found.is_empty() || (input.module.is_some() && !refused.is_empty()) {
+                    return Err(OperationError::invalid_input(refused.join("; ")));
+                }
+                for (module, code_line) in &found {
+                    if code_line.line != line {
+                        notes.push(format!("`{module}`'s {}:{line} has no code, so the breakpoint stops at line {}.", code_line.file, code_line.line));
+                    }
+                }
+                lines.extend(found);
+                continue;
+            }
+            if input.file.is_some() || input.module.is_some() {
+                return Err(OperationError::invalid_input("`file` and `module` go with `line`"));
+            }
             let object = input.object.as_deref().map(|name| self.object(name)).transpose()?;
             let hook = match input.hook.as_deref() {
                 None => None,
@@ -468,9 +684,9 @@ impl Session {
             match &input.function {
                 None => breakpoints.push(base),
                 Some(name) => {
-                    let bound: Vec<HookFunction> = functions.iter().filter(|(_, bound)| bound == name).map(|(function, _)| *function).collect();
+                    let bound: Vec<HookFunction> = self.functions.iter().filter(|(_, bound)| bound == name).map(|(function, _)| *function).collect();
                     if bound.is_empty() {
-                        let mut known: Vec<&str> = functions.iter().map(|(_, name)| name.as_str()).collect();
+                        let mut known: Vec<&str> = self.functions.iter().map(|(_, name)| name.as_str()).collect();
                         known.sort_unstable();
                         known.dedup();
                         return Err(OperationError::not_found(format!("`{}` calls no `{name}`; it calls {}", self.path, known.join(", "))));
@@ -479,14 +695,227 @@ impl Session {
                 }
             }
         }
+        lock(&self.notes).extend(notes);
+        *lock(&self.breakpoints) = inputs.to_vec();
+        Ok((breakpoints, lines))
+    }
+
+    fn mu(&self, run: &SimulationRun, mu: &crabsim::MoveableUnit) -> MuOutput {
+        MuOutput { id: mu.id, class: self.names.class(mu.kind()), step: run.next_destination_of(mu).and_then(|step| self.names.destination(step)) }
+    }
+
+    fn call(&self, run: &SimulationRun, call: &HookCall) -> CallOutput {
+        let function = self.functions.iter().find(|(function, _)| *function == call.function).map(|(_, name)| name.clone()).unwrap_or_else(|| format!("function {}", call.function));
+        let hook = HookPoint::of(&call.kind).map_or("lifecycle", hook_name).to_string();
+        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None };
+        match &call.kind {
+            CallKind::Entry { object, mu, at } => {
+                output.object = Some(self.names.object(*object));
+                output.at = Some(point_name(*at).to_string());
+                output.mu = Some(self.mu(run, mu));
+            }
+            CallKind::Exit { object, mu, at, to } => {
+                output.object = Some(self.names.object(*object));
+                output.at = Some(point_name(*at).to_string());
+                output.to = Some(self.names.object(*to));
+                output.mu = Some(self.mu(run, mu));
+            }
+            CallKind::Distribution { object, mu } => {
+                output.object = Some(self.names.object(*object));
+                output.mu = Some(self.mu(run, mu));
+            }
+            CallKind::Timer { data } => output.data = Some(*data),
+            CallKind::Lifecycle(_) => {}
+        }
+        output
+    }
+
+    /// The call's object and its neighbours, then those asked for.
+    fn objects(&self, run: &SimulationRun, call: Option<&HookCall>) -> Vec<ObjectOutput> {
+        let state = run.state();
+        let mut shown: Vec<(u32, &str)> = Vec::new();
+        let object = call.and_then(|call| match &call.kind {
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            _ => None,
+        });
+        if let Some(object) = object {
+            shown.push((object, "call"));
+            if let Some(found) = state.objects.get(object as usize) {
+                shown.extend(found.successors.iter().map(|&successor| (successor, "successor")));
+            }
+            shown.extend(state.objects.iter().filter(|other| other.successors.contains(&object)).map(|other| (other.id, "predecessor")));
+        }
+        shown.extend(lock(&self.asked).iter().map(|&id| (id, "asked")));
+        let mut seen = std::collections::HashSet::new();
+        shown
+            .into_iter()
+            .filter(|(id, _)| seen.insert(*id))
+            .filter_map(|(id, role)| {
+                let object = state.objects.get(id as usize)?;
+                Some(ObjectOutput {
+                    name: self.names.object(id),
+                    role: role.to_string(),
+                    state: crabsim::figures::state_name(object).to_string(),
+                    holds: object.contents.len(),
+                    mus: object.contents.iter().take(MUS_GIVEN).copied().collect(),
+                    work_left: object.remaining.map(format_time_exact),
+                })
+            })
+            .collect()
+    }
+
+    fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.notes))
+    }
+
+    /// The lines of `module`'s `file` around `line`, numbered, from its crate folder.
+    fn source(&self, module: &str, file: &str, line: u32) -> Vec<String> {
+        let Some((_, folder)) = self.sources.iter().find(|(name, _)| name == module) else { return Vec::new() };
+        let relative = std::path::Path::new(file);
+        if relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+            return Vec::new();
+        }
+        let Ok(text) = std::fs::read_to_string(folder.join(relative)) else { return Vec::new() };
+        let first = line.saturating_sub(AROUND).max(1);
+        text.lines()
+            .enumerate()
+            .map(|(at, text)| (at as u32 + 1, text))
+            .filter(|(number, _)| *number >= first && *number <= line + AROUND)
+            .map(|(number, text)| format!("{}{number:>4}  {text}", if number == line { ">" } else { " " }))
+            .collect()
+    }
+
+    /// Where the run stands at a stop at a line.
+    fn line_stop(&self, stop: LineStop, call: &HookCall, run: &SimulationRun) -> StopOutput {
+        let mut stack: Vec<String> = stop
+            .frames
+            .iter()
+            .filter(|frame| frame.own)
+            .map(|frame| format!("{} at {}:{}", frame.function, frame.file.as_deref().unwrap_or("?"), frame.line.unwrap_or(0)))
+            .collect();
+        let hidden = stop.frames.iter().filter(|frame| !frame.own).count();
+        if hidden > 0 {
+            stack.push(format!("… {hidden} frames of crabsim-guest and Rust's library"));
+        }
+        let source = self.source(&stop.module, &stop.file, stop.line);
+        let mut notes = self.take_notes();
+        if source.is_empty() {
+            notes.push(format!("The sources of `{}` aren't beside its module, so its lines aren't shown.", stop.module));
+        }
+        let log = given(stop.log.iter().map(ToString::to_string).collect(), 0);
+        StopOutput {
+            model: self.path.clone(),
+            time: format_time_exact(run.time()),
+            call: Some(self.call(run, call)),
+            line: Some(LineOutput { module: stop.module, at: format!("{}:{}", stop.file, stop.line), source, stack, variables: stop.variables }),
+            outcome: None,
+            ended: None,
+            objects: self.objects(run, Some(call)),
+            log,
+            notes,
+        }
+    }
+}
+
+/// The debugger the run's code calls at a line: it answers the waiting operation with the stop,
+/// then takes commands until one goes on.
+struct LineStops(Arc<Shared>);
+
+impl Debugger for LineStops {
+    fn stopped(&self, stop: LineStop, debugging: &Debugging, call: &HookCall, run: &mut HookRun<'_>) -> Resume {
+        let shared = &self.0;
+        if !shared.send(Reply::Stop(Box::new(Ok(shared.line_stop(stop, call, run.simulation()))))) {
+            return Resume::Abort;
+        }
+        loop {
+            let command = lock(&shared.commands).recv();
+            match command {
+                Err(_) => return Resume::Abort,
+                Ok(Command::Continue { breakpoints, objects }) => {
+                    let set = shared.set_asked(objects).and_then(|()| breakpoints.map(|breakpoints| shared.resolve(&breakpoints, debugging)).transpose());
+                    match set {
+                        Ok(resolved) => {
+                            if let Some((breakpoints, lines)) = resolved {
+                                run.set_breakpoints(breakpoints);
+                                debugging.set_lines(&lines);
+                            }
+                            return Resume::Continue;
+                        }
+                        Err(error) => {
+                            shared.send(Reply::Stop(Box::new(Err(error))));
+                        }
+                    }
+                }
+                Ok(Command::Step { into, objects }) => match shared.set_asked(objects) {
+                    Ok(()) => return Resume::Step { into },
+                    Err(error) => {
+                        shared.send(Reply::Stop(Box::new(Err(error))));
+                    }
+                },
+                Ok(Command::Try { .. }) => {
+                    shared.send(Reply::Tried(Err(OperationError::invalid_input("debug_try works at a stop before a call, and the run is stopped at a line inside one: continue or step on to the next call"))));
+                }
+                Ok(Command::Stop) => {
+                    *lock(&shared.stopped) = true;
+                    shared.send(Reply::Stopped);
+                    return Resume::Abort;
+                }
+            }
+        }
+    }
+}
+
+impl Runner {
+    fn set_breakpoints(&mut self, inputs: Vec<BreakpointInput>) -> Result<(), OperationError> {
+        let (breakpoints, lines) = self.shared.resolve(&inputs, &self.debugging)?;
         self.run.set_breakpoints(breakpoints);
-        self.breakpoints = inputs;
+        self.debugging.set_lines(&lines);
         Ok(())
     }
 
-    /// Runs on to the next stop or the end, and says where it stands.
-    fn go_on(&mut self, asked: Option<&[String]>) -> Result<StopOutput, OperationError> {
-        let asked = asked.unwrap_or_default().iter().map(|name| self.object(name)).collect::<Result<Vec<_>, _>>()?;
+    /// Answers commands until the session ends.
+    fn serve(mut self) {
+        let first = self.go_on();
+        if !self.shared.send(Reply::Stop(Box::new(first))) {
+            return;
+        }
+        loop {
+            let command = lock(&self.shared.commands).recv();
+            let reply = match command {
+                Err(_) => return,
+                Ok(Command::Continue { breakpoints, objects }) => {
+                    let set = self.shared.set_asked(objects).and_then(|()| breakpoints.map(|breakpoints| self.set_breakpoints(breakpoints)).transpose());
+                    Reply::Stop(Box::new(set.and_then(|_| self.go_on())))
+                }
+                Ok(Command::Step { objects, .. }) => {
+                    let set = self.shared.set_asked(objects);
+                    if set.is_ok() {
+                        // Into the call stopped before, or else to the next call.
+                        if self.run.pending_call().is_some() {
+                            self.debugging.step_into_next_call();
+                        } else {
+                            self.run.stop_at_next_call();
+                        }
+                    }
+                    Reply::Stop(Box::new(set.and_then(|()| self.go_on())))
+                }
+                Ok(Command::Try { function, with }) => Reply::Tried(self.try_call(function, with)),
+                Ok(Command::Stop) => {
+                    self.shared.send(Reply::Stopped);
+                    return;
+                }
+            };
+            // Ended inside a call, debug_stop has had its answer.
+            if *lock(&self.shared.stopped) || !self.shared.send(reply) {
+                return;
+            }
+        }
+    }
+
+    /// Runs on to the next stop before a call, or the end, and says where it stands. A stop at a
+    /// line inside answers on its own.
+    fn go_on(&mut self) -> Result<StopOutput, OperationError> {
+        // Notes so far go with the next stop, which may be at a line inside.
         let mut notes = Vec::new();
         if let Some(why) = &self.ended {
             notes.push(format!("The run had already ended: {why}"));
@@ -510,92 +939,51 @@ impl Session {
                 }
             }
         }
-        if self.breakpoints.is_empty() && self.ended.is_some() {
+        notes.splice(0..0, self.shared.take_notes());
+        if lock(&self.shared.breakpoints).is_empty() && self.ended.is_some() {
             notes.push("No breakpoints were set.".to_string());
         }
-        let log = self.take_log();
+        let log = match code_of(&mut self.run) {
+            Ok(code) => {
+                let kept = code.take_log();
+                given(kept.lines.iter().map(ToString::to_string).collect(), kept.dropped)
+            }
+            Err(_) => Vec::new(),
+        };
         let pending = self.run.pending_call().cloned();
-        let call = pending.as_ref().map(|call| self.call(call));
-        let outcome = call.as_ref().map(|call| outcome(self.run.clone(), None, &self.names, call.function.clone()));
-        let objects = self.objects(pending.as_ref(), &asked);
-        Ok(StopOutput { model: self.path.clone(), time: format_time_exact(self.run.time()), call, outcome, ended: self.ended.clone(), objects, log, notes })
+        let call = pending.as_ref().map(|call| self.shared.call(&self.run, call));
+        let outcome = call.as_ref().map(|call| outcome(self.run.clone(), None, &self.shared.names, call.function.clone()));
+        let objects = self.shared.objects(&self.run, pending.as_ref());
+        Ok(StopOutput { model: self.shared.path.clone(), time: format_time_exact(self.run.time()), call, line: None, outcome, ended: self.ended.clone(), objects, log, notes })
     }
 
-    /// The latest lines logged since the last stop.
-    fn take_log(&mut self) -> Vec<String> {
-        let Ok(code) = code_of(&mut self.run) else { return Vec::new() };
-        let kept = code.take_log();
-        let mut lines: Vec<String> = kept.lines.iter().map(ToString::to_string).collect();
-        let dropped = kept.dropped + lines.len().saturating_sub(LOG_GIVEN) as u64;
-        lines.drain(..lines.len().saturating_sub(LOG_GIVEN));
-        if dropped > 0 {
-            lines.insert(0, format!("… {dropped} earlier lines left out"));
-        }
-        lines
-    }
-
-    fn mu(&self, mu: &crabsim::MoveableUnit) -> MuOutput {
-        MuOutput { id: mu.id, class: self.names.class(mu.kind()), step: self.run.next_destination_of(mu).and_then(|step| self.names.destination(step)) }
-    }
-
-    fn call(&self, call: &HookCall) -> CallOutput {
-        let function = self.run.hooks().and_then(|hooks| hooks.function_name(call.function)).unwrap_or_else(|| format!("function {}", call.function));
-        let hook = HookPoint::of(&call.kind).map_or("lifecycle", hook_name).to_string();
-        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None };
-        match &call.kind {
-            CallKind::Entry { object, mu, at } => {
-                output.object = Some(self.names.object(*object));
-                output.at = Some(point_name(*at).to_string());
-                output.mu = Some(self.mu(mu));
-            }
-            CallKind::Exit { object, mu, at, to } => {
-                output.object = Some(self.names.object(*object));
-                output.at = Some(point_name(*at).to_string());
-                output.to = Some(self.names.object(*to));
-                output.mu = Some(self.mu(mu));
-            }
-            CallKind::Distribution { object, mu } => {
-                output.object = Some(self.names.object(*object));
-                output.mu = Some(self.mu(mu));
-            }
-            CallKind::Timer { data } => output.data = Some(*data),
-            CallKind::Lifecycle(_) => {}
-        }
-        output
-    }
-
-    /// The call's object and its neighbours, then those asked for.
-    fn objects(&self, call: Option<&HookCall>, asked: &[u32]) -> Vec<ObjectOutput> {
-        let state = self.run.state();
-        let mut shown: Vec<(u32, &str)> = Vec::new();
-        let object = call.and_then(|call| match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
-            _ => None,
-        });
-        if let Some(object) = object {
-            shown.push((object, "call"));
-            if let Some(found) = state.objects.get(object as usize) {
-                shown.extend(found.successors.iter().map(|&successor| (successor, "successor")));
-            }
-            shown.extend(state.objects.iter().filter(|other| other.successors.contains(&object)).map(|other| (other.id, "predecessor")));
-        }
-        shown.extend(asked.iter().map(|&id| (id, "asked")));
-        let mut seen = std::collections::HashSet::new();
-        shown
-            .into_iter()
-            .filter(|(id, _)| seen.insert(*id))
-            .filter_map(|(id, role)| {
-                let object = state.objects.get(id as usize)?;
-                Some(ObjectOutput {
-                    name: self.names.object(id),
-                    role: role.to_string(),
-                    state: crabsim::figures::state_name(object).to_string(),
-                    holds: object.contents.len(),
-                    mus: object.contents.iter().take(MUS_GIVEN).copied().collect(),
-                    work_left: object.remaining.map(format_time_exact),
-                })
-            })
-            .collect()
+    /// Makes the call stopped before on a copy, as another function or with other values.
+    fn try_call(&mut self, function: Option<String>, with: serde_json::Map<String, serde_json::Value>) -> Result<Outcome, OperationError> {
+        let Some(pending) = self.run.pending_call().cloned() else {
+            return Err(OperationError::invalid_input("the run isn't stopped at a call"));
+        };
+        let own = self.shared.functions.iter().find(|(function, _)| *function == pending.function).map(|(_, name)| name.clone()).unwrap_or_default();
+        let function = function.unwrap_or(own);
+        let mut copy = self.run.clone();
+        let model = &self.shared.model;
+        let code = code_of(&mut copy)?;
+        let binding = code
+            .library()
+            .bind(&function, &with, &|name| model.instances.iter().position(|instance| instance.name == name).map(|id| id as u32))
+            .map_err(|problems| {
+                OperationError::invalid_input(
+                    problems
+                        .iter()
+                        .map(|problem| match &problem.parameter {
+                            Some(parameter) => format!("`{parameter}`: {}", problem.message),
+                            None => problem.message.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            })?;
+        let other = code.bind_more(binding).map_err(OperationError::run_error)?;
+        Ok(outcome(copy, Some(other), &self.shared.names, function))
     }
 }
 

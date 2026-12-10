@@ -7,7 +7,9 @@ description = "crabsim's host for user code (ADR 0029): WebAssembly modules run 
 
 [dependencies]
 crabsim = { path = ".." }
-wasmtime = { version = "=51.0.0", default-features = false, features = ["cranelift", "runtime", "std", "wat"] }
+wasmtime = { version = "=51.0.0", default-features = false, features = ["cranelift", "runtime", "std", "wat", "debug"] }
+gimli = { version = "0.33", default-features = false, features = ["std", "read", "endian-reader"] }
+addr2line = { version = "0.26", default-features = false, features = ["std", "rustc-demangle"] }
 wasmparser = "0.263"
 serde_json = "1"
 sha2 = "0.11"

@@ -88,7 +88,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             None => same(format!("Started debugging the code of {run}")),
         },
         "debug_continue" => same("Ran the debugged run on to its next stop".to_string()),
-        "debug_step" => same("Stepped the debugged run to the next call".to_string()),
+        "debug_step" => same("Stepped the debugged run on".to_string()),
         "debug_try" => same(format!("Tried {} at the stop", input["function"].as_str().unwrap_or("other values"))),
         "debug_stop" => same("Stopped debugging".to_string()),
         "get_code" => match (input["module"].as_str(), input["file"].as_str()) {

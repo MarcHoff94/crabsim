@@ -134,9 +134,10 @@ enum Command {
         #[arg(long, default_value = "verification")]
         stage: String,
     },
-    /// Debugs a model's user code: runs it, stopping just before a hook is called, shows the
-    /// call, the objects around it and what the call will do, then takes commands, one letter
-    /// and Enter each: c continue, s step, b breakpoints, o objects, t try, q quit, ? help.
+    /// Debugs a model's user code: runs it, stopping just before a hook is called, or at a line
+    /// of a module's sources, shows the call, the objects around it and what the call will do,
+    /// or the lines, call stack and variables, then takes commands, one letter and Enter each:
+    /// c continue, s step, i step into, b breakpoints, o objects, t try, q quit, ? help.
     Debug {
         #[arg(long)]
         models: PathBuf,
@@ -156,7 +157,8 @@ enum Command {
         #[arg(long)]
         to: Option<String>,
         /// Where to stop, as `key=value,...` with function, object, hook, call and after, or a
-        /// bare function (with a dot) or instance; again for more. Every call if left out.
+        /// bare function (with a dot) or instance, or a line of code as `lib.rs:12` or
+        /// `module=routing,line=12`; again for more. Every call if left out.
         #[arg(long = "break")]
         breakpoints: Vec<String>,
     },

@@ -346,8 +346,9 @@ fn the_tool_lists_size() {
 /// bytes after issue 58's PR 4 (2026-12-02); spec issue 258's PR 3 lowered it to 3% over the
 /// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
 /// answers smaller but the list larger. The stacks merged on 2026-12-09 took it to 72,000, and
-/// spec issue 156's debugging tools (PR 3c-1) to 73,700, about 1,700 bytes more, as Marcus agreed. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 73_700;
+/// spec issue 156's debugging tools (PR 3c-1) to 73,700, about 1,700 bytes more, as Marcus agreed, and its line breakpoints
+/// (PR 3c-2) to 74,500. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 74_500;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

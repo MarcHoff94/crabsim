@@ -1,10 +1,12 @@
 //! WebAssembly modules, run by wasmtime: compiling and checking them, the sandbox (fuel, a memory
 //! cap, nothing imported but crabsim's own functions), and copying an instance for a checkpoint.
 
+use crate::debug::Debugging;
 use crate::host::Host;
+use crate::lines::LineInfo;
 use crate::{Options, Signature, INTERFACE_VERSION};
 use std::sync::Arc;
-use wasmtime::{Caller, Config, Engine, Extern, InstancePre, Linker, Memory, Mutability, Store, Trap, TypedFunc};
+use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, Extern, InstancePre, Linker, Memory, ModulePC, Mutability, Store, StoreContextMut, Trap, TypedFunc};
 
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
@@ -24,6 +26,8 @@ pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
 pub(crate) struct Runtime {
     engine: Engine,
     linker: Linker<StoreData>,
+    /// Whether its modules can stop at lines (spec issue 156, PR 3c-2).
+    debug: bool,
 }
 
 /// A module compiled and checked, ready to be instantiated for each run.
@@ -34,6 +38,9 @@ pub(crate) struct Compiled {
     /// The mutable globals it exports, which a checkpoint copies with its memory.
     mutable_globals: Vec<String>,
     has_initialize: bool,
+    module: wasmtime::Module,
+    /// Its debug information, when its runtime debugs and it has some.
+    pub(crate) lines: Option<Arc<LineInfo>>,
 }
 
 /// What a module's store holds: the call in progress, and what went wrong in it.
@@ -46,6 +53,19 @@ pub(crate) struct StoreData {
     refused_memory: bool,
     /// What the code said when it panicked.
     failed: Option<String>,
+    memory: Option<Memory>,
+    /// The breakpoints set in the store, while it is debugged.
+    debug: Option<StoreDebug>,
+    /// Whether a debugger ended the call in progress.
+    aborted: bool,
+}
+
+/// The breakpoints a debugged store has set, as of which of `Debugging`'s generations.
+#[derive(Default)]
+struct StoreDebug {
+    generation: Option<u64>,
+    installed: Vec<u32>,
+    stepping: bool,
 }
 
 // SAFETY: `host` is null except during `Instance::call`, which holds `&mut Instance` and so the
@@ -105,9 +125,12 @@ fn write_text(caller: &mut Caller<'_, StoreData>, ptr: i32, cap: i32, text: &str
 }
 
 impl Runtime {
-    pub(crate) fn new() -> Result<Runtime, String> {
+    pub(crate) fn new(debug: bool) -> Result<Runtime, String> {
         let mut config = Config::new();
         config.consume_fuel(true);
+        if debug {
+            config.guest_debug(true);
+        }
         // The same results on every machine: NaNs are made canonical and relaxed SIMD
         // deterministic.
         config.cranelift_nan_canonicalization(true);
@@ -115,7 +138,7 @@ impl Runtime {
         let engine = Engine::new(&config).map_err(|error| format!("WebAssembly can't start: {error}"))?;
         let mut linker = Linker::new(&engine);
         define_imports(&mut linker).map_err(|error| format!("crabsim's imports: {error}"))?;
-        Ok(Runtime { engine, linker })
+        Ok(Runtime { engine, linker, debug })
     }
 
     /// Compiles a module and checks it is a crabsim code module this crabsim can run.
@@ -196,7 +219,8 @@ impl Runtime {
             }
         }
         let pre = self.linker.instantiate_pre(&module).map_err(|error| format!("can't be instantiated: {error:#}"))?;
-        Ok(Compiled { engine: self.engine.clone(), pre, signatures, mutable_globals: exported_mutable, has_initialize })
+        let lines = if self.debug { LineInfo::read(bytes, &format!("{EXPORT_PREFIX}{}", signatures[0].name)).map(Arc::new) } else { None };
+        Ok(Compiled { engine: self.engine.clone(), pre, signatures, mutable_globals: exported_mutable, has_initialize, module, lines })
     }
 }
 
@@ -212,16 +236,19 @@ pub(crate) struct Instance {
     global_values: Vec<wasmtime::Val>,
     functions: Vec<TypedFunc<(i32, i32, i32, i32), i32>>,
     fuel: u64,
+    /// The debugger's handler, while the run's own instance is debugged.
+    handler: Option<Handler>,
 }
 
 impl Instance {
     pub(crate) fn new(compiled: Arc<Compiled>, options: &Options) -> Result<Instance, String> {
-        let data = StoreData { host: std::ptr::null_mut(), memory_limit: options.memory_limit, refused_memory: false, failed: None };
+        let data = StoreData { host: std::ptr::null_mut(), memory_limit: options.memory_limit, refused_memory: false, failed: None, memory: None, debug: None, aborted: false };
         let mut store = Store::new(&compiled.engine, data);
         store.limiter(|data| data);
         store.set_fuel(options.fuel_per_call).map_err(|error| error.to_string())?;
         let instance = compiled.pre.instantiate(&mut store).map_err(|error| format!("can't be instantiated: {error:#}"))?;
         let memory = instance.get_memory(&mut store, "memory").ok_or("exports no memory")?;
+        store.data_mut().memory = Some(memory);
         let functions = compiled
             .signatures
             .iter()
@@ -237,7 +264,16 @@ impl Instance {
             initialize.call(&mut store, ()).map_err(|error| format!("its `_initialize` failed: {error:#}"))?;
         }
         let global_values = globals.iter().map(|global| global.get(&mut store)).collect();
-        Ok(Instance { compiled, store, memory, globals, global_values, functions, fuel: options.fuel_per_call })
+        Ok(Instance { compiled, store, memory, globals, global_values, functions, fuel: options.fuel_per_call, handler: None })
+    }
+
+    /// Lets `debugging` stop this instance's calls at lines, if its module has debug information.
+    pub(crate) fn debug_with(&mut self, debugging: &Arc<Debugging>, module: &str) {
+        let Some(lines) = self.compiled.lines.clone() else { return };
+        let handler = Handler(Arc::new(HandlerState { debugging: debugging.clone(), lines, module: self.compiled.module.clone(), name: module.to_string() }));
+        self.store.set_debug_handler(handler.clone());
+        self.store.data_mut().debug = Some(StoreDebug::default());
+        self.handler = Some(handler);
     }
 
     /// A copy that continues exactly as this one would: a fresh instance given this one's memory
@@ -265,10 +301,17 @@ impl Instance {
         data.host = host as *mut Host<'_, '_> as *mut ();
         data.failed = None;
         data.refused_memory = false;
+        data.aborted = false;
         if let Err(error) = self.store.set_fuel(self.fuel) {
             return (Err(error.to_string()), 0);
         }
-        let outcome = self.functions[function].call(&mut self.store, args);
+        let outcome = match &self.handler {
+            Some(handler) => {
+                handler.sync(self.store.as_context_mut());
+                block_on(self.functions[function].call_async(&mut self.store, args))
+            }
+            None => self.functions[function].call(&mut self.store, args),
+        };
         let burnt = self.fuel - self.store.get_fuel().unwrap_or(0);
         for (global, value) in self.globals.iter().zip(&mut self.global_values) {
             *value = global.get(&mut self.store);
@@ -276,7 +319,9 @@ impl Instance {
         let data = self.store.data_mut();
         data.host = std::ptr::null_mut();
         let outcome = outcome.map_err(|error| {
-            if let Some(message) = data.failed.take() {
+            if data.aborted {
+                "stopped by the debugger".to_string()
+            } else if let Some(message) = data.failed.take() {
                 format!("panicked: {message}")
             } else if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
                 format!("ran out of fuel: a call may run {} instructions", self.fuel)
@@ -289,6 +334,107 @@ impl Instance {
             }
         });
         (outcome, burnt)
+    }
+}
+
+/// Runs a future that never waits for anything outside it, as a call of a debugged instance is:
+/// its debugger's stops block the thread instead.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// What wasmtime calls at a breakpoint or a step of a debugged instance.
+#[derive(Clone)]
+pub(crate) struct Handler(Arc<HandlerState>);
+
+pub(crate) struct HandlerState {
+    debugging: Arc<Debugging>,
+    lines: Arc<LineInfo>,
+    module: wasmtime::Module,
+    name: String,
+}
+
+impl Handler {
+    /// Sets the store's breakpoints and single stepping as the debugger has them now.
+    fn sync(&self, mut store: StoreContextMut<'_, StoreData>) {
+        let (generation, pcs, stepping) = {
+            let state = self.0.debugging.state();
+            (state.generation, state.by_module.get(&self.0.name).cloned().unwrap_or_default(), state.step.is_some())
+        };
+        let Some(debug) = store.data_mut().debug.as_mut() else { return };
+        let renew = debug.generation != Some(generation);
+        if !renew && debug.stepping == stepping {
+            return;
+        }
+        let installed = if renew { std::mem::take(&mut debug.installed) } else { Vec::new() };
+        debug.stepping = stepping;
+        if renew {
+            debug.generation = Some(generation);
+            debug.installed = pcs.clone();
+        }
+        let Some(mut edit) = store.edit_breakpoints() else { return };
+        if renew {
+            for pc in installed {
+                let _ = edit.remove_breakpoint(&self.0.module, ModulePC::new(pc));
+            }
+            for &pc in &pcs {
+                let _ = edit.add_breakpoint(&self.0.module, ModulePC::new(pc));
+            }
+        }
+        let _ = edit.single_step(stepping);
+    }
+
+    fn breakpoint(&self, mut store: StoreContextMut<'_, StoreData>) {
+        let mut frames = Vec::new();
+        let mut frame = store.debug_exit_frames().next();
+        while let Some(found) = frame {
+            if let Ok(Some((_, pc))) = found.wasm_function_index_and_pc(&mut store) {
+                frames.push((found.clone(), pc.raw()));
+            }
+            frame = found.parent(&mut store).ok().flatten();
+        }
+        let chain: Vec<u32> = frames.iter().map(|(_, pc)| *pc).collect();
+        let host = store.data().host;
+        // SAFETY: a breakpoint is reached only inside `Instance::call`, while `host` points at the
+        // call's `Host`, as for an import.
+        let host = (!host.is_null()).then(|| unsafe { &mut *(host as *mut Host<'_, '_>) });
+        let object_names = host.as_ref().map(|host| host.names());
+        let state = &self.0;
+        let mut read = |addr: u64, file: &str, line: u32| -> Vec<String> {
+            let Some((top, _)) = frames.first() else { return Vec::new() };
+            let count = top.num_locals(&mut store).unwrap_or(0);
+            let locals: Vec<wasmtime::Val> = (0..count).filter_map(|index| top.local(&mut store, index).ok()).collect();
+            let memory = store.data().memory;
+            let bytes = memory.map(|memory| memory.data(&store)).unwrap_or(&[]);
+            let names = |id: u32| object_names.and_then(|names| names.get(id as usize)).cloned();
+            state.lines.variables(addr, Some((file, line)), &locals, bytes, &names)
+        };
+        let resume = self.0.debugging.reached(&self.0.name, &self.0.lines, &chain, &mut read, host);
+        if resume == Some(crate::debug::Resume::Abort) {
+            store.data_mut().aborted = true;
+            let _ = store.set_fuel(0);
+        }
+        if resume.is_some() {
+            self.sync(store);
+        }
+    }
+}
+
+impl DebugHandler for Handler {
+    type Data = StoreData;
+
+    fn handle(&self, store: StoreContextMut<'_, StoreData>, event: DebugEvent<'_>) -> impl std::future::Future<Output = ()> + Send {
+        if let DebugEvent::Breakpoint = event {
+            self.breakpoint(store);
+        }
+        async {}
     }
 }
 

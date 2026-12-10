@@ -110,3 +110,77 @@ fn a_models_own_code_is_debugged_only_by_its_claim_holder() {
     let stop = setup.ok("debug_start", json!({ "path": "every-nth.json" }));
     assert!(stop["call"].is_object());
 }
+
+/// The routing example as a shared module built with debug information, its sources beside it.
+fn with_routing_debug(setup: Setup) -> Setup {
+    setup.folder.write("every-nth.json", &std::fs::read_to_string(repository().join("code-examples/routing/every-nth.json")).unwrap());
+    std::fs::create_dir_all(setup.folder.join("code/routing/src")).unwrap();
+    std::fs::copy(crabsim_code::testing::routing_debug(), setup.folder.join("code/routing.wasm")).unwrap();
+    std::fs::copy(repository().join("code-examples/routing/src/lib.rs"), setup.folder.join("code/routing/src/lib.rs")).unwrap();
+    setup
+}
+
+/// The line of `every_nth` choosing the successor.
+fn answer_line() -> u64 {
+    let source = std::fs::read_to_string(repository().join("code-examples/routing/src/lib.rs")).unwrap();
+    source.lines().position(|line| line.contains("Answer::Successor(if count % n == 0")).unwrap() as u64 + 1
+}
+
+#[test]
+fn a_line_breakpoint_stops_inside_the_call_with_its_source_stack_and_variables() {
+    let setup = with_routing_debug(Setup::new("debug-line"));
+    let line = answer_line();
+    let stop = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": line }] }));
+    assert_eq!(stop["call"]["function"], "routing.every_nth", "{stop}");
+    assert!(stop.get("outcome").is_none(), "the call is under way: {stop}");
+    let at = &stop["line"];
+    assert_eq!(at["module"], "routing");
+    assert_eq!(at["at"], format!("src/lib.rs:{line}"));
+    assert!(at["source"].as_array().unwrap().iter().any(|text| text.as_str().unwrap().starts_with(&format!(">{line:>4}  "))), "{at}");
+    assert!(at["stack"][0].as_str().unwrap().contains("every_nth"), "{at}");
+    let variables = at["variables"].as_array().unwrap();
+    for shown in ["n: i64 = 3", "left: Object = Left", "right: Object = Right", "count: i64 = 1"] {
+        assert!(variables.contains(&json!(shown)), "{shown} in {variables:?}");
+    }
+    assert_eq!(named(&stop["objects"], "Fork")["role"], "call");
+    assert_eq!(setup.err("debug_try", json!({}))["kind"], "invalid_input", "no copy to try on inside a call");
+
+    // The next stop at the line is the next call's, with its own count.
+    let next = setup.ok("debug_continue", json!({}));
+    assert!(next["line"]["variables"].as_array().unwrap().contains(&json!("count: i64 = 2")), "{next}");
+
+    // Stepping on leaves the call, and stops before the next one.
+    let mut stop = setup.ok("debug_step", json!({}));
+    for _ in 0..5 {
+        if stop.get("line").is_none() {
+            break;
+        }
+        stop = setup.ok("debug_step", json!({}));
+    }
+    assert!(stop.get("line").is_none() && stop["outcome"].is_object(), "{stop}");
+    // And from there, into that call's first line.
+    let into = setup.ok("debug_step", json!({}));
+    assert!(into["line"]["at"].as_str().unwrap().starts_with("src/lib.rs:"), "{into}");
+
+    // Breakpoints changed at a line, then debug_stop ends the run inside the call.
+    let end = setup.ok("debug_continue", json!({ "breakpoints": [] }));
+    assert!(end["ended"].as_str().unwrap().contains("end"), "{end}");
+    let again = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": line, "module": "routing", "file": "lib.rs" }] }));
+    assert!(again["line"].is_object());
+    assert_eq!(setup.ok("debug_stop", json!({}))["stopped"], true);
+    assert_eq!(setup.err("debug_continue", json!({}))["kind"], "not_found");
+}
+
+#[test]
+fn a_line_breakpoint_needs_code_with_debug_information() {
+    let setup = with_routing(Setup::new("debug-no-lines"));
+    let refused = setup.err("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": 12 }] }));
+    assert_eq!(refused["kind"], "invalid_input");
+    assert!(refused["message"].as_str().unwrap().contains("no debug information"), "{refused}");
+    let setup = with_routing_debug(Setup::new("debug-bad-lines"));
+    assert!(setup.err("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": 12, "file": "src/main.rs" }] }))["message"].as_str().unwrap().contains("no source file `src/main.rs`"));
+    assert_eq!(setup.err("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": 12, "object": "Fork" }] }))["kind"], "invalid_input");
+    // A line without code moves to the next one with some, and says so.
+    let moved = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": answer_line() - 7 }] }));
+    assert!(moved["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("has no code, so the breakpoint stops at line")), "{moved}");
+}

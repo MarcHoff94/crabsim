@@ -988,3 +988,21 @@ fn debug_stops_before_a_hook_and_takes_one_letter_commands() {
     assert!(printed.contains("01:00:00  stopped before routing.report (timer)"), "{printed}");
     assert!(printed.contains("does call again after 01:00:00 with 0"), "{printed}");
 }
+
+#[test]
+fn debug_stops_at_a_line_and_shows_the_source_stack_and_variables() {
+    let folder = folder_with_code("debug-lines");
+    let repository = crabsim_code::testing::repository();
+    std::fs::copy(crabsim_code::testing::routing_debug(), folder.join("code/routing.wasm")).unwrap();
+    std::fs::create_dir_all(folder.join("code/routing/src")).unwrap();
+    std::fs::copy(repository.join("code-examples/routing/src/lib.rs"), folder.join("code/routing/src/lib.rs")).unwrap();
+    let source = std::fs::read_to_string(repository.join("code-examples/routing/src/lib.rs")).unwrap();
+    let line = source.lines().position(|line| line.contains("Answer::Successor(if count % n == 0")).unwrap() + 1;
+    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", &format!("lib.rs:{line}")], "c\ns\nq\n");
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains(&format!("stopped in routing.every_nth at routing:src/lib.rs:{line} (distribution)")), "{printed}");
+    assert!(printed.contains(&format!(">{line:>4}  ")), "the line marked in its source: {printed}");
+    assert!(printed.contains("in routing::every_nth::body at src/lib.rs"), "{printed}");
+    assert!(printed.contains("count: i64 = 2"), "the second call's count: {printed}");
+}

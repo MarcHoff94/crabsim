@@ -921,6 +921,23 @@ impl HookRun<'_> {
         self.run.objects.get(id as usize)
     }
 
+    /// The run, to read, for a debugger stopped inside the call (spec issue 156, PR 3c-2).
+    pub fn simulation(&self) -> &SimulationRun {
+        self.run
+    }
+
+    /// Stops the run before the next call of code, once this call and what it sets off are done:
+    /// a debugger's step that left the call (spec issue 156, PR 3c-2).
+    pub fn stop_at_next_call(&mut self) {
+        self.run.context.stop_at_next_call();
+    }
+
+    /// Replaces where the run stops before calls of code, for a debugger stopped inside a call
+    /// (spec issue 156, PR 3c-2).
+    pub fn set_breakpoints(&mut self, breakpoints: Vec<crate::hooks::Breakpoint>) {
+        self.run.context.set_breakpoints(breakpoints);
+    }
+
     /// Whether the run keeps log lines (`log`), so code's host builds one only when needed.
     pub fn keeps_log_lines(&self) -> bool {
         self.run.context.keeps_log_lines()

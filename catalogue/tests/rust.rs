@@ -250,3 +250,28 @@ fn build_code_builds_a_models_module_offline_and_says_where_it_fails() {
     assert!(after > before, "the run built the module again");
     agent.wait_for_runs();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_models_own_module_is_built_with_debug_information_to_stop_at_its_lines() {
+    let place = Place::new("debug-build");
+    if !install_this_rust(&place.home.path) {
+        eprintln!("skipped: this checkout's Rust has no cargo or WebAssembly standard library");
+        return;
+    }
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "route by code", "doing": "debugging a module" }));
+    let text = "use crabsim_guest::*;\n\nhook! {\n    /// Holds MUs only when told to.\n    fn pass(_call: Call, every: Int) -> Answer {\n        let twice = every * 2;\n        if twice > 100 { Answer::Hold } else { Answer::Default }\n    }\n}\n";
+    ok(&agent, "write_code", json!({ "path": "line.json", "module": "routing", "file": "src/lib.rs", "text": text }));
+    ok(&agent, "build_code", json!({ "path": "line.json" }));
+    let with_hook = LINE.replace(r#""process_time":"5"}"#, r#""process_time":"5","distribution":{"code":{"function":"routing.pass","with":{"every":2}},"default":"round_robin"}}"#);
+    ok(&agent, "write_model", json!({ "path": "line.json", "text": with_hook, "overwrite": true }));
+    // The release build it runs with has no debug information; the build for debugging has.
+    assert!(!crabsim_code::Library::has_debug_information(&std::fs::read(place.folder.join("code/models/line/routing.wasm")).unwrap()));
+    let stop = ok(&agent, "debug_start", json!({ "path": "line.json", "breakpoints": [{ "line": 7 }] }));
+    assert_eq!(stop["line"]["at"], "src/lib.rs:7", "{stop}");
+    assert!(stop["line"]["variables"].as_array().unwrap().contains(&json!("every: i64 = 2")), "{stop}");
+    assert!(stop["line"]["variables"].as_array().unwrap().contains(&json!("twice: i64 = 4")), "{stop}");
+    assert!(stop["line"]["source"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("let twice = every * 2;")), "{stop}");
+    ok(&agent, "debug_stop", json!({}));
+}

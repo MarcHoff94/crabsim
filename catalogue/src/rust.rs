@@ -534,14 +534,28 @@ pub struct Built {
 
 /// Builds the module in `crate_folder` with `toolchain`, offline and locked, into its `target/`.
 pub fn build(toolchain: &Toolchain, crate_folder: &Path, module: &str) -> Result<Built, String> {
+    build_as(toolchain, crate_folder, module, false)
+}
+
+/// Builds the module as `build` does, but unoptimised and with debug information, so a debugger
+/// can stop at its lines and read its variables (spec issue 156, PR 3c-2). Arithmetic wraps and
+/// debug assertions are off, as in the build runs use, so the code behaves the same.
+pub fn build_for_debugging(toolchain: &Toolchain, crate_folder: &Path, module: &str) -> Result<Built, String> {
+    build_as(toolchain, crate_folder, module, true)
+}
+
+fn build_as(toolchain: &Toolchain, crate_folder: &Path, module: &str, debug: bool) -> Result<Built, String> {
     std::fs::write(crate_folder.join("Cargo.toml"), build_manifest(module, &toolchain.guest())).map_err(|error| format!("the module's Cargo.toml can't be written: {error}"))?;
     std::fs::write(crate_folder.join("Cargo.lock"), lock_file(module)).map_err(|error| format!("the module's Cargo.lock can't be written: {error}"))?;
     let bin = toolchain.root.join("sysroot").join("bin");
     let mut command = std::process::Command::new(toolchain.cargo());
     command
-        .args(["build", "--release", "--offline", "--locked", "--target", "wasm32-unknown-unknown", "--message-format=json", "--quiet"])
+        .args(["build", if debug { "--profile=dev" } else { "--release" }, "--offline", "--locked", "--target", "wasm32-unknown-unknown", "--message-format=json", "--quiet"])
         .current_dir(crate_folder)
         .env_clear()
+        .env("CARGO_PROFILE_DEV_DEBUG", "true")
+        .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false")
+        .env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")
         .env("PATH", &bin)
         .env("CARGO_HOME", toolchain.cargo_home())
         .env("RUSTC", toolchain.rustc())
@@ -583,7 +597,7 @@ pub fn build(toolchain: &Toolchain, crate_folder: &Path, module: &str) -> Result
     };
     let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     let mut problems = problems_in(&stdout, crate_folder);
-    let wasm_file = crate_folder.join("target/wasm32-unknown-unknown/release").join(format!("{module}.wasm"));
+    let wasm_file = crate_folder.join("target/wasm32-unknown-unknown").join(if debug { "debug" } else { "release" }).join(format!("{module}.wasm"));
     if status.success() {
         let wasm = std::fs::read(&wasm_file).map_err(|error| format!("the build left no {}: {error}", wasm_file.display()))?;
         return Ok(Built { wasm: Some(wasm), problems });

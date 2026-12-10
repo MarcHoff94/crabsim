@@ -9,7 +9,9 @@
 //! between crabsim and a module is in `docs/design/code-interface.md`, versioned by
 //! `INTERFACE_VERSION`.
 
+pub mod debug;
 mod host;
+mod lines;
 pub mod native;
 mod wasm;
 
@@ -141,7 +143,8 @@ pub struct Module {
 }
 
 enum ModuleKind {
-    Wasm(Arc<wasm::Compiled>),
+    /// Compiled, with the bytes it was compiled from.
+    Wasm(Arc<wasm::Compiled>, Arc<[u8]>),
     Native(Vec<native::NativeFunction>),
 }
 
@@ -175,6 +178,8 @@ impl Module {
 pub struct Library {
     wasm: Option<wasm::Runtime>,
     modules: Vec<Module>,
+    /// Whether its WebAssembly can stop at lines (`for_debugging`).
+    debugging: bool,
 }
 
 impl Library {
@@ -200,14 +205,49 @@ impl Library {
         if self.module(name).is_some() {
             return Err(format!("there are two code modules named `{name}`"));
         }
+        let compiled = self.compile(name, bytes)?;
+        let signatures = compiled.signatures.clone();
+        self.modules.push(Module { name: name.to_string(), hash: sha256_hex(bytes), signatures, kind: ModuleKind::Wasm(Arc::new(compiled), Arc::from(bytes)) });
+        Ok(())
+    }
+
+    fn compile(&mut self, name: &str, bytes: &[u8]) -> Result<wasm::Compiled, String> {
+        let debugging = self.debugging;
         let runtime = match &mut self.wasm {
             Some(runtime) => runtime,
-            None => self.wasm.insert(wasm::Runtime::new()?),
+            None => self.wasm.insert(wasm::Runtime::new(debugging)?),
         };
-        let compiled = runtime.compile(bytes).map_err(|error| format!("code module `{name}`: {error}"))?;
-        let signatures = compiled.signatures.clone();
-        self.modules.push(Module { name: name.to_string(), hash: sha256_hex(bytes), signatures, kind: ModuleKind::Wasm(Arc::new(compiled)) });
-        Ok(())
+        runtime.compile(bytes).map_err(|error| format!("code module `{name}`: {error}"))
+    }
+
+    /// The same modules, for a debugger (spec issue 156, PR 3c-2): run so that a module with debug
+    /// information can stop at its lines, each WebAssembly module compiled from what `debug_build`
+    /// gives for its name, such as a build of its sources with debug information, or else from
+    /// its own bytes. A build must declare the same functions. Each module keeps its own hash, the
+    /// code a run records.
+    pub fn for_debugging(&self, debug_build: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Library, String> {
+        let mut library = Library { debugging: true, ..Library::default() };
+        for module in &self.modules {
+            let kind = match &module.kind {
+                ModuleKind::Wasm(_, bytes) => {
+                    let bytes: Arc<[u8]> = debug_build(&module.name).map_or_else(|| bytes.clone(), Arc::from);
+                    let compiled = library.compile(&module.name, &bytes)?;
+                    if compiled.signatures != module.signatures {
+                        return Err(format!("the build of code module `{}` with debug information declares other functions than its .wasm: build it again", module.name));
+                    }
+                    ModuleKind::Wasm(Arc::new(compiled), bytes)
+                }
+                ModuleKind::Native(functions) => ModuleKind::Native(functions.clone()),
+            };
+            library.modules.push(Module { name: module.name.clone(), hash: module.hash.clone(), signatures: module.signatures.clone(), kind });
+        }
+        Ok(library)
+    }
+
+    /// Whether a module carries debug information, so a library made by `for_debugging` can stop
+    /// at its lines: given its bytes.
+    pub fn has_debug_information(bytes: &[u8]) -> bool {
+        wasmparser::Parser::new(0).parse_all(bytes).any(|payload| matches!(payload, Ok(wasmparser::Payload::CustomSection(section)) if section.name() == ".debug_info"))
     }
 
     /// Adds a module of Rust compiled natively, which runs in crabsim's own process, unsandboxed
@@ -446,6 +486,8 @@ pub struct Code {
     kept: KeptLog,
     /// The fuel and wall time of the latest call, while a debugger times every call.
     last: Option<LastCall>,
+    /// What stops the code at lines, for the run's own code only: its copies never stop.
+    debugging: Option<Arc<debug::Debugging>>,
 }
 
 /// The latest call's fuel and wall time, for a debugger (spec issue 156, PR 3c).
@@ -463,7 +505,7 @@ enum Instance {
 impl Instance {
     fn new(module: &Module, options: &Options) -> Result<Instance, String> {
         Ok(match &module.kind {
-            ModuleKind::Wasm(compiled) => Instance::Wasm(wasm::Instance::new(compiled.clone(), options)?),
+            ModuleKind::Wasm(compiled, _) => Instance::Wasm(wasm::Instance::new(compiled.clone(), options)?),
             ModuleKind::Native(functions) => Instance::Native(native::Instance::new(functions.clone())),
         })
     }
@@ -499,7 +541,7 @@ impl Code {
         }
         let shared = Shared { library, bindings, names, by_name, kinds, successors, predecessors, options };
         let figures = vec![Vec::new(); shared.bindings.len()];
-        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize], figures, kept: KeptLog::default(), last: None })
+        Ok(Code { shared: Arc::new(shared), instances, random: vec![None; count as usize], figures, kept: KeptLog::default(), last: None, debugging: None })
     }
 
     /// How each hook function's calls went at each object, in the order of the functions and
@@ -525,6 +567,22 @@ impl Code {
         self.figures.push(Vec::new());
         self.shared = Arc::new(shared);
         Ok((self.shared.bindings.len() - 1) as crabsim::HookFunction)
+    }
+
+    /// Stops this code at lines as `debugging` says (spec issue 156, PR 3c-2): the code of a
+    /// library made by `Library::for_debugging`. Copies of it, made for checkpoints or by
+    /// `clone_hooks`, don't stop.
+    pub fn debug_with(&mut self, debugging: Arc<debug::Debugging>) {
+        self.attach_debugging(&debugging);
+        self.debugging = Some(debugging);
+    }
+
+    fn attach_debugging(&mut self, debugging: &Arc<debug::Debugging>) {
+        for (module, instance) in self.shared.library.modules.iter().zip(&mut self.instances) {
+            if let Some(Instance::Wasm(instance)) = instance {
+                instance.debug_with(debugging, &module.name);
+            }
+        }
     }
 
     /// The library the code's modules come from.
@@ -627,6 +685,10 @@ impl Hooks for Code {
         if let Some(last) = &mut self.last {
             *last = LastCall { fuel, wall: started.map(|started| started.elapsed()).unwrap_or_default() };
         }
+        // A step that didn't stop in the call stops the run before the next one.
+        if self.debugging.as_ref().is_some_and(|debugging| debugging.end_step()) {
+            run.stop_at_next_call();
+        }
         let answer = answer.map_err(|message| HookError(format!("{}: {message}", binding.name)))?;
         if !matches!(call.kind, CallKind::Distribution { .. }) {
             return Ok(None);
@@ -656,6 +718,9 @@ impl Hooks for Code {
                 *instance = Some(Instance::new(module, &self.shared.options).expect("a module that was instantiated once is instantiated again"));
             }
         }
+        if let Some(debugging) = self.debugging.clone() {
+            self.attach_debugging(&debugging);
+        }
         self.random.iter_mut().for_each(|random| *random = None);
         // A run after Reset is measured afresh. Its log lines stay until taken, the hook's before
         // Reset among them.
@@ -678,6 +743,7 @@ impl Hooks for Code {
             figures: self.figures.clone(),
             kept: self.kept.clone(),
             last: self.last,
+            debugging: None,
         })
     }
 }
@@ -700,11 +766,21 @@ pub mod testing {
     /// Builds a module crate for WebAssembly, into a target folder of its own, and gives the path
     /// of its `.wasm`. Cargo's lock on that folder keeps test binaries from building at once.
     pub fn build(crate_dir: &Path, name: &str) -> PathBuf {
+        build_profile(crate_dir, name, false)
+    }
+
+    /// Builds a module crate as `build` does, unoptimised and with debug information when `debug`,
+    /// as crabsim builds one to stop at its lines (spec issue 156, PR 3c-2).
+    pub fn build_profile(crate_dir: &Path, name: &str, debug: bool) -> PathBuf {
         let target_dir = repository().join("target/wasm-modules");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let status = std::process::Command::new(cargo)
-            .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--quiet", "--target-dir"])
+            .args(["build", if debug { "--profile=dev" } else { "--release" }, "--target", "wasm32-unknown-unknown", "--quiet", "--target-dir"])
             .arg(&target_dir)
+            .env("CARGO_PROFILE_DEV_DEBUG", "true")
+            .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false")
+            .env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")
+            .env("CARGO_PROFILE_DEV_INCREMENTAL", "false")
             .arg("--manifest-path")
             .arg(crate_dir.join("Cargo.toml"))
             .env_remove("RUSTFLAGS")
@@ -712,12 +788,18 @@ pub mod testing {
             .status()
             .expect("cargo runs");
         assert!(status.success(), "{name} builds for wasm32-unknown-unknown");
-        target_dir.join(format!("wasm32-unknown-unknown/release/{name}.wasm"))
+        target_dir.join(format!("wasm32-unknown-unknown/{}/{name}.wasm", if debug { "debug" } else { "release" }))
     }
 
     /// The example module `routing`, built from `code-examples/routing`.
     pub fn routing() -> PathBuf {
         static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         BUILT.get_or_init(|| build(&repository().join("code-examples/routing"), "routing")).clone()
+    }
+
+    /// The example module `routing`, built with debug information.
+    pub fn routing_debug() -> PathBuf {
+        static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BUILT.get_or_init(|| build_profile(&repository().join("code-examples/routing"), "routing", true)).clone()
     }
 }

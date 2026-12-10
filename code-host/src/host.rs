@@ -77,6 +77,21 @@ impl<'h, 'r> Host<'h, 'r> {
         Host { run, shared, binding, call, random, kept, refusal: String::new(), cached: None }
     }
 
+    /// Every object's name, by its id.
+    pub(crate) fn names(&self) -> &'h [String] {
+        &self.shared.names
+    }
+
+    /// Takes the log lines the run kept so far, for a debugger's stop.
+    pub(crate) fn take_log_lines(&mut self) -> Vec<LogLine> {
+        std::mem::take(&mut self.kept.lines)
+    }
+
+    /// The call and the run, for a debugger's stop.
+    pub(crate) fn call_and_run(&mut self) -> (&HookCall, &mut HookRun<'r>) {
+        (self.call, &mut *self.run)
+    }
+
     // Reading.
 
     /// The simulation time now, in milliseconds.

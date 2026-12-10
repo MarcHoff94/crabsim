@@ -1792,6 +1792,12 @@ impl Workspace {
         // (ADR 0035).
         // (ADR 0035). The chat works without them, as `crabsim-mcp` writes them too.
         let _ = crabsim_catalogue::write_defaults(catalogue.folder());
+        // The skills, copied where harnesses look for them in the models folder, as crabsim's
+        // copies, so the user's own folders there stay.
+        let skills = catalogue.skills();
+        for folder in crabsim_catalogue::HARNESS_SKILL_FOLDERS {
+            let _ = crabsim_catalogue::install_skills(&skills, &catalogue.folder().root().join(folder));
+        }
         let first_message = catalogue.first_message().in_full();
         let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message };
         self.chat = self.agent.start(setup, waker);

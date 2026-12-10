@@ -85,7 +85,7 @@ enum Command {
     /// or the error as JSON, failing. With --agent the call is that agent's, with its claims,
     /// changes and refusals, as over MCP; without it, the user's. A run it starts runs to its
     /// end before the command returns, since a run lives in the process that started it.
-    #[command(after_help = crabsim_catalogue::PROCESS)]
+    #[command(after_help = crabsim_catalogue::AGREE_AND_CHECK)]
     Call {
         #[arg(long)]
         models: PathBuf,
@@ -285,6 +285,21 @@ enum Command {
         /// For every models folder.
         #[arg(long)]
         for_good: bool,
+    },
+    /// Lists the skills an agent on a models folder can have, or copies them where a harness
+    /// started there looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
+    /// agent/skills/ in your crabsim folder, and those by the models folder's. A copy is marked as
+    /// crabsim's, so a folder of your own of the same name stays.
+    Skills {
+        /// `list` or `install`.
+        #[arg(value_parser = ["list", "install"])]
+        action: String,
+        #[arg(long)]
+        models: PathBuf,
+        /// The harness's skill folder to copy into, inside the models folder, such as
+        /// `.claude/skills`; both `.claude/skills` and `.agents/skills` if left out.
+        #[arg(long)]
+        into: Option<PathBuf>,
     },
     /// Accepts a model file changed outside crabsim, such as by a text editor or git, as it is,
     /// so crabsim may change it again.
@@ -704,6 +719,7 @@ fn main() -> ExitCode {
             Ok(validated["valid"] == true)
         }),
         Some(Command::Allow { what: _, models, for_good }) => allow_rust(models.as_deref(), for_good),
+        Some(Command::Skills { action, models, into }) => catalogue(&models).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
         Some(Command::Adopt { models, path }) => catalogue(&models).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
             print!("{}", tables::adopted(&adopted));
@@ -885,6 +901,40 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     input["query"] = Value::Object(query);
     let answer = catalogue.call("query_model", input)?;
     print!("{}", tables::answer(&answer));
+    Ok(true)
+}
+
+/// Lists the skills an agent on the folder can have, or installs them into harnesses' folders.
+fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -> Result<bool, OperationError> {
+    let skills = catalogue.skills();
+    if action == "list" {
+        for skill in &skills {
+            let from = match skill.origin {
+                crabsim_catalogue::SkillOrigin::Crabsim => "crabsim's".to_string(),
+                _ => skill.folder.as_ref().map_or_else(String::new, |folder| folder.display().to_string()),
+            };
+            println!("{}  ({from})\n    {}", skill.name, skill.description);
+        }
+        return Ok(true);
+    }
+    let root = catalogue.folder().root();
+    let folders: Vec<PathBuf> = match into {
+        Some(into) if !into.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) => {
+            return Err(OperationError::invalid_input(format!("{} is outside the models folder: name a folder inside it, such as .claude/skills", into.display())));
+        }
+        Some(into) => vec![root.join(into)],
+        None => crabsim_catalogue::HARNESS_SKILL_FOLDERS.iter().map(|folder| root.join(folder)).collect(),
+    };
+    for folder in folders {
+        let installed = crabsim_catalogue::install_skills(&skills, &folder).map_err(|error| OperationError::run_error(error.to_string()))?;
+        println!("Copied {} into {}.", installed.copied.join(", "), installed.folder.display());
+        if !installed.kept.is_empty() {
+            println!("Left your own {} there as they are.", installed.kept.join(", "));
+        }
+        if !installed.removed.is_empty() {
+            println!("Took away crabsim's earlier copies of {}.", installed.removed.join(", "));
+        }
+    }
     Ok(true)
 }
 

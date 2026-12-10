@@ -604,3 +604,41 @@ fn a_run_the_agent_started_shows_how_far_it_has_got() {
     assert_eq!(running.fraction(), 0.5);
     assert_eq!(running.text("run-1"), "run-1: 1 of 2 observations ended");
 }
+
+/// The chat's agent starts with the agent profile chosen (ADR 0035, spec issue 254, PR 3): its first
+/// message, only its skills copied for the harness, and its tools; one that can't be used is
+/// refused, saying why.
+#[test]
+fn the_chat_starts_its_agent_with_the_profile_chosen() {
+    let folder = Folder::new("profile");
+    let profiles = folder.0.join("agent").join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    let reader = "---\nname: reader\nskills: [scripted-models]\ntools:\n  - Read\n  - crabsim: [get_status, describe_model]\n---\nYou only read models.\n";
+    std::fs::write(profiles.join("reader.md"), reader).unwrap();
+    std::fs::write(profiles.join("broken.md"), "---\ntools: Read\n---\n").unwrap();
+    let (mut workspace, started) = workspace(&folder, "first-turn.acp");
+    let names: Vec<String> = workspace.profiles().into_iter().map(|profile| profile.name).collect();
+    assert_eq!(names, ["crabsim", "broken", "reader"]);
+    assert!(workspace.open_chat(no_waker()));
+    assert_eq!(started.lock().unwrap().setups[0].profile.as_ref().map(|profile| profile.name.as_str()), Some("crabsim"));
+    let skills = folder.0.join(".claude").join("skills");
+    assert!(skills.join("agree-and-check").is_dir() && skills.join("scripted-models").is_dir(), "crabsim's profile gives every skill");
+
+    let refused = workspace.set_profile("broken", no_waker()).unwrap_err();
+    assert!(refused.contains("broken") && refused.contains("tools"), "{refused}");
+    assert_eq!(workspace.profile(), "crabsim", "the chat goes on as it was");
+
+    workspace.set_profile("reader", no_waker()).unwrap();
+    {
+        let started = started.lock().unwrap();
+        assert_eq!(started.setups.len(), 2, "the conversation started again with it");
+        let setup = &started.setups[1];
+        assert!(setup.first_message.starts_with("You only read models."), "{}", setup.first_message);
+        assert_eq!(setup.profile.as_ref().unwrap().builtin_tools, Some(vec!["Read".to_string()]));
+    }
+    assert!(skills.join("scripted-models").is_dir() && !skills.join("agree-and-check").exists(), "only its skills are copied for the harness");
+
+    std::fs::write(profiles.join("reader.md"), "---\ntools:\n  - crabsim: [fly]\n---\n").unwrap();
+    assert!(!workspace.restart_chat(no_waker()));
+    assert!(workspace.profile_refused().is_some_and(|why| why.contains("fly")), "{:?}", workspace.profile_refused());
+}

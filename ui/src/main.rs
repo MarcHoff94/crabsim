@@ -8489,6 +8489,8 @@ enum ChatAsk {
     RunCommand(String),
     /// Starts the registry's agent installed already, by its id, as it is installed.
     UseAgent(String),
+    /// Ends the conversation and starts it again with the agent profile named (ADR 0035).
+    Profile(String),
     /// Ends the conversation and shows the agents to choose from.
     ChangeAgent,
     ReadRegistry,
@@ -8597,6 +8599,15 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 ui.chat.comments.clear();
                 ui.chat.want_keyboard();
             }
+        }
+        ChatAsk::Profile(name) => {
+            if let Some(waker) = ui.waker.clone() {
+                if let Err(why) = ui.workspace.set_profile(&name, waker) {
+                    ui.build_error = Some(why);
+                }
+            }
+            ui.chat.comments.clear();
+            ui.chat.want_keyboard();
         }
         ChatAsk::ChangeAgent => {
             ui.workspace.change_agent();
@@ -8740,9 +8751,17 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         state.had_keyboard = false;
         panel.horizontal(|row| {
             row.strong("Chat");
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| where_the_chat_shows(row, state, &mut asked));
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                where_the_chat_shows(row, state, &mut asked);
+                if workspace.profile_refused().is_some() {
+                    profile_menu(row, workspace, &mut asked);
+                }
+            });
         });
-        panel.label("The chat needs a models folder for its agent to work in.");
+        match workspace.profile_refused() {
+            Some(why) => panel.add(egui::Label::new(egui::RichText::new(why).color(egui::Color32::from_rgb(230, 120, 110))).wrap()),
+            None => panel.label("The chat needs a models folder for its agent to work in."),
+        };
         return asked;
     };
     let conversation = chat.conversation();
@@ -8792,6 +8811,9 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         return Some(consent);
     }
     panel.horizontal_wrapped(|row| {
+        // The agent profile first, wrapping with the agent's own settings (ADR 0035).
+        new_row_unless_fits(row, workspace.profile());
+        profile_menu(row, workspace, &mut asked);
         if !header.modes.is_empty() {
             let current = header.modes.iter().find(|mode| Some(&mode.value) == header.mode.as_ref()).map_or_else(|| header.mode.clone().unwrap_or_default(), |mode| mode.name.clone());
             new_row_unless_fits(row, &current);
@@ -9477,6 +9499,29 @@ fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, as
 /// user changes it: the ACP registry's, Claude first, each installed only once the user agreed to
 /// what it fetches, and an agent the registry doesn't list given as a command. While one
 /// installs, how far it is.
+/// The agent profiles to start the chat's agent with (ADR 0035): read only while the menu is
+/// open, one that can't be used greyed with why. The user writes them in their own editor.
+fn profile_menu(row: &mut egui::Ui, workspace: &Workspace, asked: &mut Option<ChatAsk>) {
+    egui::ComboBox::from_id_salt("chat profile")
+        .selected_text(workspace.profile())
+        .show_ui(row, |menu| {
+            for profile in workspace.profiles() {
+                let chosen = profile.name == workspace.profile();
+                let label = if profile.description.is_empty() { profile.name.clone() } else { format!("{}: {}", profile.name, profile.description) };
+                if profile.problems.is_empty() {
+                    let where_from = profile.file.as_ref().map_or_else(|| "crabsim's own".to_string(), |file| file.display().to_string());
+                    if menu.selectable_label(chosen, label).on_hover_text(format!("Starts the conversation again with this profile. {where_from}")).clicked() && !chosen {
+                        *asked = Some(ChatAsk::Profile(profile.name.clone()));
+                    }
+                } else {
+                    menu.add_enabled(false, egui::Button::selectable(chosen, label)).on_disabled_hover_text(format!("Can't be used: {}", profile.problems.join("; ")));
+                }
+            }
+        })
+        .response
+        .on_hover_text("The agent profile: which agent, skills and tools the chat's agent has, and its first message. Profiles are files in agent/profiles/ in this models folder or your crabsim folder");
+}
+
 fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
     use crabsim_ui::agents::RegistryShown;
     let refused = egui::Color32::from_rgb(230, 120, 110);

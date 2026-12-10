@@ -34,6 +34,14 @@ struct Opts {
     /// sets it in the agent's `CRABSIM_AGENT`, so the CLI in its shell is the same agent (ADR 0033).
     #[arg(long)]
     agent: Option<String>,
+    /// The agent profile whose first message and crabsim operations the agent gets, from the
+    /// models folder's `agent/profiles/`, the user's crabsim folder's, or crabsim's own (ADR 0035).
+    #[arg(long, default_value = crabsim_catalogue::DEFAULT_PROFILE)]
+    profile: String,
+    /// Only these of crabsim's operations, separated by commas, in place of those the profile
+    /// gives, as crabsim's chat narrows it for a profile's `tools`.
+    #[arg(long, value_delimiter = ',')]
+    operations: Option<Vec<String>>,
 }
 
 fn timeout(typed: &str) -> Result<std::time::Duration, String> {
@@ -52,6 +60,9 @@ struct Server {
     /// The agent's name once known, from `--agent` or the harness, which names its drafts folder.
     name: std::sync::Mutex<Option<String>>,
     tools: Vec<Tool>,
+    /// The operations the agent may call: all of an agent's unless its profile or `--operations`
+    /// narrows them.
+    allowed: Option<Vec<String>>,
     /// The instructions for agents: the first message, with a warning first when this build is out
     /// of date (ADR 0035).
     instructions: String,
@@ -90,15 +101,41 @@ impl Server {
         *self.name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.to_string());
     }
 
-    fn new(catalogue: Catalogue, agent: Option<&str>) -> Server {
+    /// The server for `profile`, its operations narrowed to `operations` if given; refused, saying
+    /// why, for a profile there is none of or one with problems, or an operation an agent hasn't.
+    fn new(catalogue: Catalogue, agent: Option<&str>, profile: &str, operations: Option<Vec<String>>) -> Result<Server, String> {
         if let Some(name) = agent {
             catalogue.set_client_name(name);
         }
+        let Some(profile) = catalogue.profile(profile) else {
+            let names: Vec<_> = catalogue.profiles().into_iter().map(|profile| profile.name).collect();
+            return Err(format!("there is no agent profile `{profile}`: there are {}", names.join(", ")));
+        };
+        if !profile.problems.is_empty() {
+            return Err(format!("the agent profile `{}` can't be used: {}", profile.name, profile.problems.join("; ")));
+        }
+        let allowed = match operations {
+            Some(names) => Some(names.into_iter().map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect::<Vec<_>>()),
+            None => match &profile.operations {
+                crabsim_catalogue::Operations::All => None,
+                crabsim_catalogue::Operations::Named(names) => Some(names.clone()),
+            },
+        };
+        if let Some(names) = &allowed {
+            let known: Vec<_> = catalogue.operations().filter(|operation| !operation.user_only).map(|operation| operation.name).collect();
+            if let Some(unknown) = names.iter().find(|name| !known.contains(&name.as_str())) {
+                return Err(format!("`{unknown}` isn't one of crabsim's operations an agent has"));
+            }
+            if names.is_empty() {
+                return Err("`--operations` names none of crabsim's operations".to_string());
+            }
+        }
         // The user's own operations, such as revoking an agent's claim, are never offered to an
-        // agent (ADR 0011, ADR 0013).
+        // agent (ADR 0011, ADR 0013), nor those its profile leaves out.
         let tools = catalogue
             .operations()
             .filter(|operation| !operation.user_only)
+            .filter(|operation| allowed.as_ref().is_none_or(|names| names.iter().any(|name| name == operation.name)))
             .map(|operation| {
                 let annotations = match operation.effect {
                     Effect::ReadOnly => ToolAnnotations::new().read_only(true).open_world(false),
@@ -120,8 +157,8 @@ impl Server {
         if let Err(error) = crabsim_catalogue::write_defaults(catalogue.folder()) {
             eprintln!("crabsim's defaults for agents couldn't be written into the models folder's .crabsim: {error}");
         }
-        // The first message, the user's `agents.md` named in it (ADR 0035).
-        let first = catalogue.first_message().naming_agents();
+        // The profile's first message, the user's `agents.md` named in it (ADR 0035).
+        let first = profile.first_message(catalogue.folder().root(), catalogue.home()).naming_agents();
         let instructions = match staleness(OutOfDate::now()) {
             Some(warning) => {
                 eprintln!("{warning}");
@@ -137,7 +174,7 @@ impl Server {
                 crabsim_catalogue::INSTRUCTIONS_LIMIT
             );
         }
-        Server { catalogue: Arc::new(catalogue), named: agent.is_some(), name: std::sync::Mutex::new(agent.map(str::to_string)), tools, instructions }
+        Ok(Server { catalogue: Arc::new(catalogue), named: agent.is_some(), name: std::sync::Mutex::new(agent.map(str::to_string)), tools, allowed, instructions })
     }
 }
 
@@ -178,8 +215,12 @@ impl ServerHandler for Server {
         if let Some(client) = context.client_info() {
             self.name_from_harness(&client.name);
         }
-        let catalogue = Arc::clone(&self.catalogue);
         let name = request.name.to_string();
+        if self.allowed.as_ref().is_some_and(|names| !names.contains(&name)) {
+            let refused = crabsim_catalogue::OperationError::new(crabsim_catalogue::ErrorKind::NotAllowed, format!("{name} isn't among the operations this agent's profile gives it"));
+            return Ok(CallToolResult::error(vec![ContentBlock::text(refused.to_json().to_string())]).into());
+        }
+        let catalogue = Arc::clone(&self.catalogue);
         let input = Value::Object(request.arguments.unwrap_or_default());
         let cancelled = context.ct.clone();
         let outcome = tokio::task::spawn_blocking(move || catalogue.call_cancellable(&name, input, &|| cancelled.is_cancelled()))
@@ -206,9 +247,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let server = match Server::new(catalogue, opts.agent.as_deref(), &opts.profile, opts.operations) {
+        Ok(server) => server,
+        Err(why) => {
+            eprintln!("crabsim-mcp can't start: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime starts");
     let served = runtime.block_on(async {
-        let service = Server::new(catalogue, opts.agent.as_deref()).serve(rmcp::transport::stdio()).await?;
+        let service = server.serve(rmcp::transport::stdio()).await?;
         service.waiting().await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     });

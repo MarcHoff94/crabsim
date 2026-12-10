@@ -69,6 +69,25 @@ pub fn whose(call: &Value, operations: &Operations) -> Whose {
     Whose::Agent
 }
 
+/// Why `call` is refused when it is a tool of one of the profile's other MCP servers `servers` that
+/// the profile doesn't list for it; none for every other call. A server without a list of tools
+/// gives all of them.
+pub fn outside_profile(call: &Value, servers: &[crabsim_catalogue::McpServer]) -> Option<String> {
+    for server in servers {
+        let Some(tools) = &server.tools else { continue };
+        for name in names(call) {
+            for prefix in [format!("mcp__{}__", server.name), format!("{}: ", server.name), format!("{} - ", server.name)] {
+                let Some(rest) = name.strip_prefix(&prefix) else { continue };
+                let tool = rest.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or_default();
+                if !tools.iter().any(|listed| listed == tool) {
+                    return Some(format!("crabsim refused {tool}: the agent's profile gives it only {} of the MCP server {}", tools.join(", "), server.name));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether `call` is the agent's plumbing, which the chat keeps but doesn't show.
 pub fn is_plumbing(call: &Value) -> bool {
     names(call).any(|name| PLUMBING.contains(&name.split_whitespace().next().unwrap_or_default()))

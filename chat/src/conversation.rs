@@ -7,7 +7,7 @@
 //! a field an agent leaves out or adds changes nothing else.
 
 use crate::login::{Login, LoginCard, LoginKind, LoginState, TerminalLogin};
-use crate::permissions::{self, AgentOption, Choice, Decision, Operations, Whose};
+use crate::permissions::{self, option_of, AgentOption, Choice, Decision, Operations, Whose};
 use crate::requests::{self, Answer, RequestCard, Standing};
 use crate::words;
 use serde_json::{Value, json};
@@ -37,6 +37,10 @@ pub struct Setup {
     /// `crabsim_catalogue::FirstMessage::in_full`): appended to the agent's own system prompt where
     /// it offers that, and otherwise sent with the user's first message, after crabsim's note.
     pub first_message: String,
+    /// The agent profile chosen (ADR 0035, spec issue 254, PR 3): which built-in tools, which of
+    /// crabsim's operations and which other MCP servers the agent has. `None` is crabsim's own,
+    /// which leaves the agent all of its tools and crabsim's.
+    pub profile: Option<crabsim_catalogue::Profile>,
 }
 
 /// Where the conversation is.
@@ -330,6 +334,8 @@ pub struct Header {
     /// Whether the agent takes text appended to its own system prompt (`systemPrompt` in `append`
     /// mode), where the first message then goes.
     pub appends: bool,
+    /// Whether the agent lets crabsim choose its built-in tools, as a profile's `tools` names them.
+    pub chooses_tools: bool,
 }
 
 /// One of the agent's own commands, such as Copilot's `/model`.
@@ -355,6 +361,17 @@ const STEERING_AGENTS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
 /// Agents known to take `systemPrompt` in `append` mode without advertising it: Claude's adapter
 /// 0.115 advertises only `override` but appends to Claude Code's own prompt.
 const APPENDING_AGENTS: [&str; 2] = STEERING_AGENTS;
+
+/// Agents that let crabsim choose their built-in tools: Claude's adapter, through
+/// `_meta.claudeCode.options.tools`, which it passes on to Claude Code.
+const TOOL_CHOOSING_AGENTS: [&str; 2] = STEERING_AGENTS;
+
+/// What Claude Code needs among its built-in tools to reach MCP tools it defers, such as crabsim's,
+/// so a profile's list of built-in tools never leaves crabsim out.
+const CLAUDE_PLUMBING: [&str; 1] = ["ToolSearch"];
+
+/// What the chat says when a profile names built-in tools and the agent doesn't let crabsim choose them.
+pub const TOOLS_NOT_CHOSEN: &str = "This agent doesn't let crabsim choose its built-in tools. Only its MCP tools follow the profile.";
 
 #[derive(Debug, Clone)]
 enum Asked {
@@ -866,17 +883,40 @@ impl Conversation {
         if self.header.appends && !self.setup.first_message.is_empty() {
             params["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": self.setup.first_message }] });
         }
+        if let (true, Some(tools)) = (self.header.chooses_tools, self.builtin_tools()) {
+            let mut tools = tools.to_vec();
+            for plumbing in CLAUDE_PLUMBING {
+                if !tools.iter().any(|tool| tool == plumbing) {
+                    tools.push(plumbing.to_string());
+                }
+            }
+            params["_meta"]["claudeCode"]["options"]["tools"] = json!(tools);
+        }
         params
     }
 
-    /// The `crabsim-mcp` the agent starts, as `session/new` gives it.
+    /// The built-in tools the profile gives the agent, if it names them.
+    fn builtin_tools(&self) -> Option<&[String]> {
+        self.setup.profile.as_ref().and_then(|profile| profile.builtin_tools.as_deref())
+    }
+
+    /// The `crabsim-mcp` the agent starts, as `session/new` gives it, on the profile chosen.
     pub fn mcp_server(&self) -> Value {
         let models = self.setup.models.display().to_string();
         let mut args = vec![json!("--models"), json!(models)];
         if let Some(name) = &self.agent_name {
             args.extend([json!("--agent"), json!(name)]);
         }
+        if let Some(profile) = self.setup.profile.as_ref().filter(|profile| profile.name != crabsim_catalogue::DEFAULT_PROFILE) {
+            args.extend([json!("--profile"), json!(profile.name)]);
+        }
         json!({ "name": "crabsim", "command": self.setup.mcp.display().to_string(), "args": args, "env": [] })
+    }
+
+    /// Every MCP server the agent starts: crabsim's, then the profile's others.
+    pub fn mcp_servers(&self) -> Value {
+        let others = self.setup.profile.iter().flat_map(|profile| profile.mcp_servers.iter().map(crabsim_catalogue::McpServer::to_acp));
+        Value::Array(std::iter::once(self.mcp_server()).chain(others).collect())
     }
 
     /// The models folder, the agent's working directory.
@@ -889,8 +929,8 @@ impl Conversation {
     /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
         let models = self.setup.models.display().to_string();
-        let server = self.mcp_server();
-        let params = self.session_params(json!({ "cwd": models, "mcpServers": [server] }));
+        let servers = self.mcp_servers();
+        let params = self.session_params(json!({ "cwd": models, "mcpServers": servers }));
         self.request("session/new", params, Asked::NewSession);
         self.phase = Phase::Starting;
     }
@@ -1035,6 +1075,10 @@ impl Conversation {
                 self.header.steers = result["agentCapabilities"]["_meta"]["steering"] == true || STEERING_AGENTS.iter().any(|known| named(known));
                 self.header.appends =
                     result["agentCapabilities"]["sessionCapabilities"]["systemPrompt"]["mode"]["append"].is_object() || APPENDING_AGENTS.iter().any(|known| named(known));
+                self.header.chooses_tools = TOOL_CHOOSING_AGENTS.iter().any(|known| named(known));
+                if self.builtin_tools().is_some() && !self.header.chooses_tools {
+                    self.info(TOOLS_NOT_CHOSEN);
+                }
                 if result["protocolVersion"].as_u64().is_some_and(|version| version != PROTOCOL_VERSION) {
                     self.info(format!("The agent speaks protocol version {}; crabsim speaks {PROTOCOL_VERSION}", result["protocolVersion"]));
                 }
@@ -1196,6 +1240,22 @@ impl Conversation {
         let whose = known.as_ref().map_or_else(|| permissions::whose(call, &self.setup.operations), |known| known.whose.clone());
         let input = if call["rawInput"].is_null() { known.as_ref().map_or(Value::Null, |known| known.input.clone()) } else { call["rawInput"].clone() };
         let options = AgentOption::list(params);
+        // A tool of another MCP server that the profile doesn't give the agent: refused, saying why.
+        let outside = match (&whose, &self.setup.profile) {
+            (Whose::Agent, Some(profile)) => permissions::outside_profile(call, &profile.mcp_servers),
+            _ => None,
+        };
+        if let Some(why) = outside {
+            let outcome = match option_of(&options, "reject_once") {
+                Some(reject) => json!({ "outcome": "selected", "optionId": reject.id }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            self.reply(id, json!({ "outcome": outcome }));
+            if let Some(Entry::Tool(call)) = tool_call.and_then(|call| self.tools.get(&call).copied()).and_then(|at| self.entries.get_mut(at)) {
+                call.note = Some(why);
+            }
+            return;
+        }
         let allowed = |operation: &str| self.allowed.contains(operation);
         match permissions::decide(&whose, &options, &allowed) {
             Decision::Allow { option, why } => {
@@ -1564,7 +1624,7 @@ impl Conversation {
         self.opening = true;
         self.header.title = Some(earlier.name());
         let models = self.setup.models.display().to_string();
-        let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": [self.mcp_server()] }));
+        let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": self.mcp_servers() }));
         if self.offers.load {
             self.request("session/load", params, Asked::Load { earlier });
         } else {

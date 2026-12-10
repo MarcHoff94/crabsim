@@ -284,6 +284,10 @@ pub struct Workspace {
     chat: Option<Chat>,
     /// How the agent starts, and the agent chosen and installed (spec issue 174, PR 3).
     agent: ChatAgent,
+    /// The agent profile the chat starts its agent with (ADR 0035, spec issue 254, PR 3).
+    profile: String,
+    /// Why the chat's agent didn't start with that profile, if it didn't.
+    profile_refused: Option<String>,
     /// An agent's wish for the Rust that builds code, as last read, and whether the user said
     /// not now (spec issue 156, PR 3b-2).
     rust_wish: RustWish,
@@ -369,6 +373,8 @@ impl Workspace {
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
             agent: ChatAgent::default(),
+            profile: crabsim_catalogue::DEFAULT_PROFILE.to_string(),
+            profile_refused: None,
             rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
         };
@@ -1781,27 +1787,67 @@ impl Workspace {
     }
 
     /// Opens the chat: the first time, the agent starts, or the picker shows when none is chosen.
-    /// Whether an agent started now. With no models folder, nothing starts.
+    /// Whether an agent started now. With no models folder, nothing starts, nor with a profile
+    /// that can't be used, which `profile_refused` says why.
     pub fn open_chat(&mut self, waker: Waker) -> bool {
         if self.chat.is_some() || self.agent.choosing().is_some() {
             return false;
         }
         let Some(catalogue) = self.catalogue.as_ref() else { return false };
         let models = crabsim_chat::link::plain(catalogue.folder().root());
-        // crabsim's defaults to read and copy, and the first message with the user's own guidance
-        // (ADR 0035).
-        // (ADR 0035). The chat works without them, as `crabsim-mcp` writes them too.
+        // crabsim's defaults to read and copy (ADR 0035). The chat works without them, as
+        // `crabsim-mcp` writes them too.
         let _ = crabsim_catalogue::write_defaults(catalogue.folder());
-        // The skills, copied where harnesses look for them in the models folder, as crabsim's
-        // copies, so the user's own folders there stay.
-        let skills = catalogue.skills();
+        let profile = match catalogue.profile(&self.profile) {
+            Some(profile) if profile.problems.is_empty() => profile,
+            Some(profile) => {
+                self.profile_refused = Some(format!("The agent profile {} can't be used: {}. Change its file, or choose another profile.", profile.name, profile.problems.join("; ")));
+                return false;
+            }
+            None => {
+                self.profile_refused = Some(format!("There is no agent profile {} any more: choose another.", self.profile));
+                return false;
+            }
+        };
+        self.profile_refused = None;
+        // The profile's skills, copied where harnesses look for them in the models folder, as
+        // crabsim's copies, so the user's own folders there stay.
+        let skills = profile.chosen_skills(&catalogue.skills());
         for folder in crabsim_catalogue::HARNESS_SKILL_FOLDERS {
             let _ = crabsim_catalogue::install_skills(&skills, &catalogue.folder().root().join(folder));
         }
-        let first_message = catalogue.first_message().in_full();
-        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message };
+        let first_message = profile.first_message(catalogue.folder().root(), catalogue.home()).in_full();
+        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message, profile: Some(profile) };
         self.chat = self.agent.start(setup, waker);
         self.chat.is_some()
+    }
+
+    /// The agent profiles on the models folder, crabsim's first (ADR 0035).
+    pub fn profiles(&self) -> Vec<crabsim_catalogue::Profile> {
+        self.catalogue.as_ref().map(Catalogue::profiles).unwrap_or_default()
+    }
+
+    /// The profile the chat's agent starts with.
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    /// Why the chat's agent didn't start with the profile chosen, if it didn't.
+    pub fn profile_refused(&self) -> Option<&str> {
+        self.profile_refused.as_deref()
+    }
+
+    /// Chooses the profile the chat's agent starts with, ending the conversation, which starts
+    /// again with it; refused, saying why, for one that can't be used.
+    pub fn set_profile(&mut self, name: &str, waker: Waker) -> Result<(), String> {
+        let profile = self.profiles().into_iter().find(|profile| profile.name == name).ok_or_else(|| format!("There is no agent profile {name}"))?;
+        if !profile.problems.is_empty() {
+            return Err(format!("The agent profile {name} can't be used: {}", profile.problems.join("; ")));
+        }
+        self.profile = name.to_string();
+        self.chat = None;
+        self.open_chat(waker);
+        Ok(())
     }
 
     /// Ends the agent and starts it again, on a new conversation.

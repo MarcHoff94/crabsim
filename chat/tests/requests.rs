@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 fn replay(name: &str) -> (Conversation, Replay) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings").join(name);
-    let setup = Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message() };
+    let setup = Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
     (Conversation::new(setup), Replay::new(Recording::read(&path).unwrap()))
 }
 

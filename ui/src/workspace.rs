@@ -1788,7 +1788,12 @@ impl Workspace {
         }
         let Some(catalogue) = self.catalogue.as_ref() else { return false };
         let models = crabsim_chat::link::plain(catalogue.folder().root());
-        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim() };
+        // crabsim's defaults to read and copy, and the first message with the user's own guidance
+        // (ADR 0035).
+        // (ADR 0035). The chat works without them, as `crabsim-mcp` writes them too.
+        let _ = crabsim_catalogue::write_defaults(catalogue.folder());
+        let first_message = catalogue.first_message().in_full();
+        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message };
         self.chat = self.agent.start(setup, waker);
         self.chat.is_some()
     }
@@ -1941,7 +1946,7 @@ impl Workspace {
 
     /// The size in bytes of crabsim's tool list and instructions as `crabsim-mcp` offers them to an
     /// agent: each operation but the user's own, its name, description and input schema, and the
-    /// process (spec issue 174, PR 6). Worked out once.
+    /// first message (spec issue 174, PR 6, ADR 0035). Worked out once.
     pub fn tool_list_bytes() -> usize {
         static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *BYTES.get_or_init(|| {
@@ -1950,7 +1955,7 @@ impl Workspace {
                 .filter(|operation| !operation.user_only)
                 .map(|operation| json!({ "name": operation.name, "description": operation.description, "inputSchema": operation.agent_input_schema }).to_string().len())
                 .sum();
-            tools + crabsim_catalogue::PROCESS.len()
+            tools + crabsim_catalogue::first_message().len()
         })
     }
 

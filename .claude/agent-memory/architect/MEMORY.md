@@ -1,0 +1,20 @@
+# Architect's memory
+
+## Direction
+
+Marcus's. Agents propose changes in a PR or reply, and never edit this section themselves.
+
+- Performance comes first and AI-native second. Both are guidelines that can be overruled case by case, with real reasoning written down.
+- Nothing is built before a design round with Marcus, run with the grilling skill. What is settled becomes an ADR, glossary entries and a spec issue.
+- The codebase is big enough that each border has a specialist with memory of its own field, guided by the architect (design round of 2026-12-11).
+- Later PRs of a spec go on their own branch, stacked on the previous one, without waiting for merges. Marcus decides when PRs merge.
+- The layout and hall round (#241 #243 #238, with colours #196) comes last, at Marcus's wish. The window needs a round on its vision before larger UI work (2026-12-11).
+
+## Decisions
+
+- 2026-12-11, specialist agents: four borders (engine with user code, modelling language, agent interface, frontend) plus the architect. The agent interface stays one field until its memory nears 25 KB. Each crate describes itself in its own `CLAUDE.md` (PR #294). Agents and memory live in the repository (`.claude/agents/`, `.claude/agent-memory/`). The coordinator of Marcus's project works as the architect, and each thread it starts works as one specialist, named in its first line. A change crossing a border is reviewed by that border's agent as a subagent: one objection is answered, a second means a session with Marcus.
+- The engine depends on nothing above it (ADR 0009). Models change only through operations (ADR 0011). One operation catalogue serves people and agents (ADR 0007).
+
+## Lessons
+
+- The project's own memory holds project state (threads, PRs, what's merged); this file holds only where the architecture is going.

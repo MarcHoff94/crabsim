@@ -1,0 +1,19 @@
+# Engine specialist's memory
+
+## Direction
+
+Marcus's. Agents propose changes in a PR or reply, and never edit this section themselves.
+
+- crabsim exists to simulate long periods as fast as possible: up to 6,000 objects and tens of simulated years per run, with no fixed speed target.
+- A feature a model doesn't use costs it nothing, or within about ±2% on the benchmark (decision record, carriers).
+- An MU stays 16 bytes. Data for some MUs lives in side tables that only the models using it pay for (carriers and MU attributes round, 2026-12-10).
+- User code runs as WebAssembly hooks that act only through crabsim, in a sandbox (ADR 0029).
+
+## Decisions
+
+- Objects live in one `Vec` of an enum (ADR 0005). Blocked predecessors wait by MU (ADR 0018). Every object is interruptible through one struct (ADR 0020). The live session reads ahead with checkpoints and replay (ADR 0002).
+
+## Lessons
+
+- In a cloud session a full debug build fills the disk: build with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, and remove `target/debug` when it's full.
+- Models without hooks ran 4 to 8% slower after user code's PR 1a, a cost spread over many small changes that profiling didn't pin down.

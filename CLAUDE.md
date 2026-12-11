@@ -145,6 +145,18 @@ The code falls into four borders, each with folders of its own and a pillar it g
 
 How they call each other: the front-ends (the window, the CLI, the MCP server and the chat) reach models, runs and results only through the catalogue (`Catalogue::call`), except that the window runs live sessions on the engine directly (`LiveSession`, `Picture`). The catalogue reads and changes model files through `crabsim-model` and runs them on the engine. `crabsim-model` builds the engine's `ModelDescription` and loads code modules through `crabsim-code`, which implements the engine's `Hooks` trait. The engine depends on none of them (ADR 0009).
 
+## Specialist agents
+
+Each border has an agent of its own in `.claude/agents/`, and so does the architect over them: `architect`, `frontend`, `agent-interface`, `modelling-language` and `engine`. Each keeps a memory in `.claude/agent-memory/<name>/MEMORY.md`, kept in git: a Direction that only Marcus changes, the decisions settled about its field, and the lessons its sessions learned, written in the same PR as the work that taught them. A session told to work as one of them reads its definition and its memory first.
+
+**Crossing a border.** When a change touches the folders of a border other than the session's own, by the table above, that border's agent reviews it. This rule is an instruction to use subagents:
+
+1. Start that border's agent as a subagent (the Agent tool, with its name as the type), giving it only the diff in its folders and what the change is for.
+2. It answers approve, or object with reasons, and may add a lesson to its own memory in the same PR.
+3. On an objection, change the work and ask it once more. If it objects a second time, stop and ask Marcus for a session.
+
+Mechanical follow-ons of a change inside the session's own border, such as call sites fixed after a rename, need no review. List them in the PR instead.
+
 ## Wiki sync
 
 Two ways to keep the wiki in sync with the source:

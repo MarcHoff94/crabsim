@@ -1,0 +1,19 @@
+# Modelling-language specialist's memory
+
+## Direction
+
+Marcus's. Agents propose changes in a PR or reply, and never edit this section themselves.
+
+- Models are readable text that a person and an agent both write. Names are chosen for what agents understand, over industry words: an Indexing table has "places", not "stations" (round on #256).
+- A Station must not become a super-object for users and agents: new behaviour gets an object type of its own (carriers round, 2026-12-10).
+- crabsim is material flow, not geometry: a carrier's capacity is a number of MUs, and its layout only arranges the drawing (carriers round, 2026-12-11).
+- Checks belong in expectations that the user agrees on, rather than in more warnings (carriers round, 2026-12-11). Wrong modelling, such as a gridlock, is noted, not prevented.
+
+## Decisions
+
+- Agents model to expectations the user agrees on, proposing them as requests (ADR 0030 as amended).
+- Model files are their own crate, and the engine never reads a file (ADR 0009). Connections are a list of their own (ADR 0014). A model refines a built-in class under its name (ADR 0015).
+
+## Lessons
+
+- Every example in `syntax` is read by crabsim's own readers in a test, so the examples can't drift from the grammar.

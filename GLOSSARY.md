@@ -179,7 +179,32 @@ A Station with a process time of 0. It takes no time, and is there so that somet
 A material-flow object that holds MUs without working on them, optionally for a dwelling time, up to its capacity or without limit. It passes on one MU at a time, chosen by its exit strategy among those whose dwelling time is over. It is idle when empty, holding, or blocked.
 
 **Drain**:
-A material-flow object that takes MUs out of the model.
+A material-flow object that takes MUs out of the model, each with everything it carries.
+
+**Assembly station**:
+A material-flow object that loads parts onto a main MU, which then leaves carrying them, such as a trim set onto a seat frame. It takes the main MU by entrance or by MU class, and then each part entry's count of parts, by entrance or by class, optionally matching an attribute of the main MU. Parts wait upstream until it takes them. It starts work once all parts are in, or on each part as it arrives. While it waits for parts it is Waiting for parts (ADR 0036).
+_Avoid_: Joining station, marriage station
+
+**Disassembly station**:
+A material-flow object that takes MUs off a carrier and sends each to an exit by number: by class, or by an attribute at any depth of the load, 1, up to n or all of them. The parts leave first and the carrier last. Put before a Drain, it keeps a loop's carriers out of the Drain (ADR 0036).
+_Avoid_: Unloading station (unloading is a Station's handover)
+
+**Carrier**:
+An MU carrying other MUs, such as a pallet or a frame with its parts on it. Any MU whose class has a capacity can be one. Every other object sees only the carrier, and a Drain deletes it with its load.
+_Avoid_: Container, pallet (when meaning any carrier)
+
+**Load**:
+The MUs a carrier carries directly, each keeping its identity, class and departure time, and drawn on it. A carried MU may carry others in turn. Read as `mu.load` and `mu.load.<class>`.
+
+**Carrier capacity**:
+How many MUs an MU class's carriers can carry, given as x, y and z, which only arrange the places for drawing: x by y in a layer, z layers. No size is checked.
+
+**MU attribute**:
+A value of the model's own on each MU, declared on its MU class with a type (int, float, bool, time or text) and a default, set by a Source's MU values, numbered by a Source in sequence, or set by user code. Rules read it as `mu.<attribute>` and expectations as `entering_mu.<attribute>` (ADR 0036).
+_Avoid_: Label, tag
+
+**Limit** (of a Source):
+How many MUs a Source makes before it stops for good. A loop of carriers gets exactly that many.
 
 **Capacity**:
 How many MUs a Station or Buffer can hold at the same time. A Station's is a whole number from 1, and 1 by default: one machine working on that many MUs at once. A Buffer's may be unlimited, which is what a new Buffer has: it then takes every MU and grows as far as it's filled (ADR 0019).

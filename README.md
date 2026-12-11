@@ -288,7 +288,7 @@ The same seed always gives the same result. For a run to watch, `LiveSession` ta
 
 ## More
 
-- **`CLAUDE.md`:** how the code is built and the conventions to keep.
+- **`CLAUDE.md`:** how the code is built, its borders, and the conventions to keep, with a `CLAUDE.md` in each crate for that crate.
 - **`docs/agents/handoff.md`:** the agreed design, including what isn't built yet, and the order of work.
 - **`docs/design/first-profile.md`:** the current performance baseline.
 - **`docs/design/performance-trade-offs.md`:** every performance trade-off made, what it cost, and the ideas for making crabsim faster.

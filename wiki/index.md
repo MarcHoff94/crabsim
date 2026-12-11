@@ -7,7 +7,7 @@ section: root
 
 A discrete-event simulator for any material flow, such as a factory line, written in Rust. Sources create moveable units (MUs), Stations work on them, Buffers hold them and Drains take them out. crabsim exists to simulate long periods as fast as possible, and a live session can also play a run for a UI to show.
 
-`CLAUDE.md` describes what is built, `GLOSSARY.md` defines the words, `docs/adr/` records the decisions, and `docs/agents/handoff.md` holds the agreed design, including what isn't built yet. This wiki explains how the parts work.
+`CLAUDE.md` and each crate's own `CLAUDE.md` describe what is built, `GLOSSARY.md` defines the words, `docs/adr/` records the decisions, and `docs/agents/handoff.md` holds the agreed design, including what isn't built yet. This wiki explains how the parts work.
 
 ## Start here
 

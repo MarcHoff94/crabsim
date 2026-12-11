@@ -36,7 +36,7 @@ A checkpoint is a clone of the run plus how much of the intervention log is in i
 
 ## UI
 
-`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). `CLAUDE.md`'s "UI" paragraph describes every part in detail; this is the map.
+`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). `ui/CLAUDE.md` describes every part in detail; this is the map.
 
 - **The folder:** started with `--models <folder>`, or without it on `crabsim-models` in the user's Documents, made on the first start with the demo in it. It reaches the folder only through the catalogue, as `Source::Ui`, holding `.crabsim/user.lock`, so a second window gets a banner and opens nothing. A Models panel lists the model files, marking those with problems, and a Classes panel shows the classes by inheritance, with the MU classes and the macros under them.
 - **Running:** the model clicked runs in a live session, at 60 times real time to start with, drawn in 2D as flat meshes under an orthographic camera: state colours, connections, names that shrink with the model, conveyors as bands with their paths, cross conveyors with their sides, MUs at their own footprint when zoomed in and slow enough to follow. The top bar has Init, Start, Halt, Reset (with Keep changes), stepping back and forward, Go to, Animate, speed, time mode, the seed, an end time and a measuring period. Each intervention leaves a mark on a strip under the top bar, and going back past one asks first.

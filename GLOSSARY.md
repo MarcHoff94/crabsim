@@ -186,7 +186,7 @@ A material-flow object that loads parts onto a main MU, which then leaves carryi
 _Avoid_: Joining station, marriage station
 
 **Disassembly station**:
-A material-flow object that takes MUs off a carrier and sends each to an exit by number: by class, by entrance, or by an attribute at any depth of the load, 1, up to n or all of them. The parts leave first and the carrier last. Put before a Drain, it keeps a loop's carriers out of the Drain (ADR 0036).
+A material-flow object that takes MUs off a carrier and sends each to an exit by number: by class, or by an attribute at any depth of the load, 1, up to n or all of them. The parts leave first and the carrier last. Put before a Drain, it keeps a loop's carriers out of the Drain (ADR 0036).
 _Avoid_: Unloading station (unloading is a Station's handover)
 
 **Carrier**:

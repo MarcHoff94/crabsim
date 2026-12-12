@@ -1,6 +1,6 @@
 # crabsim — full AI context
 
-Discrete-event material-flow simulator in Rust, built for speed. Engine library at the root, model files in `model/`, the operation catalogue in `catalogue/`, the headless CLI in `cli/`, the MCP server in `mcp/`, the Bevy UI in `ui/` with its chat in `chat/`, and user code's host and bindings in `code-host/` and `guest/`. `CLAUDE.md` describes what is built and `docs/agents/handoff.md` the agreed design. Generated from the summaries in `wiki/_ai/`.
+Discrete-event material-flow simulator in Rust, built for speed. Engine library at the root, model files in `model/`, the operation catalogue in `catalogue/`, the headless CLI in `cli/`, the MCP server in `mcp/`, the Bevy UI in `ui/` with its chat in `chat/`, and user code's host and bindings in `code-host/` and `guest/`. `CLAUDE.md` and each crate's own `CLAUDE.md` describe what is built and `docs/agents/handoff.md` the agreed design. Generated from the summaries in `wiki/_ai/`.
 
 ---
 
@@ -216,7 +216,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Interventions act at shown time, discard the computed future and go in an intervention log; Pause and a stop by hand reach the run through `schedule_event`
 - Checkpoint = clone of the run + log position; going back restores the nearest earlier one and replays with recording off; every 100,000 events within 256 MB, thinning the older half, Init's always kept
 - `Picture`: what the user knows at shown time, fed every output in order; contents, states, interruptions, MUs being received, conveyor motion, each MU in work with its completion time; statistics and waiting predecessors only from a full state; each MU's latest 20 decisions while it is in the run (`decisions_of`), a live session recording the decision record
-- UI (`ui/`, `CLAUDE.md`'s "UI" paragraph has every detail): Bevy + egui; `--models <folder>`, else `crabsim-models` in Documents made with the demo; reaches the folder only through the catalogue as `Source::Ui` holding `.crabsim/user.lock`; Models and Classes panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
+- UI (`ui/`, `ui/CLAUDE.md` has every detail): Bevy + egui; `--models <folder>`, else `crabsim-models` in Documents made with the demo; reaches the folder only through the catalogue as `Source::Ui` holding `.crabsim/user.lock`; Models and Classes panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
 - Top bar: Init, Start, Halt, Reset (Keep changes), step back/forward, Go to, Animate, speed, time mode, seed, end time, measuring period; intervention marks under it
 - Object windows per instance (`inspector.rs`) and a docked Inspector summary; attributes edited via `edit_model` before Init or after Reset; building with no run in progress (drag classes, connect handles, move, rename, remove, make class, paths, attach), "Change anyway" while an agent holds the file
 - Keyboard (`keys.rs`): vim-like motions and run keys, `:` command line (`run_commands`), macros, `u`/Ctrl+R undo/redo (`history.rs`)

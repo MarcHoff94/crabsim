@@ -102,20 +102,46 @@ Events that keep happening without simulation time advancing. A simulation run r
 One way of drawing a model and its picture. The 2D view is for building and debugging, and the 3D view is for showing and watching. Both show the same model.
 
 **Inspector**:
-The short summary of the selection docked beside the canvas: what it is, what it's doing and its key figures, each attribute in one line. Everything else about an instance is in its object window.
+The short summary of the selection docked beside the canvas: what it is, what it's doing and its key figures, each attribute in one line. Everything else about an instance is in its object window. ADR 0037 removes it: the object window and the Results tab take its place.
 _Avoid_: Properties panel
 
+**Workbench**:
+The layout of crabsim's window (ADR 0037): the canvas in the middle, the icon rail and the left panel on the left, the bottom dock under the canvas and the chat docked on the right, with the model, the command palette and the run controls in the top bar.
+_Avoid_: Mode (there is one window, with depth revealed in place)
+
+**Icon rail**:
+The column of icons on the window's far left that switches what the left panel shows: Study, Models, Libraries and History. Clicking the active icon folds the panel away.
+_Avoid_: Activity bar, toolbar
+
+**Left panel**:
+The panel beside the icon rail for finding things: the study's steps, the folder's models, the libraries of classes and the model's history.
+_Avoid_: Sidebar, left column
+
+**Bottom dock**:
+The tabs under the canvas for working through things that need width: What the model must do, Results, Runs and Log. It folds to its tabs and can be maximized.
+_Avoid_: Panel, console
+
+**Dock**:
+A part of the window fixed to one of its edges, the left panel, the bottom dock and the chat, each resizable by its edge, foldable and maximized by a double-click on its tabs or header.
+_Avoid_: Pane
+
+**Command palette**:
+The box in the top bar, opened with Ctrl K, that finds every object, command and result by name, takes `:` lines, and shows each command's key.
+_Avoid_: Search bar, command line (the `:` line it takes)
+
 **Object window**:
-A window with everything about one instance: its state, what it holds, its statistics and every attribute, which can be changed there. Any number can be open, one per instance, and each stays with its instance through renames, moves and runs until the instance is removed.
+A window with everything about one instance: its state, what it holds, its statistics and every attribute, which can be changed there. Any number can be open, one per instance, and each stays with its instance through renames, moves and runs until the instance is removed. They float over the canvas, can be resized or maximized, and stack like desktop windows, the newest in front, and a ? button in each explains its object in a few lines (ADR 0037).
 _Avoid_: Popup, detail view
 
 **Statistics window**:
 A window with a run's results at shown time: each Drain's throughput and lead time, the likely bottleneck, and every Station's and Buffer's figures.
-_Avoid_: Results tab (what it was before it got a window of its own), dashboard
+ADR 0037 moves it into the bottom dock as the Results tab, the one home of results, with the runs and the experiments beside it.
+_Avoid_: dashboard
 
 **Status window**:
 A window of its own on the system, which can go on a second screen, saying where the open model stands: its stage and how each stage is checked, the next step and whose move it is, the requests waiting for the user's answer, what the model must do (the agreed lines by stage, with their verdicts), the user's own lines, and the requests that stand or were set aside.
-_Avoid_: Status tab (what it was before it got a window of its own), dashboard
+ADR 0037 moves it into the bottom dock as the What the model must do tab, and who holds the model into the chat's header.
+_Avoid_: dashboard
 
 **Layout image**:
 An image of the real site, placed under the model at a known scale, so objects can be positioned on it. It has no effect on results.

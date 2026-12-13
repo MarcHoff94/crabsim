@@ -5,8 +5,6 @@
 Marcus's. Agents propose changes in a PR or reply, and never edit this section themselves.
 
 - The frontend is about the user's experience: an application that is easy to find one's way around. Marcus sees the experience as one of crabsim's major problems today (2026-12-11).
-- There is no clear vision yet of how crabsim's window should look in the end. It is worked out with Marcus in a design round before larger UI work is built (2026-12-11).
-- The first job is a review of today's window against the trial recordings, for where people and agents lost their way, as the input to that round.
 - An MU loaded on a carrier is drawn visibly on it, never disappearing (carriers round, 2026-12-10).
 - In Marcus's words, from the UI vision round (2026-12-12 and 13, ADR 0037):
   - "building with an agent is the main way. but hand modelling still is equally important ... also model exploration is very important. It must be easy for the user to verify and validate the model"

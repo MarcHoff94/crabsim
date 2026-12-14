@@ -121,7 +121,7 @@ fn operation_of(name: &str) -> String {
 
 /// Whether a shell command runs crabsim's CLI: a word `crabsim` or `crabsim.exe`, or a path or
 /// `cargo run` ending in it, as a command, not as a folder.
-fn runs_crabsim(command: &str) -> bool {
+pub fn runs_crabsim(command: &str) -> bool {
     command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | '"' | '\'')).any(|word| {
         let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
         matches!(program, "crabsim" | "crabsim.exe")

@@ -215,6 +215,50 @@ fn no_card_shows_before_the_window_learns_the_agents_name_and_a_refused_answer_s
     assert_eq!([Answer::Accept, Answer::AskForChanges, Answer::Decline].map(Answer::name), ["accept", "ask_for_changes", "decline"]);
 }
 
+/// The owner's test of 2026-12-14: an agent crabsim started is known by the name it was given
+/// (ADR 0033), so a request it made through the CLI in its shell, which the chat sees only as a
+/// command, is still its own. The file the command names is read for its requests, and the user's
+/// answer in What the model must do goes to it as a turn of crabsim's own, so it carries on.
+#[test]
+fn an_answer_reaches_an_agent_that_made_its_request_through_the_cli() {
+    let (mut conversation, mut replay) = replay("cli-request.acp");
+    conversation.set_agent_name("claude-code");
+    assert_eq!(conversation.agents(), ["claude-code"], "known by its name from the start, with no claim to read");
+    assert!(conversation.may_have_requests());
+    replay.exchange(&mut conversation).unwrap();
+    conversation.send("Keep the press busy");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(!conversation.working(), "it made its request and ended its turn");
+    assert_eq!(conversation.files(), ["line.json"], "named by its shell's `crabsim call`");
+    assert!(conversation.take_reading(), "the turn ended");
+    conversation.read_requests("line.json", &status(vec![request("r1", "claude-code", Some("user"), "waiting", &[("busy", "Press A.working_share since start >= 70%")], json!([]))]));
+    assert_eq!(conversation.waiting_cards().len(), 1, "its card shows");
+    assert!(conversation.ready_for_answers() && conversation.take_delivery(), "nothing to give at the turn's end");
+    assert!(!conversation.tell(&[nothing_taken()]));
+
+    // Accepted in What the model must do: read again, and given to the agent as a turn.
+    conversation.answered_elsewhere("line.json");
+    assert!(conversation.take_reading());
+    assert!(conversation.ready_for_answers() && conversation.take_delivery());
+    assert!(conversation.tell(&[taken("r1", "accept", "good", "build the model to r1's lines, then verify")]));
+    assert!(conversation.working(), "the agent carries on");
+    replay.finished(&mut conversation).unwrap();
+    assert_eq!(told(&conversation).len(), 1);
+}
+
+/// An answer given in a file none of the agent's calls named, such as one it changed through a
+/// command the chat doesn't read, still reaches it: the file answered in is one it works on.
+#[test]
+fn the_file_answered_in_is_one_the_agent_works_on() {
+    let (mut conversation, mut replay) = replay("requests.acp");
+    conversation.set_agent_name("claude-code");
+    replay.exchange(&mut conversation).unwrap();
+    assert!(conversation.files().is_empty());
+    conversation.answered_elsewhere("line.json");
+    assert_eq!(conversation.files(), ["line.json"]);
+    assert!(conversation.ready_for_answers() && conversation.take_delivery());
+}
+
 /// The open model and the selection go with a message, as the chips under the field show them,
 /// as a block of crabsim's own before the user's words, and the message shows what went with it.
 #[test]

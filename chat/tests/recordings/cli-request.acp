@@ -1,0 +1,18 @@
+# The owner's test of 2026-12-14, written by hand: the agent makes its request through crabsim's CLI
+# in its shell, which acts as it (ADR 0033), rather than through crabsim's MCP server, and ends its
+# turn. The user accepts it in What the model must do, and crabsim sends the answer as a turn of its
+# own, on which the agent carries on.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.117.1"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-c","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Keep the press busy"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"_meta":{"claudeCode":{"toolName":"Bash"}},"sessionUpdate":"tool_call","toolCallId":"toolu_40","title":"Terminal","kind":"execute","status":"pending","rawInput":{}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"_meta":{"claudeCode":{"toolName":"Bash"}},"sessionUpdate":"tool_call_update","toolCallId":"toolu_40","title":"CLI=/c/crabsim/target/release/crabsim.exe; $CLI call edit_model --models \"$M\" '{\"path\": \"line.json\", ...}'","rawInput":{"command":"CLI=/c/crabsim/target/release/crabsim.exe; M=C:/models; $CLI call edit_model --models \"$M\" '{\"path\": \"line.json\", \"changes\": [{\"change\": \"add_request\", \"words\": \"keep the press busy\", \"drafts\": [{\"id\": \"busy\", \"text\": \"Press A.working_share since start >= 70%\"}]}]}'","description":"Propose the request"}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"_meta":{"claudeCode":{"toolName":"Bash"}},"sessionUpdate":"tool_call_update","toolCallId":"toolu_40","status":"completed","rawOutput":"{\"changed\": true}"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"r1 waits for your answer."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+# The user accepts r1 in What the model must do, and crabsim sends the answer as a turn of its own.
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":[{"type":"text","text":"*"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"r1 is accepted. I'll build to it."}}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

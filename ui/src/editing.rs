@@ -114,6 +114,19 @@ impl Editors {
         self.files.iter().find(|file| file.path == path)?.claim.as_ref().filter(|claim| !claim.paused)
     }
 
+    /// Who holds the open model `path`, for the chat's header (spec issue 297, PR 5), and the one
+    /// control offered there: Release while the user holds it, and otherwise Take, which pauses an
+    /// agent's claim.
+    pub fn holder(&self, path: &str) -> (String, EditAction) {
+        let file = self.file(path);
+        match (&file.user_since, &file.claim) {
+            (Some(_), Some(claim)) => (format!("You hold it; {} waits", claim.agent), EditAction::Release),
+            (Some(_), None) => ("You hold it".to_string(), EditAction::Release),
+            (None, Some(claim)) => (format!("{} holds it", claim.agent), EditAction::Take),
+            (None, None) => ("Nobody holds it".to_string(), EditAction::Take),
+        }
+    }
+
     /// The line under the top bar while an agent has a claim on the open model `path`: who it is
     /// and what it's doing, or that it's paused while the user holds the model. None otherwise.
     pub fn marker(&self, path: &str) -> Option<String> {

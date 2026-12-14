@@ -21,6 +21,9 @@ pub struct ChatPanel {
     pub draft: String,
     /// The chat's field had the keyboard on the last frame, so an Esc is the chat's.
     pub had_keyboard: bool,
+    /// Who holds the open model and the control offered for it, as the window last read them,
+    /// for the header (`Editors::holder`, spec issue 297, PR 5); none with no model open.
+    pub holder: Option<(String, crate::editing::EditAction)>,
     /// What the user is typing on each request card waiting for an answer, by the card's place in
     /// the conversation: what to change, or why they decline.
     pub comments: std::collections::HashMap<usize, String>,

@@ -63,9 +63,9 @@ pub enum Phase {
 pub enum Sent {
     /// A turn of its own.
     Prompted,
-    /// Into the agent's running turn, which it steers.
-    Steered,
-    /// Kept until the agent's turn ends, or its session opens.
+    /// Kept by crabsim, so the user can still take it back (`withdraw`): until the agent's next
+    /// step where it steers, then sent into its running turn, and otherwise until its turn ends,
+    /// or its session opens.
     Queued,
     /// Not sent: it was empty, or the agent has ended.
     Not,
@@ -730,8 +730,11 @@ impl Conversation {
 
     // The user's actions.
 
-    /// Sends the user's message: a turn of its own while the agent waits, into its running turn
-    /// where it steers, and otherwise kept until its turn ends.
+    /// Sends the user's message: a turn of its own while the agent waits, and otherwise kept by
+    /// crabsim, where the user can take it back: until the agent starts its next tool call, then
+    /// into its running turn, where it steers, and else until its turn ends. A message handed to
+    /// the agent can't be taken back alone, only by stopping its whole turn, as ACP has no way to
+    /// withdraw one prompt (Marcus, 2026-12-14).
     pub fn send(&mut self, text: &str) -> Sent {
         self.send_attached(text, &Attached::default())
     }
@@ -747,10 +750,6 @@ impl Conversation {
             Phase::Ready => {
                 self.prompt(text.to_string(), false, attached.clone());
                 Sent::Prompted
-            }
-            Phase::Working if self.header.steers && !self.cancelling => {
-                self.prompt(text.to_string(), true, attached.clone());
-                Sent::Steered
             }
             _ => {
                 self.queued.push(text.to_string());
@@ -790,6 +789,36 @@ impl Conversation {
         self.prompts.insert(id);
         self.prompted.insert(id, self.entries.len() - 1);
         self.phase = Phase::Working;
+    }
+
+    /// Whether the messages kept go into the agent's running turn at its next step, rather than
+    /// waiting for the turn to end.
+    pub fn steers_at_next_step(&self) -> bool {
+        self.phase == Phase::Working && self.header.steers && !self.cancelling
+    }
+
+    /// Takes back the message kept at `at` in `queued`, which the agent hasn't been sent, giving
+    /// its text. None when there is no such message.
+    pub fn withdraw(&mut self, at: usize) -> Option<String> {
+        if at >= self.queued.len() {
+            return None;
+        }
+        let text = self.queued.remove(at);
+        if self.queued.is_empty() {
+            self.queued_attached = Attached::default();
+        }
+        Some(text)
+    }
+
+    /// The agent began a step, a tool call: the messages kept go into its running turn now, where
+    /// it steers, and it takes them in once the step ends.
+    fn steer_queued(&mut self) {
+        if !self.steers_at_next_step() || self.opening || self.queued.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.queued).join("\n\n");
+        let attached = std::mem::take(&mut self.queued_attached);
+        self.prompt(text, true, attached);
     }
 
     /// Stops the agent's turn, Stop or Esc: the agent is told, its open permission prompts are
@@ -1286,7 +1315,13 @@ impl Conversation {
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => self.chunk(false, update),
             "agent_thought_chunk" => self.chunk(true, update),
-            "tool_call" | "tool_call_update" => self.tool_update(update),
+            "tool_call" | "tool_call_update" => {
+                let began = update["toolCallId"].as_str().is_none_or(|id| !self.tools.contains_key(id));
+                self.tool_update(update);
+                if began {
+                    self.steer_queued();
+                }
+            }
             "plan" => {
                 let steps: Vec<PlanStep> = update["entries"]
                     .as_array()

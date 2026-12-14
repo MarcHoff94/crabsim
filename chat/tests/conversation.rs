@@ -131,10 +131,21 @@ fn a_message_while_the_agent_works_steers_its_turn_and_stop_cancels_it() {
     let (mut conversation, mut replay) = replay("steering.acp");
     replay.exchange(&mut conversation).unwrap();
     assert_eq!(conversation.send("Add a buffer before the Press"), Sent::Prompted);
-    replay.exchange(&mut conversation).unwrap();
+    replay.agent_lines(&mut conversation, 1).unwrap();
     assert!(conversation.working());
-    assert_eq!(conversation.send("Make it hold 5"), Sent::Steered);
-    assert!(matches!(conversation.entries().last(), Some(Entry::User { steered: true, .. })));
+    // Kept by crabsim until the agent's next step, so the user can still take one back.
+    assert!(conversation.steers_at_next_step());
+    assert_eq!(conversation.send("Make it hold 4"), Sent::Queued);
+    assert_eq!(conversation.send("Make it hold 5"), Sent::Queued);
+    assert_eq!(conversation.queued(), ["Make it hold 4", "Make it hold 5"]);
+    assert!(conversation.outgoing().is_empty(), "nothing sent yet");
+    assert_eq!(conversation.withdraw(0).as_deref(), Some("Make it hold 4"));
+    assert_eq!(conversation.withdraw(5), None);
+    assert_eq!(conversation.queued(), ["Make it hold 5"]);
+    // The agent starts a tool call: the message goes into its running turn.
+    replay.agent_lines(&mut conversation, 1).unwrap();
+    assert!(conversation.queued().is_empty());
+    assert!(matches!(conversation.entries().last(), Some(Entry::User { steered: true, text, .. }) if text == "Make it hold 5"));
     replay.exchange(&mut conversation).unwrap();
     assert!(!conversation.working(), "both prompts ended with the turn");
 
@@ -161,14 +172,15 @@ fn a_steered_message_waits_until_the_agent_takes_it_in() {
     let (mut conversation, mut replay) = replay("steering.acp");
     replay.exchange(&mut conversation).unwrap();
     conversation.send("Add a buffer before the Press");
-    replay.exchange(&mut conversation).unwrap();
+    replay.agent_lines(&mut conversation, 1).unwrap();
     let waits = |conversation: &Conversation| match conversation.entries().iter().rev().find(|entry| matches!(entry, Entry::User { .. })) {
         Some(Entry::User { text, waits, .. }) => (text.clone(), *waits),
         other => panic!("{other:?}"),
     };
     assert!(!matches!(&conversation.entries()[1], Entry::User { waits: true, .. }), "a turn's own message is taken at once");
-    assert_eq!(conversation.send("Make it hold 5"), Sent::Steered);
-    assert_eq!(waits(&conversation), ("Make it hold 5".to_string(), true), "sent, not taken in yet");
+    assert_eq!(conversation.send("Make it hold 5"), Sent::Queued);
+    replay.agent_lines(&mut conversation, 1).unwrap();
+    assert_eq!(waits(&conversation), ("Make it hold 5".to_string(), true), "sent at the agent's next step, not taken in yet");
     conversation.receive(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
     assert_eq!(waits(&conversation), ("Make it hold 5".to_string(), false), "the running prompt ended: the agent took it in");
     assert!(conversation.working(), "its own turn goes on");

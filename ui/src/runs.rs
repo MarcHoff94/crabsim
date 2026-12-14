@@ -11,6 +11,8 @@ pub struct RunRow {
     pub model: String,
     pub state: String,
     pub observations: u64,
+    /// How many of its observations have ended, counted by the list's own query (issue 292).
+    pub ended: u64,
     /// When it started, as the store keeps it.
     pub started: String,
     /// The variants run beside it, in the order given, for an experiment's base.
@@ -26,6 +28,15 @@ impl RunRow {
         }
     }
 
+    /// Its observations in words: "4/10 obs." while some haven't ended, "10 obs." once all have.
+    pub fn observations_words(&self) -> String {
+        if self.ended < self.observations {
+            format!("{}/{} obs.", self.ended, self.observations)
+        } else {
+            format!("{} obs.", self.observations)
+        }
+    }
+
     pub fn is_experiment(&self) -> bool {
         !self.variants.is_empty()
     }
@@ -35,7 +46,7 @@ impl RunRow {
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
-        "SELECT id, label, model_path, state, observations, started, experiment FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
+        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id) FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
     )
 }
 
@@ -54,6 +65,7 @@ pub fn grouped(answer: &Value) -> Vec<RunRow> {
             model: text(&row[2]).unwrap_or_default(),
             state: text(&row[3]).unwrap_or_default(),
             observations: row[4].as_u64().unwrap_or_default(),
+            ended: row[7].as_u64().unwrap_or_default(),
             started: text(&row[5]).unwrap_or_default(),
             variants: Vec::new(),
         };

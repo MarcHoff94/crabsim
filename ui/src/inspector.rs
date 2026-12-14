@@ -114,6 +114,10 @@ pub struct Inspector {
     pub placed: bool,
     /// The MU held whose decisions the Now section shows, clicked in its list (ADR 0030).
     pub mu_shown: Option<u32>,
+    /// Filling the canvas's area, until its Restore puts it back where it was and at its size.
+    pub maximized: bool,
+    /// Its ? clicked: what the object is, under its title.
+    pub explained: bool,
 }
 
 impl Inspector {
@@ -128,6 +132,8 @@ impl Inspector {
             chosen: HashMap::new(),
             placed: false,
             mu_shown: None,
+            maximized: false,
+            explained: false,
         }
     }
 

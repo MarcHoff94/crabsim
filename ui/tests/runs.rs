@@ -73,6 +73,10 @@ fn the_runs_list_groups_an_experiments_variants_under_it_newest_first() {
     assert!(newest.variants.iter().all(|variant| variant.state == "done" && variant.observations == 3), "{:#?}", newest.variants);
     assert!(!alone.is_experiment());
     assert_eq!((alone.label.as_deref(), alone.model.as_str()), (Some("alone"), "line.json"));
+    // The observations ended are counted by the list's own query (issue 292): all of them, once done.
+    assert_eq!((alone.ended, alone.observations_words().as_str()), (3, "3 obs."));
+    let going = crabsim_ui::runs::RunRow { ended: 1, ..alone.clone() };
+    assert_eq!(going.observations_words(), "1/3 obs.");
 
     // Folding and opening, as the tab does.
     let mut tab = Runs { rows: Some(Ok(rows)), ..Runs::default() };

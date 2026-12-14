@@ -29,6 +29,19 @@ pub fn built_in(kind: ObjectKind) -> &'static str {
     }
 }
 
+/// What an object of `kind` is, in a sentence or two worded from GLOSSARY.md, for the ? in its
+/// window's title (spec issue 297, PR 7).
+pub fn about(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Source => "A Source creates MUs and offers each to its successors. It is blocked while none can take the MU it holds.",
+        ObjectKind::Station => "A Station works on MUs for a process time. It is one machine, even when its capacity lets it work on several MUs at once.",
+        ObjectKind::Buffer => "A Buffer holds MUs without working on them, for a dwelling time if it has one, up to its capacity. It passes them on one at a time, chosen by its exit strategy.",
+        ObjectKind::Drain => "A Drain takes MUs out of the model, each with everything it carries. Its throughput is what most results are measured by.",
+        ObjectKind::Conveyor => "A Conveyor carries MUs along its path from its start to its end, as many as fit along its length. An MU stops when the one ahead of it stops.",
+        ObjectKind::CrossConveyor => "A Cross conveyor routes MUs, one at a time, out by the side that lists their next destination. Any other MU passes straight across.",
+    }
+}
+
 /// Every state an object of `kind` can be in, in a fixed order, with what it means and the note
 /// from `notes`, the instance's `state_notes` as a model file writes them.
 pub fn states(kind: ObjectKind, notes: Option<&Value>) -> Vec<StateHelp> {

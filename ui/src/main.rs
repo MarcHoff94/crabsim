@@ -95,7 +95,7 @@ const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
 const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], theme::CANVAS[2]);
 const CONNECTION: Color = Color::srgba(0.65, 0.67, 0.75, 0.6);
 const INSPECTOR_WIDTH: f32 = 280.0;
-const MODELS_WIDTH: f32 = 260.0;
+const MODELS_WIDTH: f32 = 240.0;
 /// The room the top bar's buttons for windows take: Performance, Log, Statistics, Status and Chat.
 const WINDOW_BUTTONS_WIDTH: f32 = 400.0;
 /// The model's name in the top bar, so the run controls after it never move.

@@ -296,7 +296,7 @@ fn main() {
                 // graphics driver's Vulkan loader warns about duplicate layers on every start, and
                 // Bevy warns of the events winit still sends a window it has closed, as the chat's
                 // own window, every time it closes.
-                .set(LogPlugin { filter: "warn,crabsim=warn,wgpu_hal=error,bevy_winit::state=error".into(), ..default() }),
+                .set(LogPlugin { filter: "warn,crabsim=warn,wgpu_hal=error,bevy_winit::state=error,egui_extras::loaders=error".into(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())
         .insert_resource(WinitSettings::desktop_app())
@@ -2404,6 +2404,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // The chat, docked at the window's right edge beside the tabs, unless it is out in a window of
     // its own (`chat_window_pass`).
+    ui.chat.holder = ui.workspace.opened().and_then(|path| Some(ui.editors.as_ref()?.as_ref().ok()?.holder(path)));
     let asked = {
         let selected = selected_names(&ui.view);
         let Ui { workspace, chat, markdown, .. } = &mut *ui;
@@ -2558,12 +2559,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // Taking a model from an agent asks first, naming it, its goal and what it's doing.
     if let Some(action) = editors_action {
-        let shown = ui.editors.as_ref().and_then(|editors| editors.as_ref().ok()).cloned().unwrap_or_default();
-        let holder = ui.workspace.opened().and_then(|path| shown.agent_holding(path)).cloned();
-        match (action, holder) {
-            (EditAction::Take, Some(agent)) => ui.confirm_take = Some((agent, shown)),
-            (action, _) => act_on_editors(ui, &shown, action),
-        }
+        editors_asked(ui, action);
         ui.view.commanded(wall);
     }
     if let Some((agent, shown)) = ui.confirm_take.clone()
@@ -8436,6 +8432,10 @@ enum ChatAsk {
     Mode(String),
     Setting(String, String),
     Hide,
+    /// Unfolds the chat from its strip (spec issue 297, PR 5).
+    Unfold,
+    /// Take or Release on the open model, from the header (spec issue 297, PR 5).
+    Claim(EditAction),
     /// Pops the chat out into a window of its own (spec issue 174, PR 4).
     PopOut,
     /// Docks the popped-out chat back beside the tabs, as closing its window does.
@@ -8501,6 +8501,12 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::Hide => {
             ui.chat.toggle();
         }
+        ChatAsk::Unfold => {
+            ui.chat.open();
+            open_the_chat(ui);
+            ui.chat.want_keyboard();
+        }
+        ChatAsk::Claim(action) => editors_asked(ui, action),
         ChatAsk::PopOut => {
             ui.chat.pop_out();
             ui.chat.want_keyboard();
@@ -8630,11 +8636,79 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
     ctx.request_repaint();
 }
 
+/// One of the user's controls on who holds a model, from Settings or the chat's header. Taking
+/// the open model from an agent asks first, naming it, its goal and what it's doing.
+fn editors_asked(ui: &mut Ui, action: EditAction) {
+    let shown = ui.editors.as_ref().and_then(|editors| editors.as_ref().ok()).cloned().unwrap_or_default();
+    let holder = ui.workspace.opened().and_then(|path| shown.agent_holding(path)).cloned();
+    match (action, holder) {
+        (EditAction::Take, Some(agent)) => ui.confirm_take = Some((agent, shown)),
+        (action, _) => act_on_editors(ui, &shown, action),
+    }
+}
+
+/// The width of the chat's strip, folded.
+const CHAT_STRIP: f32 = 44.0;
+
+/// The chat folded at the window's right edge (spec issue 297, PR 5): a strip with a speech
+/// bubble, a dot while the agent works or waits for an answer, and the agent's name down it. A
+/// click unfolds it, as `C` and `t6` do.
+fn chat_strip(root: &mut egui::Ui, workspace: &Workspace) -> Option<ChatAsk> {
+    let conversation = workspace.chat().map(|chat| chat.conversation());
+    let name = conversation.and_then(|conversation| conversation.header().agent.clone()).unwrap_or_else(|| "Chat".to_string());
+    let working = conversation.is_some_and(|conversation| conversation.working());
+    let waiting = conversation.is_some_and(|conversation| !conversation.open_permissions().is_empty() || !conversation.waiting_cards().is_empty());
+    egui::Panel::right("chat strip")
+        .exact_size(CHAT_STRIP)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(c32(pal().window)))
+        .show(root, |strip| {
+            let rect = strip.max_rect();
+            let response = strip.interact(rect, egui::Id::new("chat strip"), egui::Sense::click());
+            let painter = strip.painter();
+            if response.hovered() {
+                painter.rect_filled(rect, 0.0, c32(pal().hover));
+            }
+            let colour = c32(if response.hovered() { pal().text } else { pal().muted });
+            // A speech bubble.
+            let centre = egui::pos2(rect.center().x, rect.top() + 26.0);
+            let bubble = egui::Rect::from_center_size(centre, egui::vec2(20.0, 14.0));
+            painter.rect_stroke(bubble, 4.0, egui::Stroke::new(1.6, colour), egui::StrokeKind::Middle);
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(centre.x - 5.0, bubble.bottom()), egui::pos2(centre.x - 1.0, bubble.bottom()), egui::pos2(centre.x - 6.0, bubble.bottom() + 5.0)],
+                colour,
+                egui::Stroke::NONE,
+            ));
+            // Working, in the accent, or waiting for the user's answer, in the note's colour.
+            let (dot, state) = if waiting {
+                (Some(pal().note), "waits for your answer")
+            } else if working {
+                (Some(pal().accent), "is working")
+            } else {
+                (None, "is ready")
+            };
+            if let Some(dot) = dot {
+                painter.circle_filled(egui::pos2(bubble.right() + 1.0, bubble.top() - 1.0), 4.0, c32(dot));
+            }
+            // The agent's name down the strip.
+            let galley = strip.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), colour);
+            let at = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 52.0);
+            painter.add(egui::epaint::TextShape::new(at, galley, colour).with_angle(std::f32::consts::FRAC_PI_2));
+            response.on_hover_text(format!("{name} {state}. Click to unfold the chat (C).")).clicked().then_some(ChatAsk::Unfold)
+        })
+        .inner
+}
+
 /// The chat in the main window: docked at its right edge while it shows and isn't out in a window
 /// of its own, and otherwise nothing, so the canvas has the chat's width (spec issue 174, PR 4).
 fn docked_chat(root: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     if state.docked() {
         return chat_side_panel(root, workspace, selected, state, markdown);
+    }
+    // Folded while docked, a strip at the window's edge.
+    if !state.shown() && !state.out() {
+        state.had_keyboard = false;
+        return chat_strip(root, workspace);
     }
     // Out, the chat's own window keeps track of its field.
     if !state.window_open() {
@@ -8768,6 +8842,19 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     });
     if let Some(title) = &header.title {
         panel.weak(title);
+    }
+    // Who holds the open model, with Take or Release (spec issue 297, PR 5).
+    if let (Some(path), Some((words, action))) = (workspace.opened(), &state.holder) {
+        panel.horizontal(|row| {
+            let (button, hint) = match action {
+                EditAction::Release => ("Release", "Let go of it, giving a paused claim back to its agent"),
+                _ => ("Take", "Hold this model until you release it; an agent's claim is paused until then"),
+            };
+            if row.small_button(button).on_hover_text(hint).clicked() {
+                asked = Some(ChatAsk::Claim(action.clone()));
+            }
+            row.add(egui::Label::new(egui::RichText::new(format!("{path}: {words}")).weak()).truncate());
+        });
     }
     // An update is offered, never installed without the user (spec issue 174, PR 3).
     if let Some(update) = agent.update().filter(|_| state.consent.is_none()) {
@@ -8992,12 +9079,22 @@ fn unix_now() -> i64 {
 /// The conversations sidebar's width, and its strip's when folded.
 const SIDEBAR_WIDTH: f32 = 160.0;
 const SIDEBAR_FOLDED: f32 = 26.0;
+/// The least the conversation keeps beside the sidebar.
+const CONVERSATION_LEAST: f32 = 200.0;
 
 /// The conversations in a sidebar at the chat's right edge, beside the conversation, folding to a
 /// strip (spec issue 174, PR 5).
 fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conversation, state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache, asked: &mut Option<ChatAsk>) {
-    let width = if state.folded() { SIDEBAR_FOLDED } else { SIDEBAR_WIDTH };
-    egui::Panel::right("conversations sidebar").resizable(false).exact_size(width).show(panel, |side| {
+    // Folded, a strip of its own; open, resizable against the conversation, which keeps at least
+    // `CONVERSATION_LEAST` (issue 291). Its contents are drawn within its width, so what they draw
+    // never moves its edge over the conversation.
+    let sidebar = if state.folded() {
+        egui::Panel::right("conversations sidebar folded").resizable(false).exact_size(SIDEBAR_FOLDED)
+    } else {
+        let widest = (panel.available_width() - CONVERSATION_LEAST).max(SIDEBAR_WIDTH);
+        egui::Panel::right("conversations sidebar").resizable(true).default_size(SIDEBAR_WIDTH).size_range(SIDEBAR_WIDTH..=widest)
+    };
+    sidebar.show(panel, |side| within_width(side, |side| {
         if state.folded() {
             if side.button("\u{2039}").on_hover_text("Shows the conversations").clicked() {
                 *asked = Some(ChatAsk::Fold);
@@ -9030,7 +9127,7 @@ fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conv
                 context_section(list, conversation, markdown, asked);
             }
         });
-    });
+    }));
 }
 
 /// Uses a theme from the next frame on, and keeps it for the next window.
@@ -9110,7 +9207,16 @@ fn context_section(list: &mut egui::Ui, conversation: &crabsim_chat::Conversatio
             row.weak("Asking the agent");
         });
     } else if let Some(breakdown) = conversation.breakdown() {
-        egui_commonmark::CommonMarkViewer::new().show(list, markdown, breakdown);
+        // Its tables as the conversation draws them, their cells wrapping, so the breakdown fits
+        // the sidebar (issue 291).
+        for block in crabsim_ui::markdown::blocks(breakdown) {
+            match block {
+                crabsim_ui::markdown::Block::Text(text) => {
+                    egui_commonmark::CommonMarkViewer::new().show(list, markdown, &text);
+                }
+                crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, &header, &rows),
+            }
+        }
     }
 }
 
@@ -9225,8 +9331,10 @@ fn chat_table(list: &mut egui::Ui, header: &[String], rows: &[Vec<String>]) {
             *want = want.max(natural(list, cell, false));
         }
     }
-    let room = (list.available_width() - GAP * (columns - 1) as f32).max(NARROWEST * columns as f32);
-    let widths = column_widths(&wants, room, NARROWEST);
+    // In a room narrower than every column at its narrowest, as the chat's sidebar can be, the
+    // columns share what there is rather than run past its edge (issue 291).
+    let room = (list.available_width() - GAP * (columns - 1) as f32).max(columns as f32);
+    let widths = column_widths(&wants, room, NARROWEST.min(room / columns as f32));
     list.add_space(4.0);
     let draw_row = |list: &mut egui::Ui, cells: &[String], bold: bool| {
         list.horizontal_top(|row| {
@@ -10882,6 +10990,60 @@ mod tests {
         let drawn = frame(&workspace, &mut panel);
         assert!(drawn.contains("Context Usage") && drawn.contains("MCP tools: 9k tokens"), "{drawn}");
         let problems = unreadable_frames(&workspace, &mut panel, "breakdown");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The agent's breakdown, a table far wider than the sidebar as Claude Code's `/context` gives
+    /// it, fits the sidebar, its cells wrapping, and nothing in the sidebar draws over the
+    /// conversation (issue 291).
+    const WIDE_BREAKDOWN: &str = r###"
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-c"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"context","description":"Show current context usage","input":null}]}}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"mcp__crabsim__get_status","kind":"other","status":"pending","rawInput":{"path":"line.json"},"_meta":{"claudeCode":{"toolName":"mcp__crabsim__get_status"}}}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"0123456789012345678901234567890123456789"}}]}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is verified."},"messageId":"m1"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"usage_update","used":20000,"size":200000}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+-> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-c","prompt":[{"type":"text","text":"/context"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"## Context Usage\n\n**Estimated usage by category**\n\n| Category | Tokens | Percentage |\n|---|---|---|\n| System prompt | 3.1k tokens | 1.6% |\n| MCP tools | 9.4k tokens | 4.7% |\n| mcp__crabsim__get_status, mcp__crabsim__start_run, mcp__crabsim__query_results | 2.2k tokens | 1.1% |\n"},"messageId":"m2"}}}
+<- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+"###;
+
+    #[test]
+    fn a_wide_breakdown_fits_the_sidebar_and_stays_off_the_conversation() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-wide-breakdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::parse(WIDE_BREAKDOWN).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let until = |workspace: &mut Workspace, done: &dyn Fn(&crabsim_chat::Conversation) -> bool| {
+            while !done(workspace.chat().unwrap().conversation()) {
+                assert!(std::time::Instant::now() < deadline);
+                workspace.poll_chat();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready);
+        workspace.chat_mut().unwrap().send("Where does line.json stand?");
+        until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready && conversation.header().context.is_some());
+        workspace.chat_mut().unwrap().ask_breakdown().unwrap();
+        until(&mut workspace, &|conversation| !conversation.breakdown_asked());
+        let mut panel = ChatPanel::default();
+        panel.toggle_sidebar();
+        let problems = unreadable_frames(&workspace, &mut panel, "wide breakdown");
         assert!(problems.is_empty(), "{}", problems.join("\n"));
         let _ = std::fs::remove_dir_all(&folder);
     }

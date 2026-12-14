@@ -255,3 +255,19 @@ fn with_no_model_open_there_is_nothing_to_act_on() {
     let shown = workspace.editors().unwrap();
     assert!(matches!(workspace.act(&shown, EditAction::Take), Err(ActRefusal::Refused(_))));
 }
+
+#[test]
+fn the_chat_header_says_who_holds_the_open_model_and_offers_take_or_release() {
+    let folder = Folder::new("chat-holder");
+    let mut workspace = open(&folder);
+    assert_eq!(editors(&workspace).holder("line.json"), ("Nobody holds it".to_string(), EditAction::Take));
+    let agent = folder.agent();
+    claim(&agent, "line.json", "find the bottleneck", "adding a mill");
+    assert_eq!(editors(&workspace).holder("line.json"), ("agent-1 holds it".to_string(), EditAction::Take));
+    act(&mut workspace, EditAction::Take);
+    assert_eq!(editors(&workspace).holder("line.json"), ("You hold it; agent-1 waits".to_string(), EditAction::Release));
+    act(&mut workspace, EditAction::Release);
+    agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    act(&mut workspace, EditAction::Take);
+    assert_eq!(editors(&workspace).holder("line.json"), ("You hold it".to_string(), EditAction::Release));
+}

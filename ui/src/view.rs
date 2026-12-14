@@ -294,6 +294,8 @@ pub struct MuMarker {
     pub length: f64,
     pub width: f64,
     pub rotation_degrees: f64,
+    /// Its MU kind, which its MU class gives, for its colour (`theme::mu_colour`).
+    pub kind: usize,
 }
 
 /// Which text the canvas shows, switched in turn by `i`. A conveyor's or a cross conveyor's name
@@ -1148,7 +1150,7 @@ impl ViewState {
             let reach = 0.3 * object.length.min(object.width);
             for side in Side::ALL {
                 let edge = object.side_middle(side);
-                let inside = object.from_local(scaled(side_local(side, object.length, object.width), 1.0 - 2.0 * reach / object.across(side)));
+                let inside = object.local_to_world(scaled(side_local(side, object.length, object.width), 1.0 - 2.0 * reach / object.across(side)));
                 match sides[side.index()] {
                     SideUse::Entry { .. } => arrows.push((edge, inside)),
                     SideUse::Exit { .. } => arrows.push((inside, edge)),
@@ -1634,6 +1636,7 @@ impl ViewState {
                     let (sin, cos) = heading.to_radians().sin_cos();
                     let before = centre.min(0.0);
                     markers.push(MuMarker {
+                        kind: usize::from(motion.kind),
                         mu: motion.mu_id,
                         holder: holder.id,
                         at: Point { x: holder.centre.x + at.x + cos * before, y: holder.centre.y + at.y + sin * before },
@@ -1656,7 +1659,15 @@ impl ViewState {
                     let start = side_local(side, holder.length, holder.width);
                     let (sin, cos) = heading.to_radians().sin_cos();
                     let local = Point { x: start.x + cos * centre, y: start.y + sin * centre };
-                    markers.push(MuMarker { mu: motion.mu_id, holder: holder.id, at: holder.from_local(local), length, width, rotation_degrees: holder.rotation_degrees + heading });
+                    markers.push(MuMarker {
+                        mu: motion.mu_id,
+                        holder: holder.id,
+                        at: holder.local_to_world(local),
+                        length,
+                        width,
+                        rotation_degrees: holder.rotation_degrees + heading,
+                        kind: usize::from(motion.kind),
+                    });
                 }
                 continue;
             }
@@ -1668,7 +1679,15 @@ impl ViewState {
                     let kind = size(mu);
                     let scale = (room / kind.length).min(room / kind.width).min(1.0);
                     let at = holder.place_spot(place as u16, layout.places);
-                    markers.push(MuMarker { mu, holder: holder.id, at, length: kind.length * scale, width: kind.width * scale, rotation_degrees: holder.rotation_degrees });
+                    markers.push(MuMarker {
+                    mu,
+                    holder: holder.id,
+                    at,
+                    length: kind.length * scale,
+                    width: kind.width * scale,
+                    rotation_degrees: holder.rotation_degrees,
+                    kind: usize::from(self.picture.kind_of(mu)),
+                });
                 }
                 continue;
             }
@@ -1682,7 +1701,15 @@ impl ViewState {
                 .fold(1.0_f64, f64::min);
             for (&mu, at) in contents.iter().zip(holder.mu_spots(contents.len())) {
                 let kind = size(mu);
-                markers.push(MuMarker { mu, holder: holder.id, at, length: kind.length * scale, width: kind.width * scale, rotation_degrees: holder.rotation_degrees });
+                markers.push(MuMarker {
+                    mu,
+                    holder: holder.id,
+                    at,
+                    length: kind.length * scale,
+                    width: kind.width * scale,
+                    rotation_degrees: holder.rotation_degrees,
+                    kind: usize::from(self.picture.kind_of(mu)),
+                });
             }
         }
         markers
@@ -1846,7 +1873,7 @@ impl ViewState {
             let (sin, cos) = last.heading_degrees.to_radians().sin_cos();
             return Some(Point { x: object.centre.x + last.at.x + cos * HANDLE_GAP, y: object.centre.y + last.at.y + sin * HANDLE_GAP });
         }
-        Some(object.from_local(Point { x: object.length / 2.0 + HANDLE_GAP, y: 0.0 }))
+        Some(object.local_to_world(Point { x: object.length / 2.0 + HANDLE_GAP, y: 0.0 }))
     }
 
     /// The object whose connect handle is within `within` metres of `floor`, the nearest if more
@@ -2394,20 +2421,23 @@ impl Shade {
 /// chart later, as red, green and blue from 0 to 1. Fixed for the whole app, so a colour always
 /// means the same state.
 pub fn rgb(shade: Shade) -> [f32; 3] {
+    // Each at least 3:1 against the canvas's ground (`theme::CANVAS`), kept apart by lightness as
+    // well as hue, so the states that matter most (busy, blocked, failed, idle) stay apart for
+    // the common colour blindnesses (spec issue 297, PR 1).
     match shade {
-        Shade::Unknown => [0.28, 0.29, 0.32],
-        Shade::Idle => [0.50, 0.52, 0.56],
-        Shade::Busy => [0.20, 0.70, 0.30],
-        Shade::Holding => [0.10, 0.62, 0.68],
-        Shade::Blocked => [0.95, 0.60, 0.10],
-        Shade::Paused => [0.25, 0.45, 0.95],
-        Shade::Failed => [0.90, 0.15, 0.15],
-        Shade::Stopped => [0.55, 0.08, 0.08],
-        Shade::Receiving => [0.60, 0.45, 0.85],
+        Shade::Unknown => [0.380, 0.416, 0.459],
+        Shade::Idle => [0.557, 0.576, 0.596],
+        Shade::Busy => [0.302, 0.725, 0.337],
+        Shade::Holding => [0.447, 0.702, 0.867],
+        Shade::Blocked => [0.988, 0.773, 0.208],
+        Shade::Paused => [0.251, 0.380, 0.859],
+        Shade::Failed => [0.918, 0.235, 0.196],
+        Shade::Stopped => [0.722, 0.188, 0.173],
+        Shade::Receiving => [0.722, 0.384, 0.824],
         // Greens beside Busy's, since handling is part of a Station's busy time: a lighter one
         // loading, a darker one unloading (ADR 0034).
-        Shade::Loading => [0.62, 0.82, 0.30],
-        Shade::Unloading => [0.10, 0.45, 0.22],
+        Shade::Loading => [0.408, 0.867, 0.722],
+        Shade::Unloading => [0.192, 0.545, 0.369],
     }
 }
 
@@ -2448,7 +2478,7 @@ impl ObjectView {
         }
         let (half_length, half_width) = (self.length / 2.0 + margin, self.width / 2.0 + margin);
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .map(|(sx, sy)| self.from_local(Point { x: sx * half_length, y: sy * half_width }))
+            .map(|(sx, sy)| self.local_to_world(Point { x: sx * half_length, y: sy * half_width }))
             .to_vec()
     }
 
@@ -2481,7 +2511,7 @@ impl ObjectView {
         (0..count)
             .map(|index| {
                 let (column, row) = (index % columns, index / columns);
-                self.from_local(Point {
+                self.local_to_world(Point {
                     x: (column as f64 + 0.5) * step_x - self.length / 2.0,
                     y: self.width / 2.0 - (row as f64 + 0.5) * step_y,
                 })
@@ -2547,7 +2577,7 @@ impl ObjectView {
     pub fn place_spot(&self, place: u16, places: u16) -> Point {
         let radius = self.table_radius() - self.place_radius(places);
         let angle = (180.0 - f64::from(place) * 360.0 / f64::from(places.max(1))).to_radians();
-        self.from_local(Point { x: radius * angle.cos(), y: radius * angle.sin() })
+        self.local_to_world(Point { x: radius * angle.cos(), y: radius * angle.sin() })
     }
 
     /// How big a place is drawn: as large as fits between its neighbours and inside the ring.
@@ -2557,14 +2587,14 @@ impl ObjectView {
         (outer * apart.sin() / (1.0 + apart.sin())).min(outer / 3.0)
     }
 
-    fn from_local(&self, local: Point) -> Point {
+    fn local_to_world(&self, local: Point) -> Point {
         let turned = rotate(local, self.rotation_degrees);
         Point { x: self.centre.x + turned.x, y: self.centre.y + turned.y }
     }
 
     /// The middle of a cross conveyor's side, on the floor.
     pub fn side_middle(&self, side: Side) -> Point {
-        self.from_local(side_local(side, self.length, self.width))
+        self.local_to_world(side_local(side, self.length, self.width))
     }
 
     /// How far it is across from `side` to the opposite side.

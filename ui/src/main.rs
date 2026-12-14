@@ -26,6 +26,7 @@ use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostU
 use clap::Parser;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
+use crabsim_ui::theme::{self, Theme};
 use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, SPINNER_FRAME};
 use crabsim_ui::view::{
     Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MAX_SPEED,
@@ -90,10 +91,13 @@ struct Opts {
 /// The models folder used when none is given.
 const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
 
-const BACKGROUND: Color = Color::srgb(0.10, 0.11, 0.13);
+/// The canvas's ground, the same in both themes, so a state keeps its colour (`theme::CANVAS`).
+const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], theme::CANVAS[2]);
 const CONNECTION: Color = Color::srgba(0.65, 0.67, 0.75, 0.6);
 const INSPECTOR_WIDTH: f32 = 280.0;
-const MODELS_WIDTH: f32 = 230.0;
+const MODELS_WIDTH: f32 = 240.0;
+/// The room the top bar's buttons for windows take: Performance, Log, Statistics, Status and Chat.
+const WINDOW_BUTTONS_WIDTH: f32 = 400.0;
 /// The model's name in the top bar, so the run controls after it never move.
 const NAME_WIDTH: f32 = 160.0;
 
@@ -105,6 +109,97 @@ fn shade_colour(shade: Shade) -> Color {
 fn shade_colour32(shade: Shade) -> egui::Color32 {
     let [r, g, b] = rgb(shade).map(|channel| (channel * 255.0).round() as u8);
     egui::Color32::from_rgb(r, g, b)
+}
+
+/// The theme in use, for drawing code that has no `Ui` at hand: set by `style_context`, which
+/// every egui context runs first in each pass.
+static THEME_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The theme's colours (ADR 0037, spec issue 297, PR 1): every colour of the panels comes from
+/// here, never written by hand.
+fn pal() -> &'static theme::Palette {
+    let light = THEME_IN_USE.load(std::sync::atomic::Ordering::Relaxed);
+    (if light { Theme::Light } else { Theme::Dark }).palette()
+}
+
+/// A theme's colour as egui takes it.
+fn c32(colour: theme::Rgb) -> egui::Color32 {
+    egui::Color32::from_rgb(colour[0], colour[1], colour[2])
+}
+
+/// Gives an egui context crabsim's fonts once, and its look whenever the theme changes, keeping
+/// which it has in the context's own memory, so each window's context is styled once.
+fn style_context(ctx: &egui::Context, theme: Theme) {
+    THEME_IN_USE.store(theme == Theme::Light, std::sync::atomic::Ordering::Relaxed);
+    let id = egui::Id::new("crabsim theme");
+    if ctx.data(|data| data.get_temp::<bool>(id)) == Some(theme == Theme::Light) {
+        return;
+    }
+    if ctx.data(|data| data.get_temp::<bool>(id)).is_none() {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("Inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../fonts/Inter-Regular.ttf"))));
+        fonts.font_data.insert("JetBrains Mono".into(), Arc::new(egui::FontData::from_static(include_bytes!("../fonts/JetBrainsMono-Regular.ttf"))));
+        // First, with egui's own after them for what they lack, such as emoji.
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".into());
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "JetBrains Mono".into());
+        ctx.set_fonts(fonts);
+    }
+    ctx.data_mut(|data| data.insert_temp(id, theme == Theme::Light));
+    let preference = if theme == Theme::Light { egui::Theme::Light } else { egui::Theme::Dark };
+    ctx.set_theme(preference);
+    ctx.set_visuals_of(preference, visuals(theme));
+    ctx.style_mut_of(preference, |style| {
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Small, FontId::new(theme::TEXT_SIZE, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(theme::TEXT_SIZE, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(theme::TEXT_SIZE, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(theme::HEADING_SIZE, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(theme::TEXT_SIZE, FontFamily::Monospace)),
+        ]
+        .into();
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.interact_size.y = 26.0;
+    });
+}
+
+/// egui's look from a theme's palette.
+fn visuals(theme: Theme) -> egui::Visuals {
+    let palette = theme.palette();
+    let mut visuals = if theme == Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    let line = egui::Stroke::new(1.0, c32(palette.line));
+    let outline = egui::Stroke::new(1.0, c32(palette.outline));
+    let text = egui::Stroke::new(1.0, c32(palette.text));
+    visuals.override_text_color = None;
+    visuals.weak_text_color = Some(c32(palette.muted));
+    visuals.hyperlink_color = c32(palette.accent);
+    visuals.panel_fill = c32(palette.panel);
+    visuals.window_fill = c32(palette.raised);
+    visuals.window_stroke = outline;
+    visuals.faint_bg_color = c32(palette.raised);
+    visuals.extreme_bg_color = c32(palette.window);
+    visuals.text_edit_bg_color = Some(c32(palette.window));
+    visuals.code_bg_color = c32(palette.raised);
+    visuals.warn_fg_color = c32(palette.note);
+    visuals.error_fg_color = c32(palette.problem);
+    visuals.selection.bg_fill = c32(palette.selection);
+    visuals.selection.stroke = egui::Stroke::new(1.0, c32(palette.selection_text));
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_fill = c32(palette.panel);
+    widgets.noninteractive.weak_bg_fill = c32(palette.panel);
+    widgets.noninteractive.bg_stroke = line;
+    widgets.noninteractive.fg_stroke = text;
+    for (state, fill) in [(&mut widgets.inactive, palette.raised), (&mut widgets.hovered, palette.hover), (&mut widgets.active, palette.selection), (&mut widgets.open, palette.hover)] {
+        state.bg_fill = c32(fill);
+        state.weak_bg_fill = c32(fill);
+        state.fg_stroke = text;
+    }
+    widgets.inactive.bg_stroke = outline;
+    widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c32(palette.accent));
+    widgets.active.bg_stroke = egui::Stroke::new(1.0, c32(palette.accent));
+    widgets.open.bg_stroke = outline;
+    visuals
 }
 
 const SHADES: [Shade; 11] = [
@@ -154,6 +249,8 @@ fn main() {
     // Whether the chat was out in a window of its own, and where that window was, kept beside the
     // agents (spec issue 174, PR 4).
     let remembered_file = home.map(|home| home.join(crabsim_ui::chat::REMEMBERED_FILE));
+    // The theme the user chose, dark until they choose (ADR 0037).
+    let theme = remembered_file.as_deref().map(Theme::read).unwrap_or_default();
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
     let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
@@ -289,6 +386,7 @@ fn main() {
             waker: None,
             clock: std::time::Instant::now(),
             main_wanted: false,
+            theme,
             remembered_file,
         })
         .insert_resource(Session(Mutex::new(session)))
@@ -448,6 +546,7 @@ fn chat_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<ChatWindow>,
     let Some((_, camera)) = own.0 else { return Ok(()) };
     let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
     let ctx = context.get_mut().clone();
+    style_context(&ctx, ui.theme);
     let ui = &mut *ui;
     let mut root = egui::Ui::new(ctx.clone(), "chat window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
     let asked = {
@@ -587,6 +686,7 @@ fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWind
     let Some((_, camera)) = own.0 else { return Ok(()) };
     let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
     let ctx = context.get_mut().clone();
+    style_context(&ctx, ui.theme);
     let ui = &mut *ui;
     let mut root = egui::Ui::new(ctx.clone(), "status window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
     let asked = {
@@ -709,6 +809,7 @@ fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<Perfo
     let Some((_, camera)) = own.0 else { return Ok(()) };
     let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
     let ctx = context.get_mut().clone();
+    style_context(&ctx, ui.theme);
     let view = &ui.view;
     let mut root = egui::Ui::new(ctx.clone(), "performance window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
     egui::Frame::new().fill(root.visuals().panel_fill).inner_margin(12.0).show(&mut root, |panel| {
@@ -1163,6 +1264,8 @@ struct Ui {
     main_wanted: bool,
     /// Where crabsim remembers the chat between windows, in its own folder for the user, if it has one.
     remembered_file: Option<PathBuf>,
+    /// The window's theme, dark by default, kept in `remembered_file` (spec issue 297, PR 1).
+    theme: Theme,
 }
 
 /// An undo or redo the user is asked about first.
@@ -1448,7 +1551,6 @@ const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
 /// A press that moves less than this, in logical pixels, is a click rather than a drag.
 const CLICK_SLOP: f32 = 4.0;
 const SELECTION: Color = Color::srgb(1.0, 1.0, 1.0);
-const MU_COLOUR: Color = Color::srgb(0.96, 0.96, 0.93);
 /// The arrow along a conveyor saying which way it goes: faint, under its MUs.
 const BELT_DIRECTION: Color = Color::srgba(1.0, 1.0, 1.0, 0.35);
 /// The way straight across a cross conveyor: fainter still, so its side arrows stand out.
@@ -1557,8 +1659,28 @@ struct WorldCamera;
 struct MuPool {
     entities: Vec<Entity>,
     shown: usize,
-    mesh: Handle<Mesh>,
+    /// A framed square for each of `theme::MU_COLOURS`, for the MU kinds in turn.
+    meshes: Vec<Handle<Mesh>>,
     material: Handle<StandardMaterial>,
+}
+
+/// A square of a metre in an MU colour, framed in `theme::MU_FRAME` so it shows on any state's
+/// colour (spec issue 297, PR 1), its colours as the mesh's own, so one material serves all.
+fn mu_mesh(colour: theme::Rgb) -> Mesh {
+    const INNER: f32 = 0.38;
+    let linear = |rgb: theme::Rgb| Color::srgb_u8(rgb[0], rgb[1], rgb[2]).to_linear().to_f32_array();
+    let mut positions = Vec::with_capacity(8);
+    let mut colours = Vec::with_capacity(8);
+    for (half, z, rgb) in [(0.5, 0.0, theme::MU_FRAME), (INNER, 0.001, colour)] {
+        positions.extend([[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]]);
+        colours.extend([linear(rgb); 4]);
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 8])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; 8])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+        .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]))
 }
 
 fn setup(
@@ -1571,6 +1693,9 @@ fn setup(
         Camera3d::default(),
         Projection::Orthographic(OrthographicProjection::default_3d()),
         Transform::from_xyz(0.0, 0.0, 100.0).looking_at(Vec3::ZERO, Vec3::Y),
+        // The states' colours as `view::rgb` gives them, which their contrast is tested on, not
+        // shifted by a tone curve.
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
         WorldCamera,
     ));
     let materials: HashMap<Shade, Handle<StandardMaterial>> = SHADES
@@ -1585,8 +1710,8 @@ fn setup(
     commands.insert_resource(MuPool {
         entities: Vec::new(),
         shown: 0,
-        mesh: meshes.add(Rectangle::new(1.0, 1.0)),
-        material: material_assets.add(StandardMaterial { base_color: MU_COLOUR, unlit: true, ..default() }),
+        meshes: theme::MU_COLOURS.iter().map(|&colour| meshes.add(mu_mesh(colour))).collect(),
+        material: material_assets.add(StandardMaterial { base_color: Color::WHITE, unlit: true, ..default() }),
     });
 }
 
@@ -1971,7 +2096,7 @@ fn place_mus(
     mut commands: Commands,
     ui: Res<Ui>,
     mut pool: ResMut<MuPool>,
-    mut drawn: Query<(&mut Transform, &mut Visibility)>,
+    mut drawn: Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
 ) {
     let markers = ui.camera.map(|camera| ui.view.mu_markers(&camera)).unwrap_or_default();
     let pool = &mut *pool;
@@ -1982,9 +2107,14 @@ fn place_mus(
             // A little short of its footprint, so MUs closed up still show apart.
             scale: Vec3::new((marker.length as f32 * 0.94).max(0.05), (marker.width as f32 * 0.94).max(0.05), 1.0),
         };
+        // Its MU class's colour, by its kind.
+        let mesh = &pool.meshes[marker.kind % pool.meshes.len()];
         match pool.entities.get(index) {
             Some(&entity) => {
-                if let Ok((mut transform, mut visibility)) = drawn.get_mut(entity) {
+                if let Ok((mut transform, mut visibility, mut drawn_mesh)) = drawn.get_mut(entity) {
+                    if drawn_mesh.0 != *mesh {
+                        drawn_mesh.0 = mesh.clone();
+                    }
                     if *transform != wanted {
                         *transform = wanted;
                     }
@@ -1994,13 +2124,13 @@ fn place_mus(
                 }
             }
             None => {
-                let entity = commands.spawn((Mesh3d(pool.mesh.clone()), MeshMaterial3d(pool.material.clone()), wanted)).id();
+                let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(pool.material.clone()), wanted)).id();
                 pool.entities.push(entity);
             }
         }
     }
     for &entity in pool.entities.iter().take(pool.shown).skip(markers.len()) {
-        if let Ok((_, mut visibility)) = drawn.get_mut(entity) {
+        if let Ok((_, mut visibility, _)) = drawn.get_mut(entity) {
             *visibility = Visibility::Hidden;
         }
     }
@@ -2137,6 +2267,7 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
 
 fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, proxy: Res<EventLoopProxyWrapper>) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
+    style_context(&ctx, ui.theme);
     if ui.waker.is_none() {
         let proxy = (**proxy).clone();
         ui.waker = Some(Arc::new(move || {
@@ -2209,11 +2340,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         None
     };
     // Esc in a field gives the keyboard back to the canvas.
-    if !keyboard_free && ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !dialog_open {
-        if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+    if !keyboard_free && ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !dialog_open
+        && let Some(focused) = ctx.memory(|memory| memory.focused()) {
             ctx.memory_mut(|memory| memory.surrender_focus(focused));
         }
-    }
     // Steps asked for with a count go one a frame, each once the one before allows it.
     let key_request = key_request.or_else(|| pending_step(ui));
     // The next line of a macro that holds window commands.
@@ -2310,24 +2440,24 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let marker = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.marker(path));
     if let Some(marker) = marker {
         let shown = egui::Panel::top("claim marker")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(70, 50, 110)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.claim)).inner_margin(6.0))
             .show(&mut root, |panel| {
-                panel.colored_label(egui::Color32::WHITE, marker);
+                panel.colored_label(c32(pal().notice_text), marker);
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
     if let Some(banner) = ui.workspace.banner() {
         let shown = egui::Panel::top("folder banner")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(110, 80, 20)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.folder)).inner_margin(6.0))
             .show(&mut root, |panel| {
-                panel.colored_label(egui::Color32::WHITE, banner);
+                panel.colored_label(c32(pal().notice_text), banner);
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
     if let Some(agent) = ui.workspace.rust_wanted() {
         let mut answer = None;
         let shown = egui::Panel::top("rust card")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(40, 80, 60)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.rust)).inner_margin(6.0))
             .show(&mut root, |panel| {
                 panel.horizontal_wrapped(|row| {
                     let words = format!(
@@ -2335,7 +2465,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         crabsim_catalogue::rust::RUST_VERSION,
                         crabsim_catalogue::rust::download_megabytes()
                     );
-                    row.colored_label(egui::Color32::WHITE, words);
+                    row.colored_label(c32(pal().notice_text), words);
                     if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
                         answer = Some(Some(false));
                     }
@@ -2360,9 +2490,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if ui.view.model_changed() {
         let shown = egui::Panel::top("model changed banner")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(30, 70, 110)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.changed)).inner_margin(6.0))
             .show(&mut root, |panel| {
-                panel.colored_label(egui::Color32::WHITE, "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
+                panel.colored_label(c32(pal().notice_text), "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
             });
         bottom_of_bars = shown.response.rect.bottom();
     }
@@ -2370,11 +2500,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let (function, at, mu) = break_words(&ui.view, &ui.workspace, hit);
         let mut next = false;
         let banner = egui::Panel::top("breakpoint banner")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(110, 60, 20)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.breakpoint)).inner_margin(6.0))
             .show(&mut root, |panel| {
                 panel.horizontal(|row| {
                     let words = format!("Halted at a breakpoint at {}: {function}{at}{mu}.", format_time(hit.time));
-                    row.colored_label(egui::Color32::WHITE, words);
+                    row.colored_label(c32(pal().notice_text), words);
                     next = row.button("Next hook").on_hover_text("Go on to the next call of any code, and halt there").clicked();
                 });
             });
@@ -2388,7 +2518,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if let Some(error) = ui.view.error() {
         let banner = egui::Panel::top("error banner")
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(120, 25, 25)).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(c32(pal().notices.error)).inner_margin(6.0))
             .show(&mut root, |panel| error_banner(panel, error, ui.view.run_failed()));
         bottom_of_bars = banner.response.rect.bottom();
     }
@@ -3213,7 +3343,7 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
     if workspace.changed_outside() {
         ui.add_space(8.0);
         ui.separator();
-        ui.label(egui::RichText::new("Changed outside crabsim").strong().color(egui::Color32::from_rgb(240, 200, 80)));
+        ui.label(egui::RichText::new("Changed outside crabsim").strong().color(c32(pal().note)));
         ui.label(egui::RichText::new("It was written past crabsim, or crabsim never saved it, so neither you nor agents can change it through crabsim until it's adopted. It runs all the same.").weak());
         if ui.button("Adopt").on_hover_text("Accept the file as it is").clicked() {
             error = workspace.adopt().err();
@@ -3222,7 +3352,7 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
     if let Some(report) = workspace.problems().cloned() {
         ui.add_space(8.0);
         ui.separator();
-        ui.label(egui::RichText::new(format!("{} can't run", report.path)).strong().color(egui::Color32::from_rgb(240, 120, 120)));
+        ui.label(egui::RichText::new(format!("{} can't run", report.path)).strong().color(c32(pal().problem)));
         for line in &report.summary {
             ui.label(egui::RichText::new(line).weak());
         }
@@ -3389,7 +3519,7 @@ fn several_view(
                     }
                 }
                 Err(problem) => {
-                    ui.colored_label(egui::Color32::from_rgb(240, 120, 120), problem);
+                    ui.colored_label(c32(pal().problem), problem);
                 }
             }
         }
@@ -4014,6 +4144,35 @@ fn top_bar(
             SessionStatus::Failed => "Run error",
         });
     });
+    let mut windows_fit = true;
+    let mut window_buttons = |ui: &mut egui::Ui| {
+        let hint = "The run so far in a window of its own: each Drain's throughput, every Station's shares of time, the Buffers and the likely bottleneck (t2)";
+        let chat = "Talk to an agent, such as Claude Code, beside the model: it changes models through crabsim's operations, and every call it makes shows (t6 opens it, C shows or hides it)";
+        if ui.selectable_label(*chat_shown, "Chat").on_hover_text(chat).clicked() {
+            *chat_shown = !*chat_shown;
+        }
+        // Read from the model file, so it says so with the window closed.
+        let waiting = workspace.waiting_for_user();
+        let label = if waiting > 0 { format!("Status \u{b7} {waiting} waiting") } else { "Status".to_string() };
+        let status_hint = "Where the model stands, in a window of its own: what it must do and whether it does, the requests waiting for your answer, and what to do next (t5)";
+        if ui.selectable_label(status.0, label).on_hover_text(status_hint).clicked() {
+            *status.1 = true;
+        }
+        if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
+            *statistics_open = !*statistics_open;
+        }
+        // Only for a model with code, or lines already logged.
+        if workspace.model().has_code() || view.code_log().lines().len() > 0 {
+            let log_hint = "The lines your model's code logs, as the run computes them: those ahead of shown time greyed (t7)";
+            if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
+                *log_open = !*log_open;
+            }
+        }
+        let performance_hint = "How fast the run computes, in a window of its own for a second screen: crabsim's own part and your code's, each function's calls (t8)";
+        if ui.selectable_label(*performance_open, "Performance").on_hover_text(performance_hint).clicked() {
+            *performance_open = !*performance_open;
+        }
+    };
     ui.horizontal(|ui| {
         const END_HINT: &str = "A time at which the run halts by itself, exactly there, such as 8h, 8:00:00 or 30d. Start goes no further until it is moved or cleared.";
         ui.label("End at").on_hover_text(END_HINT);
@@ -4082,7 +4241,7 @@ fn top_bar(
             request = Some(Request::Speed(speed));
         }
         if let Some(achieved) = view.achieved_speed() {
-            ui.colored_label(egui::Color32::from_rgb(240, 170, 60), format!("reaching {achieved:.0}×"))
+            ui.colored_label(c32(pal().note), format!("reaching {achieved:.0}×"))
                 .on_hover_text("Playback can't keep up with the speed asked for");
         }
         ui.separator();
@@ -4095,36 +4254,16 @@ fn top_bar(
                 request = Some(Request::TimeMode(mode));
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let hint = "The run so far in a window of its own: each Drain's throughput, every Station's shares of time, the Buffers and the likely bottleneck (t2)";
-            let chat = "Talk to an agent, such as Claude Code, beside the model: it changes models through crabsim's operations, and every call it makes shows (t6 opens it, C shows or hides it)";
-            if ui.selectable_label(*chat_shown, "Chat").on_hover_text(chat).clicked() {
-                *chat_shown = !*chat_shown;
-            }
-            // Read from the model file, so it says so with the window closed.
-            let waiting = workspace.waiting_for_user();
-            let label = if waiting > 0 { format!("Status \u{b7} {waiting} waiting") } else { "Status".to_string() };
-            let status_hint = "Where the model stands, in a window of its own: what it must do and whether it does, the requests waiting for your answer, and what to do next (t5)";
-            let (status_open, status_clicked) = status;
-            if ui.selectable_label(status_open, label).on_hover_text(status_hint).clicked() {
-                *status_clicked = true;
-            }
-            if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
-                *statistics_open = !*statistics_open;
-            }
-            // Only for a model with code, or lines already logged.
-            if workspace.model().has_code() || view.code_log().lines().len() > 0 {
-                let log_hint = "The lines your model's code logs, as the run computes them: those ahead of shown time greyed (t7)";
-                if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
-                    *log_open = !*log_open;
-                }
-            }
-            let performance_hint = "How fast the run computes, in a window of its own for a second screen: crabsim's own part and your code's, each function's calls (t8)";
-            if ui.selectable_label(*performance_open, "Performance").on_hover_text(performance_hint).clicked() {
-                *performance_open = !*performance_open;
-            }
-        });
+        // The windows' buttons at the row's right end, or on a row of their own when 14-point
+        // text leaves them no room there (spec issue 297, PR 1; PR 2 makes the bar one row).
+        windows_fit = ui.available_width() >= WINDOW_BUTTONS_WIDTH;
+        if windows_fit {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut window_buttons);
+        }
     });
+    if !windows_fit {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut window_buttons);
+    }
     if !view.marks().is_empty() {
         timeline(ui, view);
     }
@@ -4138,12 +4277,12 @@ fn timeline(ui: &mut egui::Ui, view: &ViewState) {
     let end = view.marks().iter().map(|mark| mark.at).max().unwrap_or(shown).max(shown).as_millis().max(1);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    let line = egui::Stroke::new(1.0, egui::Color32::from_gray(90));
+    let line = egui::Stroke::new(1.0, c32(pal().outline));
     painter.line_segment([rect.left_center(), rect.right_center()], line);
     for (index, mark) in view.marks().iter().enumerate() {
         let x = rect.left() + rect.width() * (mark.at.as_millis() as f64 / end as f64) as f32;
         let tick = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(4.0, rect.height()));
-        painter.rect_filled(tick, 1.0, egui::Color32::from_rgb(240, 200, 80));
+        painter.rect_filled(tick, 1.0, c32(pal().note));
         let hover = ui.interact(tick.expand2(egui::vec2(3.0, 0.0)), ui.id().with(("mark", index)), egui::Sense::hover());
         hover.on_hover_text(format!("{}  {}", format_time_exact(mark.at), view.describe(mark)));
     }
@@ -4152,10 +4291,10 @@ fn timeline(ui: &mut egui::Ui, view: &ViewState) {
 /// The last error the session reported. A run error says how to get going again.
 fn error_banner(ui: &mut egui::Ui, error: &str, run_failed: bool) {
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(egui::Color32::WHITE, error);
+        ui.colored_label(c32(pal().notice_text), error);
         if run_failed {
             ui.colored_label(
-                egui::Color32::from_rgb(255, 210, 210),
+                c32(pal().notice_text),
                 "Reset, step back or go back to an earlier time to continue.",
             );
         }
@@ -4557,6 +4696,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
 }
 
 /// What an object window shows, in its sections, in order. Returns what it was asked for.
+#[allow(clippy::too_many_arguments)]
 fn object_window_contents(
     window: &mut egui::Ui,
     stream: u64,
@@ -5005,9 +5145,6 @@ fn percent_interval(interval: Interval) -> String {
     format!("{:.1} ± {:.1} %", interval.mean * 100.0, interval.half_width * 100.0)
 }
 
-/// Notes that ask the user to do something, such as run longer.
-const NOTE_COLOUR: egui::Color32 = egui::Color32::from_rgb(240, 200, 80);
-
 /// The run so far: each Drain's throughput and lead time, the likely bottleneck with its
 /// neighbours as evidence, and every Station's shares of time, sorted by a column clicked.
 /// Returns an object whose name was clicked, to select it.
@@ -5170,14 +5307,14 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
                 .on_hover_text("Each period's figures are one sample, and the interval comes from how much they vary between periods. Narrower takes a longer run.");
         } else {
             ui.colored_label(
-                NOTE_COLOUR,
+                c32(pal().note),
                 format!("Run longer: {} of {MIN_PERIODS} measuring periods of {length}, before anything says how sure it is.", periods.complete),
             );
         }
     }
     if let Some(longest) = results.short_against {
         ui.colored_label(
-            NOTE_COLOUR,
+            c32(pal().note),
             format!(
                 "Periods are short against the model's failures, {} between failures or repairs at the longest, so the intervals may be too narrow. Make the period at least {} after Reset.",
                 format_time(longest),
@@ -5209,7 +5346,7 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     // A finding comes first: everything below may read as fine while a cycle is stuck for good.
     for gridlock in &results.gridlocks {
         ui.horizontal_wrapped(|row| {
-            row.colored_label(NOTE_COLOUR, "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
+            row.colored_label(c32(pal().note), "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
             for (id, name) in &gridlock.objects {
                 pick(row, *id, name, &mut chosen);
                 row.label(">");
@@ -5217,7 +5354,7 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             if let Some((id, name)) = gridlock.objects.first() {
                 pick(row, *id, name, &mut chosen);
             }
-            row.colored_label(NOTE_COLOUR, format!("each wait for the next for good, holding {}.", mus_words(&gridlock.mus)));
+            row.colored_label(c32(pal().note), format!("each wait for the next for good, holding {}.", mus_words(&gridlock.mus)));
         });
     }
     if !results.gridlocks.is_empty() {
@@ -5248,7 +5385,7 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             });
             if let Some(runner_up) = &results.too_close {
                 ui.colored_label(
-                    NOTE_COLOUR,
+                    c32(pal().note),
                     format!("Too close to call: {} and {runner_up} can't be told apart yet, since their busy-or-interrupted intervals overlap.", likely.instance),
                 );
             }
@@ -5479,7 +5616,7 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
         ui.add_space(4.0);
     }
     if let Some(note) = note {
-        ui.colored_label(egui::Color32::from_rgb(240, 200, 80), note);
+        ui.colored_label(c32(pal().note), note);
         ui.add_space(4.0);
     }
     let claim_lines = |ui: &mut egui::Ui, path: &str, claim: &Claim| {
@@ -5675,11 +5812,11 @@ enum StatusAsk {
 /// A verdict as a word and its colour, as the Status window marks a line.
 fn verdict_mark(line: &ExpectationLine) -> (&'static str, egui::Color32) {
     match (line.verdict.as_deref(), line.current) {
-        (Some("met"), true) => ("met", egui::Color32::from_rgb(80, 200, 120)),
-        (Some("undecided"), true) => ("undecided", egui::Color32::from_rgb(240, 200, 80)),
-        (Some(_), false) => ("before a change", egui::Color32::GRAY),
-        (Some(_), true) => ("not met", egui::Color32::from_rgb(230, 90, 80)),
-        (None, _) => ("unchecked", egui::Color32::GRAY),
+        (Some("met"), true) => ("met", c32(pal().met)),
+        (Some("undecided"), true) => ("undecided", c32(pal().note)),
+        (Some(_), false) => ("before a change", c32(pal().muted)),
+        (Some(_), true) => ("not met", c32(pal().problem)),
+        (None, _) => ("unchecked", c32(pal().muted)),
     }
 }
 
@@ -5747,7 +5884,7 @@ fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &Again
     if let Err(why) = &checked
         && !edit.text.trim().is_empty()
     {
-        prose_in(ui, why, egui::Color32::from_rgb(230, 120, 110));
+        prose_in(ui, why, c32(pal().problem));
     }
     ui.horizontal(|row| {
         row.label("Stage");
@@ -5775,7 +5912,7 @@ fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &Again
         });
     });
     if let Err(why) = &observations {
-        ui.colored_label(egui::Color32::from_rgb(230, 120, 110), why);
+        ui.colored_label(c32(pal().problem), why);
     }
     (checked.is_ok() && observations.is_ok(), field)
 }
@@ -5847,7 +5984,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
     };
     let keyboard = state.take_keyboard_wish();
     let scroll_to = state.take_scroll();
-    let red = egui::Color32::from_rgb(230, 120, 110);
+    let red = c32(pal().problem);
 
     // ---- Stages ----
     ui.horizontal_wrapped(|row| {
@@ -5865,8 +6002,8 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             let text = egui::RichText::new(name);
             let label = if at == reached {
                 row.label(text.strong().color(match at {
-                    2 => egui::Color32::from_rgb(80, 200, 120),
-                    1 => egui::Color32::from_rgb(120, 180, 240),
+                    2 => c32(pal().met),
+                    1 => c32(pal().accent),
                     _ => row.visuals().strong_text_color(),
                 }))
             } else if at < reached {
@@ -5916,7 +6053,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             let faint = inside.visuals().weak_text_color();
             prose_in(inside, &latest, faint);
             for finding in &check.findings {
-                prose_in(inside, &format!("Gridlock: {}", finding.says), NOTE_COLOUR).on_hover_text(GRIDLOCK_HOVER);
+                prose_in(inside, &format!("Gridlock: {}", finding.says), c32(pal().note)).on_hover_text(GRIDLOCK_HOVER);
             }
         });
         let wanted = state.take_field_wish(&format!("stage {stage}"));
@@ -5956,7 +6093,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         }
     }
     if let Some(note) = &state.note {
-        prose_in(ui, note, egui::Color32::from_rgb(240, 200, 80));
+        prose_in(ui, note, c32(pal().note));
     }
 
     // ---- The next step ----
@@ -6193,7 +6330,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                                         prose(inside, said);
                                     }),
                                     Some(Err(error)) => {
-                                        inside.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+                                        inside.colored_label(c32(pal().problem), error);
                                     }
                                     None => {}
                                 }
@@ -6561,11 +6698,10 @@ fn place_field(ui: &mut egui::Ui, text: &mut String, names: &[String], salt: imp
     }
     // Left by a click on the list, the click picks the name; left otherwise, what was typed is it.
     if field.lost_focus() && !over_list {
-        if ui.input(|input| input.key_pressed(egui::Key::Enter)) && !names.iter().any(|name| name == text.trim()) {
-            if let Some(&first) = suggestions.first() {
+        if ui.input(|input| input.key_pressed(egui::Key::Enter)) && !names.iter().any(|name| name == text.trim())
+            && let Some(&first) = suggestions.first() {
                 *text = first.to_string();
             }
-        }
         given = true;
         open = false;
     }
@@ -6848,7 +6984,7 @@ fn attributes_section(
                 }
                 Ok(serde_json::Value::Null) => {
                     ui.colored_label(
-                        egui::Color32::from_rgb(240, 120, 120),
+                        c32(pal().problem),
                         "Its class gives it failures, and a model file can't take them off one instance. Change the class, or give this one its own class.",
                     );
                 }
@@ -6863,12 +6999,12 @@ fn attributes_section(
                     }
                 }
                 Err(problem) => {
-                    ui.colored_label(egui::Color32::from_rgb(240, 120, 120), problem);
+                    ui.colored_label(c32(pal().problem), problem);
                 }
             }
         }
         if let Some((_, refusal, again)) = refused.filter(|(attribute, _, _)| *attribute == view.attribute) {
-            ui.colored_label(egui::Color32::from_rgb(240, 120, 120), refusal.to_string());
+            ui.colored_label(c32(pal().problem), refusal.to_string());
             match (refusal, again) {
                 (Refusal::NotEditor(_), Some(change)) => {
                     if ui.small_button("Change anyway").on_hover_text("Make this one change while the agent keeps its right").clicked() {
@@ -6903,7 +7039,7 @@ fn path_fields(ui: &mut egui::Ui, rows: &mut crabsim_ui::attributes::PathRows, l
     let mut action = None;
     let problems = rows.problems(limits.0, limits.1, limits.2);
     let count = rows.rows.len();
-    let problem_colour = egui::Color32::from_rgb(240, 120, 120);
+    let problem_colour = c32(pal().problem);
     // In a grid, so each column lines up whatever kind each row is.
     egui::Grid::new((salt, "segments")).num_columns(8).spacing([4.0, 2.0]).show(ui, |grid| {
         for (index, row) in rows.rows.iter_mut().enumerate() {
@@ -7513,6 +7649,18 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
 /// During a run only process times can change, as interventions.
 fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Option<Request> {
     use crabsim_catalogue::commands::{parse, Context, Parsed, WindowCommand};
+    // `:theme dark` or `:theme light`, or `:theme` alone to switch: the window's own, so the
+    // catalogue's parser never sees it (spec issue 297, PR 1).
+    if let Some(rest) = line.trim().strip_prefix("theme")
+        && (rest.is_empty() || rest.starts_with(' '))
+    {
+        let other = if ui.theme == Theme::Dark { Theme::Light } else { Theme::Dark };
+        match if rest.trim().is_empty() { Some(other) } else { Theme::parse(rest) } {
+            Some(theme) => set_theme(ui, theme),
+            None => ui.view.show_error(format!("There is no theme {}: dark or light", rest.trim())),
+        }
+        return None;
+    }
     let selected = ui.view.selected().map(|id| ui.view.objects()[id as usize].name.clone());
     let at = ui.camera.map_or((0.0, 0.0), |camera| (camera.centre.x, camera.centre.y));
     // An agent's macro shows its commands the first time it runs.
@@ -7933,7 +8081,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                 ui.label(egui::RichText::new(format!("{more}{} route{} in all", found.count, plural(found.count as usize))).weak().small());
             }
             Some(Err(error)) => {
-                ui.colored_label(egui::Color32::from_rgb(240, 120, 120), error);
+                ui.colored_label(c32(pal().problem), error);
             }
             None => {}
         }
@@ -8005,7 +8153,7 @@ fn paths_labels(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui:
             let (mark, colour) = if strategy.code.is_some() {
                 ("C", egui::Color32::from_rgb(120, 200, 240))
             } else if !strategy.rules.is_empty() {
-                ("R", egui::Color32::from_rgb(240, 200, 80))
+                ("R", c32(pal().note))
             } else if strategy.weighted {
                 ("W", green)
             } else {
@@ -8081,7 +8229,7 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<crabsim_ui::wor
     let title = format!("Validate {}", ui.workspace.opened().unwrap_or("the model"));
     egui::Window::new(title).id(egui::Id::new("validation")).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
         Err(error) => {
-            window.colored_label(egui::Color32::from_rgb(240, 120, 120), error);
+            window.colored_label(c32(pal().problem), error);
         }
         Ok(issues) if issues.is_empty() => {
             window.label("No problems and no warnings.");
@@ -8098,7 +8246,7 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<crabsim_ui::wor
             egui::ScrollArea::vertical().max_height(320.0).show(window, |list| {
                 for issue in issues {
                     let (kind, colour) =
-                        if issue.warning { ("Warning", egui::Color32::from_rgb(230, 190, 90)) } else { ("Problem", egui::Color32::from_rgb(240, 120, 120)) };
+                        if issue.warning { ("Warning", c32(pal().note)) } else { ("Problem", c32(pal().problem)) };
                     list.horizontal_wrapped(|row| {
                         row.label(egui::RichText::new(kind).color(colour).strong());
                         let what = issue.name.as_deref().map_or(String::new(), |name| format!("{name}: "));
@@ -8352,7 +8500,8 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
         let at = camera.to_screen(view.objects()[id as usize].centre, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
         let font = egui::FontId::proportional(text_size);
-        painter.text(at, egui::Align2::CENTER_CENTER, count.to_string(), font, egui::Color32::from_gray(15));
+        let ink = theme::ink_on(theme::from_floats(rgb(view.shade(id))));
+        painter.text(at, egui::Align2::CENTER_CENTER, count.to_string(), font, egui::Color32::from_rgb(ink[0], ink[1], ink[2]));
     }
 }
 
@@ -8601,11 +8750,10 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             }
         }
         ChatAsk::Profile(name) => {
-            if let Some(waker) = ui.waker.clone() {
-                if let Err(why) = ui.workspace.set_profile(&name, waker) {
+            if let Some(waker) = ui.waker.clone()
+                && let Err(why) = ui.workspace.set_profile(&name, waker) {
                     ui.build_error = Some(why);
                 }
-            }
             ui.chat.comments.clear();
             ui.chat.want_keyboard();
         }
@@ -8759,7 +8907,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             });
         });
         match workspace.profile_refused() {
-            Some(why) => panel.add(egui::Label::new(egui::RichText::new(why).color(egui::Color32::from_rgb(230, 120, 110))).wrap()),
+            Some(why) => panel.add(egui::Label::new(egui::RichText::new(why).color(c32(pal().problem))).wrap()),
             None => panel.label("The chat needs a models folder for its agent to work in."),
         };
         return asked;
@@ -8773,7 +8921,8 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     panel.add_space(4.0);
     panel.horizontal(|row| {
         let name = header.agent.clone().unwrap_or_else(|| "Starting the agent".to_string());
-        row.strong(name).on_hover_text(format!("Started with: {}", workspace.agent_line()));
+        // The buttons first, from the right, and the agent's name in what room is left, cut short
+        // with all of it on hover, so the two never overlap at 14 points.
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             where_the_chat_shows(row, state, &mut asked);
             if conversation.lists_earlier() {
@@ -8791,6 +8940,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             if agent.home().is_some() && row.button("Change agent").on_hover_text("Ends this conversation and shows the agents to choose from").clicked() {
                 asked = Some(ChatAsk::ChangeAgent);
             }
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                row.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate())
+                    .on_hover_text(format!("{name}, started with: {}", workspace.agent_line()));
+            });
         });
     });
     if let Some(title) = &header.title {
@@ -8957,11 +9110,10 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
                 if row.button("Start the agent again").on_hover_text("A new conversation with a new agent").clicked() {
                     asked = Some(ChatAsk::Restart);
                 }
-            } else if row.button("Send").on_hover_text("Sends what you wrote (Enter)").clicked() {
-                if let Some(text) = state.take_draft() {
+            } else if row.button("Send").on_hover_text("Sends what you wrote (Enter)").clicked()
+                && let Some(text) = state.take_draft() {
                     asked = Some(ChatAsk::Send(text, attached.clone()));
                 }
-            }
         });
         foot.add_space(4.0);
     });
@@ -9059,6 +9211,17 @@ fn conversations_sidebar(panel: &mut egui::Ui, conversation: &crabsim_chat::Conv
             }
         });
     });
+}
+
+/// Uses a theme from the next frame on, and keeps it for the next window.
+fn set_theme(ui: &mut Ui, theme: Theme) {
+    ui.theme = theme;
+    ui.key_note = Some(format!("The {} theme", theme.name()));
+    if let Some(file) = &ui.remembered_file
+        && let Err(error) = theme.write(file)
+    {
+        ui.build_error = Some(format!("The theme couldn't be kept for next time: {error}"));
+    }
 }
 
 /// Each part's colour in the Context section.
@@ -9303,7 +9466,7 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
         ChatEntry::User { text, steered, attached, waits } => {
             list.add_space(6.0);
             // A message sent while the agent works shows dimmed until the agent takes it in (#233).
-            let fill = if *waits { egui::Color32::from_rgb(34, 38, 46) } else { egui::Color32::from_rgb(40, 52, 72) };
+            let fill = if *waits { c32(pal().cards.waiting) } else { c32(pal().cards.mine) };
             egui::Frame::new().fill(fill).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
                 inside.set_width(inside.available_width());
                 if *waits {
@@ -9337,10 +9500,10 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
         ChatEntry::Tool(call) if call.hidden => {}
         ChatEntry::Tool(call) => {
             let (mark, colour) = match call.status {
-                crabsim_chat::ToolStatus::Pending => ("waits", egui::Color32::GRAY),
-                crabsim_chat::ToolStatus::InProgress => ("runs", egui::Color32::from_rgb(220, 180, 80)),
-                crabsim_chat::ToolStatus::Completed => ("done", egui::Color32::from_rgb(110, 190, 110)),
-                crabsim_chat::ToolStatus::Failed => ("failed", egui::Color32::from_rgb(220, 90, 90)),
+                crabsim_chat::ToolStatus::Pending => ("waits", c32(pal().muted)),
+                crabsim_chat::ToolStatus::InProgress => ("runs", c32(pal().working)),
+                crabsim_chat::ToolStatus::Completed => ("done", c32(pal().met)),
+                crabsim_chat::ToolStatus::Failed => ("failed", c32(pal().problem)),
             };
             // Backticks in the agent's titles, such as Claude Code's, drawn as code (spec issue 174, PR 6).
             let line = marked(list, &format!("{}  ({mark})", call.line()), colour);
@@ -9392,7 +9555,7 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
         }
         ChatEntry::Permission(permission) => {
             list.add_space(4.0);
-            egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(list, |card| {
+            egui::Frame::group(list.style()).fill(c32(pal().cards.asking)).show(list, |card| {
                 card.set_width(card.available_width());
                 let whose = match &permission.whose {
                     crabsim_chat::Whose::Crabsim { .. } => "crabsim asks for the agent",
@@ -9423,7 +9586,7 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
         ChatEntry::Request(card) => request_card(list, at, card, &mut state.comments, asked),
         ChatEntry::Crabsim(text) => {
             list.add_space(6.0);
-            egui::Frame::new().fill(egui::Color32::from_rgb(36, 52, 44)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
+            egui::Frame::new().fill(c32(pal().cards.plan)).inner_margin(6.0).corner_radius(4.0).show(list, |inside| {
                 inside.set_width(inside.available_width());
                 inside.weak("crabsim told the agent");
                 inside.label(text.trim_start_matches("[crabsim] "));
@@ -9442,9 +9605,9 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
 /// in a console window of its own, so crabsim never sees a credential.
 fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, asked: &mut Option<ChatAsk>) {
     use crabsim_chat::{LoginKind, LoginState};
-    let refused = egui::Color32::from_rgb(230, 120, 110);
+    let refused = c32(pal().problem);
     list.add_space(4.0);
-    egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(list, |inside| {
+    egui::Frame::group(list.style()).fill(c32(pal().cards.asking)).show(list, |inside| {
         inside.set_width(inside.available_width());
         inside.strong("The agent needs you to log in");
         inside.add(egui::Label::new(egui::RichText::new(&card.why).weak()).wrap());
@@ -9524,7 +9687,7 @@ fn profile_menu(row: &mut egui::Ui, workspace: &Workspace, asked: &mut Option<Ch
 
 fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
     use crabsim_ui::agents::RegistryShown;
-    let refused = egui::Color32::from_rgb(230, 120, 110);
+    let refused = c32(pal().problem);
     let mut asked = None;
     panel.add_space(4.0);
     panel.horizontal(|row| {
@@ -9585,7 +9748,7 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
                             row.strong(&listed.name);
                             row.weak(&listed.version);
                             if listed.suggested() {
-                                row.label(egui::RichText::new("Suggested").color(egui::Color32::from_rgb(120, 200, 150)));
+                                row.label(egui::RichText::new("Suggested").color(c32(pal().met)));
                             }
                         });
                         if !listed.description.is_empty() {
@@ -9640,7 +9803,7 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, sta
 /// Cancel: nothing is fetched until the user agrees.
 fn consent_card(panel: &mut egui::Ui, plan: &crabsim_chat::install::Plan, update: bool) -> Option<ChatAsk> {
     let mut asked = None;
-    egui::Frame::group(panel.style()).fill(egui::Color32::from_rgb(60, 48, 30)).show(panel, |card| {
+    egui::Frame::group(panel.style()).fill(c32(pal().cards.asking)).show(panel, |card| {
         card.set_width(card.available_width());
         card.strong(format!("Install {} {}?", plan.name, plan.version));
         card.label("crabsim downloads:");
@@ -9668,9 +9831,9 @@ fn consent_card(panel: &mut egui::Ui, plan: &crabsim_chat::install::Plan, update
 /// changes and Decline once a comment says what or why. Answered, it says what the user said.
 fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard, comments: &mut HashMap<usize, String>, asked: &mut Option<ChatAsk>) {
     use crabsim_chat::{Answer, Standing};
-    let refused = egui::Color32::from_rgb(230, 120, 110);
+    let refused = c32(pal().problem);
     list.add_space(4.0);
-    egui::Frame::group(list.style()).fill(egui::Color32::from_rgb(30, 50, 56)).show(list, |inside| {
+    egui::Frame::group(list.style()).fill(c32(pal().cards.request)).show(list, |inside| {
         inside.set_width(inside.available_width());
         let by = if card.agent.is_empty() { String::new() } else { format!(", by {}", card.agent) };
         inside.weak(format!("Request {} in {}{by}", card.id, card.path));
@@ -9749,7 +9912,7 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs) {
             return;
         }
         Some(Err(error)) => {
-            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+            panel.colored_label(c32(pal().problem), error);
             return;
         }
         Some(Ok(rows)) => rows.clone(),
@@ -9802,7 +9965,7 @@ fn experiment_window(ctx: &egui::Context, runs: &mut Runs) {
             panel.label("Reading the table...");
         }
         Some(Err(error)) => {
-            panel.colored_label(egui::Color32::from_rgb(200, 80, 60), error);
+            panel.colored_label(c32(pal().problem), error);
         }
         Some(Ok(table)) => experiment_table(panel, table),
     });
@@ -9857,6 +10020,13 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) {
 
 #[cfg(test)]
 mod tests {
+    /// A context with crabsim's fonts and look, as every pass gives its own.
+    fn styled() -> egui::Context {
+        let ctx = egui::Context::default();
+        super::style_context(&ctx, super::Theme::Dark);
+        ctx
+    }
+
     use super::*;
 
     /// Runs one frame of an app with bevy_egui's own output system and the window's handling of
@@ -9880,7 +10050,7 @@ mod tests {
                             // keyboard moves: the last is as an idle window's would be.
                             for _ in 0..4 {
                                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
-                                output.0 = Some(ctx.run_ui(input, |root| draw(root)));
+                                output.0 = Some(ctx.run_ui(input, &draw));
                             }
                         }
                     })
@@ -9956,7 +10126,7 @@ mod tests {
     /// Runs frames of a window 1000 by 600 with only the inspector panel, holding `contents`, and
     /// returns the panel's left edge as `inspector_panel` gives it and as egui's response has it.
     fn inspector_edges(contents: &str) -> (f32, f32) {
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))),
             ..Default::default()
@@ -10017,7 +10187,7 @@ mod tests {
     fn enter_in_the_chat_sends_and_shift_enter_starts_a_new_line() {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-keys-{}", std::process::id()));
         let workspace = chatting(&folder);
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -10054,7 +10224,7 @@ mod tests {
           {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-at-{}", std::process::id()));
         let workspace = chatting_on(&folder, Some(("line.json", LINE)));
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -10093,7 +10263,7 @@ mod tests {
           "connections":[{"from":"In","to":"Out","exit":1,"entrance":1}]}"#;
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-slash-{}", std::process::id()));
         let workspace = chatting_on(&folder, Some(("line.json", LINE)));
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -10162,7 +10332,7 @@ mod tests {
             }),
         );
         workspace.open_chat(Arc::new(|| {}));
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut widths = Vec::new();
@@ -10257,7 +10427,7 @@ mod tests {
 
     #[test]
     fn a_right_panel_holding_a_row_too_wide_still_takes_only_its_own_width() {
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut edges = Vec::new();
         for _ in 0..3 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
@@ -10286,7 +10456,7 @@ mod tests {
             }),
         );
         workspace.open_chat(Arc::new(|| {}));
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut problems = Vec::new();
@@ -10358,8 +10528,8 @@ mod tests {
         poll_until(&mut workspace, |phase| *phase == Phase::Ready);
         workspace.chat_mut().unwrap().send("Use conveyors");
         poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
-        let main = egui::Context::default();
-        let own = egui::Context::default();
+        let main = styled();
+        let own = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut main_markdown = egui_commonmark::CommonMarkCache::default();
@@ -10420,7 +10590,7 @@ mod tests {
     fn popped_out_t6_puts_the_cursor_in_its_window_enter_sends_and_esc_stops_or_gives_the_keys_back() {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-out-keys-{}", std::process::id()));
         let mut workspace = chatting(&folder);
-        let own = egui::Context::default();
+        let own = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -10479,7 +10649,7 @@ mod tests {
 
     /// Draws the chat docked in a window 1,300 points wide, three frames, giving what can't be read.
     fn unreadable_frames(workspace: &Workspace, panel: &mut ChatPanel, label: &str) -> Vec<String> {
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut problems = Vec::new();
         for _ in 0..3 {
@@ -10514,7 +10684,7 @@ mod tests {
             hidden: false,
             note: None,
         };
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut panel = ChatPanel::default();
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
@@ -10559,7 +10729,7 @@ mod tests {
         until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready);
         workspace.chat_mut().unwrap().send("Where does line.json stand?");
         until(&mut workspace, &|conversation| *conversation.phase() == Phase::Ready && conversation.header().context.is_some());
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
             let mut texts = String::new();
@@ -10617,7 +10787,7 @@ mod tests {
             }
         };
         until(&mut workspace, &|conversation| conversation.earlier().len() == 2);
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let mut frame = |workspace: &Workspace, panel: &mut ChatPanel| {
             let mut texts = String::new();
@@ -10635,7 +10805,8 @@ mod tests {
         let drawn = frame(&workspace, &mut panel);
         assert!(drawn.contains("Carry on: Stator line simulation model"), "{drawn}");
         assert!(drawn.contains("Conversations"), "the header's button");
-        assert!(unreadable_frames(&workspace, &mut panel, "new").is_empty());
+        let problems = unreadable_frames(&workspace, &mut panel, "new");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
         panel.toggle_list();
         let drawn = frame(&workspace, &mut panel);
         assert!(drawn.contains("New conversation") && drawn.contains("A conversation of 2 Dec 2026"), "{drawn}");
@@ -10721,7 +10892,7 @@ mod tests {
         let mut workspace = chatting(&folder);
         workspace.chat_mut().unwrap().send("Which station is the bottleneck in line.json?");
         poll_until(&mut workspace, |phase| matches!(phase, Phase::Ended(_)));
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let mut panel = ChatPanel::default();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -10790,7 +10961,7 @@ mod tests {
     /// presses too, and Esc gives the keys back to the main window. No keys of its own beyond.
     #[test]
     fn t5_puts_the_keyboard_on_the_next_step_tab_moves_on_enter_presses_and_esc_gives_the_keys_back() {
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let status = Ok(waiting_status());
         let model = crabsim_model::Model::default();
         let mut state = StatusWindow::with_place(None);
@@ -10824,7 +10995,7 @@ mod tests {
     /// marks drawn in glyphs its font has, and backticks drawn as code rather than shown.
     #[test]
     fn the_status_window_can_be_read_with_backticks_drawn_as_code() {
-        let ctx = egui::Context::default();
+        let ctx = styled();
         let status = Ok(waiting_status());
         let model = crabsim_model::Model::default();
         let mut state = StatusWindow::with_place(None);

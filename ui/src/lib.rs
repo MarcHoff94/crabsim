@@ -19,5 +19,6 @@ pub mod paths;
 pub mod performance;
 pub mod runs;
 pub mod status;
+pub mod theme;
 pub mod view;
 pub mod workspace;

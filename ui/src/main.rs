@@ -37,6 +37,7 @@ use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
 use crabsim_ui::dock::{BottomDock, DockTab};
+use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Palette};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
@@ -367,6 +368,8 @@ fn main() {
             search: (Vec::new(), 0),
             steps_pending: (0, 0),
             keys_help: false,
+            palette: Palette::default(),
+            palette_chosen: None,
             field_had_keyboard: false,
             cursor: None,
             confirm_line: None,
@@ -1070,6 +1073,10 @@ struct Ui {
     steps_pending: (u32, u32),
     /// Whether the panel listing every key is open.
     keys_help: bool,
+    /// The command palette (spec issue 297, PR 6): Ctrl K or the search field.
+    palette: Palette,
+    /// What the palette's Enter or click asked, done at the start of the next frame with the keys.
+    palette_chosen: Option<PaletteEnter>,
     /// Whether a widget had the keyboard as the last frame ended. egui gives it up on Escape
     /// before a frame begins, so this is how Esc in a field is told from Esc on the canvas.
     field_had_keyboard: bool,
@@ -2168,6 +2175,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ui.chat.want_keyboard();
         }
     }
+    // Ctrl K opens the palette from anywhere but a dialog, or closes it.
+    if !dialog_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        ui.palette.toggle();
+    }
     let keyboard_free = !dialog_open && !left_a_field && ctx.memory(|memory| memory.focused().is_none());
     let key_request = if keyboard_free {
         let typed = read_keys(&ctx);
@@ -2191,6 +2202,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         && let Some(focused) = ctx.memory(|memory| memory.focused()) {
             ctx.memory_mut(|memory| memory.surrender_focus(focused));
         }
+    // What the palette asked for last frame, as its key would.
+    let key_request = match ui.palette_chosen.take() {
+        Some(enter) => palette_asked(&ctx, ui, &session, enter, wall).or(key_request),
+        None => key_request,
+    };
     // Steps asked for with a count go one a frame, each once the one before allows it.
     let key_request = key_request.or_else(|| pending_step(ui));
     // The next line of a macro that holds window commands.
@@ -2274,8 +2290,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         open_the_chat(ui);
         ui.chat.want_keyboard();
     }
-    if top_asked.command_line {
-        ui.keys.open_prompt(PromptKind::Command, "");
+    if top_asked.palette && !ui.palette.is_open() {
+        ui.palette.toggle();
     }
     // A model chosen from the model menu goes the way of one clicked in the models panel.
     let menu_chosen = top_asked.open.take();
@@ -2785,6 +2801,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     key_line(&ctx, ui, canvas);
     keys_help(&ctx, ui);
+    palette_window(&ctx, ui);
     ui.over_egui = ctx.is_pointer_over_egui();
     if let Some(issue) = validation_window(&ctx, ui) {
         // Clicking a problem or warning selects what it's about.
@@ -3881,8 +3898,8 @@ fn stepping_back(ui: &mut Ui, decided: StepBack) -> Option<Request> {
 struct TopAsk {
     /// A model chosen from the model menu.
     open: Option<String>,
-    /// The search field clicked: the command line opens, until PR 6 makes it the palette.
-    command_line: bool,
+    /// The search field clicked: the palette opens.
+    palette: bool,
     /// The chat folded or unfolded.
     chat: bool,
 }
@@ -4101,10 +4118,10 @@ fn top_bar(
                     let weak = row.visuals().weak_text_color();
                     let font = egui::FontId::proportional(theme::TEXT_SIZE);
                     painter.text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Search or type a command", font.clone(), weak);
-                    painter.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, ":", egui::FontId::monospace(theme::TEXT_SIZE), weak);
-                    let search = search.on_hover_text("Type a command line, as : does.");
+                    painter.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::monospace(theme::TEXT_SIZE - 2.0), weak);
+                    let search = search.on_hover_text("Find an object, class, command or result, or type : for a command line.");
                     if search.clicked() {
-                        asked.command_line = true;
+                        asked.palette = true;
                     }
                 }
             });
@@ -7728,6 +7745,153 @@ fn key_line(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
         });
 }
 
+/// What the palette's choice does, as the key or click it stands for would.
+fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: PaletteEnter, wall: Duration) -> Option<Request> {
+    let prompt = |ui: &mut Ui, kind: PromptKind, text: String| {
+        let commands = ui.keys.open_prompt(kind, text);
+        commands.into_iter().fold(None, |asked, command| run_key(ctx, ui, session, command, wall).or(asked))
+    };
+    match enter {
+        PaletteEnter::Nothing => None,
+        PaletteEnter::Line(line) => prompt(ui, PromptKind::Command, line),
+        PaletteEnter::Act(PaletteAction::Line(line)) => prompt(ui, PromptKind::Command, line),
+        PaletteEnter::Act(PaletteAction::Prompt(kind)) => prompt(ui, kind, String::new()),
+        PaletteEnter::Act(PaletteAction::Do(command)) => run_key(ctx, ui, session, command, wall),
+        PaletteEnter::Act(PaletteAction::Select(id)) => {
+            ui.view.select(Some(id));
+            run_key(ctx, ui, session, Command::Centre, wall)
+        }
+        PaletteEnter::Act(PaletteAction::Results(id)) => {
+            ui.view.select(Some(id));
+            show_tab(ui, DockTab::Results);
+            run_key(ctx, ui, session, Command::Centre, wall)
+        }
+        PaletteEnter::Act(PaletteAction::OpenClass(class)) => {
+            let values = ui.workspace.class_attributes(&class);
+            ui.class_selected = Some((class.clone(), values));
+            ui.class_window = Some(ClassWindow::new(class, None));
+            ui.view.select(None);
+            ui.view.commanded(wall);
+            None
+        }
+    }
+}
+
+/// The palette's width, and how far under the window's top it opens.
+const PALETTE_WIDTH: f32 = 560.0;
+const PALETTE_TOP: f32 = 64.0;
+
+/// The command palette over the canvas while it is open: a field, and under it what it finds,
+/// best first, each with its kind and, for a command, its key. Up and Down choose, Enter or a
+/// click does it, Esc or a click elsewhere closes it.
+fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
+    if !ui.palette.is_open() {
+        return;
+    }
+    let model = ui.workspace.model();
+    let objects: Vec<crabsim_ui::palette::Placed> = ui
+        .view
+        .objects()
+        .iter()
+        .map(|object| crabsim_ui::palette::Placed { id: object.id, name: &object.name, class: model.instances.get(object.id as usize).map_or("", |instance| instance.class.as_str()) })
+        .collect();
+    let classes = ui.workspace.classes();
+    let class_names: Vec<&str> = classes.iter().filter(|class| !class.built_in).map(|class| class.name.as_str()).collect();
+    let results = ui.view.results();
+    let entries = crabsim_ui::palette::entries(&objects, &class_names, results.as_ref());
+    let listed = crabsim_ui::palette::ranked(&entries, &ui.palette.text);
+    // Its keys, taken before the field sees them.
+    let (up, down, enter, escape) = ctx.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+        )
+    });
+    if escape {
+        ui.palette.close();
+        return;
+    }
+    if up || down {
+        ui.palette.step(down, listed.len());
+    }
+    let mut clicked = None;
+    let left = (ctx.content_rect().center().x - PALETTE_WIDTH / 2.0).max(8.0);
+    let shown = egui::Area::new(egui::Id::new("palette")).order(egui::Order::Foreground).fixed_pos(egui::pos2(left, PALETTE_TOP)).show(ctx, |area| {
+        egui::Frame::popup(area.style()).show(area, |frame| {
+            frame.set_width(PALETTE_WIDTH);
+            let field = frame.add(
+                egui::TextEdit::singleline(&mut ui.palette.text)
+                    .id(egui::Id::new("palette field"))
+                    .hint_text("Find an object, class, command or result, or : for a command line")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::vec2(8.0, 6.0)),
+            );
+            field.request_focus();
+            if field.changed() {
+                ui.palette.typed();
+            }
+            if ui.palette.text.trim_start().starts_with(':') {
+                frame.label(egui::RichText::new("Enter runs it as a command line, which Tab completes").weak());
+                return;
+            }
+            if listed.is_empty() {
+                frame.label(egui::RichText::new("Nothing found").weak());
+                return;
+            }
+            frame.add_space(4.0);
+            let chosen = ui.palette.chosen(listed.len());
+            for (row, &at) in listed.iter().enumerate() {
+                let entry = &entries[at];
+                let (rect, response) = frame.allocate_exact_size(egui::vec2(frame.available_width(), 28.0), egui::Sense::click());
+                let painter = frame.painter();
+                if row == chosen || response.hovered() {
+                    painter.rect_filled(rect, 4.0, if row == chosen { frame.visuals().selection.bg_fill } else { frame.visuals().widgets.hovered.weak_bg_fill });
+                }
+                let text = if row == chosen { frame.visuals().strong_text_color() } else { frame.visuals().text_color() };
+                let weak = frame.visuals().weak_text_color();
+                let body = egui::FontId::proportional(theme::TEXT_SIZE);
+                let right = match entry.key {
+                    Some(key) => format!("{key}   {}", entry.kind.word()),
+                    None => entry.kind.word().to_string(),
+                };
+                let right_rect = painter.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, right, egui::FontId::monospace(theme::TEXT_SIZE - 2.0), weak);
+                let room = (right_rect.left() - rect.left() - 24.0).max(0.0);
+                let title = painter.layout_no_wrap(entry.title.clone(), body.clone(), text);
+                let title_width = title.size().x.min(room);
+                painter.with_clip_rect(rect.with_max_x(rect.left() + 8.0 + room)).galley(egui::pos2(rect.left() + 8.0, rect.center().y - title.size().y / 2.0), title, text);
+                if !entry.detail.is_empty() && title_width + 12.0 < room {
+                    let at = egui::pos2(rect.left() + 8.0 + title_width + 12.0, rect.center().y);
+                    painter.with_clip_rect(rect.with_max_x(rect.left() + 8.0 + room)).text(at, egui::Align2::LEFT_CENTER, &entry.detail, body, weak);
+                }
+                if response.clicked() {
+                    clicked = Some(row);
+                }
+            }
+        });
+    });
+    // A click outside it closes it, but not the click that opened it.
+    let fresh = ui.palette.just_opened();
+    let outside = !fresh && ctx.input(|input| input.pointer.primary_pressed() && input.pointer.interact_pos().is_some_and(|at| !shown.response.rect.contains(at)));
+    if outside {
+        ui.palette.close();
+        return;
+    }
+    if let Some(row) = clicked {
+        while ui.palette.chosen(listed.len()) != row {
+            ui.palette.step(true, listed.len());
+        }
+    }
+    if enter || clicked.is_some() {
+        let asked = ui.palette.enter(&entries, &listed);
+        if asked != PaletteEnter::Nothing {
+            ui.palette_chosen = Some(asked);
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Every key, by area, while `?` has it open.
 fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
     if !ui.keys_help {
@@ -7772,7 +7936,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
             ],
         ),
         ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the dock's Results"), ("t5", "the dock's What the model must do, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the dock's Log of the model's code"), ("t8", "the Performance window"), ("t9", "the dock's Runs, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
-        ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
+        ("Find", &[("Ctrl K", "the palette: find an object, class, command or result, or : for a command line"), ("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
     let mut open = true;

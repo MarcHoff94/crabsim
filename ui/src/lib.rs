@@ -6,6 +6,7 @@ pub mod attributes;
 pub mod camera;
 pub mod chat;
 pub mod decisions;
+pub mod dock;
 pub mod editing;
 pub mod fetch;
 pub mod help;

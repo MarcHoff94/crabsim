@@ -36,6 +36,7 @@ use crabsim_ui::view::{
 use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
+use crabsim_ui::dock::{BottomDock, DockTab};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
@@ -43,7 +44,7 @@ use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
 use crabsim_ui::history::{Entry, History, Jump};
-use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusWindow};
+use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
@@ -253,7 +254,8 @@ fn main() {
     let left = remembered_file.as_deref().map(LeftPanel::read).unwrap_or_default();
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
-    let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
+    // The bottom dock's open tab, fold and height (spec issue 297, PR 4).
+    let bottom = remembered_file.as_deref().map(BottomDock::read).unwrap_or_default();
     // And the Performance window's (spec issue 156, PR 4b).
     let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
     if let Some(registry) = opts.registry {
@@ -318,7 +320,8 @@ fn main() {
             left,
             left_unsaved: false,
             paths_open: false,
-            runs_open: false,
+            bottom,
+            bottom_unsaved: false,
             editors: None,
             editors_stamp: None,
             editors_read: Duration::ZERO,
@@ -329,8 +332,6 @@ fn main() {
             keep_changes: false,
             confirm_reset: None,
             results_sort: SortBy::Model,
-            statistics_open: false,
-            log_open: false,
             log_saved: None,
             performance_open: false,
             performance_place,
@@ -379,7 +380,7 @@ fn main() {
             runs: Runs::default(),
             runs_read: None,
             status: None,
-            status_window: remembered_status,
+            status_tab: StatusTab::new(),
             confirm_undo: None,
             select_names: None,
             grouping: false,
@@ -394,7 +395,6 @@ fn main() {
         .insert_resource(Session(Mutex::new(session)))
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
-        .init_resource::<StatusWindowOwn>()
         .init_resource::<PerformanceWindowOwn>()
         .init_resource::<EguiRepaint>()
         .add_systems(Startup, (setup, watch_the_open_file, set_the_repaint_alarm))
@@ -416,13 +416,11 @@ fn main() {
                 .chain(),
         )
         .add_systems(Update, chat_window)
-        .add_systems(Update, status_window)
         .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
-        .add_systems(StatusWindowPass, status_window_pass)
         .add_systems(PerformanceWindowPass, performance_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_status_window.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
         .run();
 }
 
@@ -578,135 +576,10 @@ fn remember_the_chat(ui: Res<Ui>, mut saved: Local<Option<Remembered>>, mut exit
     }
 }
 
-/// The schedule the Status window's egui context runs in (spec issue 172, PR 4), as the chat's own
-/// window runs in `ChatWindowPass`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct StatusWindowPass;
 
-/// The Status window and the camera its egui context is on, while it is open.
-#[derive(Resource, Default)]
-struct StatusWindowOwn(Option<(Entity, Entity)>);
 
-/// The Status window's size the first time it opens, in logical points, and the least it may be.
-const STATUS_WINDOW_SIZE: (f32, f32) = (640.0, 900.0);
-const STATUS_WINDOW_LEAST: (f32, f32) = (420.0, 360.0);
 
-/// Opens and closes the Status window as it is opened and closed, keeps where it is, and brings it
-/// to the front: the first time on a screen other than the main window's if there is one, and
-/// otherwise centred over the main window. Closing it only closes it.
-fn status_window(
-    mut commands: Commands,
-    mut ui: ResMut<Ui>,
-    mut own: ResMut<StatusWindowOwn>,
-    mut closing: MessageReader<WindowCloseRequested>,
-    mut windows: Query<(Entity, &mut Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
-    monitors: Query<(Entity, &Monitor)>,
-) {
-    let ui = &mut *ui;
-    for request in closing.read() {
-        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
-            commands.entity(camera).despawn();
-            own.0 = None;
-            ui.status_window.close();
-            ui.main_wanted = true;
-        }
-    }
-    let screens: Vec<(Entity, Screen)> = monitors
-        .iter()
-        .map(|(entity, monitor)| {
-            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
-            (entity, screen)
-        })
-        .collect();
-    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
-    if let Some((window, _)) = own.0
-        && let Ok((_, window, on, _)) = windows.get(window)
-        && let WindowPosition::At(at) = window.position
-        && let Some(screen) = screen_of(on)
-    {
-        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
-        if ui.status_window.place() != Some(&place) {
-            ui.status_window.moved_to(place);
-        }
-    }
-    match (ui.status_window.shown(), own.0) {
-        (true, None) => {
-            let main = windows.iter().find(|(.., primary)| *primary);
-            let main_screen = main.and_then(|(_, _, on, _)| screen_of(on));
-            let (width, height) = ui.status_window.place().map_or(STATUS_WINDOW_SIZE, |place| (place.width, place.height));
-            // With no other screen, centred over the main window.
-            let alone = match main {
-                Some((_, window, _, _)) => match window.position {
-                    WindowPosition::At(at) => {
-                        let scale = window.resolution.scale_factor();
-                        let size = ((width * scale).round() as u32, (height * scale).round() as u32);
-                        crabsim_ui::chat::centred_over((at.x, at.y), (window.physical_width(), window.physical_height()), size)
-                    }
-                    _ => main_screen.map_or(Placement::Automatic, Placement::CentredOn),
-                },
-                None => Placement::Automatic,
-            };
-            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
-            let position = match crabsim_ui::chat::placement_or(ui.status_window.place(), &listed, main_screen, alone) {
-                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
-                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
-                Placement::Automatic => WindowPosition::Automatic,
-            };
-            let window = commands
-                .spawn(Window {
-                    title: "crabsim: status".into(),
-                    position,
-                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
-                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: STATUS_WINDOW_LEAST.0, min_height: STATUS_WINDOW_LEAST.1, ..default() },
-                    // Brought to the front once it is there, as the chat's own window is.
-                    focused: false,
-                    ..default()
-                })
-                .id();
-            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(StatusWindowPass))).id();
-            own.0 = Some((window, camera));
-        }
-        (false, Some((window, camera))) => {
-            commands.entity(camera).despawn();
-            commands.entity(window).despawn();
-            own.0 = None;
-        }
-        _ => {}
-    }
-    if let Some((window, _)) = own.0
-        && windows.contains(window)
-        && ui.status_window.take_to_front()
-        && let Ok((_, mut window, _, _)) = windows.get_mut(window)
-        && !window.focused
-    {
-        window.focused = true;
-    }
-}
 
-/// Draws the Status window in its own egui context, while it is open.
-fn status_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<StatusWindowOwn>, mut ui: ResMut<Ui>) -> Result {
-    let Some((_, camera)) = own.0 else { return Ok(()) };
-    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
-    let ctx = context.get_mut().clone();
-    style_context(&ctx, ui.theme);
-    let ui = &mut *ui;
-    let mut root = egui::Ui::new(ctx.clone(), "status window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
-    let asked = {
-        let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
-        let status = ui.status.as_ref().map(|(status, _)| status);
-        status_in_window(&mut root, ui.workspace.opened(), status, &mut ui.status_window, (ui.workspace.model(), ui.workspace.file_hash()), &names)
-    };
-    if let Some(asked) = asked {
-        status_asked(ui, asked);
-        // The main window's pass reads the status again on its next frame.
-        ctx.request_repaint();
-    }
-    // A check going on is read again while the window is open.
-    if matches!(&ui.status, Some((Ok(status), _)) if status.checking()) {
-        ctx.request_repaint_after(STATUS_READ_CHECKING);
-    }
-    Ok(())
-}
 
 /// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12".
 fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit) -> (String, String, String) {
@@ -878,25 +751,7 @@ fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<Perfo
     Ok(())
 }
 
-/// Writes where the Status window was into crabsim's own folder for the user, once it closed or as
-/// crabsim ends with it open, so moving it isn't written on every step of the move.
-fn remember_the_status_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
-    let Some(file) = &ui.remembered_file else { return };
-    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
-    let now = ui.status_window.place().cloned();
-    let saved = saved.get_or_insert_with(|| now.clone());
-    if *saved != now && (ending || !ui.status_window.shown()) {
-        if let Some(place) = &now
-            && let Err(why) = crabsim_ui::chat::write_place(file, STATUS_REMEMBERED, place)
-        {
-            warn!("{why}");
-        }
-        *saved = now;
-    }
-}
 
-/// Where `window.json` keeps the Status window's place, beside the chat's.
-const STATUS_REMEMBERED: &str = "status";
 
 /// Writes where the Performance window was, as the Status window's is written: once it closed, or
 /// as crabsim ends with it open.
@@ -923,9 +778,9 @@ const PERFORMANCE_REMEMBERED: &str = "performance";
 fn status_asked(ui: &mut Ui, asked: StatusAsk) {
     match asked {
         StatusAsk::GiveBack => ui.main_wanted = true,
-        StatusAsk::Confirm(false) => ui.status_window.asking = None,
+        StatusAsk::Confirm(false) => ui.status_tab.asking = None,
         StatusAsk::Confirm(true) => {
-            if let Some(question) = ui.status_window.asking.take() {
+            if let Some(question) = ui.status_tab.asking.take() {
                 status_act(ui, question.action, true, question.take_over);
             }
         }
@@ -967,7 +822,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             Some(agent) => (format!("{text} {agent} holds the model: this changes it past its claim, and the agent reads it again before its next change."), "Remove anyway"),
             None => (text, "Remove"),
         };
-        ui.status_window.asking = Some(Question { text, yes: yes.to_string(), action, take_over: held.is_some() });
+        ui.status_tab.asking = Some(Question { text, yes: yes.to_string(), action, take_over: held.is_some() });
         return;
     }
     let done = match &action {
@@ -983,8 +838,8 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         StatusAction::ChangeDraft { request, id, was, text } => match ui.workspace.change_draft(request, id, was, text) {
             Ok(()) => Ok(format!("Changed `{id}` of {request}: its agent is told")),
             Err(DraftRefusal::Revised(now)) => {
-                ui.status_window.revised(request, id, now);
-                ui.status_window.note = Some(format!("The agent revised `{id}` since you began: its new text is above the field"));
+                ui.status_tab.revised(request, id, now);
+                ui.status_tab.note = Some(format!("The agent revised `{id}` since you began: its new text is above the field"));
                 read_status_again(ui);
                 return;
             }
@@ -1016,19 +871,19 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             return;
         }
         StatusAction::Syntax => {
-            ui.status_window.syntax = Some(ui.workspace.syntax());
+            ui.status_tab.syntax = Some(ui.workspace.syntax());
             return;
         }
         StatusAction::CheckMix { id, text } => {
             let found = ui.workspace.check_mix(id, text);
-            ui.status_window.mixes.insert(id.clone(), found);
+            ui.status_tab.mixes.insert(id.clone(), found);
             return;
         }
     };
     match done {
         Ok(note) => {
-            ui.status_window.done(&action);
-            ui.status_window.note = Some(note);
+            ui.status_tab.done(&action);
+            ui.status_tab.note = Some(note);
             ui.history = None;
         }
         // An agent holds the model: as everywhere else, the user may change it anyway.
@@ -1039,14 +894,14 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
                 Some(claim) => format!("{} ({}) holds the model, with the goal \"{}\"", claim.agent, claim.client, claim.goal),
                 None => "An agent holds the model".to_string(),
             };
-            ui.status_window.asking = Some(Question {
+            ui.status_tab.asking = Some(Question {
                 text: format!("{agent}. Change it anyway? The agent keeps its claim, and reads the model again before its next change."),
                 yes: "Change anyway".to_string(),
                 action,
                 take_over: true,
             });
         }
-        Err(refusal) => ui.status_window.note = Some(refused_text(&refusal)),
+        Err(refusal) => ui.status_tab.note = Some(refused_text(&refusal)),
     }
     read_status_again(ui);
 }
@@ -1109,8 +964,11 @@ struct Ui {
     left_unsaved: bool,
     /// Whether the Paths settings show under the canvas's Paths bar.
     paths_open: bool,
-    /// Whether the Runs window is open, until the bottom dock takes it (spec issue 297, PR 4).
-    runs_open: bool,
+    /// The bottom dock's open tab, whether it is folded or maximized, and its height, kept in
+    /// `remembered_file` (spec issue 297, PR 4).
+    bottom: BottomDock,
+    /// The dock's height changed by a drag not yet kept.
+    bottom_unsaved: bool,
     /// Who holds each model file, as last read, while the Agents tab shows it.
     editors: Option<Result<Editors, String>>,
     /// The edit state file's size and modified time when it was read.
@@ -1132,12 +990,8 @@ struct Ui {
     /// A Reset waiting for the user: to drop the changes it names, or to keep them anyway while an
     /// agent holds the file.
     confirm_reset: Option<ResetAsk>,
-    /// How the statistics window sorts its Stations.
+    /// How the Results tab sorts its Stations.
     results_sort: SortBy,
-    /// Whether the statistics window is open.
-    statistics_open: bool,
-    /// Whether code's log window is open (spec issue 156, PR 4).
-    log_open: bool,
     /// What saving the log to a file last said.
     log_saved: Option<String>,
     /// Whether the Performance window is open.
@@ -1246,7 +1100,7 @@ struct Ui {
     status: Option<(Result<Status, String>, Duration)>,
     /// The Status window (spec issue 172, PR 4): open or closed, where it was, and what is typed
     /// and unfolded in it.
-    status_window: StatusWindow,
+    status_tab: StatusTab,
     /// An undo or redo waiting for the user to confirm it.
     confirm_undo: Option<StepAsk>,
     /// The instances to select once the model an undo or redo just saved is drawn, by name,
@@ -1503,7 +1357,7 @@ impl Moving {
 const STATUS_READ_AGAIN: Duration = Duration::from_secs(3);
 const STATUS_READ_CHECKING: Duration = Duration::from_millis(500);
 
-/// What the statistics window's Stations are sorted by, most first, or model order.
+/// What the Results tab's Stations are sorted by, most first, or model order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortBy {
     Model,
@@ -2064,9 +1918,10 @@ fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
         }
     }
     // An open log window keeps code's lines coming while a run races with animation off.
-    if ui.log_open != ui.log_while_racing {
-        let sent = session.0.lock().expect("the session lock is never poisoned").set_log_while_racing(ui.log_open);
-        ui.log_while_racing = ui.log_open;
+    let log_shown = ui.bottom.showing(DockTab::Log);
+    if log_shown != ui.log_while_racing {
+        let sent = session.0.lock().expect("the session lock is never poisoned").set_log_while_racing(log_shown);
+        ui.log_while_racing = log_shown;
         if let Err(error) = sent {
             ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
         }
@@ -2359,10 +2214,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // The runs, for the Runs window, and the open experiment's table, read again every few seconds
     // on frames drawn anyway, and quickly while any shown is still going, which wakes the window.
-    if ui.runs_open || ui.runs.open.is_some() {
+    if ui.bottom.showing(DockTab::Runs) || ui.runs.open.is_some() {
         let again = if ui.runs.going() { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again) || ui.runs.rows.is_none() || (ui.runs.open.is_some() && ui.runs.table.is_none()) {
-            if ui.runs_open {
+            if ui.bottom.showing(DockTab::Runs) {
                 ui.runs.rows = Some(ui.workspace.runs());
             }
             if let Some(experiment) = ui.runs.open.clone() {
@@ -2376,7 +2231,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // Where the open model stands, for the Status window, read again every few seconds while it
     // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
-    if ui.status_window.shown() && ui.workspace.opened().is_some() {
+    if ui.bottom.showing(DockTab::MustDo) && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) {
@@ -2411,15 +2266,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut top_asked = TopAsk::default();
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, runs_open, chat, status_window, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, chat, .. } = &mut *ui;
         let texts = BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text };
-        let windows = BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, runs: runs_open, status: status_window.shown() };
-        request = top_bar(panel, view, workspace, texts, keep_changes, windows, chat.shown(), &mut top_asked);
+        request = top_bar(panel, view, workspace, texts, keep_changes, chat.shown(), &mut top_asked);
     });
-    // Open or not, the Status window comes to the front with the keyboard.
-    if top_asked.status {
-        ui.status_window.open();
-    }
     if top_asked.chat && ui.chat.toggle() {
         open_the_chat(ui);
         ui.chat.want_keyboard();
@@ -2639,8 +2489,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         set_theme(ui, theme);
     }
     if status_asked {
-        ui.status_window.open();
-        ui.status = None;
+        open_status(ui);
     }
     // What the right-hand column's Inspector showed for a connection or several objects is a
     // window of its own while they're selected, at the canvas's top right.
@@ -2672,17 +2521,18 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ui.view.select(None);
         }
     }
-    // Full states are asked for while the statistics window is open, or a Paths view weighs the
+    // The bottom dock under the canvas, between the left panel and the chat (spec issue 297, PR 4).
+    let (dock_chosen, dock_top) = bottom_dock(&ctx, &mut root, ui);
+    // Full states are asked for while the Results tab shows, or a Paths view weighs the
     // live run.
     let live_paths = (ui.paths.route_on || ui.paths.weights_on) && matches!(ui.paths.weigh, Weigh::Figure(_));
-    ui.view.set_statistics_open(ui.statistics_open || live_paths);
+    ui.view.set_statistics_open(ui.bottom.showing(DockTab::Results) || live_paths);
     // Open object windows are watched too, so one full state serves them all.
     let watched = ui.windows.follow(&ui.view);
     ui.view.watch(&watched);
     find_paths(ui);
-    runs_window(&ctx, ui);
     experiment_window(&ctx, &mut ui.runs);
-    let results_chosen = statistics_window(&ctx, ui).or(log_window(&ctx, ui));
+    let results_chosen = dock_chosen;
     match results_chosen {
         Some(Chosen::Select(id)) => {
             ui.view.select(Some(id));
@@ -2858,7 +2708,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.view.commanded(wall);
         ui.view.show_error(error);
     }
-    let canvas = egui::Rect::from_min_max(egui::pos2(left_edge, bottom_of_bars), egui::pos2(canvas_right, ctx.viewport_rect().bottom()));
+    let canvas = egui::Rect::from_min_max(egui::pos2(left_edge, bottom_of_bars), egui::pos2(canvas_right, dock_top));
     ui.canvas = Some(canvas);
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(CANVAS_RIGHT), canvas_right));
     paths_bar(&ctx, ui, canvas);
@@ -3073,10 +2923,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     }
 
-    if !ui.view.has_model() {
+    if !ui.view.has_model() && canvas.height() > 60.0 {
         let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
             (false, _) => "No models folder is open",
-            (true, false) => "Choose a model from the list on the left",
+            (true, false) => "Choose a model from the Models panel or the model menu",
             (true, true) => "Drag a class from the Classes panel onto the canvas to place one",
         };
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model"))).text(
@@ -3141,7 +2991,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     if new_model {
         ui.breakpoints.clear();
         ui.paths = ui.paths.for_another_model();
-        ui.status_window.another_model();
+        ui.status_tab.another_model();
     }
     ui.history = None;
     ui.status = None;
@@ -4037,8 +3887,6 @@ struct TopAsk {
     open: Option<String>,
     /// The search field clicked: the command line opens, until PR 6 makes it the palette.
     command_line: bool,
-    /// The Status window asked for from the Windows menu.
-    status: bool,
     /// The chat folded or unfolded.
     chat: bool,
 }
@@ -4059,15 +3907,6 @@ struct BarTexts<'a> {
     end: &'a mut String,
 }
 
-/// Which windows are open, for the Windows menu, which PR 4 of spec issue 297 replaces with the
-/// bottom dock.
-struct BarWindows<'a> {
-    statistics: &'a mut bool,
-    log: &'a mut bool,
-    performance: &'a mut bool,
-    runs: &'a mut bool,
-    status: bool,
-}
 
 /// The popup of the shown time, holding Go to, which `gt` opens too.
 const TIME_POPUP: &str = "time popup";
@@ -4139,13 +3978,11 @@ fn top_bar(
     workspace: &Workspace,
     texts: BarTexts,
     keep_changes: &mut bool,
-    windows: BarWindows,
     chat_shown: bool,
     asked: &mut TopAsk,
 ) -> Option<Request> {
     let mut request = None;
     let BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text } = texts;
-    let BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, runs: runs_open, status: status_open } = windows;
     ui.add_space(4.0);
     ui.horizontal(|row| {
         row.set_min_height(34.0);
@@ -4181,29 +4018,6 @@ fn top_bar(
             if row.add(egui::Button::new(chat).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Fold or unfold the chat with the agent (C).").clicked() {
                 asked.chat = true;
             }
-            // The windows that PR 4 docks under the canvas, until then in a menu.
-            let waiting = workspace.waiting_for_user();
-            let windows = if waiting > 0 { format!("Windows \u{b7} {waiting} waiting  \u{25be}") } else { "Windows  \u{25be}".to_string() };
-            let windows = row.add(egui::Button::new(windows).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Statistics, Status, Log, Performance and Runs, each in a window of its own.");
-            egui::Popup::menu(&windows).show(|list| {
-                list.set_min_width(200.0);
-                if list.selectable_label(*statistics_open, "Statistics  (t2)").clicked() {
-                    *statistics_open = !*statistics_open;
-                }
-                let status = if waiting > 0 { format!("Status \u{b7} {waiting} waiting  (t5)") } else { "Status  (t5)".to_string() };
-                if list.selectable_label(status_open, status).clicked() {
-                    asked.status = true;
-                }
-                if (workspace.model().has_code() || view.code_log().lines().len() > 0) && list.selectable_label(*log_open, "Log  (t7)").clicked() {
-                    *log_open = !*log_open;
-                }
-                if list.selectable_label(*performance_open, "Performance  (t8)").clicked() {
-                    *performance_open = !*performance_open;
-                }
-                if list.selectable_label(*runs_open, "Runs  (t9)").clicked() {
-                    *runs_open = !*runs_open;
-                }
-            });
             row.add_space(6.0);
             let more = icon_button(row, Icon::More, true).on_hover_text("Run settings: seed, end time, measuring period, Keep changes and Skip gaps.");
             run_settings(&more, view, workspace, seed_text, period_text, end_text, keep_changes, &mut request);
@@ -4486,7 +4300,7 @@ fn confirm_long_trip(ctx: &egui::Context, ui: &mut Ui) -> Option<Request> {
     answer
 }
 
-const PERIOD_HINT: &str = "The measuring period: a stretch of simulated time whose figures count as one sample, such as 1h or 1:00:00. The statistics window gives intervals from the spread between periods once 5 are complete. Make it long against the time between failures.";
+const PERIOD_HINT: &str = "The measuring period: a stretch of simulated time whose figures count as one sample, such as 1h or 1:00:00. Results give intervals from the spread between periods once 5 are complete. Make it long against the time between failures.";
 
 const SEED_HINT: &str = "The number every random value in a run follows from, such as when a Station fails. The same seed gives the same result.";
 
@@ -5163,7 +4977,7 @@ fn confirm_taking(ctx: &egui::Context, claim: &Claim) -> Option<bool> {
     answer
 }
 
-/// A share from 0 to 1 as the statistics window writes it.
+/// A share from 0 to 1 as the Results tab writes it.
 fn percent(share: f64) -> String {
     format!("{:.1} %", share * 100.0)
 }
@@ -5176,68 +4990,42 @@ fn percent_interval(interval: Interval) -> String {
 /// The run so far: each Drain's throughput and lead time, the likely bottleneck with its
 /// neighbours as evidence, and every Station's shares of time, sorted by a column clicked.
 /// Returns an object whose name was clicked, to select it.
-/// A name clicked in the statistics window: once to select its object, twice for its window.
+/// A name clicked in the Results tab or the log: once to select its object, twice for its window.
 #[derive(Clone, Copy)]
 enum Chosen {
     Select(u32),
     Open(u32),
 }
 
-/// The statistics window: what a run has measured so far, at shown time, in a resizable window
-/// that the top bar's Statistics button and `t2` open (spec issue 116). Returns a name clicked.
-fn statistics_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
-    if !ui.statistics_open {
-        return None;
-    }
-    let results = ui.view.results().map(|results| (ui.view.results_time(&results), results));
-    let mut open = true;
-    let mut chosen = None;
-    // At the canvas's top left, away from the object windows at its top right.
-    let place = ui.canvas.map_or(egui::pos2(220.0, 80.0), |canvas| canvas.min + egui::vec2(8.0, 8.0));
-    egui::Window::new("Statistics")
-        .id(egui::Id::new("statistics window"))
-        .open(&mut open)
-        .default_pos(place)
-        .default_size(egui::vec2(640.0, 420.0))
-        .resizable(true)
-        .scroll([true, true])
-        .show(ctx, |window| {
-            chosen = results_view(window, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
-        });
-    ui.statistics_open = open;
-    chosen
-}
 
 /// The lines a log window draws at most, the latest: the code log keeps more.
 const LOG_DRAWN: usize = 2_000;
 
-/// Code's log window (spec issue 156, PR 4): the lines the model's code logs, as the run computes
-/// them, those after shown time greyed, each with its time, object and function. A click on a
-/// line's object selects it, a double-click opens its window.
-fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
-    if !ui.log_open {
-        return None;
-    }
-    let mut open = true;
+/// The dock's Log tab (spec issue 156, PR 4, docked by spec issue 297, PR 4): the lines the
+/// model's code logs, as the run computes them, those after shown time greyed, each with its time,
+/// object and function, and the Performance window's button. A click on a line's object selects
+/// it, a double-click opens its window.
+fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
     let mut chosen = None;
-    let place = ui.canvas.map_or(egui::pos2(220.0, 520.0), |canvas| egui::pos2(canvas.min.x + 8.0, canvas.max.y - 268.0));
     let view = &ui.view;
     let workspace = &ui.workspace;
     let ui_saved = ui.log_saved.clone();
     let mut saved = None;
-    egui::Window::new("Log")
-        .id(egui::Id::new("log window"))
-        .open(&mut open)
-        .default_pos(place)
-        .default_size(egui::vec2(640.0, 260.0))
-        .resizable(true)
-        .show(ctx, |window| {
+    let mut performance = false;
+    {
+        {
             let log = view.code_log();
             let total = log.lines().len();
             let shown = log.shown_count();
             if total == 0 {
-                window.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
-                return;
+                window.horizontal(|row| {
+                    row.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
+                    performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
+                });
+                if performance {
+                    ui.performance_open = true;
+                }
+                return None;
             }
             let mut about = format!("{shown} lines up to {}", format_time(log.shown()));
             if total > shown {
@@ -5248,6 +5036,7 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
             }
             window.horizontal(|row| {
                 row.label(egui::RichText::new(about).weak());
+                performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
                 let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
                 if save.clicked() {
                     let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
@@ -5290,8 +5079,11 @@ fn log_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Chosen> {
                     });
                 }
             });
-        });
-    ui.log_open = open;
+        }
+    }
+    if performance {
+        ui.performance_open = true;
+    }
     if saved.is_some() {
         ui.log_saved = saved;
     }
@@ -5949,15 +5741,13 @@ fn line_fields(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, model: &Again
 /// check settings and latest checks, the next step, the requests waiting as cards, what the model
 /// must do grouped by stage, a line of the user's own to add, and the requests that stand or were
 /// set aside. Esc gives the keys back to the main window; Tab and Enter work its controls.
-fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: Against, names: &[String]) -> Option<StatusAsk> {
+fn status_in_dock(root: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusTab, model: Against, names: &[String]) -> Option<StatusAsk> {
     let mut asked = None;
-    let escaped = root.input(|input| input.key_pressed(egui::Key::Escape));
-    egui::CentralPanel::default().show(root, |panel| {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |inside| {
-            if let Some(action) = status_contents(inside, path, status, state, &model, names) {
-                asked = Some(StatusAsk::Act(action));
-            }
-        });
+    let escaped = state.had_keyboard && root.input(|input| input.key_pressed(egui::Key::Escape));
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(root, |inside| {
+        if let Some(action) = status_contents(inside, path, status, state, &model, names) {
+            asked = Some(StatusAsk::Act(action));
+        }
     });
     if let Some(question) = state.asking.clone() {
         let mut answer = None;
@@ -5993,7 +5783,7 @@ fn status_in_window(root: &mut egui::Ui, path: Option<&str>, status: Option<&Res
 }
 
 /// What the Status window shows, the action the user took, if any.
-fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusWindow, model: &Against, names: &[String]) -> Option<StatusAction> {
+fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result<Status, String>>, state: &mut StatusTab, model: &Against, names: &[String]) -> Option<StatusAction> {
     let mut acted = None;
     let Some(path) = path else {
         ui.weak("Open a model to see where it stands.");
@@ -7539,30 +7329,23 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::Tab(place) => {
-            // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
             // Until PR 7 of spec issue 297 numbers them again: t1 the Models panel, t3 the Paths
-            // settings, t4 Settings with the agents, t9 the Runs window.
+            // settings, t4 Settings with the agents, and the dock's tabs t5 what the model must
+            // do, t2 Results, t9 Runs and t7 Log.
             match place.clamp(1, 9) {
                 1 => show_place(ui, Place::Models),
-                2 => {
-                    ui.statistics_open = true;
-                    want_focus(ctx, "statistics");
-                }
+                2 => show_tab(ui, DockTab::Results),
                 3 => ui.paths_open = true,
                 4 => show_place(ui, Place::Settings),
-                9 => ui.runs_open = true,
-                // Out in its own window, that window comes to the front with the cursor in it.
-                7 => ui.log_open = true,
+                9 => show_tab(ui, DockTab::Runs),
+                7 => show_tab(ui, DockTab::Log),
                 8 => ui.performance_open = true,
                 6 => {
                     ui.chat.open();
                     open_the_chat(ui);
                     ui.chat.want_keyboard();
                 }
-                _ => {
-                    ui.status_window.open();
-                    ui.status = None;
-                }
+                _ => open_status(ui),
             }
         }
         // With an instance selected, Enter opens its window at its first field.
@@ -7992,7 +7775,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The History panel lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("t9", "the Runs window, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the dock's Results"), ("t5", "the dock's What the model must do, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the dock's Log of the model's code"), ("t8", "the Performance window"), ("t9", "the dock's Runs, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -8744,10 +8527,10 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             }
         }
         ChatAsk::OpenStatus(path, request) => {
-            ui.status_window.open_at(&request);
-            ui.status = None;
+            open_status(ui);
+            ui.status_tab.open_at(&request);
             if ui.workspace.opened() != Some(path.as_str()) {
-                ui.status_window.note = Some(format!("{request} is in {path}, which isn't the model open here: open it from the Models list"));
+                ui.status_tab.note = Some(format!("{request} is in {path}, which isn't the model open here: open it from the Models list"));
             }
         }
         ChatAsk::AnswerCard(at, answer, comment) => {
@@ -9932,7 +9715,7 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
         }
         // Its drafts change only there; the answers stay here too.
         if !matches!(card.standing, Standing::Gone | Standing::Revised)
-            && inside.small_button("Open in Status").on_hover_text("Opens the Status window at this request, where you can also change its drafts before you answer (t5)").clicked()
+            && inside.small_button("Open in Status").on_hover_text("Opens What the model must do at this request, where you can also change its drafts before you answer (t5)").clicked()
         {
             *asked = Some(ChatAsk::OpenStatus(card.path.clone(), card.id.clone()));
         }
@@ -9959,7 +9742,7 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs) {
         return;
     }
     let line = |panel: &mut egui::Ui, row: &RunRow, indent: bool| -> bool {
-        let text = format!("{}{}  {}  {}, {} obs.", if indent { "    " } else { "" }, row.name(), row.model, row.state, row.observations);
+        let text = format!("{}{}  {}  {}, {}", if indent { "    " } else { "" }, row.name(), row.model, row.state, row.observations_words());
         panel.selectable_label(false, text).on_hover_text(format!("Started {}", row.started)).clicked()
     };
     for row in &rows {
@@ -10053,6 +9836,137 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) {
             }
         });
     });
+}
+
+/// Keeps the bottom dock's open tab, fold and height for the next window.
+fn keep_bottom(ui: &mut Ui) {
+    if let Some(file) = &ui.remembered_file
+        && let Err(error) = ui.bottom.write(file)
+    {
+        ui.build_error = Some(format!("The dock couldn't be kept for next time: {error}"));
+    }
+}
+
+/// Shows `tab` in the bottom dock, unfolding it, as a key or a link does.
+fn show_tab(ui: &mut Ui, tab: DockTab) {
+    if !ui.bottom.showing(tab) {
+        ui.bottom.show(tab);
+        keep_bottom(ui);
+    }
+}
+
+/// Shows what the model must do, `t5`, with the keyboard on its first control, and reads the
+/// status again.
+fn open_status(ui: &mut Ui) {
+    show_tab(ui, DockTab::MustDo);
+    ui.status_tab.open();
+    ui.status = None;
+}
+
+/// The height of the dock's row of tabs, all a folded dock shows.
+const DOCK_TABS_HEIGHT: f32 = 40.0;
+
+/// The bottom dock (spec issue 297, PR 4): its row of tabs, "N waiting" on What the model must do
+/// while requests wait for the user, fold and maximize at its right, and the open tab's contents
+/// unless folded. Returns what a Results or Log line chose and where the dock's top is, where the
+/// canvas ends.
+fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option<Chosen>, f32) {
+    let available = root.available_rect_before_wrap().height();
+    let frame = egui::Frame::new().fill(c32(pal().panel)).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 });
+    // Each way of showing it is a panel of its own, so a maximized dock's height isn't kept as the
+    // height dragged to.
+    let panel = if ui.bottom.folded() {
+        egui::Panel::bottom("bottom dock folded").exact_size(DOCK_TABS_HEIGHT).resizable(false)
+    } else if ui.bottom.maximized() {
+        egui::Panel::bottom("bottom dock maximized").exact_size(available).resizable(false)
+    } else {
+        let most = (available - 120.0).max(BottomDock::LEAST);
+        egui::Panel::bottom("bottom dock").resizable(true).default_size(ui.bottom.height().min(most)).size_range(BottomDock::LEAST..=most)
+    };
+    let mut chosen = None;
+    let mut status_ask = None;
+    let mut clicked = None;
+    let mut double = None;
+    let resizable = !ui.bottom.folded() && !ui.bottom.maximized();
+    let shown = panel.frame(frame).show(root, |dock| {
+        dock.set_min_width(dock.available_width());
+        dock.horizontal(|row| {
+            row.set_min_height(DOCK_TABS_HEIGHT - 10.0);
+            for tab in DockTab::ALL {
+                let waiting = if tab == DockTab::MustDo { ui.workspace.waiting_for_user() } else { 0 };
+                let words = if waiting > 0 { format!("{} \u{b7} {waiting} waiting", tab.name()) } else { tab.name().to_string() };
+                let text = if waiting > 0 && !ui.bottom.showing(tab) { egui::RichText::new(words).color(c32(pal().note)) } else { egui::RichText::new(words) };
+                let response = row.selectable_label(ui.bottom.showing(tab), text).on_hover_text(format!("{} Click the open tab to fold the dock, double-click to maximize it.", tab.hint()));
+                if response.double_clicked() {
+                    double = Some(tab);
+                } else if response.clicked() {
+                    clicked = Some(tab);
+                }
+            }
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                let (fold, hint) = if ui.bottom.folded() { ("\u{25b4}", "Unfold the dock") } else { ("\u{25be}", "Fold the dock to its tabs") };
+                if row.small_button(fold).on_hover_text(hint).clicked() {
+                    clicked = Some(ui.bottom.open());
+                }
+                if !ui.bottom.folded() {
+                    let (words, hint) = if ui.bottom.maximized() { ("Restore", "Back to the height dragged to") } else { ("Maximize", "Over the canvas, as a double-click on a tab does") };
+                    if row.small_button(words).on_hover_text(hint).clicked() {
+                        double = Some(ui.bottom.open());
+                    }
+                }
+            });
+        });
+        if ui.bottom.folded() {
+            return;
+        }
+        dock.separator();
+        match ui.bottom.open() {
+            DockTab::MustDo => {
+                let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
+                let status = ui.status.as_ref().map(|(status, _)| status);
+                status_ask = status_in_dock(dock, ui.workspace.opened(), status, &mut ui.status_tab, (ui.workspace.model(), ui.workspace.file_hash()), &names);
+            }
+            DockTab::Results => {
+                let results = ui.view.results().map(|results| (ui.view.results_time(&results), results));
+                egui::ScrollArea::both().auto_shrink([false, false]).show(dock, |dock| {
+                    chosen = results_view(dock, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
+                });
+            }
+            DockTab::Runs => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(dock, |dock| runs_tab(dock, &mut ui.runs));
+            }
+            DockTab::Log => chosen = log_contents(dock, ui),
+        }
+    });
+    if let Some(tab) = double {
+        ui.bottom.double_click(tab);
+        keep_bottom(ui);
+    } else if let Some(tab) = clicked {
+        ui.bottom.click(tab);
+        keep_bottom(ui);
+    }
+    if resizable && ui.bottom.set_height(shown.response.rect.height()) {
+        ui.bottom_unsaved = true;
+    }
+    // The height is kept once the drag that changed it ends.
+    if ui.bottom_unsaved && !ctx.input(|input| input.pointer.any_down()) {
+        ui.bottom_unsaved = false;
+        keep_bottom(ui);
+    }
+    match status_ask {
+        // Esc in a field of the tab gives the keyboard back to the canvas.
+        Some(StatusAsk::GiveBack) => ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        }),
+        Some(asked) => {
+            status_asked(ui, asked);
+            ctx.request_repaint();
+        }
+        None => {}
+    }
+    (chosen, shown.response.rect.top())
 }
 
 /// Keeps the rail's open place and its panel's width for the next window.
@@ -10167,7 +10081,7 @@ fn study_panel(panel: &mut egui::Ui, workspace: &Workspace) -> bool {
     }
     panel
         .button("What the model must do  (t5)")
-        .on_hover_text("Its stages, Verify and Validate, the requests waiting and the lines agreed, in the Status window.")
+        .on_hover_text("Its stages, Verify and Validate, the requests waiting and the lines agreed, in the dock.")
         .clicked()
 }
 
@@ -10238,16 +10152,6 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     }
 }
 
-/// The Runs window, until the bottom dock takes it (spec issue 297, PR 4): the folder's runs,
-/// newest first, an experiment's variants under it.
-fn runs_window(ctx: &egui::Context, ui: &mut Ui) {
-    if !ui.runs_open {
-        return;
-    }
-    let mut open = true;
-    egui::Window::new("Runs").default_width(420.0).default_height(360.0).open(&mut open).show(ctx, |window| runs_tab(window, &mut ui.runs));
-    ui.runs_open = open;
-}
 
 #[cfg(test)]
 mod tests {
@@ -10270,7 +10174,7 @@ mod tests {
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
         let body = egui::FontId::proportional(theme::TEXT_SIZE);
         let mono = egui::FontId::monospace(theme::TEXT_SIZE);
-        for sign in ["\u{25be}", "\u{25b8}", "\u{25c2}", "\u{26a0}", "\u{d7}", "\u{b7}", "\u{2026}"] {
+        for sign in ["\u{25be}", "\u{25b4}", "\u{25b8}", "\u{25c2}", "\u{26a0}", "\u{d7}", "\u{b7}", "\u{2026}"] {
             assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&body, sign)), "{sign} is missing from the body font");
         }
         assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&mono, "00:00:00")));
@@ -11173,20 +11077,19 @@ mod tests {
         let ctx = styled();
         let status = Ok(waiting_status());
         let model = crabsim_model::Model::default();
-        let mut state = StatusWindow::with_place(None);
+        let mut state = StatusTab::new();
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-        let frame = |events: Vec<egui::Event>, state: &mut StatusWindow| {
+        let frame = |events: Vec<egui::Event>, state: &mut StatusTab| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 900.0))), events, ..Default::default() };
             let mut asked = None;
-            let _ = ctx.run_ui(input, |root| asked = status_in_window(root, Some("line.json"), Some(&status), state, (&model, None), &[]));
+            let _ = ctx.run_ui(input, |root| asked = status_in_dock(root, Some("line.json"), Some(&status), state, (&model, None), &[]));
             asked
         };
-        // t5 in the main window.
+        // t5.
         state.open();
-        assert!(state.take_to_front(), "its window comes to the front");
         frame(Vec::new(), &mut state);
         frame(Vec::new(), &mut state);
-        assert!(state.had_keyboard, "t5 puts the keyboard in the window");
+        assert!(state.had_keyboard, "t5 puts the keyboard in the tab");
         assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Act(StatusAction::Check("verification"))), "on the next step's Verify");
         frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], &mut state);
         assert!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state).is_none());
@@ -11207,7 +11110,7 @@ mod tests {
         let ctx = styled();
         let status = Ok(waiting_status());
         let model = crabsim_model::Model::default();
-        let mut state = StatusWindow::with_place(None);
+        let mut state = StatusTab::new();
         state.unfolded.insert("line busy".to_string());
         let mut problems = Vec::new();
         let mut text = String::new();
@@ -11215,7 +11118,7 @@ mod tests {
             for _ in 0..3 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
                 let output = ctx.run_ui(input, |root| {
-                    status_in_window(root, Some("line.json"), Some(&status), &mut state, (&model, None), &["Press".to_string()]);
+                    status_in_dock(root, Some("line.json"), Some(&status), &mut state, (&model, None), &["Press".to_string()]);
                 });
                 problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
                 text = drawn_text(&output);

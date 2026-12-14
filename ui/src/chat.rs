@@ -420,11 +420,11 @@ impl Remembered {
 }
 
 /// The file `REMEMBERED_FILE` as an object, read leniently: anything unreadable is an empty one.
-fn read_whole(file: &std::path::Path) -> serde_json::Value {
+pub(crate) fn read_whole(file: &std::path::Path) -> serde_json::Value {
     std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
 }
 
-fn write_whole(file: &std::path::Path, whole: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_whole(file: &std::path::Path, whole: &serde_json::Value) -> Result<(), String> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder).map_err(|error| format!("crabsim couldn't make {}: {error}", folder.display()))?;
     }

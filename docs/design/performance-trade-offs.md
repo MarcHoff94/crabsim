@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### The window's look, PR 1 of spec issue 297 (2026-12-14)
+- **Chosen:** Inter and JetBrains Mono built into the window with `include_bytes!`, rather than egui's own fonts; each MU drawn as a framed square of its MU class's colour, one mesh per colour with the colours in its vertices, rather than one white square; the canvas's camera without a tone curve.
+- **Cost:** the window's binary grows by 0.8 MB (238.7 to 239.5 MB in the `ui` profile, the two fonts), and its start by the fonts' parsing, once per egui context. An MU is four triangles instead of two, under the same single material, so the number of entities and draw batches is unchanged. Without the tone curve the camera skips a pass. The engine and headless runs are untouched.
+- **Decided by** Claude while building, from ADR 0037's 14-point text and the owner's wish to tell MU classes apart (issue 196).
+
 ### Line breakpoints in user code, PR 3c-2 (2026-12-10, spec issue 156)
 - **Chosen:** wasmtime's `debug` feature (guest debugging, which brings `async`) built into every crabsim, but `Config::guest_debug` and a debug handler only on the engine of a debugged run, which instruments its modules and calls them through `call_async`. Plain runs compile and call as before.
 - **Cost on plain runs: none measured.** The calls benchmark (`cargo bench -p crabsim-code --bench calls`, 30 days of the demo, once each, in the container): `pass` as WebAssembly 172 ns a call against 168 on `master`, `cycle` 203 against 202, without code 14.7 M events/s against 15.2 M, all within the container's run-to-run noise.

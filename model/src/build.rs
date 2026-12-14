@@ -271,7 +271,7 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
             description.declare_attribute(kind as MuKindId, id, table.engine_value(&default));
         }
         if let Some(carrier) = resolved.attributes.carrier {
-            description.set_capacity(kind as MuKindId, carrier.places());
+            description.set_carrier_places(kind as MuKindId, carrier.x, carrier.y, carrier.z);
         }
     }
     // A class without MUs in this model stands for no kind at all.

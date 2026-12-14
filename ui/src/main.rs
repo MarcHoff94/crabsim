@@ -1959,7 +1959,9 @@ fn place_mus(
     let pool = &mut *pool;
     for (index, marker) in markers.iter().enumerate() {
         let wanted = Transform {
-            translation: Vec3::new(marker.at.x as f32, marker.at.y as f32, 0.2),
+            // A carried MU a little above its carrier (ADR 0036), at most 16 levels up, all under
+            // the outlines drawn over MUs from 0.22 (lit, the visual cursor, the box select).
+            translation: Vec3::new(marker.at.x as f32, marker.at.y as f32, 0.2 + 0.001 * marker.depth.min(16) as f32),
             rotation: Quat::from_rotation_z((marker.rotation_degrees as f32).to_radians()),
             // A little short of its footprint, so MUs closed up still show apart.
             scale: Vec3::new((marker.length as f32 * 0.94).max(0.05), (marker.width as f32 * 0.94).max(0.05), 1.0),
@@ -4693,6 +4695,17 @@ fn object_window_contents(
                 });
             }
             grid.end_row();
+            // What the MUs it holds carry (ADR 0036), each carrier on a line of its own.
+            if !inspection.loads.is_empty() {
+                grid.label("Carrying").on_hover_text("The MUs loaded onto each MU it holds, in the order of their places");
+                grid.vertical(|lines| {
+                    for (carrier, carried) in &inspection.loads {
+                        let listed: Vec<String> = carried.iter().map(|mu| format!("MU {mu}")).collect();
+                        lines.label(format!("MU {carrier}: {}", listed.join(", ")));
+                    }
+                });
+                grid.end_row();
+            }
             if let Some(remaining) = inspection.remaining {
                 grid.label("Work left");
                 grid.label(format_time_exact(remaining));
@@ -4850,8 +4863,7 @@ fn plural(count: usize) -> &'static str {
 }
 
 
-/// How many MUs an object holds have their numbers in the inspector, the rest counted.
-const HOLDS_LISTED: usize = 50;
+use crabsim_ui::view::HOLDS_LISTED;
 
 /// What an object window lists of the MUs an object holds: how many when more than one, the MUs
 /// listed, at most `HOLDS_LISTED` so the list stays short for a Buffer holding thousands, each a

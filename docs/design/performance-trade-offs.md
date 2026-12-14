@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Loads drawn on their carriers, carriers' PR 4 (2026-12-14, spec issue 235, ADR 0036)
+- **Chosen:** `ModelDescription` keeps each carrier kind's x and y beside its capacity, for views only (`set_carrier_places`, `carrier_places`); the run never reads them, so the per-event path is untouched. The window walks its MU markers once more for loads only when some MU kind carries (`ViewState::carrier_places` empty otherwise), one look-up in the Picture's loads per marker drawn.
+- **Cost:** none measured on a run: no engine path a run takes changed. In the window, one hash look-up per MU drawn in a model that carries, only while MUs are drawn (zoomed in and slow enough to follow).
+- **Decided by** Claude while building, from the owner's wish in the design round that a load is seen on its carrier.
+
 ### Entering MUs' attributes and loads, carriers' PR 3c (2026-12-14, spec issue 235, ADR 0036)
 - **Chosen:** two watches more (`Watched::Attribute`, `Watched::Load`), checked as every watch is, only in a run judging such a line; the values and loads they read are borrowed beside the watches in the boxed extras (`MuFacts`), so `Watching::check` takes them and nothing grows.
 - **Cost,** callgrind, a year, PR 3b against this: demo 13,323.32M → 13,323.32M, buffered line 46,885.57M → 46,885.57M (both +0.00%): runs without watches never reach the change.

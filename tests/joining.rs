@@ -942,3 +942,16 @@ fn a_watch_counts_the_load_of_each_mu_entering() {
     assert_eq!(breaks[3], object(&state, l.disassembly).statistics.mus_in, "{breaks:?}");
     assert!(breaks[3] > 100);
 }
+
+#[test]
+fn a_carriers_places_are_arranged_as_given_or_near_square_for_a_capacity_alone() {
+    let mut model = ModelDescription::new();
+    let tray = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    let crate_kind = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_carrier_places(tray, 3, 2, 2);
+    model.set_capacity(crate_kind, 5);
+    assert_eq!(model.capacity(tray), 12);
+    assert_eq!(model.carrier_places(tray), Some([3, 2, 2]));
+    assert_eq!(model.carrier_places(crate_kind), Some([3, 2, 1]), "5 places: 3 along, 2 across");
+    assert_eq!(model.carrier_places(0), None, "the built-in MU carries nothing");
+}

@@ -79,6 +79,19 @@ fn a_carrier_loop_is_read_saved_canonical_and_read_back_the_same() {
 }
 
 #[test]
+fn a_carriers_places_reach_the_description_for_a_view_to_arrange_its_load() {
+    let mut file = carrier_loop();
+    file["classes"][0]["attributes"]["capacity"] = json!({ "x": 3, "y": 2, "z": 2 });
+    let model = load(&file.to_string()).unwrap();
+    let description = model.to_description();
+    let pallet = description.mu_kind(index(&model, "Pallets") as u32);
+    assert_eq!(description.capacity(pallet), 12);
+    assert_eq!(description.carrier_places(pallet), Some([3, 2, 2]));
+    let part = description.mu_kind(index(&model, "Parts") as u32);
+    assert_eq!(description.carrier_places(part), None, "a part carries nothing");
+}
+
+#[test]
 fn a_carrier_loop_runs_parts_to_shipping_and_keeps_its_pallets() {
     let model = load(&carrier_loop().to_string()).unwrap();
     let mut run = model.to_description().build(0);

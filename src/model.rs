@@ -111,6 +111,9 @@ pub struct ModelDescription {
     /// How many MUs a carrier of each MU kind carries, by `MuKindId` (ADR 0036): 0, or past the
     /// end, for a kind that carries nothing.
     capacities: Vec<u32>,
+    /// How a view arranges each carrier kind's places, x by y in a layer, by `MuKindId`: only for
+    /// drawing, the run never reads it. Past the end, or [0, 0], a kind given only a capacity.
+    arrangements: Vec<[u32; 2]>,
     /// What the model says about MU attributes (ADR 0036): each kind's, and each Source's values.
     attributes: crate::attributes::Declared,
 }
@@ -130,6 +133,7 @@ impl Default for ModelDescription {
             rules: Vec::new(),
             times: Vec::new(),
             capacities: Vec::new(),
+            arrangements: Vec::new(),
             attributes: Default::default(),
         }
     }
@@ -282,6 +286,35 @@ impl ModelDescription {
     /// How many MUs a carrier of this kind carries: 0 for one that carries nothing.
     pub fn capacity(&self, kind: MuKindId) -> u32 {
         self.capacities.get(usize::from(kind)).copied().unwrap_or(0)
+    }
+
+    /// Lets MUs of this kind carry x·y·z MUs, `set_capacity`'s number, and has a view draw them
+    /// on x by y places along and across the carrier, in z layers (ADR 0036). The three only
+    /// arrange the drawing: no size is checked.
+    pub fn set_carrier_places(&mut self, kind: MuKindId, x: u32, y: u32, z: u32) {
+        self.set_capacity(kind, x.saturating_mul(y).saturating_mul(z));
+        let at = usize::from(kind);
+        if self.arrangements.len() <= at {
+            self.arrangements.resize(at + 1, [0, 0]);
+        }
+        self.arrangements[at] = [x, y];
+    }
+
+    /// How a view arranges a carrier of this kind's places: x along it, y across it and z layers,
+    /// place `p` in layer `p / (x·y)`, row `p % (x·y) / x`, column `p % x`. A kind given only a
+    /// capacity gets a grid near square; `None` for a kind that carries nothing.
+    pub fn carrier_places(&self, kind: MuKindId) -> Option<[u32; 3]> {
+        let capacity = self.capacity(kind);
+        if capacity == 0 {
+            return None;
+        }
+        match self.arrangements.get(usize::from(kind)).copied() {
+            Some([x, y]) if x > 0 && y > 0 => Some([x, y, capacity.div_ceil(x.saturating_mul(y))]),
+            _ => {
+                let x = (f64::from(capacity).sqrt().ceil() as u32).max(1);
+                Some([x, capacity.div_ceil(x), 1])
+            }
+        }
     }
 
     /// Has a Source make `limit` MUs and then stay Idle for good, or without a limit, `None`, the

@@ -16,6 +16,7 @@ pub mod markdown;
 pub mod marks;
 pub mod pace;
 pub mod paths;
+pub mod rail;
 pub mod performance;
 pub mod runs;
 pub mod status;

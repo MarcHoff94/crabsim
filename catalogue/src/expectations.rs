@@ -280,7 +280,8 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
             CheckSubject::Model => "model".into(),
         },
         aggregate: check.aggregate,
-        figure: check.figure.name().into(),
+        // What a line about each entering MU reads: its figure, an attribute's name or its load.
+        figure: if check.on_entry() { check.entering_read() } else { check.figure.name().into() },
         scope: check.scope_text(),
         comparison: check.comparison,
         value: check.value_text().to_string(),

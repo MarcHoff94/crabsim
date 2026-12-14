@@ -214,6 +214,7 @@ fn judged(lines: Value) -> Vec<crabsim_model::expect::Judgement> {
     // A loop of carriers counts every MU class, the built-in MU first.
     assert_eq!(watches.mu_classes, ["MU", "Pallet", "Part"]);
     let mut run = model.to_description().build_deterministic(0);
+    run.watch(watches.list.clone());
     run.count_mu_classes(watches.mu_class_kinds.clone());
     run.init().unwrap();
     let length = SimTime::from_secs(3600);
@@ -277,4 +278,69 @@ fn a_line_about_an_mu_class_that_doesnt_fit_is_a_problem() {
     let mut every_mu = carrier_loop();
     every_mu["expectations"] = json!([{ "id": "e1", "text": "MU.empty_share since start < 90%" }]);
     assert!(load(&every_mu.to_string()).is_ok());
+}
+
+#[test]
+fn a_line_about_each_entering_mus_attribute_or_load_is_judged_by_the_mus_that_break_it() {
+    use crabsim_model::expect::Verdict;
+    let lines = json!([
+        { "id": "full", "text": "Disassembly.entering_mu.load.Part = 2" },
+        { "id": "no-pallets-on-pallets", "text": "Disassembly.entering_mu.load.Pallet = 0" },
+        { "id": "back-empty", "text": "Return.entering_mu.load = 0" },
+        { "id": "too-full", "text": "Disassembly.entering_mu.load >= 3" },
+        // Parts are blue from their Source; Pallets have no colour, and aren't judged.
+        { "id": "blue", "text": "Assembly.entering_mu.colour = blue" },
+        // Pallets carry `order` 1 to 3, Parts its default, 0.
+        { "id": "orders", "text": "Assembly.entering_mu.order <= 3" },
+        { "id": "ordered", "text": "Assembly.entering_mu.order >= 1" }
+    ]);
+    let judged = judged(lines);
+    let verdicts: Vec<Verdict> = judged.iter().map(|judgement| judgement.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Met, Verdict::Met, Verdict::Met, Verdict::NotMet, Verdict::Met, Verdict::Met, Verdict::NotMet], "{judged:#?}");
+    // The first MU that broke one is named, with its class.
+    let broken = judged[6].violation.as_ref().unwrap();
+    assert_eq!(broken.1.class.as_deref(), Some("Part"));
+}
+
+#[test]
+fn a_line_about_each_entering_mus_attribute_or_load_is_saved_canonical_and_checked() {
+    let mut file = carrier_loop();
+    file["expectations"] = json!([
+        { "id": "e1", "text": "every Station.entering_mu.load.Part   >=   2" },
+        { "id": "e2", "text": "Assembly.entering_mu.baked <= 2min" }
+    ]);
+    let saved = load(&file.to_string()).unwrap().save();
+    assert!(saved.contains("every Station.entering_mu.load.Part >= 2"), "{saved}");
+    assert!(saved.contains("Assembly.entering_mu.baked <= 2min"), "{saved}");
+    let with = |text: &str| {
+        let mut file = carrier_loop();
+        file["expectations"] = json!([{ "id": "e1", "text": text }]);
+        file
+    };
+    let at = "/expectations/0/text";
+    assert_found(&with("Assembly.entering_mu.weight > 1"), at, "no MU class has an attribute `weight`");
+    assert_found(&with("Assembly.entering_mu.clas = Part"), at, "did you mean `class`?");
+    assert_found(&with("Assembly.entering_mu.colour = green"), at, "no MU ever has `colour` `green`");
+    assert_found(&with("Assembly.entering_mu.checked > true"), at, "`entering_mu.checked` is a bool, compared with = or !=");
+    assert!(problems(&with("Assembly.entering_mu.mus always <= 3")).iter().any(|problem| problem.contains("not `mus`")));
+    assert!(problems(&with("Disassembly.entering_mu.load.Part always = 0")).iter().any(|problem| problem.contains("no scope word, not `always`")));
+    // An attribute can't take a figure's name, which `entering_mu.` would read as the figure.
+    let mut state = carrier_loop();
+    state["classes"][1]["attributes"]["mu_attributes"]["state"] = json!({ "type": "text", "default": "raw" });
+    assert_found(&state, "/classes/1/attributes/mu_attributes/state", "an attribute can't be called `state`, a figure's name");
+    assert_found(&with("Assembly.entering_mu.order = many"), at, "`many` is not a value of `entering_mu.order`");
+    assert_found(&with("Assembly.entering_mu.load.Lid = 0"), at, "`Lid` isn't an MU class");
+    assert_found(&with("Assembly.entering_mu.load >= 1.5"), at, "a load is a whole number of MUs");
+    assert_found(&with("model.entering_mu.load = 0"), at, "the model has no `load`");
+    assert_found(&with("Assembly.entering_mu.order in 1, 2"), at, "is compared with >=, <=, >, <, = or !=");
+}
+
+#[test]
+fn a_load_of_a_class_whose_name_has_spaces_reads_and_survives_a_rename() {
+    let mut file = carrier_loop();
+    file["expectations"] = json!([{ "id": "full", "text": "Disassembly.entering_mu.load.Part = 2" }]);
+    let text = file.to_string().replace("\"Part\"", "\"Big part\"").replace("load.Part", "load.Big part");
+    let model = load(&text).unwrap();
+    assert_eq!(model.expectations[0].text, "Disassembly.entering_mu.load.Big part = 2");
+    assert!(load(&model.save()).is_ok());
 }

@@ -916,3 +916,29 @@ fn a_drain_deleting_a_carrier_counts_its_whole_load_gone() {
     let all = run.state().mu_classes[0];
     assert_eq!(all.mus, alive_of_kinds(&run, &occurrences, &[0, 1, 2]));
 }
+
+#[test]
+fn a_watch_counts_the_load_of_each_mu_entering() {
+    use crabsim::rules::Compare;
+    use crabsim::watch::{Watch, Watched};
+    let l = pallet_loop(2, 2, UnloadCount::All);
+    let load = |object: u32, kinds: Vec<u16>, compare: Compare, value: f64| Watch { object, watched: Watched::Load { kinds, compare, value }, inside: true };
+    let mut run = l.model.build(0);
+    run.watch(vec![
+        // Every pallet comes into the Disassembly station carrying its 2 products (kind 2)...
+        load(l.disassembly, vec![2], Compare::Equal, 2.0),
+        // ... none of them pallets (kind 1) ...
+        load(l.disassembly, vec![1], Compare::Equal, 0.0),
+        // ... and every MU into the store carries nothing: each pallet goes back empty.
+        load(l.store, Vec::new(), Compare::Equal, 0.0),
+        // A limit of 1 on the way into the Disassembly station: every pallet breaks it.
+        load(l.disassembly, Vec::new(), Compare::AtMost, 1.0),
+    ]);
+    run.init().unwrap();
+    run.advance_to(secs(3600)).unwrap();
+    let state = run.state();
+    let breaks: Vec<u64> = state.watches.iter().map(|watch| watch.breaks).collect();
+    assert_eq!(&breaks[..3], [0, 0, 0]);
+    assert_eq!(breaks[3], object(&state, l.disassembly).statistics.mus_in, "{breaks:?}");
+    assert!(breaks[3] > 100);
+}

@@ -535,3 +535,23 @@ fn code_loads_an_mu_onto_a_carrier_and_unloads_it_somewhere_else() {
     assert!(moved(&occurrences, unpacking, out).iter().all(|mu| made_by(&occurrences, box_source).contains(mu)));
     let _ = run;
 }
+
+#[test]
+fn a_watch_compares_each_entering_mus_attribute_and_skips_an_mu_without_it() {
+    use crabsim::watch::{Watch, Watched};
+    let s = split();
+    // MUs 1, 2, 3, … carry `order` 1, 2, 3, …: those past 3 break `order <= 3` entering `a` or `b`.
+    let watch = |object: u32, attribute: u16| Watch { object, watched: Watched::Attribute { attribute, compare: Compare::AtMost, value: 3.0 }, inside: true };
+    let mut run = s.model.build(0);
+    run.watch(vec![watch(s.a, ORDER), watch(s.b, ORDER), watch(s.a, WEIGHT)]);
+    run.init().unwrap();
+    run.advance_to(secs(1000)).unwrap();
+    let state = run.state();
+    let entered = mus_in(&state, s.a) + mus_in(&state, s.b);
+    let broken = state.watches[0].breaks + state.watches[1].breaks;
+    assert_eq!(broken, entered - 3);
+    let first = [state.watches[0].first, state.watches[1].first].into_iter().flatten().min_by_key(|first| first.time).unwrap();
+    assert_eq!(first.mu, 4);
+    // Their class has no `weight`: nothing to judge.
+    assert_eq!(state.watches[2].breaks, 0);
+}

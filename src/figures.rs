@@ -162,6 +162,10 @@ pub enum Figure {
     Count,
     /// The time-weighted share of an MU class's carriers carrying nothing (ADR 0036).
     EmptyShare,
+    /// How many MUs the MU carries (ADR 0036).
+    Load,
+    /// The MU's value of one of its attributes, read by the attribute's own name (ADR 0036).
+    MuAttribute,
 }
 
 use Figure::*;
@@ -184,7 +188,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 45] = [
+    pub const ALL: [Figure; 47] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -230,6 +234,8 @@ impl Figure {
         Orientation,
         Count,
         EmptyShare,
+        Load,
+        MuAttribute,
     ];
 
     /// The figure called `name`.
@@ -285,6 +291,8 @@ impl Figure {
             Orientation => "orientation",
             Count => "count",
             EmptyShare => "empty_share",
+            Load => "load",
+            MuAttribute => "mu_attribute",
         }
     }
 
@@ -334,6 +342,8 @@ impl Figure {
             PlanStep => "the step of its work plan the MU is on, from 1",
             Count => "how many instances a class of Stations has, only in a needed line, `Weld.count = needed for 60/h, 30% Frame`: met when it has exactly as many as the rate and mix need",
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
+            Load => "how many MUs the MU carries, those on it and not what they carry in turn, of one MU class with `load.<class>`; always: each MU's as it enters an object, as a limit",
+            MuAttribute => "the MU's value of an attribute its class declares, read by the attribute's name, such as `entering_mu.order`; always: each MU's as it enters an object, as a limit, an MU without the attribute not judged",
             EmptyShare => "for an MU class of carriers, the share of its carriers carrying nothing, weighted by time: its MUs with a capacity, a derived class's included",
             Orientation => "how the MU lies, `lengthwise` or `crosswise`, as it enters an object: crosswise off a conveyor it lies across, having turned at a cross conveyor; an object without geometry passes MUs on lengthwise; always: each MU's as it enters, as a limit on which it takes",
         }
@@ -341,20 +351,20 @@ impl Figure {
 
     pub fn unit(self) -> Unit {
         match self {
-            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count => Unit::Count,
+            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count | Load => Unit::Count,
             MeanMus => Unit::Mus,
             WorkingShare | BlockedShare | IdleShare | ReceivingShare | LoadingShare | UnloadingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
             | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare | EmptyShare => Unit::Share,
             ThroughputPerHour => Unit::PerHour,
             MeanLeadTime | MeanCrossingTime | MaxCrossingTime | MeanCycleTime | MeanDwellTime | LeadTime => Unit::Time,
             State => Unit::State,
-            MuClass | NextDestination | Step | Orientation => Unit::Name,
+            MuClass | NextDestination | Step | Orientation | MuAttribute => Unit::Name,
         }
     }
 
     pub fn subject(self) -> Subject {
         match self {
-            MuClass | NextDestination | PlanStep | Step | Orientation => Subject::Mu,
+            MuClass | NextDestination | PlanStep | Step | Orientation | Load | MuAttribute => Subject::Mu,
             EmptyShare => Subject::MuClass,
             _ => Subject::Object,
         }
@@ -372,7 +382,7 @@ impl Figure {
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
-            MuClass | NextDestination | PlanStep | Step | Orientation | EmptyShare => NONE,
+            MuClass | NextDestination | PlanStep | Step | Orientation | EmptyShare | Load | MuAttribute => NONE,
         }
     }
 
@@ -388,7 +398,7 @@ impl Figure {
     /// Whether an expectation reads it of each MU entering an object, with `always`: a limit on
     /// which MUs the object takes (ADR 0030).
     pub fn of_entering(self) -> bool {
-        matches!(self, MuClass | Step | Orientation)
+        matches!(self, MuClass | Step | Orientation | Load | MuAttribute)
     }
 
     /// Whether the model as a whole has it: its Drains' together.
@@ -433,7 +443,7 @@ impl Figure {
             Mus => NOW_AND_ALWAYS,
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
-            Orientation => ALWAYS,
+            Orientation | Load | MuAttribute => ALWAYS,
             State | NextDestination | PlanStep => NOW,
             _ => SINCE_AND_LAST,
         }
@@ -488,7 +498,7 @@ impl Figure {
             MeanDwellTime => object.table.as_ref().and_then(|table| table.figures.mean_dwell()).map(SimTime::as_secs_f64),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => None,
         }
     }
 
@@ -504,7 +514,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }

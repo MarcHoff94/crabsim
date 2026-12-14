@@ -112,12 +112,30 @@ fn renaming_an_mu_class_renames_the_lines_about_it() {
     let setup = Setup::new("carriers-rename");
     let lines = json!([
         { "id": "three-pallets", "text": "Pallet.mus always <= 3" },
-        { "id": "onto-pallets", "text": "Assembly.entering_mu.class in Pallet, Part" }
+        { "id": "onto-pallets", "text": "Assembly.entering_mu.class in Pallet, Part" },
+        { "id": "no-pallets-on-pallets", "text": "Disassembly.entering_mu.load.Pallet = 0" }
     ]);
     setup.ok("write_model", json!({ "path": "loop.json", "text": carrier_loop(lines) }));
-    setup.ok("edit_model", json!({ "path": "loop.json", "changes": [{ "change": "rename_class", "name": "Pallet", "to": "Tray" }] }));
+    setup.ok("edit_model", json!({ "path": "loop.json", "changes": [{ "change": "rename_class", "name": "Pallet", "to": "Big tray" }] }));
     let model = setup.ok("read_model", json!({ "path": "loop.json" }));
     let text: Value = serde_json::from_str(model["text"].as_str().unwrap()).unwrap();
     let lines: Vec<&str> = text["expectations"].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap()).collect();
-    assert_eq!(lines, ["Tray.mus always <= 3", "Assembly.entering_mu.class in Tray, Part"]);
+    assert_eq!(lines, ["Big tray.mus always <= 3", "Assembly.entering_mu.class in Big tray, Part", "Disassembly.entering_mu.load.Big tray = 0"]);
+}
+
+#[test]
+fn a_run_judges_lines_about_each_entering_mus_load() {
+    let setup = Setup::new("carriers-entering-load");
+    let lines = json!([
+        { "id": "full", "text": "Disassembly.entering_mu.load.Part = 2" },
+        { "id": "overfull", "text": "Disassembly.entering_mu.load >= 3" }
+    ]);
+    setup.ok("write_model", json!({ "path": "loop.json", "text": carrier_loop(lines) }));
+    let started = setup.ok("start_run", json!({ "model": "loop.json", "length": "1h", "deterministic": true }));
+    setup.catalogue.wait_for_runs();
+    let results = setup.ok("run_results", json!({ "run": started["run"] }));
+    let lines = results["expectations"].as_array().unwrap();
+    assert_eq!((lines[0]["verdict"].as_str(), lines[0]["figure"].as_str()), (Some("met"), Some("load.Part")), "{results:#}");
+    assert_eq!(lines[1]["verdict"], "not_met");
+    assert_eq!(lines[1]["violation"]["class"], "Pallet", "{results:#}");
 }

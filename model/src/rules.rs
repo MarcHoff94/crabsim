@@ -321,11 +321,12 @@ fn mu_condition(rest: &str) -> Result<Cond, String> {
 }
 
 /// A rule's value for an attribute of `kind`, as the run holds it, or why it isn't one.
-fn attribute_value(name: &str, kind: crate::AttributeType, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
+/// `reader` is how the line reads the MU: `mu` in a rule, `entering_mu` in an expectation.
+pub(crate) fn attribute_value(reader: &str, name: &str, kind: crate::AttributeType, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
     use crate::AttributeType;
     let kind_name = crate::attribute_type_name(kind);
     if matches!(kind, AttributeType::Bool | AttributeType::Text) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
-        return Err(format!("`mu.{name}` is a {kind_name}, compared with = or !="));
+        return Err(format!("`{reader}.{name}` is a {kind_name}, compared with = or !="));
     }
     let read = match kind {
         AttributeType::Int | AttributeType::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(crate::MuValue::Number),
@@ -338,7 +339,7 @@ fn attribute_value(name: &str, kind: crate::AttributeType, comparison: Compariso
         AttributeType::Text => Some(crate::MuValue::Text(value.to_string())),
     };
     let article = if kind == AttributeType::Int { "an" } else { "a" };
-    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `mu.{name}`, which is {article} {kind_name}"))
+    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{reader}.{name}`, which is {article} {kind_name}"))
 }
 
 fn action(text: &str) -> Result<Act, String> {
@@ -426,6 +427,7 @@ fn when_then_text(when: &[Vec<Cond>], then: &str) -> String {
                 Against::Value(Target::State(state)) => state.name().to_string(),
                 Against::Value(Target::Names(names)) => names.join(", "),
                 Against::Value(Target::Needed(needed)) => needed.text(),
+                Against::Value(Target::Typed(written)) => written.clone(),
                 Against::Figure(named) => named.text(),
             };
             format!("{} {} {right}", left.text(), written(*comparison))
@@ -607,7 +609,7 @@ fn rule_scope(scope: Scope) -> RuleScope {
     }
 }
 
-fn compare(comparison: Comparison) -> Compare {
+pub(crate) fn compare(comparison: Comparison) -> Compare {
     match comparison {
         Comparison::AtLeast => Compare::AtLeast,
         Comparison::AtMost => Compare::AtMost,
@@ -691,7 +693,7 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     {
                         return Err(problem);
                     }
-                    Condition::Attribute { attribute, compare: compare(*comparison), value: attribute_value(name, kind, *comparison, value, &table)? }
+                    Condition::Attribute { attribute, compare: compare(*comparison), value: attribute_value("mu", name, kind, *comparison, value, &table)? }
                 }
                 Cond::Load { class, comparison, count } => {
                     let kinds = match class {
@@ -716,7 +718,7 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     compare: compare(*comparison),
                     right: match right {
                         Against::Value(Target::Number { value, .. }) => Operand::Number(*value),
-                        Against::Value(Target::State(_) | Target::Names(_) | Target::Needed(_)) => unreachable!("a state is handled above, and a rule compares no names"),
+                        Against::Value(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_)) => unreachable!("a state is handled above, and a rule compares no names"),
                         Against::Figure(named) => Operand::Figure(context.reading(named)?),
                     },
                 },

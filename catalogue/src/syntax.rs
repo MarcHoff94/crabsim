@@ -154,8 +154,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ]),
         ),
         SyntaxKind::EnteringMu => (
-            "A limit on each MU entering an object: which MU classes or steps it takes, how they lie, or each MU's lead time into a Drain. An expectation written in a form of its own, in a model file's `expectations` or a request's `drafts`.",
-            "[every] <instance or class>.entering_mu.<class|step|orientation|lead_time_s> <comparison> <value>, with no scope word",
+            "A limit on each MU entering an object: which MU classes or steps it takes, how they lie, what they carry, their attributes' values, or each MU's lead time into a Drain. An expectation written in a form of its own, in a model file's `expectations` or a request's `drafts`.",
+            "[every] <instance or class>.entering_mu.<class|step|orientation|lead_time_s|load[.<MU class>]|<attribute>> <comparison> <value>, with no scope word",
             vec![
                 example("Weld 1.entering_mu.class = Frame", "every MU entering Weld 1 is a Frame, or of an MU class derived from Frame"),
                 example("Mill.entering_mu.class != Frame", "no MU entering Mill is a Frame"),
@@ -165,12 +165,17 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example("Weld 1.entering_mu.orientation = lengthwise", "every MU enters Weld 1 lying lengthwise, so none comes off a conveyor it lies across"),
                 example("Shipping.entering_mu.lead_time_s <= 1h", "every MU reaches the Drain Shipping within an hour of leaving its Source"),
                 example("model.entering_mu.lead_time_s < 2h", "every MU reaches whichever Drain it goes to in under 2 hours"),
+                example("Unload.entering_mu.load.Part = 2", "every MU entering Unload carries exactly 2 Parts"),
+                example("Return.entering_mu.load = 0", "every MU entering Return carries nothing"),
+                example("Assembly.entering_mu.order >= 1", "every MU entering Assembly whose class has the attribute `order` has it at 1 or more"),
             ],
             notes(&[
                 "`=` and `!=` take one name, `in` and `not in` several, separated by commas.",
                 "`class` lists MU classes, each standing for those derived from it. `step` lists classes of objects or instances: a class stands for itself, the classes derived from it and their instances, an instance for itself alone. An MU without a step, with no plan or past its last step, breaks a `step` line, `in` or `not in`.",
                 "`orientation` is `lengthwise` or `crosswise`, with `=` or `!=`: an MU lies crosswise after a cross conveyor sends it out sideways, until a side that `turns` or another cross conveyor turns it again, and an object without geometry passes MUs on lengthwise.",
                 "`lead_time_s` is a Drain's, or the model's for every Drain: each MU's time from leaving its Source, compared with <=, <, >= or >, a time with its unit.",
+                "`load` is how many MUs the MU carries as it enters, those on it and not what they carry in turn, `load.<MU class>` those of a class, compared with >=, <=, >, <, = or != and a whole number (topic `carriers`).",
+                "`<attribute>` is an MU attribute's value, compared by its type: an int, float or time with >=, <=, >, <, = or !=, a bool (`true`, `false`) or a text (one a default or Source gives) with = or !=. An MU whose class lacks the attribute isn't judged.",
                 "It is a check, never a constraint: routing decides where MUs go. Its value is the number of MUs that broke it, not met when any did, and the first is named with its time, MU, class and step.",
                 "`every` takes a class, each of its instances meeting it; `mean`, a scope word and a tolerance aren't taken. A Source takes no MU, so it is no subject.",
                 "The older forms `Mill.class always in Frame`, `Mill.step always not in Deburr` and `Drain.lead_time_s always <= 1h` are still read, and saved in this form.",

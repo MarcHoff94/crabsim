@@ -176,6 +176,9 @@ pub enum Target {
     /// For a "needed" line (spec issue 255), the rate and mix the Stations of its class are
     /// sized for: `needed for 60/h, 30% Frame`.
     Needed(crate::needed::Needed),
+    /// Each entering MU's attribute or load is compared with this value, as the line writes it
+    /// (ADR 0036): its type is the attribute's, which only the model knows, so `Model` reads it.
+    Typed(String),
 }
 
 impl Target {
@@ -185,6 +188,7 @@ impl Target {
             Target::State(state) => state.name().to_string(),
             Target::Names(names) => names.join(", "),
             Target::Needed(needed) => needed.text(),
+            Target::Typed(written) => written.clone(),
         }
     }
 }
@@ -221,6 +225,9 @@ pub struct Check {
     pub target: Target,
     /// With `=`, how far from the value it may lie: a reference figure's tolerance (ADR 0030).
     pub tolerance: Option<Tolerance>,
+    /// For each entering MU's attribute (`Figure::MuAttribute`), the attribute's name; for its
+    /// load (`Figure::Load`), the MU class it counts, `None` for every MU on it (ADR 0036).
+    pub read: Option<String>,
 }
 
 /// Why a line doesn't parse, and where, counting characters from 1.
@@ -239,7 +246,7 @@ impl fmt::Display for LineError {
 const FORM: &str = "write it as `[every|mean] <instance, class or model>.<figure> <now|since start|last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, with `=` and a tolerance, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, or about each MU entering an object, such as `Weld 1.entering_mu.class = Frame`";
 
 /// How a line about each MU entering an object is written (spec issue 172's PR 3).
-const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step, orientation or lead_time_s> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr`, `Weld.entering_mu.orientation = lengthwise` or `Shipping.entering_mu.lead_time_s <= 1h`";
+const ENTERING_FORM: &str = "a line about each MU entering an object is `[every] <instance or class>.entering_mu.<class, step, orientation, lead_time_s, load[.<class>] or an attribute> <comparison> <value>`, with no scope word, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step != Deburr`, `Weld.entering_mu.orientation = lengthwise`, `Shipping.entering_mu.lead_time_s <= 1h`, `Disassembly.entering_mu.load.Part >= 2` or `Assembly.entering_mu.order >= 1`";
 
 /// What names a line about each MU entering an object, after its subject.
 const ENTERING: &str = ".entering_mu";
@@ -367,7 +374,7 @@ impl Check {
             if listed.iter().any(String::is_empty) {
                 return error(value_at, format!("`{}` lists names separated by commas, such as `Welding, Deburr`", comparison.written()));
             }
-            return Ok(Check { aggregate, subject, figure, scope, last_written, comparison, target: Target::Names(listed), tolerance: None });
+            return Ok(Check { aggregate, subject, figure, scope, last_written, comparison, target: Target::Names(listed), tolerance: None, read: None });
         }
         let Some(comparison) = Comparison::ALL.into_iter().find(|comparison| rest.starts_with(comparison.written())) else {
             return error(at, format!("a comparison comes after the scope: >=, <=, >, <, = or !=, not `{}`", rest.trim()));
@@ -417,7 +424,7 @@ impl Check {
                 }
             }
         };
-        Ok(Check { aggregate, subject, figure, scope, last_written, comparison, target, tolerance })
+        Ok(Check { aggregate, subject, figure, scope, last_written, comparison, target, tolerance, read: None })
     }
 
     /// The line in its canonical form.
@@ -438,13 +445,23 @@ impl Check {
                 (Target::Names(names), Comparison::NotIn) if names.len() == 1 => "!=",
                 (_, comparison) => comparison.written(),
             };
-            return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.figure.name(), self.value_text());
+            return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.entering_read(), self.value_text());
         }
         let tolerance = self.tolerance.as_ref().map_or_else(String::new, |tolerance| format!(" {} {}", PLUS_MINUS[0], tolerance.written));
         if self.is_needed() {
             return format!("{subject}.count = {}{tolerance}", self.value_text());
         }
         format!("{aggregate}{subject}.{} {} {} {}{tolerance}", self.figure.name(), self.scope_text(), self.comparison.written(), self.value_text())
+    }
+
+    /// What a line about each entering MU reads of it, as written after `entering_mu.`: its
+    /// figure, an attribute's name, or `load` with the class it counts.
+    pub fn entering_read(&self) -> String {
+        match (self.figure, &self.read) {
+            (Figure::MuAttribute, Some(name)) => name.clone(),
+            (Figure::Load, Some(class)) => format!("load.{class}"),
+            (figure, _) => figure.name().to_string(),
+        }
     }
 
     /// A "needed" line (spec issue 255): `Weld.count = needed for 60/h, 30% Frame ± 2%`.
@@ -505,7 +522,7 @@ impl Check {
         match &self.target {
             Target::Number { value, .. } => *value,
             Target::State(_) => 1.0,
-            Target::Names(_) | Target::Needed(_) => 0.0,
+            Target::Names(_) | Target::Needed(_) | Target::Typed(_) => 0.0,
         }
     }
 
@@ -515,7 +532,7 @@ impl Check {
         match (&self.target, self.comparison) {
             (Target::State(_), Comparison::NotEqual) => Comparison::NotEqual,
             (Target::State(_), _) => Comparison::Equal,
-            (Target::Names(_) | Target::Needed(_), _) => Comparison::AtMost,
+            (Target::Names(_) | Target::Needed(_) | Target::Typed(_), _) => Comparison::AtMost,
             (_, comparison) => comparison,
         }
     }
@@ -582,6 +599,11 @@ impl Check {
             }
             return changed.then_some(check);
         }
+        // A load counting the MUs of a class (ADR 0036).
+        if class && check.figure == Figure::Load && check.read.as_deref() == Some(from) {
+            check.read = Some(to.to_string());
+            changed = true;
+        }
         if let Target::Names(names) = &mut check.target {
             // A step names a class or an instance; a class an MU class; an orientation neither.
             if self.figure != Figure::Orientation && (class || self.figure != Figure::MuClass) {
@@ -606,7 +628,8 @@ fn entering_at(chars: &[char], from: usize) -> Option<usize> {
 }
 
 /// Reads a line about each MU entering an object, whose subject runs from `at` to the `.entering_mu`
-/// at `dot`: `[every] <subject>.entering_mu.<class, step or lead_time_s> <comparison> <value>`,
+/// at `dot`: `[every] <subject>.entering_mu.<class, step, orientation, lead_time_s, load[.<MU class>]
+/// or an attribute> <comparison> <value>`,
 /// with no scope word, meaning what `class` and `step` with `always` and `in` or `not in`, and
 /// `lead_time_s always`, meant before.
 fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> Result<Check, LineError> {
@@ -622,13 +645,37 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
     let subject = if name == "model" { CheckSubject::Model } else { CheckSubject::Named(name) };
     let after = dot + ENTERING.chars().count();
     if chars.get(after) != Some(&'.') {
-        return error(after, format!("`entering_mu` goes on with `.` and the figure read of each MU: class, step, orientation or lead_time_s: {ENTERING_FORM}"));
+        return error(after, format!("`entering_mu` goes on with `.` and what it reads of each MU: class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes: {ENTERING_FORM}"));
     }
     let figure_at = after + 1;
     let typed: String = chars[figure_at..word_end(figure_at)].iter().collect();
     let Some(figure) = ENTERING_FIGURES.into_iter().find(|figure| figure.name() == typed) else {
-        let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
-        return error(figure_at, format!("each entering MU is read by its class, step, orientation or lead_time_s, not {typed}: {ENTERING_FORM}"));
+        // Its load, of every class or one, or one of its attributes (ADR 0036). A class's name
+        // may hold spaces, so it runs up to the comparison.
+        let load: Vec<char> = "load.".chars().collect();
+        let (read, end) = if typed == "load" {
+            (Some((Figure::Load, None)), word_end(figure_at))
+        } else if chars[figure_at..].starts_with(&load) {
+            let from = figure_at + load.len();
+            let end = (from..chars.len()).find(|&i| matches!(chars[i], '<' | '>' | '=' | '!')).unwrap_or(chars.len());
+            let class: String = chars[from..end].iter().collect::<String>().trim().to_string();
+            if let Some(word) = ["now", "always", "since start", "last"].into_iter().find(|word| class.ends_with(&format!(" {word}")) || class.contains(&format!(" {word} "))) {
+                return error(from, format!("a line about each entering MU has no scope word, not `{word}`: it reads every MU as it enters, such as `Unload.entering_mu.load.Part = 2`"));
+            }
+            if class.is_empty() {
+                return error(figure_at, "`load.` goes on with the MU class it counts, such as `load.Part`".into());
+            }
+            (Some((Figure::Load, Some(class))), end)
+        } else if crate::rules::is_name(&typed) && Figure::named(&typed).is_none() {
+            (Some((Figure::MuAttribute, Some(typed.clone()))), word_end(figure_at))
+        } else {
+            (None, figure_at)
+        };
+        let Some((figure, read)) = read else {
+            let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
+            return error(figure_at, format!("each entering MU is read by its class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes, not {typed}: {ENTERING_FORM}"));
+        };
+        return parse_entering_value(chars, figure_at, end, aggregate, subject, figure, read);
     };
     if aggregate == Aggregate::Mean {
         return error(0, "a line about each entering MU holds for each instance: write `every`, not `mean`".into());
@@ -666,7 +713,7 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
             let typed = if typed.is_empty() { "nothing".to_string() } else { format!("`{typed}`") };
             return error(value_at, format!("an MU lies `lengthwise` or `crosswise`, not {typed}"));
         }
-        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(vec![typed]), tolerance: None });
+        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(vec![typed]), tolerance: None, read: None });
     }
     if figure.unit() == Unit::Name {
         // `=` and `!=` for one name, `in` and `not in` for several.
@@ -695,7 +742,7 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
             let several = if comparison == Comparison::In { "in" } else { "not in" };
             return error(value_at, format!("`{written}` takes one name: for several, write `{several}`, such as `Press.entering_mu.{} {several} {}`", figure.name(), listed.join(", ")));
         }
-        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(listed), tolerance: None });
+        return Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Names(listed), tolerance: None, read: None });
     }
     // Each MU's lead time as it enters a Drain, a limit either way.
     let comparison = Comparison::ALL.into_iter().find(|comparison| rest.starts_with(comparison.written()));
@@ -712,9 +759,51 @@ fn parse_entering(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -
         return error(value_at, "the line ends before its value, a time such as `1h` or `300s`".into());
     }
     match target(figure.unit(), value) {
-        Ok(target) => Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target, tolerance: None }),
+        Ok(target) => Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target, tolerance: None, read: None }),
         Err(message) => error(value_at, message),
     }
+}
+
+/// Reads the rest of a line about each entering MU's attribute or load (ADR 0036), from the end of
+/// what it reads at `from`: a comparison and a value, which `Model` reads by the attribute's type.
+fn parse_entering_value(chars: &[char], read_at: usize, from: usize, aggregate: Aggregate, subject: CheckSubject, figure: Figure, read: Option<String>) -> Result<Check, LineError> {
+    let error = |at: usize, message: String| Err(LineError { at: at + 1, message });
+    let word_end = |from: usize| (from..chars.len()).find(|&i| chars[i].is_whitespace()).unwrap_or(chars.len());
+    let what = match (figure, &read) {
+        (Figure::MuAttribute, Some(name)) => name.clone(),
+        (_, Some(class)) => format!("load.{class}"),
+        _ => "load".to_string(),
+    };
+    if aggregate == Aggregate::Mean {
+        return error(0, "a line about each entering MU holds for each instance: write `every`, not `mean`".into());
+    }
+    if subject == CheckSubject::Model {
+        return error(read_at, format!("the model has no `{what}`: a line reads each MU entering an object, such as `Assembly.entering_mu.{what} …`"));
+    }
+    let at = skip_spaces(chars, from);
+    let word: String = chars[at..word_end(at)].iter().collect();
+    if ["now", "always", "since", "last"].contains(&word.as_str()) {
+        return error(at, format!("a line about each entering MU has no scope word: it reads every MU as it enters, such as `Assembly.entering_mu.{what} …`"));
+    }
+    let rest: String = chars[at..].iter().collect();
+    let comparison = Comparison::ALL.into_iter().filter(|comparison| !comparison.of_names()).find(|comparison| rest.starts_with(comparison.written()));
+    let Some(comparison) = comparison else {
+        let example = if figure == Figure::Load { format!("`Unload.entering_mu.{what} >= 2`") } else { format!("`Assembly.entering_mu.{what} = <a value of its type>`") };
+        return error(at, format!("each entering MU's `{what}` is compared with >=, <=, >, <, = or !=, such as {example}"));
+    };
+    let value_at = skip_spaces(chars, at + comparison.written().len());
+    let typed: String = chars[value_at..].iter().collect();
+    if let Some(byte) = PLUS_MINUS.iter().filter_map(|mark| typed.find(mark)).min() {
+        return error(value_at + typed[..byte].chars().count(), "a line about each entering MU takes no tolerance: it says on which side each MU's value must lie".into());
+    }
+    let value = typed.trim_end().to_string();
+    if value.is_empty() {
+        return error(value_at, format!("the line ends before its value, which each entering MU's `{what}` is compared with"));
+    }
+    if figure == Figure::Load && !value.parse::<u32>().is_ok_and(|count| count.to_string() == value) {
+        return error(value_at, format!("a load is a whole number of MUs, such as `2`, not `{value}`"));
+    }
+    Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Typed(value), tolerance: None, read })
 }
 
 /// How a "needed" line is written (spec issue 255).
@@ -804,7 +893,7 @@ fn parse_needed(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> 
         mix.push(crate::needed::Share::new(class, value / 100.0, format!("{}%", plain(value))));
     }
     let needed = crate::needed::Needed::new(rate, rate_written, mix);
-    Ok(Check { aggregate, subject: CheckSubject::Named(name), figure: Figure::Count, scope: Scope::SinceStart, last_written: None, comparison: Comparison::Equal, target: Target::Needed(needed), tolerance })
+    Ok(Check { aggregate, subject: CheckSubject::Named(name), figure: Figure::Count, scope: Scope::SinceStart, last_written: None, comparison: Comparison::Equal, target: Target::Needed(needed), tolerance, read: None })
 }
 
 /// A number as a line writes it: plain digits with an optional point, so `1.5`, never `1,5`.
@@ -880,7 +969,7 @@ pub(crate) fn tolerance(unit: Unit, typed: &str) -> Result<Tolerance, String> {
     } else {
         match target(unit, typed) {
             Ok(Target::Number { value, written }) => Tolerance { amount: value, relative: false, written },
-            Ok(Target::State(_) | Target::Names(_) | Target::Needed(_)) => return Err("a state takes no tolerance".into()),
+            Ok(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_)) => return Err("a state takes no tolerance".into()),
             Err(message) => {
                 let also = if unit == Unit::Share { "; for a share, in percentage points" } else { ", or as a percentage of the value, such as `3%`" };
                 return Err(format!("{message}{also}"));
@@ -1109,6 +1198,9 @@ impl Model {
             return Err(format!("no MU enters a Source, which makes its MUs: `{}` is a limit on the MUs entering a Station, Buffer, Drain or conveyor", check.figure.name()));
         }
         let _ = built_in;
+        if matches!(check.figure, Figure::MuAttribute | Figure::Load) {
+            return self.entering_value(check).map(|_| ());
+        }
         let Target::Names(names) = &check.target else { return Ok(()) };
         if check.figure == Figure::Orientation {
             return Ok(());
@@ -1151,6 +1243,55 @@ impl Model {
                 Some(Bound { index, check, subjects, needed, mu_class })
             })
             .collect()
+    }
+}
+
+/// What a line about each entering MU's attribute or load compares (ADR 0036), as the engine
+/// reads it.
+pub(crate) enum EnteringValue {
+    Attribute { attribute: crabsim::AttributeId, compare: crabsim::rules::Compare, value: f64 },
+    /// The class the load counts, `None` for every MU on it.
+    Load { class: Option<String>, compare: crabsim::rules::Compare, value: f64 },
+}
+
+impl Model {
+    /// What a line about each entering MU's attribute or load compares, read by the attribute's
+    /// type, or why it can't be: no MU class declares the attribute, the value isn't one of its
+    /// type, a text no MU holds, a load of a class that isn't one. `Err` with nothing to say for
+    /// any other line.
+    pub(crate) fn entering_value(&self, check: &Check) -> Result<EnteringValue, String> {
+        let Target::Typed(value) = &check.target else { return Err(String::new()) };
+        let compare = crate::rules::compare(check.comparison);
+        match (check.figure, &check.read) {
+            (Figure::MuAttribute, Some(name)) => {
+                let table = self.mu_attribute_table();
+                let Some((attribute, kind)) = table.id(name).zip(table.kind(name)) else {
+                    // A slip of a read crabsim knows is as likely as one of an attribute's name.
+                    let reads = ENTERING_FIGURES.iter().map(|figure| figure.name()).chain(["load"]).chain(table.names.iter().map(String::as_str));
+                    return Err(format!(
+                        "no MU class has an attribute `{name}`: `entering_mu.` reads class, step, orientation, lead_time_s, load[.<MU class>] or an attribute{}",
+                        crate::suggest::did_you_mean(name, reads)
+                    ));
+                };
+                if kind == crate::AttributeType::Text
+                    && let Some(problem) = self.text_problem(name, value)
+                {
+                    return Err(problem);
+                }
+                let value = crate::rules::attribute_value("entering_mu", name, kind, check.comparison, value, &table)?;
+                Ok(EnteringValue::Attribute { attribute, compare, value })
+            }
+            (Figure::Load, class) => {
+                if let Some(class) = class
+                    && !self.is_mu_class(class)
+                {
+                    return Err(format!("`{class}` isn't an MU class"));
+                }
+                let count = value.parse::<u32>().map_err(|_| format!("a load is a whole number of MUs, such as `2`, not `{value}`"))?;
+                Ok(EnteringValue::Load { class: class.clone(), compare, value: f64::from(count) })
+            }
+            _ => Err(String::new()),
+        }
     }
 }
 
@@ -1259,6 +1400,21 @@ impl Model {
             }
         }
         for (place, bound) in bound.iter().enumerate().filter(|(_, bound)| bound.check.on_entry()) {
+            if let Ok(value) = self.entering_value(&bound.check) {
+                let watched = match value {
+                    EnteringValue::Attribute { attribute, compare, value } => crabsim::watch::Watched::Attribute { attribute, compare, value },
+                    // A class without MUs in this model stands for no kind at all.
+                    EnteringValue::Load { class, compare, value } => {
+                        let kinds = class.map_or_else(Vec::new, |class| ids.kinds.get(&class).cloned().unwrap_or_else(|| vec![crabsim::MuKindId::MAX]));
+                        crabsim::watch::Watched::Load { kinds, compare, value }
+                    }
+                };
+                for &subject in &bound.subjects {
+                    watches.list.push(crabsim::watch::Watch { object: subject, watched: watched.clone(), inside: true });
+                    watches.of.push((place, subject));
+                }
+                continue;
+            }
             let Target::Names(names) = &bound.check.target else { continue };
             if bound.check.figure == crabsim::figures::Figure::Orientation {
                 // `= crosswise` and `!= lengthwise` want each MU crosswise, the others lengthwise.
@@ -1357,7 +1513,7 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
                     Scope::Always => check.figure.extreme(object, check.comparison.upper()),
                     Scope::Now => match &check.target {
                         Target::State(state) => Some(if state_name(object) == state.name() { 1.0 } else { 0.0 }),
-                        Target::Number { .. } | Target::Names(_) | Target::Needed(_) => check.figure.value(object),
+                        Target::Number { .. } | Target::Names(_) | Target::Needed(_) | Target::Typed(_) => check.figure.value(object),
                     },
                 }
             };

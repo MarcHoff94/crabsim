@@ -182,6 +182,11 @@ impl Model {
                     problems.push(Problem { pointer, name, message: format!("an attribute can't be called `{}`: expectations read the MU's own `{}` as `entering_mu.{}`", attribute.name, attribute.name, attribute.name) });
                     continue;
                 }
+                // `entering_mu.` reads a figure's name as that figure, never as an attribute.
+                if crabsim::figures::Figure::named(&attribute.name).is_some() {
+                    problems.push(Problem { pointer, name, message: format!("an attribute can't be called `{}`, a figure's name, which `entering_mu.` would read as the figure: give it another, such as `{}_value`", attribute.name, attribute.name) });
+                    continue;
+                }
                 match first.get(attribute.name.as_str()) {
                     Some(&(kind, declared_by)) if kind != attribute.kind => problems.push(Problem {
                         pointer,

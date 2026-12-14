@@ -16,6 +16,10 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Entering MUs' attributes and loads, carriers' PR 3c (2026-12-14, spec issue 235, ADR 0036)
+- **Chosen:** two watches more (`Watched::Attribute`, `Watched::Load`), checked as every watch is, only in a run judging such a line; the values and loads they read are borrowed beside the watches in the boxed extras (`MuFacts`), so `Watching::check` takes them and nothing grows.
+- **Cost,** callgrind, a year, PR 3b against this: demo 13,323.32M → 13,323.32M, buffered line 46,885.57M → 46,885.57M (both +0.00%): runs without watches never reach the change.
+
 ### MU class figures, carriers' PR 3b (2026-12-14, spec issue 235, ADR 0036)
 - **Chosen:** each MU class's MUs in the run (`ClassCounts`, `src/mu_classes.rs`) counted only by a run asked to (`SimulationRun::count_mu_classes`): the catalogue and the CLI ask for a model that carries or has a line about an MU class. The counts sit in `EventContext`'s boxed extras, changed where a Source makes an MU, a Drain deletes one with its load and a carrier's load fills or empties, all behind the one `decides_times()` check or on carrying's own cold paths; every event of a run asked pays the extras' check at each move, as with time rules. Chosen over counting from every object's contents at the run's end, which gives no mean or maximum, and over counting in every run.
 - **Cost,** callgrind, a year (`reference --bench --reps 1 --scenario …`), `master` against this branch (PR 2's numbers in brackets): demo 13,149.7M → 13,323.3M (+1.32%, [+1.30%]), buffered line 46,525.0M → 46,885.6M (+0.78%, [+0.75%]), 6,006 objects 39,160.8M → 39,572.4M (+1.05%, [+1.03%]), conveyor line 208,497.3M → 208,479.9M (−0.01%, [−0.01%]): this PR adds 0.02% or less, none of it on the per-event path. Every scenario ran the same events and left the same MUs.

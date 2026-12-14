@@ -428,8 +428,12 @@ impl EventContext {
     fn check_watches(&mut self, mu: &crate::flows::MoveableUnit, to: u32, crosswise: bool) {
         let step = self.routing.next_destination(mu);
         let time = self.time;
-        if let Some(watches) = self.watches_mut() {
-            watches.check(mu, to, step, crosswise, time);
+        // The watches and the values and loads they read, borrowed apart from one another.
+        if let Some(extras) = self.expectations.as_deref_mut() {
+            if let Some(watches) = extras.watches.as_mut() {
+                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref() };
+                watches.check(mu, to, step, crosswise, time, facts);
+            }
         }
     }
 

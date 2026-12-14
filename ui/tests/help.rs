@@ -68,3 +68,13 @@ fn hovering_an_object_names_it_and_its_state() {
     watched.frame();
     assert_eq!(watched.view.hover_text(STATION_1), "Station 1: Stopped");
 }
+
+#[test]
+fn every_kind_of_object_is_explained_in_one_or_two_sentences() {
+    for kind in [ObjectKind::Source, ObjectKind::Station, ObjectKind::Buffer, ObjectKind::Drain, ObjectKind::Conveyor, ObjectKind::CrossConveyor] {
+        let about = crabsim_ui::help::about(kind);
+        let sentences = about.matches(". ").count() + usize::from(about.ends_with('.'));
+        assert!((1..=2).contains(&sentences), "{kind:?}: {about}");
+        assert!(about.starts_with(&format!("A {}", crabsim_ui::help::built_in(kind)).replace("CrossConveyor", "Cross conveyor")), "{kind:?} names itself first: {about}");
+    }
+}

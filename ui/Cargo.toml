@@ -24,6 +24,10 @@ egui_commonmark = { version = "=0.25.0", default-features = false, features = ["
 # Fetching the ACP registry and agents' downloads for the chat (spec issue 174, PR 3), over HTTPS
 # with Rust's own TLS and the Mozilla roots built in.
 ureq = "3"
+# crabsim's logo (the brand kit in `assets/`): its pictures decoded, and set as the window's icon,
+# which Bevy can't do itself. Both are in the tree through Bevy already, at these versions.
+image = { version = "0.25", default-features = false, features = ["png"] }
+winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 # Builds the example code module for the hook fields' tests.

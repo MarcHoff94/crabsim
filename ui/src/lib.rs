@@ -13,6 +13,7 @@ pub mod help;
 pub mod history;
 pub mod inspector;
 pub mod keys;
+pub mod logo;
 pub mod markdown;
 pub mod marks;
 pub mod pace;

@@ -36,6 +36,7 @@ use crabsim_ui::view::{
 use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
+use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
@@ -94,8 +95,6 @@ const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
 /// The canvas's ground, the same in both themes, so a state keeps its colour (`theme::CANVAS`).
 const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], theme::CANVAS[2]);
 const CONNECTION: Color = Color::srgba(0.65, 0.67, 0.75, 0.6);
-const INSPECTOR_WIDTH: f32 = 280.0;
-const MODELS_WIDTH: f32 = 240.0;
 
 fn shade_colour(shade: Shade) -> Color {
     let [r, g, b] = rgb(shade);
@@ -250,6 +249,8 @@ fn main() {
     let remembered_file = home.map(|home| home.join(crabsim_ui::chat::REMEMBERED_FILE));
     // The theme the user chose, dark until they choose (ADR 0037).
     let theme = remembered_file.as_deref().map(Theme::read).unwrap_or_default();
+    // The rail's open place and its panel's width (spec issue 297, PR 3).
+    let left = remembered_file.as_deref().map(LeftPanel::read).unwrap_or_default();
     let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
     let remembered_status = StatusWindow::with_place(remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, STATUS_REMEMBERED)));
@@ -312,10 +313,12 @@ fn main() {
             end_text: String::new(),
             replacing: None,
             rebuild_scene: false,
-            dock: None,
             windows: Inspectors::default(),
             last_click: None,
-            tab: Tab::Inspector,
+            left,
+            left_unsaved: false,
+            paths_open: false,
+            runs_open: false,
             editors: None,
             editors_stamp: None,
             editors_read: Duration::ZERO,
@@ -1094,16 +1097,20 @@ struct Ui {
     replacing: Option<String>,
     /// The view changed model or seed, so the objects are drawn afresh.
     rebuild_scene: bool,
-    /// What the docked panel keeps about the selected instance: its attributes, as read from the
-    /// model file, for the summary. Made again when the selection changes.
-    dock: Option<Inspector>,
     /// The object windows that are open (spec issue 116), each with what it keeps about its
     /// instance, named by the instance's stream.
     windows: Inspectors,
     /// The object last clicked and when, so a second click on it soon after is a double-click.
     last_click: Option<(u32, Duration)>,
-    /// Which tab the right-hand column shows.
-    tab: Tab,
+    /// The icon rail's open place and its panel's width, kept in `remembered_file` (spec issue
+    /// 297, PR 3).
+    left: LeftPanel,
+    /// The left panel's width changed by a drag not yet kept in `remembered_file`.
+    left_unsaved: bool,
+    /// Whether the Paths settings show under the canvas's Paths bar.
+    paths_open: bool,
+    /// Whether the Runs window is open, until the bottom dock takes it (spec issue 297, PR 4).
+    runs_open: bool,
     /// Who holds each model file, as last read, while the Agents tab shows it.
     editors: Option<Result<Editors, String>>,
     /// The edit state file's size and modified time when it was read.
@@ -1458,12 +1465,6 @@ impl ClassWindow {
     }
 }
 
-/// What the docked summary of a class asks for.
-enum ClassDockAsk {
-    OpenWindow,
-    /// Its window, at this attribute's field.
-    OpenAt(String),
-}
 
 /// What a Reset with changes asks before it goes ahead.
 #[derive(Clone)]
@@ -1496,14 +1497,6 @@ impl Moving {
     }
 }
 
-/// The tabs of the right-hand column.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Inspector,
-    Paths,
-    Agents,
-    Runs,
-}
 
 /// How often the Status window reads the status again while it is open, quicker while a check
 /// runs.
@@ -2360,16 +2353,16 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         },
         None => None,
     };
-    // The open model's history, for the Agents tab, read again after anything that may change it.
-    if ui.tab == Tab::Agents && ui.history.is_none() && ui.workspace.opened().is_some() {
+    // The open model's history, for the History panel, read again after anything that may change it.
+    if ui.left.open == Some(Place::History) && ui.history.is_none() && ui.workspace.opened().is_some() {
         ui.history = Some(ui.workspace.history());
     }
-    // The runs, for the Runs tab, and the open experiment's table, read again every few seconds
+    // The runs, for the Runs window, and the open experiment's table, read again every few seconds
     // on frames drawn anyway, and quickly while any shown is still going, which wakes the window.
-    if ui.tab == Tab::Runs || ui.runs.open.is_some() {
+    if ui.runs_open || ui.runs.open.is_some() {
         let again = if ui.runs.going() { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again) || ui.runs.rows.is_none() || (ui.runs.open.is_some() && ui.runs.table.is_none()) {
-            if ui.tab == Tab::Runs {
+            if ui.runs_open {
                 ui.runs.rows = Some(ui.workspace.runs());
             }
             if let Some(experiment) = ui.runs.open.clone() {
@@ -2418,9 +2411,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut request = None;
     let mut top_asked = TopAsk::default();
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, chat, status_window, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, runs_open, chat, status_window, .. } = &mut *ui;
         let texts = BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text };
-        let windows = BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, status: status_window.shown() };
+        let windows = BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, runs: runs_open, status: status_window.shown() };
         request = top_bar(panel, view, workspace, texts, keep_changes, windows, chat.shown(), &mut top_asked);
     });
     // Open or not, the Status window comes to the front with the keyboard.
@@ -2517,20 +2510,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
         }
     }
-    let inspection = ui.view.inspection();
     let selected = ui.view.selected();
-    // The docked panel's inspector follows the selection, by its stream.
-    let selected_stream = selected.map(|id| ui.view.objects()[id as usize].stream);
-    if ui.dock.as_ref().map(Inspector::stream) != selected_stream {
-        ui.dock = selected_stream.map(Inspector::new);
-    }
-    if let (Some(id), Some(dock)) = (selected, ui.dock.as_mut()) {
-        let object = &ui.view.objects()[id as usize];
-        dock.read(&ui.workspace, &object.name, help::built_in(object.kind));
-    }
     let editable = ui.view.reloads_now();
-    let mut intervention = None;
-    let mut dock_asked = None;
     let mut editors_action = None;
     let mut history_clicked = None;
     let mut several_asked = None;
@@ -2543,7 +2524,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.several_forms = shared.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names))).collect();
         ui.several = (several.clone(), shared);
     }
-    let mut class_dock_asked = None;
     // The class window's values and fields, read again whenever the model changed.
     if let Some(window) = ui.class_window.as_mut().filter(|window| window.values.is_none()) {
         let values = ui.workspace.class_attributes(&window.class);
@@ -2582,66 +2562,125 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if let Some(asked) = asked {
         chat_asked(&ctx, ui, asked);
     }
-    let inspector_left = inspector_panel(&mut root, |panel| {
-        panel.horizontal(|row| {
-            for (tab, label, hint) in [
-                (Tab::Inspector, "Inspector", "A summary of the object clicked on the canvas. Double-click it for a window with everything about it (t1)"),
-                (Tab::Paths, "Paths", "See the model's routes, weights and distribution strategies on the canvas. Values change in the inspector (t3)"),
-                (Tab::Agents, "Agents", "The AI agents changing this folder's models, what they're doing, and your control of them (t4)"),
-                (Tab::Runs, "Runs", "The folder's runs, newest first, an experiment's variants under it. Click an experiment for its table (t9)"),
-            ] {
-                if row.selectable_label(ui.tab == tab, label).on_hover_text(hint).clicked() && ui.tab != tab {
-                    ui.tab = tab;
-                    ui.editors = None;
-                    ui.history = None;
-                    ui.editors_note = None;
+    // Where the canvas ends at the right: the chat's left edge, or the window's.
+    let canvas_right = root.available_rect_before_wrap().right();
+    // The icon rail and the panel of the place open on it (spec issue 297, PR 3).
+    let mut chosen = None;
+    let mut panel_error = None;
+    let mut models_asked = None;
+    let mut class_asked = None;
+    let mut macros_asked = None;
+    let mut theme_asked = None;
+    let mut status_asked = false;
+    let building = ui.view.allows_building();
+    let rail_clicked = egui::Panel::left("rail")
+        .exact_size(RAIL_WIDTH)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(c32(pal().window)).inner_margin(egui::Margin::symmetric(6, 8)))
+        .show(&mut root, |rail| icon_rail(rail, ui.left.open))
+        .inner;
+    let mut left_edge = ctx.viewport_rect().left() + RAIL_WIDTH;
+    if let Some(place) = rail_clicked {
+        ui.left.click(place);
+        keep_left(ui);
+    }
+    if let Some(place) = ui.left.open {
+        let shown = egui::Panel::left("left panel")
+            .resizable(true)
+            .default_size(ui.left.width())
+            .size_range(LeftPanel::LEAST..=LeftPanel::MOST)
+            .show(&mut root, |panel| {
+                // Filling the width given, so the panel keeps it rather than shrinking to its words.
+                panel.set_min_width(panel.available_width());
+                if place != Place::Models {
+                    panel.heading(place.name());
+                    panel.add_space(4.0);
                 }
-            }
-        });
-        panel.separator();
-        egui::ScrollArea::vertical().show(panel, |panel| match ui.tab {
-            Tab::Inspector => match (&ui.class_selected, selected, ui.view.selected_connection()) {
-                (_, None, Some((from, to))) => {
-                    let names = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
-                    match ui.workspace.connection(&names.0, &names.1) {
-                        Some(view) => connection_asked = connection_view(panel, &view, &mut ui.description_text.1, editable),
-                        None => {
-                            panel.label("This connection isn't in the model file any more.");
-                        }
+                egui::ScrollArea::vertical().show(panel, |panel| match place {
+                    Place::Study => status_asked = study_panel(panel, &ui.workspace),
+                    Place::Models if ui.workspace.has_folder() => {
+                        (chosen, panel_error) = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
                     }
+                    Place::Models => {
+                        panel.weak("No models folder is open.");
+                    }
+                    Place::Libraries => {
+                        panel.label(egui::RichText::new("The open model's classes, MU classes and macros. Libraries of their own come after their design round.").weak());
+                        if ui.workspace.opened().is_some() {
+                            let selected_class = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
+                            class_asked = classes_panel(panel, &ui.workspace.classes(), selected_class, building);
+                        }
+                        macros_asked = macros_panel(panel, &ui.macros);
+                    }
+                    Place::History if ui.workspace.opened().is_some() => {
+                        history_clicked = history_section(panel, ui.history.as_ref(), building);
+                    }
+                    Place::History => {
+                        panel.weak("Open a model to see its changes.");
+                    }
+                    Place::Settings => {
+                        theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
+                        panel.add_space(10.0);
+                        editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
+                    }
+                });
+            });
+        left_edge = shown.response.rect.right();
+        if ui.left.set_width(shown.response.rect.width()) {
+            ui.left_unsaved = true;
+        }
+    }
+    // The width is kept once the drag that changed it ends.
+    if ui.left_unsaved && !ctx.input(|input| input.pointer.any_down()) {
+        ui.left_unsaved = false;
+        keep_left(ui);
+    }
+    if let Some(theme) = theme_asked {
+        set_theme(ui, theme);
+    }
+    if status_asked {
+        ui.status_window.open();
+        ui.status = None;
+    }
+    // What the right-hand column's Inspector showed for a connection or several objects is a
+    // window of its own while they're selected, at the canvas's top right.
+    let at = egui::pos2(canvas_right - WINDOW_WIDTH - 16.0, bottom_of_bars + 48.0);
+    if let (None, Some((from, to))) = (selected, ui.view.selected_connection()) {
+        let names = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
+        let mut open = true;
+        egui::Window::new("Selected connection").id(egui::Id::new("connection window")).default_pos(at).default_width(WINDOW_WIDTH).open(&mut open).show(&ctx, |window| {
+            match ui.workspace.connection(&names.0, &names.1) {
+                Some(view) => connection_asked = connection_view(window, &view, &mut ui.description_text.1, editable),
+                None => {
+                    window.label("This connection isn't in the model file any more.");
                 }
-                (Some((class, values)), None, None) => {
-                    let entry = ui.workspace.classes().into_iter().find(|entry| &entry.name == class);
-                    class_dock_asked = class_view(panel, class, values, entry.as_ref());
-                }
-                _ if ui.view.selection().len() > 1 => {
-                    let names: Vec<String> = ui.view.selection().iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
-                    several_asked = several_view(panel, &names, &ui.several, &mut ui.several_forms, editable);
-                }
-                _ => dock_asked = dock_summary(panel, inspection.as_ref(), ui.dock.as_ref()),
-            },
-            Tab::Paths => paths_tab(panel, &mut ui.paths, ui.view.objects(), ui.view.live_figure("mus_in").is_some(), &ui.workspace.mu_classes()),
-            Tab::Agents => {
-                editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
-                history_clicked = history_section(panel, ui.history.as_ref(), ui.view.allows_building());
             }
-            Tab::Runs => runs_tab(panel, &mut ui.runs),
         });
-    }).1;
-    // Full states are asked for while the statistics window is open, or the Paths tab weighs the
+        if !open {
+            ui.view.select_connection(None);
+        }
+    }
+    if ui.view.selection().len() > 1 {
+        let names: Vec<String> = ui.view.selection().iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
+        let mut open = true;
+        egui::Window::new("Selected objects").id(egui::Id::new("selection window")).default_pos(at).default_width(WINDOW_WIDTH).open(&mut open).show(&ctx, |window| {
+            egui::ScrollArea::vertical().show(window, |window| {
+                several_asked = several_view(window, &names, &ui.several, &mut ui.several_forms, editable);
+            });
+        });
+        if !open {
+            ui.view.select(None);
+        }
+    }
+    // Full states are asked for while the statistics window is open, or a Paths view weighs the
     // live run.
-    let live_paths = ui.tab == Tab::Paths && matches!(ui.paths.weigh, Weigh::Figure(_));
+    let live_paths = (ui.paths.route_on || ui.paths.weights_on) && matches!(ui.paths.weigh, Weigh::Figure(_));
     ui.view.set_statistics_open(ui.statistics_open || live_paths);
     // Open object windows are watched too, so one full state serves them all.
     let watched = ui.windows.follow(&ui.view);
     ui.view.watch(&watched);
-    match (dock_asked, selected) {
-        (Some(DockAsk::Intervention(asked)), _) => intervention = Some(asked),
-        (Some(DockAsk::OpenWindow), Some(id)) => open_window(ui, id),
-        (Some(DockAsk::OpenAt(field)), Some(id)) => open_window_at(&ctx, ui, id, &field),
-        _ => {}
-    }
     find_paths(ui);
+    runs_window(&ctx, ui);
     experiment_window(&ctx, &mut ui.runs);
     let results_chosen = statistics_window(&ctx, ui).or(log_window(&ctx, ui));
     match results_chosen {
@@ -2721,19 +2760,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         ui.view.commanded(wall);
     }
-    match class_dock_asked {
-        Some(ClassDockAsk::OpenWindow) => {
-            if let Some((class, _)) = &ui.class_selected {
-                ui.class_window = Some(ClassWindow::new(class.clone(), None));
-            }
-        }
-        Some(ClassDockAsk::OpenAt(attribute)) => {
-            if let Some((class, _)) = &ui.class_selected {
-                ui.class_window = Some(ClassWindow::new(class.clone(), Some(attribute)));
-            }
-        }
-        None => {}
-    }
     let class_asked_change = class_window(&ctx, ui, canvas_right_for_windows(&ctx));
     // A change in the class window is refused at its field, as in an object window.
     if let Some((class, (change, take_over))) = class_asked_change {
@@ -2775,26 +2801,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }
-    let mut chosen = None;
-    let mut panel_error = None;
-    let mut models_asked = None;
-    let mut class_asked = None;
-    let mut macros_asked = None;
-    let mut left_edge = ctx.viewport_rect().left();
-    let building = ui.view.allows_building();
-    if ui.workspace.has_folder() {
-        let left = egui::Panel::left("models").exact_size(MODELS_WIDTH).show(&mut root, |panel| {
-            egui::ScrollArea::vertical().show(panel, |panel| {
-                (chosen, panel_error) = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
-                if ui.workspace.opened().is_some() {
-                    let selected_class = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
-                    class_asked = classes_panel(panel, &ui.workspace.classes(), selected_class, building);
-                }
-                macros_asked = macros_panel(panel, &ui.macros);
-            });
-        });
-        left_edge = left.response.rect.right();
-    }
     match macros_asked {
         Some(MacroAsk::Run(name)) => {
             ui.keys.open_prompt(PromptKind::Command, format!("@{name} "));
@@ -2823,14 +2829,13 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ui.class_selected = Some((class.clone(), values));
             ui.class_window = Some(ClassWindow::new(class, None));
             ui.view.select(None);
-            ui.tab = Tab::Inspector;
             ui.view.commanded(wall);
         }
         Some(ClassAsk::Select(class)) => {
             let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class, values));
+            ui.class_selected = Some((class.clone(), values));
+            ui.class_window = Some(ClassWindow::new(class, None));
             ui.view.select(None);
-            ui.tab = Tab::Inspector;
             ui.view.commanded(wall);
         }
         Some(ClassAsk::Place(class)) => ui.placing = Some(class),
@@ -2853,11 +2858,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.view.commanded(wall);
         ui.view.show_error(error);
     }
-    let canvas = egui::Rect::from_min_max(
-        egui::pos2(left_edge, bottom_of_bars),
-        egui::pos2(inspector_left, ctx.viewport_rect().bottom()),
-    );
+    let canvas = egui::Rect::from_min_max(egui::pos2(left_edge, bottom_of_bars), egui::pos2(canvas_right, ctx.viewport_rect().bottom()));
     ui.canvas = Some(canvas);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(CANVAS_RIGHT), canvas_right));
+    paths_bar(&ctx, ui, canvas);
     place_dragged_class(&ctx, ui, canvas);
     if let Some(path) = ask_new_model(&ctx, ui) {
         match ui.workspace.new_model(&path) {
@@ -2941,18 +2945,13 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         if let Some(id) = issue.instance.filter(|&id| (id as usize) < ui.view.objects().len()) {
             ui.view.select(Some(id));
             ui.class_selected = None;
-            ui.tab = Tab::Inspector;
         } else if let Some(class) = issue.class {
             let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class, values));
+            ui.class_selected = Some((class.clone(), values));
+            ui.class_window = Some(ClassWindow::new(class, None));
             ui.view.select(None);
-            ui.tab = Tab::Inspector;
         }
         ui.view.commanded(wall);
-    }
-
-    if let (Some(intervention), Some(id)) = (intervention, ui.view.selected()) {
-        send_intervention(ui, &session, id, intervention, wall);
     }
 
     let request = request.or(key_request);
@@ -3186,7 +3185,6 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
     ui.pending = None;
-    ui.dock = None;
     ui.windows.forget_values();
     ui.seed_text = ui.workspace.seed().to_string();
     ui.period_text = format_time(ui.workspace.measuring_period());
@@ -3592,40 +3590,6 @@ fn classes_panel(ui: &mut egui::Ui, classes: &[ClassEntry], selected: Option<&st
     asked
 }
 
-/// A class in the docked inspector: what it is and reaches, and each value on one line, which a
-/// click opens its window at, where values change.
-fn class_view(ui: &mut egui::Ui, class: &str, values: &Result<Vec<AttributeView>, String>, entry: Option<&ClassEntry>) -> Option<ClassDockAsk> {
-    let mut asked = None;
-    ui.heading("Class");
-    ui.horizontal(|row| {
-        row.label(egui::RichText::new(class).strong().size(16.0));
-        if row.button("Open in window").on_hover_text("Its values in a window of its own, where they change. Double-click it in the Classes panel").clicked() {
-            asked = Some(ClassDockAsk::OpenWindow);
-        }
-    });
-    class_reach(ui, entry);
-    match values {
-        Err(error) => {
-            ui.label(egui::RichText::new(error).weak());
-        }
-        Ok(values) => {
-            ui.add_space(6.0);
-            ui.separator();
-            for view in values {
-                let Some(value) = &view.value else { continue };
-                ui.horizontal(|row| {
-                    row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                    let summary = crabsim_ui::attributes::summary(value);
-                    let line = row.add(egui::Label::new(summary.as_str()).truncate().sense(egui::Sense::click()));
-                    if line.on_hover_text(format!("{summary}\n\nClick to open its window at this field")).clicked() {
-                        asked = Some(ClassDockAsk::OpenAt(view.attribute.clone()));
-                    }
-                });
-            }
-        }
-    }
-    asked
-}
 
 /// Where a class comes from and what its values reach.
 fn class_reach(ui: &mut egui::Ui, entry: Option<&ClassEntry>) {
@@ -3645,8 +3609,11 @@ fn class_reach(ui: &mut egui::Ui, entry: Option<&ClassEntry>) {
 }
 
 /// Where the right edge of the canvas is for placing a window, as last drawn.
+/// Where the canvas ends at the right, as last drawn, kept in egui's memory under this name.
+const CANVAS_RIGHT: &str = "canvas right";
+
 fn canvas_right_for_windows(ctx: &egui::Context) -> f32 {
-    ctx.viewport_rect().right() - INSPECTOR_WIDTH
+    ctx.data(|data| data.get_temp::<f32>(egui::Id::new(CANVAS_RIGHT))).unwrap_or_else(|| ctx.viewport_rect().right())
 }
 
 /// The class window, if open: the class's values, each with where it comes from, changeable with
@@ -4098,6 +4065,7 @@ struct BarWindows<'a> {
     statistics: &'a mut bool,
     log: &'a mut bool,
     performance: &'a mut bool,
+    runs: &'a mut bool,
     status: bool,
 }
 
@@ -4177,7 +4145,7 @@ fn top_bar(
 ) -> Option<Request> {
     let mut request = None;
     let BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text } = texts;
-    let BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, status: status_open } = windows;
+    let BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, runs: runs_open, status: status_open } = windows;
     ui.add_space(4.0);
     ui.horizontal(|row| {
         row.set_min_height(34.0);
@@ -4216,7 +4184,7 @@ fn top_bar(
             // The windows that PR 4 docks under the canvas, until then in a menu.
             let waiting = workspace.waiting_for_user();
             let windows = if waiting > 0 { format!("Windows \u{b7} {waiting} waiting  \u{25be}") } else { "Windows  \u{25be}".to_string() };
-            let windows = row.add(egui::Button::new(windows).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Statistics, Status, Log and Performance, each in a window of its own.");
+            let windows = row.add(egui::Button::new(windows).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Statistics, Status, Log, Performance and Runs, each in a window of its own.");
             egui::Popup::menu(&windows).show(|list| {
                 list.set_min_width(200.0);
                 if list.selectable_label(*statistics_open, "Statistics  (t2)").clicked() {
@@ -4231,6 +4199,9 @@ fn top_bar(
                 }
                 if list.selectable_label(*performance_open, "Performance  (t8)").clicked() {
                     *performance_open = !*performance_open;
+                }
+                if list.selectable_label(*runs_open, "Runs  (t9)").clicked() {
+                    *runs_open = !*runs_open;
                 }
             });
             row.add_space(6.0);
@@ -4567,14 +4538,6 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How wide an object window opens.
 const WINDOW_WIDTH: f32 = 340.0;
 
-/// What the docked panel's summary of the selection asks for.
-enum DockAsk {
-    Intervention(Intervention),
-    /// Open the selection's window.
-    OpenWindow,
-    /// Open the selection's window at this attribute.
-    OpenAt(String),
-}
 
 /// What an object window asks for, about its own instance.
 enum WindowAsk {
@@ -4655,77 +4618,6 @@ fn intervention_buttons(ui: &mut egui::Ui, offered: crabsim_ui::view::Offered, w
     asked
 }
 
-/// The docked panel's summary of the selected object: its name, state, what it holds, three key
-/// figures and each attribute as one line, which opens the object's window at that field. The
-/// window has everything else.
-fn dock_summary(ui: &mut egui::Ui, inspection: Option<&Inspection>, dock: Option<&Inspector>) -> Option<DockAsk> {
-    ui.heading("Inspector");
-    let Some(inspection) = inspection else {
-        ui.label("Click an object to see a summary of it, or double-click it for a window of its own.");
-        return None;
-    };
-    let mut asked = None;
-    ui.horizontal(|row| {
-        row.label(egui::RichText::new(&inspection.name).strong().size(16.0));
-        if row.button("Open in window").on_hover_text("Everything about it in a window of its own. Double-click it on the canvas, or press w").clicked() {
-            asked = Some(DockAsk::OpenWindow);
-        }
-    });
-    ui.label(egui::RichText::new(format!("{:?}, id {}", inspection.kind, inspection.id)).weak());
-    ui.add_space(4.0);
-    egui::Grid::new("summary").num_columns(2).spacing([12.0, 4.0]).show(ui, |grid| {
-        grid.label("State");
-        grid.label(inspection.state);
-        grid.end_row();
-        grid.label("Holds");
-        let holds = match inspection.contents.len() {
-            0 => "nothing".to_string(),
-            1 => format!("MU {}", inspection.contents[0]),
-            several => format!("{several} MUs"),
-        };
-        grid.label(holds);
-        grid.end_row();
-        if let Some(remaining) = inspection.remaining {
-            grid.label("Work left");
-            grid.label(format_time_exact(remaining));
-            grid.end_row();
-        }
-    });
-    if let Some(offered) = inspection.interventions {
-        ui.add_space(4.0);
-        if let Some(intervention) = intervention_buttons(ui, offered, None) {
-            asked = Some(DockAsk::Intervention(intervention));
-        }
-    }
-    let figures = inspection.key_figures();
-    if !figures.is_empty() {
-        ui.add_space(6.0);
-        egui::Grid::new("key figures").num_columns(2).spacing([12.0, 2.0]).striped(true).show(ui, |grid| {
-            for (label, value) in figures {
-                grid.label(label);
-                grid.label(value);
-                grid.end_row();
-            }
-        });
-    }
-    if let Some(Ok(attributes)) = dock.and_then(|dock| dock.attributes.as_ref()) {
-        ui.add_space(6.0);
-        ui.separator();
-        for view in attributes {
-            let Some(value) = &view.value else { continue };
-            ui.horizontal(|row| {
-                row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                // Cut short to the panel, with all of it on hover, such as a long path.
-                let summary = crabsim_ui::attributes::summary(value);
-                let line = row.add(egui::Label::new(summary.as_str()).truncate().sense(egui::Sense::click()));
-                if line.on_hover_text(format!("{summary}\n\nClick to open its window at this field")).clicked() {
-                    asked = Some(DockAsk::OpenAt(view.attribute.clone()));
-                }
-            });
-        }
-    }
-    asked
-}
 
 /// One collapsible section of an object window. Returns whether its header was clicked, which
 /// the window remembers as the user's choice.
@@ -5097,21 +4989,6 @@ fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-/// Shows the inspector panel at the window's right and returns what its contents gave and the
-/// panel's left edge, where the canvas ends. The edge is taken from the panel's clip rect, which
-/// egui sets before the contents: when the contents are wider than the panel, egui clamps the
-/// panel's response to its size by keeping the overflowing right edge, so `response.rect.left()`
-/// lies inside the panel by as much as they overflow, and names on the canvas, clipped to it,
-/// were drawn over the panel.
-fn inspector_panel<R>(root: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> (R, f32) {
-    egui::Panel::right("inspector")
-        .exact_size(INSPECTOR_WIDTH)
-        .show(root, |panel| {
-            let left = panel.clip_rect().left();
-            (add_contents(panel), left)
-        })
-        .inner
-}
 
 /// How many MUs an object holds have their numbers in the inspector, the rest counted.
 const HOLDS_LISTED: usize = 50;
@@ -5159,7 +5036,7 @@ fn fill_histogram(ui: &mut egui::Ui, fill: &crabsim::FillStatistics) {
     ui.label("Time at each number of MUs").on_hover_text("How long it held each number of MUs, of the time measured. Hover a bar for its share");
     // The panel's own width: a long line such as the MUs held can make the inspector's content
     // wider than the panel, which would spread the bars out of sight.
-    let width = (INSPECTOR_WIDTH - 24.0).min(ui.available_width());
+    let width = (WINDOW_WIDTH - 24.0).min(ui.available_width());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let most = bars.iter().map(|bar| bar.share).fold(0.0, f64::max).max(f64::EPSILON);
@@ -7413,6 +7290,15 @@ fn selected_targets(ui: &Ui) -> Option<Vec<(String, String)>> {
     Some(values.iter().map(|view| (view.attribute.clone(), attribute_label(&view.attribute).to_string())).collect())
 }
 
+/// Puts the keyboard on a field of what is selected when no instance is: a connection's in its
+/// window, or a class's in the class window, opening it.
+fn want_field(ctx: &egui::Context, ui: &mut Ui, field: &str) {
+    match &ui.class_selected {
+        Some((class, _)) if ui.view.selected_connection().is_none() => ui.class_window = Some(ClassWindow::new(class.clone(), Some(field.to_string()))),
+        _ => want_focus(ctx, field),
+    }
+}
+
 /// The object names, by id.
 fn object_names(ui: &Ui) -> Vec<String> {
     ui.view.objects().iter().map(|object| object.name.clone()).collect()
@@ -7485,8 +7371,8 @@ fn answer_edit(ctx: &egui::Context, ui: &mut Ui, text: &str) {
                 open_window_at(ctx, ui, id, &name);
             }
             None => {
-                ui.tab = Tab::Inspector;
-                want_focus(ctx, name);
+                let name = name.clone();
+                want_field(ctx, ui, &name);
             }
         },
         None => ui.key_note = Some(format!("Nothing here matches {}", address.attribute)),
@@ -7654,15 +7540,17 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         }
         Command::Tab(place) => {
             // t2 opens the statistics window, which took the place of the Results tab, so t3 and t4 stay put.
+            // Until PR 7 of spec issue 297 numbers them again: t1 the Models panel, t3 the Paths
+            // settings, t4 Settings with the agents, t9 the Runs window.
             match place.clamp(1, 9) {
-                1 => ui.tab = Tab::Inspector,
+                1 => show_place(ui, Place::Models),
                 2 => {
                     ui.statistics_open = true;
                     want_focus(ctx, "statistics");
                 }
-                3 => ui.tab = Tab::Paths,
-                4 => ui.tab = Tab::Agents,
-                9 => ui.tab = Tab::Runs,
+                3 => ui.paths_open = true,
+                4 => show_place(ui, Place::Settings),
+                9 => ui.runs_open = true,
                 // Out in its own window, that window comes to the front with the cursor in it.
                 7 => ui.log_open = true,
                 8 => ui.performance_open = true,
@@ -7688,8 +7576,6 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 None => open_window(ui, id),
             }
         }
-        // On another tab, Enter goes to its first control, and Tab on from there.
-        Command::Edit if ui.tab != Tab::Inspector => want_focus(ctx, "tab"),
         Command::Edit => {
             let field = if ui.view.selected_connection().is_some() {
                 Some("description".to_string())
@@ -7699,10 +7585,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 selected_targets(ui).and_then(|targets| targets.first().map(|(name, _)| name.clone()))
             };
             match field {
-                Some(field) => {
-                    ui.tab = Tab::Inspector;
-                    want_focus(ctx, &field);
-                }
+                Some(field) => want_field(ctx, ui, &field),
                 None => return needs_object(ui),
             }
         }
@@ -8106,10 +7989,10 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("@a  5@a", "run macro a, or five times; :@name args runs one with arguments"),
                 ("p c r", "add, connect from the selection, rename the selection"),
                 ("H J K L", "move the selection 1 m left, down, up, right"),
-                ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The Agents tab lists the changes"),
+                ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The History panel lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Inspector, Paths and Agents tabs"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("t9", "the Runs tab, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, or else the open tab's first control, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the statistics window"), ("t5", "the Status window, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the log window of the model's code"), ("t8", "the Performance window"), ("t9", "the Runs window, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -8136,7 +8019,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
 fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[String]) {
-    ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in the inspector.").weak());
+    ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in an object's window.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
     ui.horizontal(|row| {
@@ -8358,7 +8241,7 @@ fn canvas_menu(ctx: &egui::Context, ui: &mut Ui) {
                         ui.paths.to = Some(id);
                     }
                     ui.paths.route_on = true;
-                    ui.tab = Tab::Paths;
+                    ui.paths_open = true;
                     close = true;
                 }
             }
@@ -9015,7 +8898,7 @@ fn where_the_chat_shows(row: &mut egui::Ui, state: &ChatPanel, asked: &mut Optio
 /// list. It never takes the canvas's last `CANVAS_LEAST`: egui grows a panel to fit what it holds,
 /// up to its widest, and keeps that width.
 fn chat_side_panel(root: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
-    let widest = (root.available_width() - INSPECTOR_WIDTH - MODELS_WIDTH - CANVAS_LEAST).clamp(CHAT_NARROWEST, CHAT_WIDEST);
+    let widest = (root.available_width() - RAIL_WIDTH - LeftPanel::MOST - CANVAS_LEAST).clamp(CHAT_NARROWEST, CHAT_WIDEST);
     egui::Panel::right("chat")
         .resizable(true)
         .default_size(CHAT_WIDTH)
@@ -10172,9 +10055,209 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) {
     });
 }
 
+/// Keeps the rail's open place and its panel's width for the next window.
+fn keep_left(ui: &mut Ui) {
+    if let Some(file) = &ui.remembered_file
+        && let Err(error) = ui.left.write(file)
+    {
+        ui.build_error = Some(format!("The panel couldn't be kept for next time: {error}"));
+    }
+}
+
+/// Opens `place`'s panel, as a key does, and keeps it.
+fn show_place(ui: &mut Ui, place: Place) {
+    if ui.left.open != Some(place) {
+        ui.left.show(place);
+        keep_left(ui);
+    }
+}
+
+/// The icon rail: a button for each place, Settings at the foot, the open one marked. Returns the
+/// place clicked.
+fn icon_rail(rail: &mut egui::Ui, open: Option<Place>) -> Option<Place> {
+    let mut clicked = None;
+    let mut button = |rail: &mut egui::Ui, place: Place| {
+        let (rect, response) = rail.allocate_exact_size(egui::vec2(RAIL_WIDTH - 12.0, 40.0), egui::Sense::click());
+        let active = open == Some(place);
+        let painter = rail.painter();
+        if active || response.hovered() {
+            painter.rect_filled(rect, 6.0, c32(if active { pal().raised } else { pal().hover }));
+        }
+        if active {
+            let bar = egui::Rect::from_min_size(egui::pos2(rect.left() - 6.0, rect.top() + 8.0), egui::vec2(3.0, rect.height() - 16.0));
+            painter.rect_filled(bar, 1.5, c32(pal().accent));
+        }
+        let colour = c32(if active || response.hovered() { pal().text } else { pal().muted });
+        paint_place(painter, rect.center(), place, colour);
+        if response.on_hover_text(format!("{}: {}", place.name(), place.hint())).clicked() {
+            clicked = Some(place);
+        }
+        rail.add_space(4.0);
+    };
+    rail.with_layout(egui::Layout::top_down(egui::Align::Center), |rail| {
+        for place in Place::ALL.into_iter().filter(|&place| place != Place::Settings) {
+            button(rail, place);
+        }
+        rail.with_layout(egui::Layout::bottom_up(egui::Align::Center), |rail| button(rail, Place::Settings));
+    });
+    clicked
+}
+
+/// Draws a place's icon, about 20 points across, around `centre`.
+fn paint_place(painter: &egui::Painter, centre: egui::Pos2, place: Place, colour: egui::Color32) {
+    let stroke = egui::Stroke::new(1.6, colour);
+    let (x, y) = (centre.x, centre.y);
+    match place {
+        // A target: what the model must hit.
+        Place::Study => {
+            painter.circle_stroke(centre, 9.0, stroke);
+            painter.circle_stroke(centre, 5.0, stroke);
+            painter.circle_filled(centre, 1.8, colour);
+        }
+        // A page with lines: a model file.
+        Place::Models => {
+            let page = egui::Rect::from_center_size(centre, egui::vec2(14.0, 18.0));
+            painter.rect_stroke(page, 2.0, stroke, egui::StrokeKind::Middle);
+            for dy in [-4.0, 0.0, 4.0] {
+                painter.line_segment([egui::pos2(x - 4.0, y + dy), egui::pos2(x + 4.0, y + dy)], stroke);
+            }
+        }
+        // Books on a shelf.
+        Place::Libraries => {
+            for (left, height) in [(-9.0, 16.0), (-3.5, 18.0), (2.0, 14.0)] {
+                let book = egui::Rect::from_min_max(egui::pos2(x + left, y + 9.0 - height), egui::pos2(x + left + 4.0, y + 9.0));
+                painter.rect_stroke(book, 1.0, stroke, egui::StrokeKind::Middle);
+            }
+            painter.line_segment([egui::pos2(x + 6.5, y - 4.0), egui::pos2(x + 10.0, y + 9.0)], stroke);
+        }
+        // A clock.
+        Place::History => {
+            painter.circle_stroke(centre, 9.0, stroke);
+            painter.line_segment([centre, egui::pos2(x, y - 6.0)], stroke);
+            painter.line_segment([centre, egui::pos2(x + 4.5, y + 2.0)], stroke);
+        }
+        // A cog.
+        Place::Settings => {
+            painter.circle_stroke(centre, 4.0, stroke);
+            for step in 0..8 {
+                let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+                let (sin, cos) = angle.sin_cos();
+                painter.line_segment([egui::pos2(x + 6.5 * cos, y + 6.5 * sin), egui::pos2(x + 9.5 * cos, y + 9.5 * sin)], egui::Stroke::new(2.2, colour));
+            }
+            painter.circle_stroke(centre, 7.0, stroke);
+        }
+    }
+}
+
+/// The Study panel, until the study's own design round: what a study will be, and the way to
+/// what the model must do today. Returns whether the Status window was asked for.
+fn study_panel(panel: &mut egui::Ui, workspace: &Workspace) -> bool {
+    panel.label(
+        egui::RichText::new("A study will hold what the model must do, so models can be swapped underneath and tested against the same goals. It comes after its own design round.")
+            .weak(),
+    );
+    panel.add_space(10.0);
+    if workspace.opened().is_none() {
+        panel.weak("Open a model to see where it stands.");
+        return false;
+    }
+    let waiting = workspace.waiting_for_user();
+    if waiting > 0 {
+        panel.colored_label(c32(pal().note), format!("{waiting} request{} wait{} for your answer", plural(waiting), if waiting == 1 { "s" } else { "" }));
+    }
+    panel
+        .button("What the model must do  (t5)")
+        .on_hover_text("Its stages, Verify and Validate, the requests waiting and the lines agreed, in the Status window.")
+        .clicked()
+}
+
+/// The Settings panel's theme and keys. Returns the theme chosen, if another.
+fn settings_panel(panel: &mut egui::Ui, theme: Theme, keys_help: &mut bool) -> Option<Theme> {
+    let mut chosen = None;
+    panel.label(egui::RichText::new("Theme").strong());
+    panel.horizontal(|row| {
+        for (choice, words) in [(Theme::Dark, "Dark"), (Theme::Light, "Light")] {
+            if row.selectable_label(theme == choice, words).on_hover_text("The canvas stays dark in both, so each state keeps its colour.").clicked() && theme != choice {
+                chosen = Some(choice);
+            }
+        }
+    });
+    panel.add_space(10.0);
+    panel.label(egui::RichText::new("Keys").strong());
+    if panel.button("The list of keys  (?)").on_hover_text("Every key the canvas takes, by what it does.").clicked() {
+        *keys_help = true;
+    }
+    chosen
+}
+
+/// The Paths bar at the canvas's top left: a toggle for each view, and the settings behind them
+/// (`paths_tab`) in a window under the bar while open.
+fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
+    if !ui.view.has_model() {
+        return;
+    }
+    let at = canvas.left_top() + egui::vec2(10.0, 10.0);
+    let bar = egui::Area::new(egui::Id::new("paths bar")).fixed_pos(at).order(egui::Order::Middle).show(ctx, |area| {
+        egui::Frame::new().fill(c32(pal().panel)).stroke(egui::Stroke::new(1.0, c32(pal().line))).corner_radius(6.0).inner_margin(4.0).show(area, |frame| {
+            frame.horizontal(|row| {
+                let paths = &mut ui.paths;
+                for (on, words, hint) in [
+                    (&mut paths.route_on, "Route", "Highlight a route from one object to another."),
+                    (&mut paths.weights_on, "Weights", "Each object's weight, written above it."),
+                    (&mut paths.strategies_on, "Strategies", "How each object picks the successor for its MU."),
+                ] {
+                    if row.selectable_label(*on, words).on_hover_text(hint).clicked() {
+                        *on = !*on;
+                        // A route needs its ends, chosen in the settings.
+                        if words == "Route" && *on {
+                            ui.paths_open = true;
+                        }
+                    }
+                }
+                let more = if ui.paths_open { "Paths \u{25be}" } else { "Paths \u{25b8}" };
+                if row.selectable_label(ui.paths_open, more).on_hover_text("What routes and weights weigh, the route's ends and the routes found (t3).").clicked() {
+                    ui.paths_open = !ui.paths_open;
+                }
+            });
+        });
+    });
+    if ui.paths_open {
+        let mut open = true;
+        let mu_classes = ui.workspace.mu_classes();
+        let live = ui.view.live_figure("mus_in").is_some();
+        egui::Window::new("Paths")
+            .id(egui::Id::new("paths window"))
+            .default_pos(bar.response.rect.left_bottom() + egui::vec2(0.0, 6.0))
+            .default_width(300.0)
+            .collapsible(false)
+            .open(&mut open)
+            .show(ctx, |window| {
+                egui::ScrollArea::vertical().show(window, |window| paths_tab(window, &mut ui.paths, ui.view.objects(), live, &mu_classes));
+            });
+        ui.paths_open = open;
+    }
+}
+
+/// The Runs window, until the bottom dock takes it (spec issue 297, PR 4): the folder's runs,
+/// newest first, an experiment's variants under it.
+fn runs_window(ctx: &egui::Context, ui: &mut Ui) {
+    if !ui.runs_open {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Runs").default_width(420.0).default_height(360.0).open(&mut open).show(ctx, |window| runs_tab(window, &mut ui.runs));
+    ui.runs_open = open;
+}
+
 #[cfg(test)]
 mod tests {
     /// A context with crabsim's fonts and look, as every pass gives its own.
+    /// The rail and the left panel at its widest, as the window draws them beside the chat.
+    fn left_column(root: &mut egui::Ui) {
+        egui::Panel::left("rail").exact_size(RAIL_WIDTH).show(root, |rail| rail.label("M"));
+        egui::Panel::left("left panel").exact_size(LeftPanel::MOST).show(root, |panel| panel.label("line.json"));
+    }
+
     fn styled() -> egui::Context {
         let ctx = egui::Context::default();
         super::style_context(&ctx, super::Theme::Dark);
@@ -10287,30 +10370,6 @@ mod tests {
         let real = app.world().resource::<Time<Real>>().elapsed();
         assert!(real < first + idle / 3, "Bevy's real time is still that of the frame before the idle spell: {real:?} after {first:?}");
         assert!(woken >= idle, "the window's own clock has moved on by the spell: {woken:?}");
-    }
-
-    /// Runs frames of a window 1000 by 600 with only the inspector panel, holding `contents`, and
-    /// returns the panel's left edge as `inspector_panel` gives it and as egui's response has it.
-    fn inspector_edges(contents: &str) -> (f32, f32) {
-        let ctx = styled();
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))),
-            ..Default::default()
-        };
-        let mut edges = (0.0, 0.0);
-        // The second frame lays out with what the first measured, as the window does every frame.
-        for _ in 0..2 {
-            let _ = ctx.run_ui(input(), |root| {
-                let mut response = None;
-                let (_, left) = inspector_panel(root, |panel| {
-                    egui::ScrollArea::vertical().show(panel, |panel| {
-                        response = Some(panel.add(egui::Label::new(contents).extend()).rect);
-                    });
-                });
-                edges = (left, response.map_or(f32::NAN, |rect| rect.left()));
-            });
-        }
-        edges
     }
 
     /// A workspace on a new folder whose chat's agent is a fake one replaying the first turn,
@@ -10516,8 +10575,7 @@ mod tests {
                 let before = root.available_rect_before_wrap().width();
                 chat_side_panel(root, &workspace, &[], &mut panel, &mut markdown);
                 let chat = before - root.available_rect_before_wrap().width();
-                inspector_panel(root, |panel| panel.label("Status"));
-                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("line.json"));
+                left_column(root);
                 widths.push((chat, root.available_rect_before_wrap().width()));
             });
         }
@@ -10635,8 +10693,7 @@ mod tests {
                     chat_side_panel(root, workspace, &[], &mut panel, &mut markdown);
                     chat_left = root.available_rect_before_wrap().right();
                 }
-                inspector_panel(root, |panel| panel.label("Status"));
-                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+                left_column(root);
             });
             if shown {
                 problems.extend(unreadable_in_the_chat(&output, chat_left).into_iter().map(|problem| format!("{label}: {problem}")));
@@ -10705,14 +10762,13 @@ mod tests {
             let mut canvas = 0.0;
             let output = main.run_ui(input, |root| {
                 docked_chat(root, &workspace, &[], panel, &mut main_markdown);
-                inspector_panel(root, |panel| panel.label("Status"));
-                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+                left_column(root);
                 canvas = root.available_rect_before_wrap().width();
             });
             (canvas, drawn_text(&output))
         };
         let reply = "Before I change the layout";
-        let without_the_chat = 1300.0 - INSPECTOR_WIDTH - MODELS_WIDTH;
+        let without_the_chat = 1300.0 - RAIL_WIDTH - LeftPanel::MOST;
         panel.open();
         for _ in 0..3 {
             let (canvas, text) = main_frame(&mut panel);
@@ -10824,8 +10880,7 @@ mod tests {
             let output = ctx.run_ui(input, |root| {
                 chat_side_panel(root, workspace, &[], panel, &mut markdown);
                 chat_left = root.available_rect_before_wrap().right();
-                inspector_panel(root, |panel| panel.label("Status"));
-                egui::Panel::left("models").exact_size(MODELS_WIDTH).show(root, |panel| panel.label("demo.json"));
+                left_column(root);
             });
             problems.extend(unreadable_in_the_chat(&output, chat_left).into_iter().map(|problem| format!("{label}: {problem}")));
         }
@@ -10903,7 +10958,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
                 let output = ctx.run_ui(input, |root| {
                     chat_side_panel(root, workspace, &[], panel, &mut markdown);
-                    inspector_panel(root, |panel| panel.label("Status"));
+                    left_column(root);
                 });
                 texts = drawn_text(&output);
             }
@@ -10961,7 +11016,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))), ..Default::default() };
                 let output = ctx.run_ui(input, |root| {
                     chat_side_panel(root, workspace, &[], panel, &mut markdown);
-                    inspector_panel(root, |panel| panel.label("Status"));
+                    left_column(root);
                 });
                 texts = drawn_text(&output);
             }
@@ -11083,18 +11138,6 @@ mod tests {
     }
 
     #[test]
-    fn the_canvas_ends_where_the_inspector_begins_however_wide_its_contents() {
-        let (narrow, _) = inspector_edges("Short");
-        assert_eq!(narrow, 1000.0 - INSPECTOR_WIDTH);
-        // A line far wider than the panel, such as a long Holds line before it was cut short:
-        // egui's response would put the panel's left edge hundreds of points into the panel.
-        let wide = (0..60).map(|mu| format!("MU {mu}")).collect::<Vec<_>>().join(", ");
-        let (left, label_left) = inspector_edges(&wide);
-        assert_eq!(left, 1000.0 - INSPECTOR_WIDTH);
-        assert!(label_left >= left, "the panel's contents begin at {label_left}, left of its edge at {left}");
-    }
-
-    #[test]
     fn the_holds_line_counts_the_mus_and_lists_at_most_fifty() {
         assert_eq!(held(&[]), (None, &[][..], None));
         assert_eq!(held(&[7]), (None, &[7][..], None));
@@ -11191,4 +11234,5 @@ mod tests {
         assert!(missing.is_empty(), "the font lacks {missing:?}");
     }
 }
+
 

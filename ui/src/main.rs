@@ -96,10 +96,6 @@ const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], the
 const CONNECTION: Color = Color::srgba(0.65, 0.67, 0.75, 0.6);
 const INSPECTOR_WIDTH: f32 = 280.0;
 const MODELS_WIDTH: f32 = 240.0;
-/// The room the top bar's buttons for windows take: Performance, Log, Statistics, Status and Chat.
-const WINDOW_BUTTONS_WIDTH: f32 = 400.0;
-/// The model's name in the top bar, so the run controls after it never move.
-const NAME_WIDTH: f32 = 160.0;
 
 fn shade_colour(shade: Shade) -> Color {
     let [r, g, b] = rgb(shade);
@@ -142,6 +138,9 @@ fn style_context(ctx: &egui::Context, theme: Theme) {
         // First, with egui's own after them for what they lack, such as emoji.
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".into());
         fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "JetBrains Mono".into());
+        // Hack, egui's monospace, has the small triangles (\u{25be} \u{25b8} \u{25c2}) the menus and folds
+        // show, which neither Inter nor egui's other fonts have.
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
         ctx.set_fonts(fonts);
     }
     ctx.data_mut(|data| data.insert_temp(id, theme == Theme::Light));
@@ -2417,110 +2416,106 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     }
     let mut request = None;
-    let mut chat_toggled = false;
+    let mut top_asked = TopAsk::default();
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
         let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, chat, status_window, .. } = &mut *ui;
-        let mut chat_shown = chat.shown();
-        let mut status_clicked = false;
-        request = top_bar(panel, view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, statistics_open, log_open, performance_open, &mut chat_shown, (status_window.shown(), &mut status_clicked));
-        if chat_shown != chat.shown() {
-            chat_toggled = true;
-        }
-        // Open or not, the button brings it to the front with the keyboard.
-        if status_clicked {
-            status_window.open();
-        }
+        let texts = BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text };
+        let windows = BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, status: status_window.shown() };
+        request = top_bar(panel, view, workspace, texts, keep_changes, windows, chat.shown(), &mut top_asked);
     });
-    if chat_toggled && ui.chat.toggle() {
+    // Open or not, the Status window comes to the front with the keyboard.
+    if top_asked.status {
+        ui.status_window.open();
+    }
+    if top_asked.chat && ui.chat.toggle() {
         open_the_chat(ui);
         ui.chat.want_keyboard();
     }
+    if top_asked.command_line {
+        ui.keys.open_prompt(PromptKind::Command, "");
+    }
+    // A model chosen from the model menu goes the way of one clicked in the models panel.
+    let menu_chosen = top_asked.open.take();
     let mut bottom_of_bars = top.response.rect.bottom();
-    // An agent's claim on the open model, whichever tab is open.
+    // The notices, one strip under the bar, the most urgent first: an error, a breakpoint, the
+    // folder, an agent's claim on the open model, Rust wanted and the model file changed.
     let marker = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.marker(path));
-    if let Some(marker) = marker {
-        let shown = egui::Panel::top("claim marker")
-            .frame(egui::Frame::new().fill(c32(pal().notices.claim)).inner_margin(6.0))
-            .show(&mut root, |panel| {
-                panel.colored_label(c32(pal().notice_text), marker);
-            });
-        bottom_of_bars = shown.response.rect.bottom();
-    }
-    if let Some(banner) = ui.workspace.banner() {
-        let shown = egui::Panel::top("folder banner")
-            .frame(egui::Frame::new().fill(c32(pal().notices.folder)).inner_margin(6.0))
-            .show(&mut root, |panel| {
-                panel.colored_label(c32(pal().notice_text), banner);
-            });
-        bottom_of_bars = shown.response.rect.bottom();
-    }
-    if let Some(agent) = ui.workspace.rust_wanted() {
-        let mut answer = None;
-        let shown = egui::Panel::top("rust card")
-            .frame(egui::Frame::new().fill(c32(pal().notices.rust)).inner_margin(6.0))
-            .show(&mut root, |panel| {
-                panel.horizontal_wrapped(|row| {
-                    let words = format!(
-                        "{agent} wants to build code for a model, which needs Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
-                        crabsim_catalogue::rust::RUST_VERSION,
-                        crabsim_catalogue::rust::download_megabytes()
-                    );
-                    row.colored_label(c32(pal().notice_text), words);
-                    if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
-                        answer = Some(Some(false));
-                    }
-                    if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
-                        answer = Some(Some(true));
-                    }
-                    if row.button("Not now").on_hover_text("Hide this until crabsim starts again; the agent stays refused").clicked() {
-                        answer = Some(None);
-                    }
-                });
-            });
-        bottom_of_bars = shown.response.rect.bottom();
-        match answer {
-            Some(Some(for_good)) => {
-                if let Err(error) = ui.workspace.allow_rust(for_good) {
-                    ui.build_error = Some(format!("Allowing Rust didn't happen: {error}"));
-                }
+    let banner = ui.workspace.banner().map(str::to_string);
+    let rust_wanted = ui.workspace.rust_wanted();
+    let model_changed = ui.view.model_changed();
+    let break_hit = ui.view.break_hit();
+    let error = ui.view.error().map(str::to_string);
+    let mut rust_answer = None;
+    let mut next_hook = false;
+    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed {
+        let strip = egui::Panel::top("notices").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| {
+            panel.spacing_mut().item_spacing.y = 0.0;
+            if let Some(error) = &error {
+                notice(panel, pal().notices.error, |row| error_banner(row, error, ui.view.run_failed()));
             }
-            Some(None) => ui.workspace.rust_not_now(),
-            None => {}
-        }
-    }
-    if ui.view.model_changed() {
-        let shown = egui::Panel::top("model changed banner")
-            .frame(egui::Frame::new().fill(c32(pal().notices.changed)).inner_margin(6.0))
-            .show(&mut root, |panel| {
-                panel.colored_label(c32(pal().notice_text), "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
-            });
-        bottom_of_bars = shown.response.rect.bottom();
-    }
-    if let Some(hit) = ui.view.break_hit() {
-        let (function, at, mu) = break_words(&ui.view, &ui.workspace, hit);
-        let mut next = false;
-        let banner = egui::Panel::top("breakpoint banner")
-            .frame(egui::Frame::new().fill(c32(pal().notices.breakpoint)).inner_margin(6.0))
-            .show(&mut root, |panel| {
-                panel.horizontal(|row| {
-                    let words = format!("Halted at a breakpoint at {}: {function}{at}{mu}.", format_time(hit.time));
-                    row.colored_label(c32(pal().notice_text), words);
-                    next = row.button("Next hook").on_hover_text("Go on to the next call of any code, and halt there").clicked();
+            if let Some(hit) = break_hit {
+                let (function, at, mu) = break_words(&ui.view, &ui.workspace, hit);
+                notice(panel, pal().notices.breakpoint, |row| {
+                    row.horizontal(|row| {
+                        let words = format!("Halted at a breakpoint at {}: {function}{at}{mu}.", format_time(hit.time));
+                        row.colored_label(c32(pal().notice_text), words);
+                        next_hook = row.button("Next hook").on_hover_text("Go on to the next call of any code, and halt there").clicked();
+                    });
                 });
-            });
-        bottom_of_bars = banner.response.rect.bottom();
-        if next {
-            let sent = session.0.lock().expect("the session lock is never poisoned").next_hook();
-            if let Err(error) = sent {
-                ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+            }
+            if let Some(banner) = &banner {
+                notice(panel, pal().notices.folder, |row| {
+                    row.colored_label(c32(pal().notice_text), banner.as_str());
+                });
+            }
+            if let Some(marker) = &marker {
+                notice(panel, pal().notices.claim, |row| {
+                    row.colored_label(c32(pal().notice_text), marker.as_str());
+                });
+            }
+            if let Some(agent) = &rust_wanted {
+                notice(panel, pal().notices.rust, |row| {
+                    row.horizontal_wrapped(|row| {
+                        let words = format!(
+                            "{agent} wants to build code for a model, which needs Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
+                            crabsim_catalogue::rust::RUST_VERSION,
+                            crabsim_catalogue::rust::download_megabytes()
+                        );
+                        row.colored_label(c32(pal().notice_text), words);
+                        if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
+                            rust_answer = Some(Some(false));
+                        }
+                        if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
+                            rust_answer = Some(Some(true));
+                        }
+                        if row.button("Not now").on_hover_text("Hide this until crabsim starts again; the agent stays refused").clicked() {
+                            rust_answer = Some(None);
+                        }
+                    });
+                });
+            }
+            if model_changed {
+                notice(panel, pal().notices.changed, |row| {
+                    row.colored_label(c32(pal().notice_text), "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
+                });
+            }
+        });
+        bottom_of_bars = strip.response.rect.bottom();
+    }
+    match rust_answer {
+        Some(Some(for_good)) => {
+            if let Err(error) = ui.workspace.allow_rust(for_good) {
+                ui.build_error = Some(format!("Allowing Rust didn't happen: {error}"));
             }
         }
+        Some(None) => ui.workspace.rust_not_now(),
+        None => {}
     }
-    if let Some(error) = ui.view.error() {
-        let banner = egui::Panel::top("error banner")
-            .frame(egui::Frame::new().fill(c32(pal().notices.error)).inner_margin(6.0))
-            .show(&mut root, |panel| error_banner(panel, error, ui.view.run_failed()));
-        bottom_of_bars = banner.response.rect.bottom();
+    if next_hook {
+        let sent = session.0.lock().expect("the session lock is never poisoned").next_hook();
+        if let Err(error) = sent {
+            ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        }
     }
     let inspection = ui.view.inspection();
     let selected = ui.view.selected();
@@ -2988,7 +2983,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let request = request.or_else(|| ui.view.trip_ended().then_some(Request::Animate(true)));
 
     // A model clicked replaces the run, so a run in progress is replaced only once confirmed.
-    if let Some(path) = chosen {
+    if let Some(path) = chosen.or(menu_chosen) {
         if ui.view.run_in_progress() {
             ui.replacing = Some(path);
         } else {
@@ -4068,206 +4063,362 @@ fn stepping_back(ui: &mut Ui, decided: StepBack) -> Option<Request> {
     }
 }
 
-/// The run controls, shown time, going back to a time, speed and time mode. `jump_text` is what
-/// has been typed into the field for going back. Returns what was asked for, if anything.
+/// What the top bar asked of the window, besides a request to the session.
+#[derive(Default)]
+struct TopAsk {
+    /// A model chosen from the model menu.
+    open: Option<String>,
+    /// The search field clicked: the command line opens, until PR 6 makes it the palette.
+    command_line: bool,
+    /// The Status window asked for from the Windows menu.
+    status: bool,
+    /// The chat folded or unfolded.
+    chat: bool,
+}
+
+/// One notice in the strip under the top bar: a full-width row on its colour.
+fn notice(ui: &mut egui::Ui, fill: theme::Rgb, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(c32(fill)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |row| {
+        row.set_min_width(row.available_width());
+        contents(row);
+    });
+}
+
+/// The texts typed into the top bar's fields, kept between frames.
+struct BarTexts<'a> {
+    jump: &'a mut String,
+    seed: &'a mut String,
+    period: &'a mut String,
+    end: &'a mut String,
+}
+
+/// Which windows are open, for the Windows menu, which PR 4 of spec issue 297 replaces with the
+/// bottom dock.
+struct BarWindows<'a> {
+    statistics: &'a mut bool,
+    log: &'a mut bool,
+    performance: &'a mut bool,
+    status: bool,
+}
+
+/// The popup of the shown time, holding Go to, which `gt` opens too.
+const TIME_POPUP: &str = "time popup";
+
+/// The icons the top bar draws itself, so no font has to have them.
+#[derive(Clone, Copy)]
+enum Icon {
+    StepBack,
+    StepForward,
+    Start,
+    Halt,
+    More,
+}
+
+/// A square button with an icon drawn in the text's colour, greyed when it can't be used.
+fn icon_button(ui: &mut egui::Ui, icon: Icon, enabled: bool) -> egui::Response {
+    let size = egui::vec2(34.0, 30.0);
+    let response = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
+    let colour = if enabled { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    paint_icon(ui.painter(), response.rect.center(), icon, colour);
+    response
+}
+
+/// Draws `icon` 14 points across around `centre`.
+fn paint_icon(painter: &egui::Painter, centre: egui::Pos2, icon: Icon, colour: egui::Color32) {
+    let (x, y) = (centre.x, centre.y);
+    let triangle = |points: Vec<egui::Pos2>| egui::Shape::convex_polygon(points, colour, egui::Stroke::NONE);
+    match icon {
+        Icon::StepBack => {
+            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x - 7.0, y - 6.0), egui::pos2(x - 5.0, y + 6.0)), 0.0, colour);
+            painter.add(triangle(vec![egui::pos2(x + 6.0, y - 6.0), egui::pos2(x + 6.0, y + 6.0), egui::pos2(x - 4.0, y)]));
+        }
+        Icon::StepForward => {
+            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x + 5.0, y - 6.0), egui::pos2(x + 7.0, y + 6.0)), 0.0, colour);
+            painter.add(triangle(vec![egui::pos2(x - 6.0, y - 6.0), egui::pos2(x + 4.0, y), egui::pos2(x - 6.0, y + 6.0)]));
+        }
+        Icon::Start => {
+            painter.add(triangle(vec![egui::pos2(x - 4.0, y - 6.0), egui::pos2(x + 6.0, y), egui::pos2(x - 4.0, y + 6.0)]));
+        }
+        Icon::Halt => {
+            for left in [x - 5.0, x + 1.0] {
+                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(left, y - 6.0), egui::pos2(left + 4.0, y + 6.0)), 0.0, colour);
+            }
+        }
+        Icon::More => {
+            for offset in [-6.0, 0.0, 6.0] {
+                painter.circle_filled(egui::pos2(x + offset, y), 1.8, colour);
+            }
+        }
+    }
+}
+
+/// A button with an icon before its words, such as Start.
+fn icon_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, enabled: bool) -> egui::Response {
+    let response = ui.add_enabled(enabled, egui::Button::new(format!("     {text}")).min_size(egui::vec2(0.0, 30.0)));
+    let colour = if enabled { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    paint_icon(ui.painter(), egui::pos2(response.rect.left() + 16.0, response.rect.center().y), icon, colour);
+    response
+}
+
+/// The top bar, one row (ADR 0037, spec issue 297, PR 2): crabsim's mark, the open model as a
+/// menu, the search field, and the run controls: Init, step back, Start or Halt, step forward,
+/// Reset, the shown time (Go to behind it), the speed, Animate, the run settings and the chat's
+/// fold. Returns what it asked of the session; what it asked of the window goes in `asked`.
 #[allow(clippy::too_many_arguments)]
 fn top_bar(
     ui: &mut egui::Ui,
     view: &ViewState,
     workspace: &Workspace,
-    jump_text: &mut String,
-    seed_text: &mut String,
-    period_text: &mut String,
-    end_text: &mut String,
+    texts: BarTexts,
     keep_changes: &mut bool,
-    statistics_open: &mut bool,
-    log_open: &mut bool,
-    performance_open: &mut bool,
-    chat_shown: &mut bool,
-    status: (bool, &mut bool),
+    windows: BarWindows,
+    chat_shown: bool,
+    asked: &mut TopAsk,
 ) -> Option<Request> {
     let mut request = None;
-    // Two rows, each narrower than the window's minimum width, so neither wraps or loses a
-    // control off its end: running the model first, then where and how fast it goes.
-    ui.horizontal(|ui| {
-        // A fixed width, so the controls after it stay where they are when a model opens. A
-        // longer name is cut short, with all of it on hover.
-        let name = egui::Label::new(egui::RichText::new(workspace.opened().unwrap_or("No model open")).strong()).truncate();
-        ui.allocate_ui_with_layout(egui::vec2(NAME_WIDTH, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_width(NAME_WIDTH);
-            let validate = ui
-                .add_enabled(workspace.opened().is_some(), egui::Button::new("Validate").small())
-                .on_hover_text("Check the model for problems, which stop it running, and warnings: what can run but is probably a mistake");
+    let BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text } = texts;
+    let BarWindows { statistics: statistics_open, log: log_open, performance: performance_open, status: status_open } = windows;
+    ui.add_space(4.0);
+    ui.horizontal(|row| {
+        row.set_min_height(34.0);
+        row.label(egui::RichText::new("crabsim").size(theme::HEADING_SIZE).color(c32(pal().mark)));
+        row.add_space(4.0);
+        // The open model as a menu: the folder's models, and checking it.
+        let name = workspace.opened().unwrap_or("No model open");
+        let menu = row.add(egui::Button::new(egui::RichText::new(format!("{name}  \u{25be}")).strong()).truncate().min_size(egui::vec2(0.0, 30.0)));
+        let menu = row.allocate_rect(menu.rect, egui::Sense::hover()).union(menu).on_hover_text("The open model. Click for the folder's models and to check this one.");
+        egui::Popup::menu(&menu).show(|list| {
+            list.set_min_width(240.0);
+            for entry in workspace.models() {
+                let open = workspace.opened() == Some(entry.path.as_str());
+                let label = if entry.problems > 0 { format!("\u{26a0} {}  ({})", entry.path, entry.problems) } else { entry.path.clone() };
+                if list.selectable_label(open, label).clicked() && !open {
+                    asked.open = Some(entry.path.clone());
+                }
+            }
+            if workspace.models().is_empty() {
+                list.weak("No model files in this folder yet");
+            }
+            list.separator();
+            let validate = list
+                .add_enabled(workspace.opened().is_some(), egui::Button::new("Validate"))
+                .on_hover_text("Check the model for problems, which stop it running, and for warnings.");
             if validate.clicked() {
                 request = Some(Request::Validate);
             }
-            ui.add(name);
         });
-        ui.label("seed").on_hover_text(SEED_HINT);
-        let seed_field = ui
-            .add_enabled(view.allows_seed(), egui::TextEdit::singleline(seed_text).desired_width(70.0))
-            .on_hover_text(SEED_HINT)
-            .on_disabled_hover_text("The seed can change only before Init or after Reset");
-        let typed_seed = seed_text.trim().parse::<u64>().ok();
-        if seed_field.lost_focus() {
-            match typed_seed {
-                Some(seed) if seed != workspace.seed() => request = Some(Request::Seed(seed)),
-                _ => *seed_text = workspace.seed().to_string(),
+        // Everything else from the right, so the search field takes what is left between.
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            let chat = if chat_shown { "Chat \u{25b8}" } else { "Chat \u{25c2}" };
+            if row.add(egui::Button::new(chat).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Fold or unfold the chat with the agent (C).").clicked() {
+                asked.chat = true;
             }
-        }
-        ui.separator();
-        let mut button = |ui: &mut egui::Ui, control: Control, label: &str| {
-            let hint = control_hint(control);
-            let pressed = ui.add_enabled(view.allows(control), egui::Button::new(label)).on_hover_text(hint).on_disabled_hover_text(hint);
-            if pressed.clicked() {
-                request = Some(Request::Control(control));
+            // The windows that PR 4 docks under the canvas, until then in a menu.
+            let waiting = workspace.waiting_for_user();
+            let windows = if waiting > 0 { format!("Windows \u{b7} {waiting} waiting  \u{25be}") } else { "Windows  \u{25be}".to_string() };
+            let windows = row.add(egui::Button::new(windows).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Statistics, Status, Log and Performance, each in a window of its own.");
+            egui::Popup::menu(&windows).show(|list| {
+                list.set_min_width(200.0);
+                if list.selectable_label(*statistics_open, "Statistics  (t2)").clicked() {
+                    *statistics_open = !*statistics_open;
+                }
+                let status = if waiting > 0 { format!("Status \u{b7} {waiting} waiting  (t5)") } else { "Status  (t5)".to_string() };
+                if list.selectable_label(status_open, status).clicked() {
+                    asked.status = true;
+                }
+                if (workspace.model().has_code() || view.code_log().lines().len() > 0) && list.selectable_label(*log_open, "Log  (t7)").clicked() {
+                    *log_open = !*log_open;
+                }
+                if list.selectable_label(*performance_open, "Performance  (t8)").clicked() {
+                    *performance_open = !*performance_open;
+                }
+            });
+            row.add_space(6.0);
+            let more = icon_button(row, Icon::More, true).on_hover_text("Run settings: seed, end time, measuring period, Keep changes and Skip gaps.");
+            run_settings(&more, view, workspace, seed_text, period_text, end_text, keep_changes, &mut request);
+            // Animate on or off.
+            let animate = view.animate();
+            let (words, fill) = if animate { ("Animate on", Some(pal().cards.plan)) } else { ("Animate off", None) };
+            let mut button = egui::Button::new(words).min_size(egui::vec2(0.0, 30.0));
+            if let Some(fill) = fill {
+                button = button.fill(c32(fill));
             }
-        };
-        for (control, label) in
-            [(Control::Init, "Init"), (Control::Start, "Start"), (Control::Halt, "Halt"), (Control::Reset, "Reset")]
-        {
-            button(ui, control, label);
-        }
-        ui.checkbox(keep_changes, "Keep changes").on_hover_text(
-            "On Reset, save the values changed during the run, such as process times, to the model file. Off, Reset drops them, naming each first.",
-        );
-        ui.separator();
-        button(ui, Control::StepBack, "Step back");
-        button(ui, Control::StepForward, "Step forward");
-        ui.separator();
-        ui.label(egui::RichText::new(view.shown_time()).monospace().size(16.0));
-        ui.label(match view.status() {
-            SessionStatus::Advancing if !view.animate() => "Running as fast as it can",
-            SessionStatus::Advancing => "Running",
-            SessionStatus::Halted => "Halted",
-            SessionStatus::ReachedEnd => "Reached the end time",
-            SessionStatus::Failed => "Run error",
+            if row.add(button).on_hover_text("Draw MUs moving at the speed. Off, a run goes as fast as it can (a).").clicked() {
+                request = Some(Request::Animate(!animate));
+            }
+            // The speed, with its slider behind it.
+            let speed = row
+                .add_enabled(view.animate(), egui::Button::new(format!("{:.0}\u{d7}", view.speed())).min_size(egui::vec2(52.0, 30.0)))
+                .on_hover_text("How much simulated time passes in a second (+ and -).")
+                .on_disabled_hover_text("Animation is off, so a run goes as fast as it can.");
+            egui::Popup::from_toggle_button_response(&speed).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|popup| {
+                let mut speed = view.speed();
+                let slider = egui::Slider::new(&mut speed, MIN_SPEED..=MAX_SPEED).logarithmic(true).suffix("\u{d7}").max_decimals(1).text("speed");
+                if popup.add(slider).changed() {
+                    request = Some(Request::Speed(speed));
+                }
+            });
+            if let Some(achieved) = view.achieved_speed() {
+                row.colored_label(c32(pal().note), format!("reaching {achieved:.0}\u{d7}")).on_hover_text("Playback can't keep up with the speed asked for.");
+            }
+            // The shown time, with Go to behind it.
+            let time = row
+                .add(egui::Button::new(egui::RichText::new(view.shown_time()).monospace()).frame(false).min_size(egui::vec2(0.0, 30.0)))
+                .on_hover_text(format!("{}. Click to go to another time (gt).", status_words(view)));
+            let popup = egui::Popup::from_toggle_button_response(&time).id(egui::Id::new(TIME_POPUP)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            popup.show(|popup| {
+                popup.label(status_words(view));
+                popup.horizontal(|line| {
+                    line.label("Go to");
+                    let field = line.add(egui::TextEdit::singleline(jump_text).desired_width(110.0).hint_text(view.shown_time()));
+                    focus_if_wanted(line, &field, "goto");
+                    let target = view.jump_target(jump_text);
+                    let go = line.add_enabled(target.is_ok(), egui::Button::new("Go")).on_disabled_hover_text(match target {
+                        Err(JumpProblem::NotInitialised) => "Init first to go back, or type a later time",
+                        Err(JumpProblem::NotATime) => "Type a time such as 300s, 2h, 1:30, 02:00:00 or 1d 06:00:00",
+                        Ok(_) => "",
+                    });
+                    let entered = field.lost_focus() && line.input(|input| input.key_pressed(egui::Key::Enter));
+                    if let (true, Ok(to)) = (go.clicked() || entered, target) {
+                        request = Some(Request::GoTo(to));
+                        jump_text.clear();
+                    }
+                });
+                popup.weak("An earlier time goes back to it, asking first if that drops interventions.");
+            });
+            row.add_space(6.0);
+            // The run controls, from the right: Reset, step forward, Start or Halt, step back, Init.
+            let mut control = |control: Control, response: egui::Response| {
+                if response.on_hover_text(control_hint(control)).on_disabled_hover_text(control_hint(control)).clicked() {
+                    request = Some(Request::Control(control));
+                }
+            };
+            let reset = row.add_enabled(view.allows(Control::Reset), egui::Button::new("Reset").min_size(egui::vec2(0.0, 30.0)));
+            control(Control::Reset, reset);
+            let forward = icon_button(row, Icon::StepForward, view.allows(Control::StepForward));
+            control(Control::StepForward, forward);
+            if view.allows(Control::Halt) {
+                let halt = icon_text_button(row, Icon::Halt, "Halt", true);
+                control(Control::Halt, halt);
+            } else {
+                let start = icon_text_button(row, Icon::Start, "Start", view.allows(Control::Start));
+                control(Control::Start, start);
+            }
+            let back = icon_button(row, Icon::StepBack, view.allows(Control::StepBack));
+            control(Control::StepBack, back);
+            let init = row.add_enabled(view.allows(Control::Init), egui::Button::new("Init").min_size(egui::vec2(0.0, 30.0)));
+            control(Control::Init, init);
+            // The search field, in what is left, from the left.
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                let width = (row.available_width() - 12.0).clamp(0.0, 340.0);
+                if width >= 120.0 {
+                    // Drawn as a field, its words at the left and the key that opens it at the right.
+                    let (rect, search) = row.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+                    let visuals = row.style().interact(&search);
+                    let painter = row.painter();
+                    painter.rect(rect, visuals.corner_radius, row.visuals().extreme_bg_color, visuals.bg_stroke, egui::StrokeKind::Inside);
+                    let weak = row.visuals().weak_text_color();
+                    let font = egui::FontId::proportional(theme::TEXT_SIZE);
+                    painter.text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Search or type a command", font.clone(), weak);
+                    painter.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, ":", egui::FontId::monospace(theme::TEXT_SIZE), weak);
+                    let search = search.on_hover_text("Type a command line, as : does.");
+                    if search.clicked() {
+                        asked.command_line = true;
+                    }
+                }
+            });
         });
     });
-    let mut windows_fit = true;
-    let mut window_buttons = |ui: &mut egui::Ui| {
-        let hint = "The run so far in a window of its own: each Drain's throughput, every Station's shares of time, the Buffers and the likely bottleneck (t2)";
-        let chat = "Talk to an agent, such as Claude Code, beside the model: it changes models through crabsim's operations, and every call it makes shows (t6 opens it, C shows or hides it)";
-        if ui.selectable_label(*chat_shown, "Chat").on_hover_text(chat).clicked() {
-            *chat_shown = !*chat_shown;
-        }
-        // Read from the model file, so it says so with the window closed.
-        let waiting = workspace.waiting_for_user();
-        let label = if waiting > 0 { format!("Status \u{b7} {waiting} waiting") } else { "Status".to_string() };
-        let status_hint = "Where the model stands, in a window of its own: what it must do and whether it does, the requests waiting for your answer, and what to do next (t5)";
-        if ui.selectable_label(status.0, label).on_hover_text(status_hint).clicked() {
-            *status.1 = true;
-        }
-        if ui.selectable_label(*statistics_open, "Statistics").on_hover_text(hint).clicked() {
-            *statistics_open = !*statistics_open;
-        }
-        // Only for a model with code, or lines already logged.
-        if workspace.model().has_code() || view.code_log().lines().len() > 0 {
-            let log_hint = "The lines your model's code logs, as the run computes them: those ahead of shown time greyed (t7)";
-            if ui.selectable_label(*log_open, "Log").on_hover_text(log_hint).clicked() {
-                *log_open = !*log_open;
-            }
-        }
-        let performance_hint = "How fast the run computes, in a window of its own for a second screen: crabsim's own part and your code's, each function's calls (t8)";
-        if ui.selectable_label(*performance_open, "Performance").on_hover_text(performance_hint).clicked() {
-            *performance_open = !*performance_open;
-        }
-    };
-    ui.horizontal(|ui| {
-        const END_HINT: &str = "A time at which the run halts by itself, exactly there, such as 8h, 8:00:00 or 30d. Start goes no further until it is moved or cleared.";
-        ui.label("End at").on_hover_text(END_HINT);
-        let hint = view.end_time().map_or_else(|| "no end".to_string(), format_time);
-        let field = ui.add(egui::TextEdit::singleline(end_text).desired_width(90.0).hint_text(hint)).on_hover_text(END_HINT);
-        let end = view.end_time_target(end_text);
-        let set = ui.add_enabled(end.is_ok(), egui::Button::new("Set")).on_disabled_hover_text(match end {
-            Err(EndTimeProblem::NotATime) => "Type a time such as 8h, 8:00:00, 30d or 300s",
-            Err(EndTimeProblem::NotLater) => "Only a time later than the one shown",
-            Ok(_) => "",
-        });
-        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if let (true, Ok(end)) = (set.clicked() || entered, end) {
-            request = Some(Request::EndTime(Some(end)));
-            end_text.clear();
-        }
-        if view.end_time().is_some() && ui.button("Clear").on_hover_text("Run with no end time").clicked() {
-            request = Some(Request::EndTime(None));
-        }
-        ui.label("Period").on_hover_text(PERIOD_HINT);
-        let period_field = ui
-            .add_enabled(view.allows_seed(), egui::TextEdit::singleline(period_text).desired_width(60.0))
-            .on_hover_text(PERIOD_HINT)
-            .on_disabled_hover_text("The measuring period can change only before Init or after Reset");
-        if period_field.lost_focus() {
-            match parse_time(period_text).filter(|&length| length > SimTime::ZERO) {
-                Some(length) if length != workspace.measuring_period() => request = Some(Request::MeasuringPeriod(length)),
-                _ => *period_text = format_time(workspace.measuring_period()),
-            }
-        }
-        ui.separator();
-
-        const GO_HINT: &str = "Goes to a time, such as 30d (gt to type one). An earlier one goes back to it as it was then, dropping interventions made after it, so it asks first. A later one runs there and halts: at the speed while animated, as fast as it can otherwise.";
-        ui.label("Go to").on_hover_text(GO_HINT);
-        let field = ui.add(egui::TextEdit::singleline(jump_text).desired_width(90.0).hint_text(view.shown_time())).on_hover_text(GO_HINT);
-        focus_if_wanted(ui, &field, "goto");
-        let target = view.jump_target(jump_text);
-        let go = ui.add_enabled(target.is_ok(), egui::Button::new("Go")).on_disabled_hover_text(match target {
-            Err(JumpProblem::NotInitialised) => "Init first to go back, or type a later time",
-            Err(JumpProblem::NotATime) => "Type a time such as 300s, 2h, 1:30, 02:00:00 or 1d 06:00:00",
-            Ok(_) => "",
-        });
-        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if let (true, Ok(to)) = (go.clicked() || entered, target) {
-            request = Some(Request::GoTo(to));
-            jump_text.clear();
-        }
-        ui.separator();
-
-        let mut animate = view.animate();
-        let animate_hint = "Draw what happens at the chosen speed. Off, a run goes as fast as the machine allows, and the objects' states update a few times a second. Results are the same either way.";
-        if ui.checkbox(&mut animate, "Animate").on_hover_text(animate_hint).changed() {
-            request = Some(Request::Animate(animate));
-        }
-        let mut speed = view.speed();
-        let slider = egui::Slider::new(&mut speed, MIN_SPEED..=MAX_SPEED)
-            .logarithmic(true)
-            .suffix("×")
-            .max_decimals(1)
-            .text("speed");
-        let slider = ui
-            .add_enabled(view.animate(), slider)
-            .on_hover_text("How much simulated time passes in a second of real time. Changing it never makes the time jump.")
-            .on_disabled_hover_text("Animation is off, so a run goes as fast as it can");
-        if slider.changed() {
-            request = Some(Request::Speed(speed));
-        }
-        if let Some(achieved) = view.achieved_speed() {
-            ui.colored_label(c32(pal().note), format!("reaching {achieved:.0}×"))
-                .on_hover_text("Playback can't keep up with the speed asked for");
-        }
-        ui.separator();
-
-        for (mode, label, hint) in [
-            (TimeMode::Continuous, "Continuous", "Shown time passes at the speed throughout"),
-            (TimeMode::SKIPPING, "Skip gaps", "No gap between instants takes longer than a quarter of a second"),
-        ] {
-            if ui.selectable_label(view.time_mode() == mode, label).on_hover_text(hint).clicked() && view.time_mode() != mode {
-                request = Some(Request::TimeMode(mode));
-            }
-        }
-        // The windows' buttons at the row's right end, or on a row of their own when 14-point
-        // text leaves them no room there (spec issue 297, PR 1; PR 2 makes the bar one row).
-        windows_fit = ui.available_width() >= WINDOW_BUTTONS_WIDTH;
-        if windows_fit {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut window_buttons);
-        }
-    });
-    if !windows_fit {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut window_buttons);
-    }
+    ui.add_space(4.0);
     if !view.marks().is_empty() {
         timeline(ui, view);
     }
     request
+}
+
+/// What the run is doing, in words.
+fn status_words(view: &ViewState) -> &'static str {
+    match view.status() {
+        SessionStatus::Advancing if !view.animate() => "Running as fast as it can",
+        SessionStatus::Advancing => "Running",
+        SessionStatus::Halted => "Halted",
+        SessionStatus::ReachedEnd => "Reached the end time",
+        SessionStatus::Failed => "Run error",
+    }
+}
+
+/// The run settings behind the top bar's ⋯: seed, end time, measuring period, Keep changes and
+/// Skip gaps, each greyed with why when it can't change.
+#[allow(clippy::too_many_arguments)]
+fn run_settings(
+    button: &egui::Response,
+    view: &ViewState,
+    workspace: &Workspace,
+    seed_text: &mut String,
+    period_text: &mut String,
+    end_text: &mut String,
+    keep_changes: &mut bool,
+    request: &mut Option<Request>,
+) {
+    egui::Popup::from_toggle_button_response(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|menu| {
+        menu.set_min_width(320.0);
+        egui::Grid::new("run settings").num_columns(2).spacing([12.0, 8.0]).show(menu, |grid| {
+            grid.label("Seed").on_hover_text(SEED_HINT);
+            let seed_field = grid
+                .add_enabled(view.allows_seed(), egui::TextEdit::singleline(seed_text).desired_width(140.0))
+                .on_hover_text(SEED_HINT)
+                .on_disabled_hover_text("The seed changes only before Init or after Reset.");
+            if seed_field.lost_focus() {
+                match seed_text.trim().parse::<u64>().ok() {
+                    Some(seed) if seed != workspace.seed() => *request = Some(Request::Seed(seed)),
+                    _ => *seed_text = workspace.seed().to_string(),
+                }
+            }
+            grid.end_row();
+
+            const END_HINT: &str = "A time at which the run halts by itself, such as 8h, 8:00:00 or 30d.";
+            grid.label("End at").on_hover_text(END_HINT);
+            grid.horizontal(|line| {
+                let hint = view.end_time().map_or_else(|| "no end".to_string(), format_time);
+                let field = line.add(egui::TextEdit::singleline(end_text).desired_width(100.0).hint_text(hint)).on_hover_text(END_HINT);
+                let end = view.end_time_target(end_text);
+                let set = line.add_enabled(end.is_ok(), egui::Button::new("Set")).on_disabled_hover_text(match end {
+                    Err(EndTimeProblem::NotATime) => "Type a time such as 8h, 8:00:00, 30d or 300s",
+                    Err(EndTimeProblem::NotLater) => "Only a time later than the one shown",
+                    Ok(_) => "",
+                });
+                let entered = field.lost_focus() && line.input(|input| input.key_pressed(egui::Key::Enter));
+                if let (true, Ok(end)) = (set.clicked() || entered, end) {
+                    *request = Some(Request::EndTime(Some(end)));
+                    end_text.clear();
+                }
+                if view.end_time().is_some() && line.button("Clear").on_hover_text("Run with no end time.").clicked() {
+                    *request = Some(Request::EndTime(None));
+                }
+            });
+            grid.end_row();
+
+            grid.label("Measuring period").on_hover_text(PERIOD_HINT);
+            let period_field = grid
+                .add_enabled(view.allows_seed(), egui::TextEdit::singleline(period_text).desired_width(140.0))
+                .on_hover_text(PERIOD_HINT)
+                .on_disabled_hover_text("The measuring period changes only before Init or after Reset.");
+            if period_field.lost_focus() {
+                match parse_time(period_text).filter(|&length| length > SimTime::ZERO) {
+                    Some(length) if length != workspace.measuring_period() => *request = Some(Request::MeasuringPeriod(length)),
+                    _ => *period_text = format_time(workspace.measuring_period()),
+                }
+            }
+            grid.end_row();
+        });
+        menu.separator();
+        menu.checkbox(keep_changes, "Keep changes on Reset")
+            .on_hover_text("Reset saves the values changed during the run, such as process times, to the model file.");
+        let mut skipping = view.time_mode() == TimeMode::SKIPPING;
+        if menu.checkbox(&mut skipping, "Skip gaps between events").on_hover_text("No gap between instants takes longer than a quarter of a second.").changed() {
+            *request = Some(Request::TimeMode(if skipping { TimeMode::SKIPPING } else { TimeMode::Continuous }));
+        }
+    });
 }
 
 /// Each intervention as a mark on a line from t=0 to shown time. Hovering over a mark says what
@@ -7480,7 +7631,10 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             ui.labels = ui.labels.next();
             ui.key_note = Some(format!("{}. i for the next", ui.labels.describe()));
         }
-        Command::GoTo => want_focus(ctx, "goto"),
+        Command::GoTo => {
+            egui::Popup::open_id(ctx, egui::Id::new(TIME_POPUP));
+            want_focus(ctx, "goto");
+        }
         Command::OpenWindow => match ui.view.selected() {
             Some(id) => open_window(ui, id),
             None => return needs_object(ui),
@@ -10025,6 +10179,18 @@ mod tests {
         let ctx = egui::Context::default();
         super::style_context(&ctx, super::Theme::Dark);
         ctx
+    }
+
+    #[test]
+    fn the_fonts_have_every_sign_the_bar_and_menus_show() {
+        let ctx = styled();
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let body = egui::FontId::proportional(theme::TEXT_SIZE);
+        let mono = egui::FontId::monospace(theme::TEXT_SIZE);
+        for sign in ["\u{25be}", "\u{25b8}", "\u{25c2}", "\u{26a0}", "\u{d7}", "\u{b7}", "\u{2026}"] {
+            assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&body, sign)), "{sign} is missing from the body font");
+        }
+        assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&mono, "00:00:00")));
     }
 
     use super::*;

@@ -1934,11 +1934,10 @@ impl Workspace {
         let (Some(catalogue), Some(chat)) = (self.catalogue.as_ref(), self.chat.as_mut()) else { return false };
         let conversation = chat.conversation_mut();
         for path in conversation.claims_to_read() {
-            if let Ok(editors) = catalogue.call("get_editors", json!({ "path": path })) {
-                if let Some(client) = editors["files"][0]["claim"]["client"].as_str() {
+            if let Ok(editors) = catalogue.call("get_editors", json!({ "path": path }))
+                && let Some(client) = editors["files"][0]["claim"]["client"].as_str() {
                     conversation.learn_agent(client);
                 }
-            }
         }
         if !conversation.may_have_requests() {
             return false;

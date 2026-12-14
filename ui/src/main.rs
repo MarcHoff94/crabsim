@@ -9974,6 +9974,53 @@ fn open_status(ui: &mut Ui) {
 /// The height of the dock's row of tabs, all a folded dock shows.
 const DOCK_TABS_HEIGHT: f32 = 40.0;
 
+/// What a click on the dock's tab row asked: a tab clicked once, or twice (or Maximize).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DockClick {
+    Once(DockTab),
+    Twice(DockTab),
+}
+
+/// The dock's row of tabs, with fold and Maximize on the right. The buttons are placed first, from
+/// the right, and the tabs scroll sideways in the room they leave, so in a narrow window the two
+/// never draw over each other.
+fn dock_tabs(dock: &mut egui::Ui, bottom: &BottomDock, waiting: usize) -> Option<DockClick> {
+    let mut asked = None;
+    dock.horizontal(|row| {
+        row.set_min_height(DOCK_TABS_HEIGHT - 10.0);
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            let (fold, hint) = if bottom.folded() { ("\u{25b4}", "Unfold the dock") } else { ("\u{25be}", "Fold the dock to its tabs") };
+            if row.small_button(fold).on_hover_text(hint).clicked() {
+                asked = Some(DockClick::Once(bottom.open()));
+            }
+            if !bottom.folded() {
+                let (words, hint) = if bottom.maximized() { ("Restore", "Back to the height dragged to") } else { ("Maximize", "Over the canvas, as a double-click on a tab does") };
+                if row.small_button(words).on_hover_text(hint).clicked() {
+                    asked = Some(DockClick::Twice(bottom.open()));
+                }
+            }
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                egui::ScrollArea::horizontal().id_salt("dock tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, true]).show(row, |row| {
+                    row.horizontal(|row| {
+                        for tab in DockTab::ALL {
+                            let waiting = if tab == DockTab::MustDo { waiting } else { 0 };
+                            let words = if waiting > 0 { format!("{} \u{b7} {waiting} waiting", tab.name()) } else { tab.name().to_string() };
+                            let text = if waiting > 0 && !bottom.showing(tab) { egui::RichText::new(words).color(c32(pal().note)) } else { egui::RichText::new(words) };
+                            let response = row.selectable_label(bottom.showing(tab), text).on_hover_text(format!("{} Click the open tab to fold the dock, double-click to maximize it.", tab.hint()));
+                            if response.double_clicked() {
+                                asked = Some(DockClick::Twice(tab));
+                            } else if response.clicked() {
+                                asked = Some(DockClick::Once(tab));
+                            }
+                        }
+                    });
+                });
+            });
+        });
+    });
+    asked
+}
+
 /// The bottom dock (spec issue 297, PR 4): its row of tabs, "N waiting" on What the model must do
 /// while requests wait for the user, fold and maximize at its right, and the open tab's contents
 /// unless folded. Returns what a Results or Log line chose and where the dock's top is, where the
@@ -9998,32 +10045,12 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
     let resizable = !ui.bottom.folded() && !ui.bottom.maximized();
     let shown = panel.frame(frame).show(root, |dock| {
         dock.set_min_width(dock.available_width());
-        dock.horizontal(|row| {
-            row.set_min_height(DOCK_TABS_HEIGHT - 10.0);
-            for tab in DockTab::ALL {
-                let waiting = if tab == DockTab::MustDo { ui.workspace.waiting_for_user() } else { 0 };
-                let words = if waiting > 0 { format!("{} \u{b7} {waiting} waiting", tab.name()) } else { tab.name().to_string() };
-                let text = if waiting > 0 && !ui.bottom.showing(tab) { egui::RichText::new(words).color(c32(pal().note)) } else { egui::RichText::new(words) };
-                let response = row.selectable_label(ui.bottom.showing(tab), text).on_hover_text(format!("{} Click the open tab to fold the dock, double-click to maximize it.", tab.hint()));
-                if response.double_clicked() {
-                    double = Some(tab);
-                } else if response.clicked() {
-                    clicked = Some(tab);
-                }
-            }
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                let (fold, hint) = if ui.bottom.folded() { ("\u{25b4}", "Unfold the dock") } else { ("\u{25be}", "Fold the dock to its tabs") };
-                if row.small_button(fold).on_hover_text(hint).clicked() {
-                    clicked = Some(ui.bottom.open());
-                }
-                if !ui.bottom.folded() {
-                    let (words, hint) = if ui.bottom.maximized() { ("Restore", "Back to the height dragged to") } else { ("Maximize", "Over the canvas, as a double-click on a tab does") };
-                    if row.small_button(words).on_hover_text(hint).clicked() {
-                        double = Some(ui.bottom.open());
-                    }
-                }
-            });
-        });
+        let waiting = ui.workspace.waiting_for_user();
+        match dock_tabs(dock, &ui.bottom, waiting) {
+            Some(DockClick::Once(tab)) => clicked = Some(tab),
+            Some(DockClick::Twice(tab)) => double = Some(tab),
+            None => {}
+        }
         if ui.bottom.folded() {
             return;
         }
@@ -10650,15 +10677,44 @@ mod tests {
                 problems.push(format!("cut off: {text:?} spans {:.0} to {:.0}, beyond {:.0} to {:.0}", rect.left(), rect.right(), clip.left(), clip.right()));
             }
         }
-        for (index, (shape_a, a, _, text_a)) in rows.iter().enumerate() {
-            for (shape_b, b, _, text_b) in &rows[index + 1..] {
-                let overlap = a.intersect(*b);
+        // Only what shows counts: a row scrolled under its clip's edge is hidden there, not overlapping.
+        for (index, (shape_a, a, clip_a, text_a)) in rows.iter().enumerate() {
+            for (shape_b, b, clip_b, text_b) in &rows[index + 1..] {
+                let overlap = a.intersect(*clip_a).intersect(b.intersect(*clip_b));
                 if shape_a != shape_b && overlap.width() > 2.0 && overlap.height() > 2.0 {
                     problems.push(format!("overlapping: {text_a:?} and {text_b:?}"));
                 }
             }
         }
         problems
+    }
+
+    /// In a dock as narrow as the canvas left of a widened chat, Maximize and the fold button
+    /// keep their place on the right and the tabs never draw under them (seen in the window on
+    /// 2026-12-14, Maximize over the Runs tab).
+    #[test]
+    fn the_docks_buttons_never_draw_over_its_tabs_when_it_is_narrow() {
+        let ctx = styled();
+        let dock = crabsim_ui::dock::BottomDock::default();
+        for width in [390.0, 300.0, 1000.0] {
+            let mut output = None;
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), ..Default::default() };
+                output = Some(ctx.run_ui(input, |root| {
+                    egui::CentralPanel::default().show(root, |panel| {
+                        let _ = dock_tabs(panel, &dock, 2);
+                    });
+                }));
+            }
+            let output = output.unwrap();
+            let overlapping: Vec<String> = unreadable_in_the_chat(&output, 0.0).into_iter().filter(|problem| problem.starts_with("overlapping")).collect();
+            assert!(overlapping.is_empty(), "at {width}: {}", overlapping.join("\n"));
+            let drawn: String = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) => Some(shape.galley.text().to_string()),
+                _ => None,
+            }).collect::<Vec<_>>().join("|");
+            assert!(drawn.contains("Maximize"), "at {width}: {drawn}");
+        }
     }
 
     #[test]

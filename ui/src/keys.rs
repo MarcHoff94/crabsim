@@ -120,8 +120,7 @@ pub enum Command {
     GoTo,
     /// `C`: shows or hides the chat, its conversation going on.
     ToggleChat,
-    /// To the tab at this place, from 1: Inspector, the statistics window (which was the Results
-    /// tab), Paths, Agents, Status, 6 the chat, with the cursor in it, and 7 Runs.
+    /// `t` and a digit: what `t_key` says it opens, the rail's panels, the dock's tabs or the chat.
     Tab(usize),
     /// Into the selected object's first field.
     Edit,
@@ -412,5 +411,48 @@ pub fn address(text: &str) -> Address<'_> {
     match text.rsplit_once('.') {
         Some((object, attribute)) => Address { object: Some(object.trim()), attribute: attribute.trim() },
         None => Address { object: None, attribute: text.trim() },
+    }
+}
+
+/// What a `t` key opens (spec issue 297, PR 7): `t1` to `t4` the rail's panels, `t5` to `t8` the
+/// dock's tabs and `t9` the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    Place(crate::rail::Place),
+    Tab(crate::dock::DockTab),
+    Chat,
+}
+
+/// What `t` and the digit `place` open, a place past 9 being 9 and one before 1 being 1.
+pub fn t_key(place: usize) -> Opens {
+    use crate::dock::DockTab;
+    use crate::rail::Place;
+    match place.clamp(1, 9) {
+        1 => Opens::Place(Place::Study),
+        2 => Opens::Place(Place::Models),
+        3 => Opens::Place(Place::Libraries),
+        4 => Opens::Place(Place::History),
+        5 => Opens::Tab(DockTab::MustDo),
+        6 => Opens::Tab(DockTab::Results),
+        7 => Opens::Tab(DockTab::Runs),
+        8 => Opens::Tab(DockTab::Log),
+        _ => Opens::Chat,
+    }
+}
+
+/// For the release after the `t` keys were numbered again: what the key opened before, when that
+/// was something else, and where that is now, for the line at the foot of the canvas. `t5`, What
+/// the model must do, kept its number. Goes with the next release.
+pub fn t_key_moved(place: usize) -> Option<&'static str> {
+    match place.clamp(1, 9) {
+        1 => Some("t1 opened the Models panel before: that is t2 now."),
+        2 => Some("t2 opened Results before: that is t6 now."),
+        3 => Some("t3 opened the Paths settings before: they are under Paths on the canvas now."),
+        4 => Some("t4 opened Settings before: that is the gear at the rail's foot now."),
+        6 => Some("t6 opened the chat before: that is t9 now."),
+        7 => Some("t7 opened the Log before: that is t8 now."),
+        8 => Some("t8 opened the Performance window before: that is in the Log tab now."),
+        9 => Some("t9 opened Runs before: that is t7 now."),
+        _ => None,
     }
 }

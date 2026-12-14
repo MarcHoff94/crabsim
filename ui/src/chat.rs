@@ -21,6 +21,9 @@ pub struct ChatPanel {
     pub draft: String,
     /// The chat's field had the keyboard on the last frame, so an Esc is the chat's.
     pub had_keyboard: bool,
+    /// Who holds the open model and the control offered for it, as the window last read them,
+    /// for the header (`Editors::holder`, spec issue 297, PR 5); none with no model open.
+    pub holder: Option<(String, crate::editing::EditAction)>,
     /// What the user is typing on each request card waiting for an answer, by the card's place in
     /// the conversation: what to change, or why they decline.
     pub comments: std::collections::HashMap<usize, String>,
@@ -420,11 +423,11 @@ impl Remembered {
 }
 
 /// The file `REMEMBERED_FILE` as an object, read leniently: anything unreadable is an empty one.
-fn read_whole(file: &std::path::Path) -> serde_json::Value {
+pub(crate) fn read_whole(file: &std::path::Path) -> serde_json::Value {
     std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
 }
 
-fn write_whole(file: &std::path::Path, whole: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_whole(file: &std::path::Path, whole: &serde_json::Value) -> Result<(), String> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder).map_err(|error| format!("crabsim couldn't make {}: {error}", folder.display()))?;
     }

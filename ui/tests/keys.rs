@@ -65,9 +65,9 @@ fn two_key_sequences_wait_for_their_second_key() {
     assert_eq!(typed(&mut keys, "gt"), vec![Command::GoTo]);
     assert_eq!(typed(&mut keys, "zz"), vec![Command::Centre]);
     assert_eq!(typed(&mut keys, "t3"), vec![Command::Tab(3)], "a digit alone would begin a count");
-    assert_eq!(typed(&mut keys, "t6"), vec![Command::Tab(6)], "the chat");
-    assert_eq!(typed(&mut keys, "t7"), vec![Command::Tab(7)], "the log window");
-    assert_eq!(typed(&mut keys, "t8"), vec![Command::Tab(8)], "the Performance window");
+    assert_eq!(typed(&mut keys, "t6"), vec![Command::Tab(6)], "the dock's Results");
+    assert_eq!(typed(&mut keys, "t7"), vec![Command::Tab(7)], "the dock's Runs");
+    assert_eq!(typed(&mut keys, "t8"), vec![Command::Tab(8)], "the dock's Log");
     assert_eq!(typed(&mut keys, "C"), vec![Command::ToggleChat], "one key shows or hides the chat");
     assert_eq!(typed(&mut keys, "gl"), vec![Command::Move(Direction::Right, 1)], "not a sequence: the second key counts alone");
 }
@@ -201,4 +201,31 @@ fn at_runs_a_macro_and_q_records_one() {
     assert_eq!(typed(&mut keys, "l"), vec![Command::Move(Direction::Right, 1)], "other keys work while recording");
     assert_eq!(typed(&mut keys, "q"), vec![Command::Record(None)], "q alone stops");
     assert!(!keys.recording());
+}
+
+#[test]
+fn the_t_keys_open_the_rails_panels_the_docks_tabs_and_the_chat_and_say_where_the_old_ones_went() {
+    use crabsim_ui::dock::DockTab;
+    use crabsim_ui::keys::{t_key, t_key_moved, Opens};
+    use crabsim_ui::rail::Place;
+    let opened: Vec<Opens> = (1..=9).map(t_key).collect();
+    assert_eq!(
+        opened,
+        vec![
+            Opens::Place(Place::Study),
+            Opens::Place(Place::Models),
+            Opens::Place(Place::Libraries),
+            Opens::Place(Place::History),
+            Opens::Tab(DockTab::MustDo),
+            Opens::Tab(DockTab::Results),
+            Opens::Tab(DockTab::Runs),
+            Opens::Tab(DockTab::Log),
+            Opens::Chat,
+        ]
+    );
+    assert_eq!(t_key_moved(5), None, "t5 kept its number");
+    for place in [1, 2, 3, 4, 6, 7, 8, 9] {
+        assert!(t_key_moved(place).is_some_and(|said| said.starts_with(&format!("t{place} "))), "t{place} says what it opened before");
+    }
+    assert!(t_key_moved(2).unwrap().ends_with("t6 now."), "Results went to t6");
 }

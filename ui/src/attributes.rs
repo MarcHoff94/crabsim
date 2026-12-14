@@ -44,7 +44,7 @@ pub fn summary(value: &Value) -> String {
     }
     if let Some(lines) = value.get("rules").and_then(Value::as_array) {
         let then = value.get("default").map_or_else(|| "round robin".to_string(), |default| if default.is_string() { format!("its own {}", text(default)) } else { summary(default) });
-        let first = lines.first().map(&text).unwrap_or_default();
+        let first = lines.first().map(text).unwrap_or_default();
         let more = if lines.len() > 1 { format!(" and {} more", lines.len() - 1) } else { String::new() };
         return format!("rules: {first}{more}; else {then}");
     }

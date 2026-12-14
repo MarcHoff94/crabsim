@@ -60,6 +60,22 @@ impl Model {
         self.resolve_class(class).filter(|resolved| resolved.built_in == BUILT_IN_MU_CLASS).and_then(|resolved| resolved.attributes.mu_attributes).unwrap_or_default()
     }
 
+    /// Whether the model carries MUs: an MU class with a capacity, or an Assembly or Disassembly
+    /// station. A run of it counts its MU classes (ADR 0036).
+    pub fn carries_mus(&self) -> bool {
+        self.joins_mus() || self.has_carriers(crate::BUILT_IN_MU_CLASS)
+    }
+
+    /// Whether the MU class `class`, or one derived from it, has a `capacity`: whether its MUs can
+    /// carry, so it has an `empty_share`.
+    pub fn has_carriers(&self, class: &str) -> bool {
+        self.classes
+            .iter()
+            .filter(|own| self.is_mu_class(&own.name))
+            .filter(|own| own.name == class || self.chain(&own.name).is_some_and(|(chain, built_in)| built_in == class || chain.iter().any(|link| link.name == class)))
+            .any(|own| self.resolve_class(&own.name).is_some_and(|resolved| resolved.attributes.carrier.is_some_and(|carrier| carrier.places() > 0)))
+    }
+
     /// Whether an Assembly or a Disassembly station joins MUs somewhere in the model.
     pub fn joins_mus(&self) -> bool {
         (0..self.instances.len()).any(|index| self.resolve(index).is_some_and(|resolved| crate::joins(resolved.built_in)))

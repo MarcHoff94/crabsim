@@ -27,6 +27,8 @@ struct RunExtras {
     loads: Option<crate::loads::Loads>,
     /// The MU attributes declared, in a model with any (ADR 0036): no MU having values yet.
     values: Option<crate::attributes::MuValues>,
+    /// The MU classes counted (ADR 0036), counting nothing yet.
+    classes: Option<crate::mu_classes::ClassCounts>,
 }
 
 /// What a bounded advance did.
@@ -166,7 +168,11 @@ impl SimulationRun {
         self.expectations.get_or_insert_with(Box::default).watches =
             (!watches.is_empty()).then(|| crate::watch::Watching::new(watches));
         if self.expectations.as_ref().is_some_and(|extras| {
-            extras.watches.is_none() && extras.times.is_none() && extras.loads.is_none() && extras.values.is_none()
+            extras.watches.is_none()
+                && extras.times.is_none()
+                && extras.loads.is_none()
+                && extras.values.is_none()
+                && extras.classes.is_none()
         }) {
             self.expectations = None;
         }
@@ -241,6 +247,18 @@ impl SimulationRun {
                     .and_then(|extras| extras.loads.as_ref()),
             )
             .with_values(self.expectations.as_ref().and_then(|extras| extras.values.as_ref()))
+            .with_classes(self.expectations.as_ref().and_then(|extras| extras.classes.as_ref()))
+    }
+
+    /// Counts the MUs of these MU classes in the run (ADR 0036), each class given as its kinds and
+    /// those of the classes derived from it: how many now, on average and at most since statistics
+    /// began, and for carriers the share carrying nothing. A setting, so Reset keeps it; give it
+    /// before Init. Only a run asked to count pays: a few counts where MUs come and go and where a
+    /// carrier's load empties or fills. The figures are in `RunState::mu_classes`, in this order.
+    pub fn count_mu_classes(&mut self, groups: Vec<Vec<crate::flows::MuKindId>>) {
+        self.expectations.get_or_insert_with(Box::default).classes =
+            (!groups.is_empty()).then(|| crate::mu_classes::ClassCounts::new(&groups));
+        self.context = self.default_context();
     }
 
     /// Lets the run's MUs carry others (ADR 0036): a carrier of each MU kind carries up to its
@@ -338,6 +356,7 @@ impl SimulationRun {
         }
         self.clear_stretches();
         self.context.clear_watches();
+        self.context.clear_classes();
         self.statistics_since = self.time;
         self.start_periods();
     }
@@ -827,6 +846,7 @@ impl SimulationRun {
                 .loads()
                 .map_or_else(Vec::new, crate::loads::Loads::report),
             attributes: self.context.values().map_or_else(Vec::new, crate::attributes::MuValues::report),
+            mu_classes: self.context.classes().map_or_else(Vec::new, |classes| classes.report(self.time)),
         }
     }
 

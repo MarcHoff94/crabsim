@@ -135,7 +135,7 @@ impl MaterialFlow for Drain {
         // It deletes the MU with everything on it and its values (ADR 0036): one check in a run
         // without extras.
         if context.decides_times() {
-            context.left_with_extras(mu.id);
+            context.left_with_extras(&mu);
         }
         log::info!(
             "MU {} exited at time {}.{:03}s",

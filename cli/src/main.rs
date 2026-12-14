@@ -1167,6 +1167,10 @@ fn single_run(opts: &SingleRun) -> ExitCode {
     if !watches.list.is_empty() {
         run.watch(watches.list.clone());
     }
+    // A model that carries, or has a line about an MU class, counts its MU classes (ADR 0036).
+    if !watches.mu_classes.is_empty() {
+        run.count_mu_classes(watches.mu_class_kinds.clone());
+    }
     let start = Instant::now();
     let mut snapshots = std::collections::BTreeMap::new();
     let outcome = run.init().and_then(|_| {
@@ -1187,6 +1191,13 @@ fn single_run(opts: &SingleRun) -> ExitCode {
         }
     }
     print!("{}", report(&model, &state));
+    if !state.mu_classes.is_empty() {
+        println!("\n{:<20} {:>8} {:>6} {:>6} {:>13}", "MU class", "MUs now", "Mean", "Most", "Empty share");
+        for (class, counted) in watches.mu_classes.iter().zip(&state.mu_classes) {
+            let empty = counted.empty_share.map_or_else(|| "-".to_string(), |share| format!("{:.1} %", share * 100.0));
+            println!("{class:<20} {:>8} {:>6.1} {:>6} {:>13}", counted.mus, counted.mean_mus, counted.max_mus, empty);
+        }
+    }
     if outcome.is_ok() && !expectations.is_empty() {
         let mut observed = crabsim_model::expect::observe(&expectations, &state, &snapshots, SimTime::ZERO, opts.length, &watches);
         let broken = crabsim_model::expect::broken_limits(&expectations, &observed);

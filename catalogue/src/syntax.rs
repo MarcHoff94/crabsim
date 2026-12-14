@@ -129,19 +129,20 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
     let (what, form, examples, notes) = match kind {
         SyntaxKind::Expectation => (
             "An expectation: one line crabsim judges after every run, the `text` of a model file's `expectations` or of a request's `drafts` (edit_model add_request), with its `id`, `stage` (verification, run without randomness, or validation), `assumptions` and `source`.",
-            "[every|mean] <instance, class or model>.<figure> <scope> <comparison> <value> [± <tolerance>]",
+            "[every|mean] <instance, class, model or MU class>.<figure> <scope> <comparison> <value> [± <tolerance>]",
             vec![
                 example("every Press.working_share since start >= 60%", "each instance of the class Press is busy at least 60% of the time since statistics began, after the warm-up"),
                 example("mean Press.working_share last 8h >= 75%", "the Presses' mean busy share over the run's last 8 hours is at least 75%"),
                 example("model.throughput_per_hour since start >= 400/h", "every Drain together takes in at least 400 MUs an hour"),
                 example("Buffer X.mus always <= 20", "the instance Buffer X never holds more than 20 MUs"),
                 example("Press B.state now = busy", "Press B is busy at the run's end"),
+                example("Pallet.empty_share since start <= 30%", "the MU class Pallet's carriers carry nothing at most 30% of the time; an MU class also has mus, mean_mus and max_mus, its MUs in the run"),
                 example("model.mean_lead_time_s last 8h <= 2h", "MUs reaching a Drain in the last 8 hours took 2 hours on average at most"),
                 example("Drain.throughput_per_hour since start = 4100/d ± 3%", "a reference figure from the real line: met once the 95% interval lies within 3% of 4100 a day"),
                 example("Weld.count = needed for 60/h, 30% Frame ± 2%", "the Stations of class Weld pass 60 MUs an hour, 30% of them Frames, and there are exactly as many as that needs; not met either when the mix entering them drifts more than 2 points from the line's"),
             ],
             notes(&[
-                "The subject is an instance by its name, a class with `every` (each of its instances meets it) or `mean` (their mean), or `model`, its Drains together, which has throughput_per_hour, mean_lead_time_s and lead_time_s. A name may hold spaces and dots.",
+                "The subject is an instance by its name, a class with `every` (each of its instances meets it) or `mean` (their mean), `model`, its Drains together, which has throughput_per_hour, mean_lead_time_s and lead_time_s, or an MU class, its MUs in the run, carried ones included: mus now or always, mean_mus, max_mus and empty_share since start. A name may hold spaces and dots.",
                 "The figure is one list_figures gives, one the subject's built-in class has: a Drain has no working_full_share.",
                 "The scope is `since start` (since statistics began, after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, an upper limit at every moment, `<=` or `<`, as on `mus`; `mean` takes no `always`.",
                 "The comparison is >=, <=, >, <, = or !=; a state takes only = or !=.",

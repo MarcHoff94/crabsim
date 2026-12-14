@@ -25,7 +25,8 @@ pub struct ListFigures;
 #[serde(deny_unknown_fields)]
 pub struct ListFiguresInput {
     /// Only the figures of this built-in class: Source, Station, Buffer, Drain, Conveyor or
-    /// CrossConveyor, or `model` for the model's own, or `MU` for an MU's. Left out, every figure.
+    /// CrossConveyor, or `model` for the model's own, `MU class` for an MU class's, with the
+    /// scopes it reads them over, or `MU` for an MU's. Left out, every figure.
     pub of: Option<String>,
 }
 
@@ -39,7 +40,8 @@ pub struct FigureInfo {
     /// (`20`), share as a percentage (`60%`), per hour with its rate (`4000/h`), time with its
     /// unit (`90s`, `1:30`), state by its name (`busy`), name for an MU's class or destination.
     pub unit: String,
-    /// The built-in classes it is a figure of, `model` when the model as a whole has it, or `MU`.
+    /// The built-in classes it is a figure of, `model` when the model as a whole has it, `MU class`
+    /// when an MU class has it, or `MU`.
     pub of: Vec<String>,
     /// The time scopes it can be read over: `since start` (after the warm-up), `now` (when read,
     /// at a run's end), `last <time>` (the stretch before) and `always` (at every moment: a limit).
@@ -64,7 +66,7 @@ fn class_name(kind: ObjectKind) -> &'static str {
 
 impl Operation for ListFigures {
     const NAME: &'static str = "list_figures";
-    const DESCRIPTION: &'static str = "Lists the vocabulary of figures (ADR 0030): everything crabsim measures about an object, the model or an MU, each with its meaning, unit, the built-in classes it is a figure of and the time scopes it can be read over. The same names are the results store's statistics and what an expectation names, such as `every Press.working_share since start >= 60%`. Give `of` for one built-in class's, `model` for the model's, or `MU` for an MU's, which rules and code read.";
+    const DESCRIPTION: &'static str = "Lists the vocabulary of figures (ADR 0030): everything crabsim measures about an object, the model or an MU, each with its meaning, unit, the built-in classes it is a figure of and the time scopes it can be read over. The same names are the results store's statistics and what an expectation names, such as `every Press.working_share since start >= 60%`. Give `of` for one built-in class's, `model` for the model's, `MU class` for an MU class's, its MUs in the run, or `MU` for an MU's, which rules and code read.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ListFiguresInput;
     type Output = ListFiguresOutput;
@@ -78,10 +80,13 @@ impl Operation for ListFigures {
             if figure.subject() == Subject::Mu {
                 of.push("MU".into());
             }
+            if figure.of_mu_class() {
+                of.push("MU class".into());
+            }
             of
         };
         if let Some(wanted) = &input.of {
-            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "model", "MU"];
+            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "model", "MU", "MU class"];
             if !known.contains(&wanted.as_str()) {
                 return Err(OperationError::invalid_input(format!("`of` is one of {}, not `{wanted}`", known.join(", "))));
             }
@@ -94,7 +99,7 @@ impl Operation for ListFigures {
                 meaning: figure.meaning().to_string(),
                 unit: figure.unit().name().to_string(),
                 of: of(figure),
-                scopes: figure.scopes().iter().map(|scope| scope.written().to_string()).collect(),
+                scopes: if input.of.as_deref() == Some("MU class") { figure.mu_class_scopes() } else { figure.scopes() }.iter().map(|scope| scope.written().to_string()).collect(),
             })
             .collect();
         Ok(ListFiguresOutput { figures })

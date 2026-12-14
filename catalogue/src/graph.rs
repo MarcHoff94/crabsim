@@ -1423,7 +1423,7 @@ fn weights(catalogue: &Catalogue, graph: &Graph, weight: Weight, run: Option<&st
             }
             let store = catalogue.store()?;
             let connection = store.connection();
-            let mut statement = connection.prepare("SELECT object, avg(value) FROM statistics WHERE run = ?1 AND statistic = ?2 GROUP BY object")?;
+            let mut statement = connection.prepare("SELECT object, avg(value) FROM statistics WHERE run = ?1 AND statistic = ?2 AND built_in_class != 'MU' GROUP BY object")?;
             let rows = statement.query_map([run, name.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))?;
             let mut means: HashMap<String, f64> = HashMap::new();
             for row in rows {

@@ -26,8 +26,8 @@ pub struct Loads {
     capacities: Arc<Vec<u32>>,
     /// Each carrier's load, in place order. A carrier carrying nothing has no entry.
     carrying: HashMap<u32, Vec<Carried>>,
-    /// The carrier of each carried MU.
-    carrier_of: HashMap<u32, u32>,
+    /// The carrier of each carried MU, and the carrier's kind.
+    carrier_of: HashMap<u32, (u32, MuKindId)>,
 }
 
 impl Loads {
@@ -57,7 +57,12 @@ impl Loads {
 
     /// The carrier the MU is on, if it is carried.
     pub fn carrier_of(&self, mu: u32) -> Option<u32> {
-        self.carrier_of.get(&mu).copied()
+        self.carrier_of.get(&mu).map(|&(carrier, _)| carrier)
+    }
+
+    /// The kind of the carrier the MU is on, if it is carried.
+    pub fn carrier_kind(&self, mu: u32) -> Option<MuKindId> {
+        self.carrier_of.get(&mu).map(|&(_, kind)| kind)
     }
 
     /// Whether the MU carries anything.
@@ -108,7 +113,7 @@ impl Loads {
                 None => return Err(mu),
             },
         };
-        self.carrier_of.insert(mu.id, carrier.id);
+        self.carrier_of.insert(mu.id, (carrier.id, carrier.kind()));
         let load = self.carrying.entry(carrier.id).or_default();
         let at = load.partition_point(|carried| carried.place < place);
         load.insert(at, Carried { place, mu });
@@ -118,7 +123,7 @@ impl Loads {
     /// Takes the MU off its carrier, with what it carries still on it. Gives its carrier and the
     /// MU, or `None` if it isn't carried.
     pub fn unload(&mut self, mu: u32) -> Option<(u32, MoveableUnit)> {
-        let carrier = self.carrier_of.remove(&mu)?;
+        let (carrier, _) = self.carrier_of.remove(&mu)?;
         let load = self.carrying.get_mut(&carrier)?;
         let at = load.iter().position(|carried| carried.mu.id == mu)?;
         let carried = load.remove(at);
@@ -128,16 +133,17 @@ impl Loads {
         Some((carrier, carried.mu))
     }
 
-    /// Deletes everything the carrier carries, at any depth, as a Drain deletes it: gives the ids
-    /// of every MU deleted, in no particular order.
-    pub fn delete_load(&mut self, carrier: u32) -> Vec<u32> {
+    /// Deletes everything the carrier carries, at any depth, as a Drain deletes it: gives every MU
+    /// deleted, each with whether it carried nothing itself, in no particular order.
+    pub fn delete_load(&mut self, carrier: u32) -> Vec<(MoveableUnit, bool)> {
         let mut deleted = Vec::new();
         let mut carriers = vec![carrier];
         while let Some(carrier) = carriers.pop() {
             for carried in self.carrying.remove(&carrier).unwrap_or_default() {
                 self.carrier_of.remove(&carried.mu.id);
-                deleted.push(carried.mu.id);
+                let empty = !self.carrying.contains_key(&carried.mu.id);
                 carriers.push(carried.mu.id);
+                deleted.push((carried.mu, empty));
             }
         }
         deleted
@@ -245,9 +251,9 @@ mod tests {
         loads.load(&mu(1, 1), mu(4, 0), None).unwrap();
         assert_eq!(loads.outermost(3), 1);
         assert!(loads.find(1, 3).is_some());
-        let mut deleted = loads.delete_load(1);
+        let mut deleted: Vec<(u32, bool)> = loads.delete_load(1).into_iter().map(|(mu, empty)| (mu.id, empty)).collect();
         deleted.sort_unstable();
-        assert_eq!(deleted, vec![2, 3, 4]);
+        assert_eq!(deleted, vec![(2, false), (3, true), (4, true)]);
         assert!(loads.report().is_empty());
         assert_eq!(loads.carrier_of(3), None);
     }

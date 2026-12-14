@@ -14,6 +14,7 @@ pub mod loads;
 pub mod locations;
 pub mod materialflow_objects;
 pub mod model;
+pub mod mu_classes;
 pub mod report;
 pub mod routing;
 pub mod rules;
@@ -39,6 +40,7 @@ pub use crate::materialflow_objects::{Assembly, Disassembly, PartCount, PartEntr
 pub use crate::model::{Dimensions, ModelDescription, MuKind, Position};
 pub use crate::picture::{ObjectPicture, Picture};
 pub use crate::report::{Capacity, ActiveInterruption, TableFigures, TableState, ObjectKind, ObjectState, Occurrence, OccurrenceKind, OccurrenceType, Recording, RunState, Interruption};
+pub use crate::mu_classes::{ClassCounts, MuClassFigures};
 pub use crate::attributes::{AttributeId, AttributeType, MuAttributes, SourceValue};
 pub use crate::report::{CarriedState, JoiningState, LoadState, SourceMade};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};

@@ -636,9 +636,18 @@ impl Draft {
     /// rename never breaks one. An answered request's drafts are its record, kept as they were. A
     /// line that doesn't read is left for the model's own check.
     fn rename_in_expectations(&mut self, name: &str, to: &str, class: bool) {
+        // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless an
+        // instance has the name, which the line is then about.
+        let mu_class = class && !self.instances().iter().any(|instance| instance["name"] == name);
         let rename = |line: &mut Value| {
             let Some(check) = line["text"].as_str().and_then(|text| crabsim_model::expect::Check::parse(text).ok()) else { return };
-            if let Some(renamed) = check.renamed(name, to, class) {
+            let renamed = check.renamed(name, to, class);
+            let renamed = match (mu_class, renamed) {
+                (true, Some(renamed)) => Some(renamed.renamed_mu_class(name, to).unwrap_or(renamed)),
+                (true, None) => check.renamed_mu_class(name, to),
+                (false, renamed) => renamed,
+            };
+            if let Some(renamed) = renamed {
                 line["text"] = json!(renamed.text());
             }
         };
@@ -1080,9 +1089,25 @@ impl Draft {
                     }
                 }
                 // Sources, and classes of them, that make MUs of it.
+                // Assembly and Disassembly stations, and classes of them, that choose MUs of it
+                // (ADR 0036).
                 let rename = |owner: &mut Value| {
                     if owner["attributes"]["mu_class"] == name.as_str() {
                         owner["attributes"]["mu_class"] = json!(to);
+                    }
+                    let Some(attributes) = owner.get_mut("attributes").and_then(Value::as_object_mut) else { return };
+                    let mut entries: Vec<&mut Value> = Vec::new();
+                    for (key, value) in attributes.iter_mut() {
+                        match key.as_str() {
+                            "main" => entries.push(value),
+                            "parts" | "unload" => entries.extend(value.as_array_mut().into_iter().flatten()),
+                            _ => {}
+                        }
+                    }
+                    for entry in entries {
+                        if entry.get("class").is_some_and(|class| class == name.as_str()) {
+                            entry["class"] = json!(to);
+                        }
                     }
                 };
                 self.instances().iter_mut().for_each(rename);

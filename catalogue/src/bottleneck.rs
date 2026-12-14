@@ -191,7 +191,7 @@ pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text:
         let mut objects: Vec<Shares> = Vec::new();
         let mut statement = connection.prepare(
             "SELECT object, built_in_class, statistic, avg(value) FROM statistics
-             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share')
+             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share') AND built_in_class != 'MU'
              GROUP BY object, statistic ORDER BY min(rowid)",
         )?;
         let rows = statement.query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;

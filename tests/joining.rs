@@ -852,3 +852,67 @@ fn the_picture_follows_loads_and_states_as_the_run_has_them() {
         }
     }
 }
+
+/// Each MU created, with its kind, that is still in the run, carried or not.
+fn alive_of_kinds(run: &SimulationRun, occurrences: &[Occurrence], kinds: &[u16]) -> u32 {
+    occurrences
+        .iter()
+        .filter(|o| matches!(o.kind, OccurrenceKind::MuCreated { mu_id, kind, .. } if kinds.contains(&kind) && run.location_of(mu_id).is_some()))
+        .count() as u32
+}
+
+#[test]
+fn a_run_counts_the_mus_of_each_class_carried_ones_too_and_how_long_carriers_go_empty() {
+    // Pallets are kind 1, products kind 2: classes of pallets, of products and of both.
+    let l = pallet_loop(2, 2, UnloadCount::All);
+    let mut run = l.model.build(0);
+    run.set_recording(Recording::ALL);
+    run.count_mu_classes(vec![vec![1], vec![2], vec![1, 2]]);
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(3600)).unwrap());
+    let classes = run.state().mu_classes;
+    assert_eq!(classes.len(), 3);
+    let (pallets, products, both) = (classes[0], classes[1], classes[2]);
+    assert_eq!((pallets.mus, pallets.max_mus), (2, 2));
+    assert!(pallets.mean_mus > 1.9 && pallets.mean_mus <= 2.0, "{pallets:?}");
+    assert_eq!(products.mus, alive_of_kinds(&run, &occurrences, &[2]));
+    assert!(products.mus > 0);
+    assert_eq!(both.mus, pallets.mus + products.mus);
+    assert!((both.mean_mus - pallets.mean_mus - products.mean_mus).abs() < 1e-6, "{classes:?}");
+    // A pallet carries nothing while it waits for parts and goes back round: some of the time,
+    // never all of it. Products carry nothing, so they have no share.
+    let share = pallets.empty_share.unwrap();
+    assert!(share > 0.0 && share < 1.0, "{share}");
+    assert_eq!(products.empty_share, None);
+    assert_eq!(both.empty_share, Some(share));
+    // A checkpoint goes on as the run would; statistics starting afresh keep the MUs in the run.
+    let mut checkpoint = run.clone();
+    run.advance_to(secs(7200)).unwrap();
+    checkpoint.advance_to(secs(7200)).unwrap();
+    assert_eq!(run.state().mu_classes, checkpoint.state().mu_classes);
+    run.clear_statistics();
+    let cleared = run.state().mu_classes;
+    assert_eq!(cleared[2].max_mus, cleared[2].mus);
+    assert_eq!(cleared[0].mean_mus, 2.0);
+    // Reset counts from nothing again, then the same as before.
+    run.reset();
+    assert!(run.state().mu_classes.iter().all(|class| class.mus == 0));
+    run.init().unwrap();
+    run.advance_to(secs(3600)).unwrap();
+    assert_eq!(run.state().mu_classes, classes);
+}
+
+#[test]
+fn a_drain_deleting_a_carrier_counts_its_whole_load_gone() {
+    let l = pallet_loop(1, 2, UnloadCount::All);
+    let mut model = l.model;
+    // Everything leaves through the Drain: the pallet's way back goes nowhere.
+    model.connect(l.assembly, l.out);
+    let mut run = model.build(0);
+    run.set_recording(Recording::ALL);
+    run.count_mu_classes(vec![vec![0, 1, 2]]);
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(600)).unwrap());
+    let all = run.state().mu_classes[0];
+    assert_eq!(all.mus, alive_of_kinds(&run, &occurrences, &[0, 1, 2]));
+}

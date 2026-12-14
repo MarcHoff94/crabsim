@@ -282,7 +282,7 @@ impl Check {
             }
         }
         let Some((dot, figure)) = found else {
-            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() == FigureSubject::Object).map(|figure| figure.name()).collect();
+            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() != FigureSubject::Mu).map(|figure| figure.name()).collect();
             return error(at, format!("no figure after a `.`: {FORM}. The figures are {}", names.join(", ")));
         };
         if figure == Figure::Count {
@@ -553,6 +553,13 @@ impl Check {
     /// The same line about another subject.
     pub fn with_subject(&self, subject: CheckSubject) -> Check {
         Check { subject, ..self.clone() }
+    }
+
+    /// The same line about the MU class `to` where it was about the MU class `from`, for a rename
+    /// of a class no instance shares its name with: a line about one names it with no `every` or
+    /// `mean`, as a line about an instance does, so only its caller can tell them apart.
+    pub fn renamed_mu_class(&self, from: &str, to: &str) -> Option<Check> {
+        (self.named() == Some(from) && self.aggregate == Aggregate::One && !self.is_needed() && !self.on_entry()).then(|| self.with_subject(CheckSubject::Named(to.to_string())))
     }
 
     /// The same line naming `to` where it named the instance `from`, or with `class` the class
@@ -948,6 +955,9 @@ pub struct Bound {
     /// For a "needed" line, what the model settles: how many Stations it has and needs, or why it
     /// can't say.
     pub needed: Option<Result<crate::needed::NeededFigures, String>>,
+    /// For a line about an MU class (ADR 0036), the class: its MUs in the run, read from a run
+    /// counting its classes (`EntryWatches::mu_classes`).
+    pub mu_class: Option<String>,
 }
 
 impl Model {
@@ -1021,6 +1031,9 @@ impl Model {
             }
             return self.needed_figures(name, needed).map(|_| ());
         }
+        if !self.instances.iter().any(|instance| &instance.name == name) && self.is_mu_class(name) {
+            return self.fits_mu_class(check, name);
+        }
         let built_in = match check.aggregate {
             Aggregate::One => {
                 let Some(index) = self.instances.iter().position(|instance| &instance.name == name) else {
@@ -1065,6 +1078,30 @@ impl Model {
         Ok(())
     }
 
+    /// Whether a line about an MU class fits (ADR 0036): one of its figures, over a scope it is
+    /// read over, the class as a whole.
+    fn fits_mu_class(&self, check: &Check, name: &str) -> Result<(), String> {
+        if check.aggregate != Aggregate::One {
+            return Err(format!("`{name}` is an MU class, whose figures count all its MUs: it takes no `every` or `mean`, such as `{name}.mus now <= 20`"));
+        }
+        if check.on_entry() {
+            return Err(format!("`{name}` is an MU class: `entering_mu` is read on an object MUs enter, such as `Assembly.entering_mu.class = {name}`"));
+        }
+        if !check.figure.of_mu_class() {
+            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.of_mu_class()).map(|figure| figure.name()).collect();
+            return Err(format!("an MU class has no `{}`: its figures are {}, such as `{name}.mus now <= 20`", check.figure.name(), names.join(", ")));
+        }
+        let scopes = check.figure.mu_class_scopes();
+        if !scopes.contains(&check.scope.kind()) {
+            let written: Vec<&str> = scopes.iter().map(|scope| scope.written()).collect();
+            return Err(format!("an MU class's `{}` is read {}, not {}", check.figure.name(), written.join(" or "), check.scope_text()));
+        }
+        if check.figure == Figure::EmptyShare && !self.has_carriers(name) {
+            return Err(format!("`{name}` carries nothing: neither it nor a class derived from it has a `capacity`, so it has no `empty_share`"));
+        }
+        Ok(())
+    }
+
     /// Whether a limit on which MUs an object takes fits: MUs enter its object, and it lists MU
     /// classes for `class`, classes of objects or instances for `step`.
     fn fits_entering(&self, check: &Check, kind: ObjectKind, built_in: &str) -> Result<(), String> {
@@ -1100,13 +1137,18 @@ impl Model {
                     (Target::Needed(needed), CheckSubject::Named(name)) => Some(self.needed_figures(name, needed)),
                     _ => None,
                 };
+                let mu_class = match &check.subject {
+                    CheckSubject::Named(name) if !self.instances.iter().any(|instance| &instance.name == name) && self.is_mu_class(name) => Some(name.clone()),
+                    _ => None,
+                };
                 let subjects = match (&check.subject, check.aggregate) {
+                    _ if mu_class.is_some() => Vec::new(),
                     (CheckSubject::Named(name), _) if needed.is_some() => self.instances_of(name),
                     (CheckSubject::Model, _) => Vec::new(),
                     (CheckSubject::Named(name), Aggregate::One) => self.instances.iter().position(|instance| &instance.name == name).map(|index| index as u32).into_iter().collect(),
                     (CheckSubject::Named(name), _) => self.instances_of(name),
                 };
-                Some(Bound { index, check, subjects, needed })
+                Some(Bound { index, check, subjects, needed, mu_class })
             })
             .collect()
     }
@@ -1178,17 +1220,29 @@ pub struct EntryWatches {
     /// For a "needed" line, by its place among those bound: each count watch's group (a listed
     /// class's place in the mix, or past them every MU) and its place in `list`.
     counted: Vec<(usize, usize, usize)>,
+    /// The MU classes the run counts (ADR 0036), for `SimulationRun::count_mu_classes`: every MU
+    /// class of a model that carries or has a line about one, the built-in MU first. Empty
+    /// otherwise, and the run counts nothing.
+    pub mu_classes: Vec<String>,
+    /// The MU kinds each of them stands for, its derived classes' included, in the same order.
+    pub mu_class_kinds: Vec<Vec<crabsim::MuKindId>>,
 }
 
 impl Model {
     /// The watches a run needs for these expectations' limits on which MUs an object takes, in the
     /// order `observe` reads them. Costs building the model once more, and only if there is one.
     pub fn entry_watches(&self, bound: &[Bound]) -> EntryWatches {
-        if !bound.iter().any(|bound| bound.check.on_entry() || bound.check.is_needed()) {
+        let counts = self.carries_mus() || bound.iter().any(|bound| bound.mu_class.is_some());
+        if !counts && !bound.iter().any(|bound| bound.check.on_entry() || bound.check.is_needed()) {
             return EntryWatches::default();
         }
         let ids = crate::build::ids(self);
         let mut watches = EntryWatches { classes: ids.mu_classes.clone(), steps: ids.destination_names(), ..EntryWatches::default() };
+        if counts {
+            // A class without MUs in this model stands for no kind, and counts nothing.
+            watches.mu_classes = self.mu_classes().into_iter().map(str::to_string).collect();
+            watches.mu_class_kinds = watches.mu_classes.iter().map(|class| ids.kinds.get(class).cloned().unwrap_or_default()).collect();
+        }
         for (place, bound) in bound.iter().enumerate().filter(|(_, bound)| bound.check.is_needed()) {
             let Target::Needed(needed) = &bound.check.target else { continue };
             // Each listed class's MUs entering each Station, then every MU entering it.
@@ -1286,6 +1340,11 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
                 let values = read.into_iter().map(|(id, read)| (Some(id), read.map(|(value, _)| value))).collect();
                 return Observed { values, violation };
             }
+            if let Some(class) = &bound.mu_class {
+                let figures = watches.mu_classes.iter().position(|counted| counted == class).and_then(|at| end.mu_classes.get(at));
+                let value = figures.and_then(|figures| check.figure.mu_class_value(figures, check.scope, check.comparison.upper()));
+                return Observed { values: vec![(None, value)], violation: None };
+            }
             let start = match check.scope {
                 Scope::Last(stretch) if stretch <= length => snapshots.get(&((warm_up + length).saturating_sub(stretch))),
                 _ => None,
@@ -1329,7 +1388,8 @@ pub fn broken_limits(bound: &[Bound], observed: &[Observed]) -> Vec<usize> {
     (0..bound.len())
         .filter(|&at| {
             let check = &bound[at].check;
-            check.is_limit() && !check.on_entry() && observed[at].values.iter().any(|(_, value)| value.is_some_and(|value| !check.judged_by().holds(value, check.limit())))
+            // Nothing replays a class's MUs to the moment they were too many: its value says it.
+            check.is_limit() && !check.on_entry() && bound[at].mu_class.is_none() && observed[at].values.iter().any(|(_, value)| value.is_some_and(|value| !check.judged_by().holds(value, check.limit())))
         })
         .collect()
 }
@@ -1742,7 +1802,7 @@ mod tests {
     }
 
     fn bound(text: &str) -> Bound {
-        Bound { index: 0, check: Check::parse(text).unwrap(), subjects: vec![0], needed: None }
+        Bound { index: 0, check: Check::parse(text).unwrap(), subjects: vec![0], needed: None, mu_class: None }
     }
 
     fn observed(values: &[f64]) -> Vec<Observed> {

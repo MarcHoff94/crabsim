@@ -407,6 +407,10 @@ fn observe(shared: &Shared, plan: &Plan, k: u32) -> Option<Outcome> {
     if !plan.watches.list.is_empty() {
         run.watch(plan.watches.list.clone());
     }
+    // A model that carries, or has a line about an MU class, counts its MU classes (ADR 0036).
+    if !plan.watches.mu_classes.is_empty() {
+        run.count_mu_classes(plan.watches.mu_class_kinds.clone());
+    }
     // The states a `last` stretch starts from, taken on the way: stopping changes nothing.
     let mut snapshots = std::collections::BTreeMap::new();
     let error = match run.init() {
@@ -565,6 +569,14 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
                 for (_, (from, to), time) in fill.histogram.used() {
                     insert_bar.execute(params![plan.id, k, info.name, from as i64, to.map(|to| to as i64), time.as_secs_f64()])?;
                 }
+            }
+        }
+        // Each MU class's figures (ADR 0036): the class's name stands as the object, its built-in
+        // class MU.
+        for (class, counted) in plan.watches.mu_classes.iter().zip(&outcome.state.mu_classes) {
+            let figures = [("mus", Some(f64::from(counted.mus))), ("mean_mus", Some(counted.mean_mus)), ("max_mus", Some(f64::from(counted.max_mus))), ("empty_share", counted.empty_share)];
+            for (statistic, value) in figures.into_iter().filter_map(|(statistic, value)| Some((statistic, value?))) {
+                insert.execute(params![plan.id, k, class, class, crabsim_model::BUILT_IN_MU_CLASS, statistic, value])?;
             }
         }
         let mut insert_finding = transaction.prepare("INSERT INTO findings (run, observation, kind, objects, mus, began_s) VALUES (?1, ?2, 'gridlock', ?3, ?4, ?5)")?;

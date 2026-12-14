@@ -228,6 +228,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 - It carries x·y·z MUs, 1 along an axis left out; the axes only arrange how a view draws them on it. Left out, its MUs carry nothing.
 - An MU it carries keeps its own class, values and the time it left its Source, and goes wherever the carrier goes. Conveyors read the carrier's footprint alone, and a Drain deletes a carrier with everything on it.
 - A carrier loop: a Source with a `limit` makes that many carriers, which go round, a Disassembly station taking their load off each time. Put a Buffer in the loop, so the stations never wait for each other: a loop that jams is a model to change.
+- **An MU class's figures:** a run of a model that carries counts each MU class's MUs in the run, carried ones included, a class counting its derived classes' too: `mus` (`now`, or `always` for the most at any moment), `mean_mus` and `max_mus` (`since start`), and for a class of carriers `empty_share`, the share of its carriers carrying nothing, weighted by time. A line names the class, such as `Pallet.empty_share since start <= 30%` or `MU.mus always <= 200`, which makes a model without carriers count too. How many carriers a loop needs is for a sweep of the Source's `limit` to find.
 
 **An Assembly station** (`AssemblyStation`) takes a main MU, loads parts onto it, works on it and passes it on carrying them:
 
@@ -366,7 +367,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 
 - `id` is required, unique and without spaces. `text` is one line, saved canonical. `stage` is `verification`, the default, or `validation`. `assumptions` and `source` are optional text. `length`, `warm_up` and `observations` are optional settings for its own check. `request` names the request it came from, none for the user's own.
 - **A line** is `[every|mean] <subject>.<figure> <scope> <comparison> <value>`:
-  - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; or `model`, its Drains together;
+  - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; `model`, its Drains together; or an MU class, its MUs in the run (topic `carriers`);
   - the figure is one of `list_figures`', one its subject's class has;
   - the scope is `since start` (after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, a limit at every moment, upper on `mus`;
   - the comparison is `>=`, `<=`, `>`, `<`, `=` or `!=`, a state only `=` or `!=`;
@@ -419,6 +420,7 @@ What a run measures for each object, named as the results store, `run_results`, 
 - **A Conveyor:** `mean_length_taken_share` and `max_length_taken_share`, the length its MUs take, and `mean_crossing_time_s` and `max_crossing_time_s`, booking point to booking point.
 - **An Indexing table:** `mean_cycle_time_s`, from one indexing's end to the next's, and `mean_dwell_time_s`, the part of it standing before the indexing, longer than its places' work while it waits for MUs or for its unload place to empty. `get_attributes` gives the cycle and dwell its times make, which they are when nothing holds it up.
 - **A cross conveyor:** `switching_share`, part of its working, and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right`.
+- **An MU class,** in a model that carries or with a line about one: `mus`, `mean_mus`, `max_mus` and, for carriers, `empty_share` (topic `carriers`).
 - **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, `loading` and `unloading` for a Station's load and unload times, and `waiting_for_parts` for an Assembly station holding its main MU while parts are missing (topic `carriers`), which its `idle_share` counts.
 - **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full, loading or unloading, or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
 - **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.

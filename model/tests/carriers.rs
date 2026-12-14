@@ -201,3 +201,80 @@ fn rule_lines_on_attributes_are_checked_by_type() {
     at(5, "no MU ever has `colour` `Blue`");
 }
 
+
+/// The loop with these expectations, run deterministically for an hour as a check runs it,
+/// counting its MU classes, and each line's verdict.
+fn judged(lines: Value) -> Vec<crabsim_model::expect::Judgement> {
+    use crabsim_model::expect;
+    let mut file = carrier_loop();
+    file["expectations"] = lines;
+    let model = load(&file.to_string()).unwrap();
+    let bound = model.bound_expectations();
+    let watches = model.entry_watches(&bound);
+    // A loop of carriers counts every MU class, the built-in MU first.
+    assert_eq!(watches.mu_classes, ["MU", "Pallet", "Part"]);
+    let mut run = model.to_description().build_deterministic(0);
+    run.count_mu_classes(watches.mu_class_kinds.clone());
+    run.init().unwrap();
+    let length = SimTime::from_secs(3600);
+    run.advance_to(length).unwrap();
+    let observed = expect::observe(&bound, &run.state(), &std::collections::BTreeMap::new(), SimTime::ZERO, length, &watches);
+    assert!(expect::broken_limits(&bound, &observed).is_empty());
+    bound.iter().zip(&observed).map(|(bound, observed)| expect::judge(bound, std::slice::from_ref(observed), true, length)).collect()
+}
+
+#[test]
+fn expectations_on_an_mu_class_read_its_mus_in_the_run_and_its_empty_carriers() {
+    use crabsim_model::expect::Verdict;
+    let lines = json!([
+        { "id": "pallets", "text": "Pallet.mus now >= 3" },
+        { "id": "never-more", "text": "Pallet.mus always <= 3" },
+        { "id": "on-average", "text": "Pallet.mean_mus since start > 2.9" },
+        // Three pallets take turns, one every 30 s: each carries parts from its first part's load
+        // to its unload, about 35 s of its 90 s round, and waits empty the rest.
+        { "id": "empty", "text": "Pallet.empty_share since start > 55%" },
+        { "id": "not-that-empty", "text": "Pallet.empty_share since start < 65%" },
+        { "id": "every-mu", "text": "MU.max_mus since start >= 5" },
+        { "id": "too-few", "text": "Pallet.mus always <= 2" }
+    ]);
+    let judged = judged(lines);
+    let verdicts: Vec<Verdict> = judged.iter().map(|judgement| judgement.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Met, Verdict::Met, Verdict::Met, Verdict::Met, Verdict::Met, Verdict::Met, Verdict::NotMet], "{judged:#?}");
+}
+
+#[test]
+fn a_model_without_carriers_counts_only_for_a_line_about_an_mu_class() {
+    let file = json!({
+        "format_version": 3,
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "10" } },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [{ "from": "In", "to": "Out", "exit": 1, "entrance": 1 }]
+    });
+    let model = load(&file.to_string()).unwrap();
+    assert!(model.entry_watches(&model.bound_expectations()).mu_classes.is_empty());
+    let mut with_line = file.clone();
+    with_line["expectations"] = json!([{ "id": "wip", "text": "MU.mus always <= 1" }]);
+    let model = load(&with_line.to_string()).unwrap();
+    assert_eq!(model.entry_watches(&model.bound_expectations()).mu_classes, ["MU"]);
+}
+
+#[test]
+fn a_line_about_an_mu_class_that_doesnt_fit_is_a_problem() {
+    let with = |text: &str| {
+        let mut file = carrier_loop();
+        file["expectations"] = json!([{ "id": "e1", "text": text }]);
+        file
+    };
+    assert_found(&with("every Pallet.mus now <= 3"), "/expectations/0/text", "takes no `every` or `mean`");
+    assert_found(&with("Pallet.working_share since start < 50%"), "/expectations/0/text", "an MU class has no `working_share`: its figures are mean_mus, max_mus, mus, empty_share");
+    assert_found(&with("Pallet.mean_mus last 1h <= 3"), "/expectations/0/text", "is read since start, not last 1h");
+    assert_found(&with("Pallet.mus always >= 1"), "/expectations/0/text", "is an upper one");
+    assert_found(&with("Return.empty_share since start < 50%"), "/expectations/0/text", "has no `empty_share`");
+    assert_found(&with("Part.empty_share since start < 50%"), "/expectations/0/text", "`Part` carries nothing: neither it nor a class derived from it has a `capacity`");
+    // Every MU class counts its derived classes' carriers: the built-in MU has the Pallets'.
+    let mut every_mu = carrier_loop();
+    every_mu["expectations"] = json!([{ "id": "e1", "text": "MU.empty_share since start < 90%" }]);
+    assert!(load(&every_mu.to_string()).is_ok());
+}

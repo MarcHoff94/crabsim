@@ -336,6 +336,24 @@ impl ModelDescription {
         id
     }
 
+    /// Makes the Station `id` an Assembly station with these entries, or gives one others: for
+    /// a model file, whose MU classes' kinds are known only once every Source is added.
+    pub fn set_assembly(&mut self, id: u32, assembly: crate::materialflow_objects::Assembly) {
+        match self.objects.get_mut(id as usize) {
+            Some(ModelObject::Station(station)) => station.set_join(crate::materialflow_objects::station::joining::Join::assembly(assembly)),
+            _ => panic!("object {id} is not a Station of capacity 1"),
+        }
+    }
+
+    /// Makes the Station `id` a Disassembly station with these entries, or gives one others, as
+    /// `set_assembly` does.
+    pub fn set_disassembly(&mut self, id: u32, disassembly: crate::materialflow_objects::Disassembly) {
+        match self.objects.get_mut(id as usize) {
+            Some(ModelObject::Station(station)) => station.set_join(crate::materialflow_objects::station::joining::Join::disassembly(disassembly)),
+            _ => panic!("object {id} is not a Station of capacity 1"),
+        }
+    }
+
     /// What makes the object `id` an Assembly station, if it is one, for views and agents.
     pub fn assembly(&self, id: u32) -> Option<&crate::materialflow_objects::Assembly> {
         match self.objects.get(id as usize) {

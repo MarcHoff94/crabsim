@@ -30,6 +30,12 @@ use crabsim::rules::{Action, Compare, Condition, Operand, Reading, RuleLine, Rul
 use crabsim::{DestinationId, MuKindId, SimTime};
 use std::collections::HashMap;
 
+/// Whether `text` can name an MU attribute: letters, digits and `_`, starting with a letter.
+pub fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|first| first.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// An object's rules and the strategy they hand the choice back to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleDistribution {
@@ -74,6 +80,12 @@ pub enum Cond {
     Orientation { crosswise: bool, equal: bool },
     TimeOfDay { comparison: Comparison, time: SimTime },
     Compare { left: Named, comparison: Comparison, right: Against },
+    /// The MU's value of one of its attributes, `mu.<attribute>`, against a value as written, read
+    /// by the attribute's type once checked (ADR 0036).
+    Attribute { name: String, comparison: Comparison, value: String },
+    /// How many MUs the MU carries, `mu.load`, or how many of an MU class and those derived from
+    /// it, `mu.load.<class>` (ADR 0036).
+    Load { class: Option<String>, comparison: Comparison, count: u32 },
 }
 
 /// One action, by name.
@@ -233,6 +245,10 @@ fn condition(text: &str) -> Result<Cond, String> {
         };
         return Ok(Cond::Orientation { crosswise, equal: comparison == Comparison::Equal });
     }
+    // `mu.` always means the MU (ADR 0036): an instance's figure is never read this way.
+    if let Some(rest) = text.strip_prefix("mu.") {
+        return mu_condition(rest);
+    }
     if let Some(rest) = text.strip_prefix("time of day") {
         let Some((comparison, value)) = comparison(rest) else {
             return Err("`time of day` is compared with >=, <=, >, <, = or !=, such as `time of day >= 06:00`".into());
@@ -274,6 +290,55 @@ fn condition(text: &str) -> Result<Cond, String> {
         return Err("a state is compared with = or !=".into());
     }
     Ok(Cond::Compare { left, comparison, right })
+}
+
+/// `mu.<attribute> <comparison> <value>`, `mu.load` or `mu.load.<class>` compared with a count.
+fn mu_condition(rest: &str) -> Result<Cond, String> {
+    let at = rest.find(['<', '>', '=', '!']).ok_or_else(|| format!("a comparison comes after `mu.{}`: >=, <=, >, <, = or !=", rest.trim()))?;
+    let (read, rest) = (rest[..at].trim(), &rest[at..]);
+    let Some((comparison, value)) = comparison(rest) else {
+        return Err(format!("a comparison comes after `mu.{read}`: >=, <=, >, <, = or !="));
+    };
+    if value.is_empty() {
+        return Err(format!("`mu.{read} {}` compares with nothing", written(comparison)));
+    }
+    let class = match read.strip_prefix("load") {
+        Some("") => Some(None),
+        Some(class) => class.strip_prefix('.').map(|class| Some(class.trim().to_string())),
+        None => None,
+    };
+    if let Some(class) = class {
+        if class.as_deref() == Some("") {
+            return Err("`mu.load.` names no MU class: write `mu.load` for every MU it carries or `mu.load.<class>`".into());
+        }
+        let count = value.parse::<u32>().map_err(|_| format!("`mu.load` is compared with a number of MUs, such as `mu.load >= 4`, not `{value}`"))?;
+        return Ok(Cond::Load { class, comparison, count });
+    }
+    if !is_name(read) {
+        return Err(format!("`mu.{read}` names no attribute: an attribute's name is letters, digits and _, starting with a letter"));
+    }
+    Ok(Cond::Attribute { name: read.to_string(), comparison, value: value.to_string() })
+}
+
+/// A rule's value for an attribute of `kind`, as the run holds it, or why it isn't one.
+fn attribute_value(name: &str, kind: crate::AttributeType, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
+    use crate::AttributeType;
+    let kind_name = crate::attribute_type_name(kind);
+    if matches!(kind, AttributeType::Bool | AttributeType::Text) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
+        return Err(format!("`mu.{name}` is a {kind_name}, compared with = or !="));
+    }
+    let read = match kind {
+        AttributeType::Int | AttributeType::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(crate::MuValue::Number),
+        AttributeType::Bool => match value {
+            "true" => Some(crate::MuValue::Bool(true)),
+            "false" => Some(crate::MuValue::Bool(false)),
+            _ => None,
+        },
+        AttributeType::Time => crabsim::time::parse_time(value).map(crate::MuValue::Time),
+        AttributeType::Text => Some(crate::MuValue::Text(value.to_string())),
+    };
+    let article = if kind == AttributeType::Int { "an" } else { "a" };
+    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `mu.{name}`, which is {article} {kind_name}"))
 }
 
 fn action(text: &str) -> Result<Act, String> {
@@ -365,6 +430,9 @@ fn when_then_text(when: &[Vec<Cond>], then: &str) -> String {
             };
             format!("{} {} {right}", left.text(), written(*comparison))
         }
+        Cond::Attribute { name, comparison, value } => format!("mu.{name} {} {value}", written(*comparison)),
+        Cond::Load { class: None, comparison, count } => format!("mu.load {} {count}", written(*comparison)),
+        Cond::Load { class: Some(class), comparison, count } => format!("mu.load.{class} {} {count}", written(*comparison)),
     };
     let when: Vec<String> = when.iter().map(|group| group.iter().map(condition).collect::<Vec<_>>().join(" and ")).collect();
     format!("when {} then {then}", when.join(" or "))
@@ -383,6 +451,7 @@ fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool) 
     for condition in when.iter_mut().flatten() {
         match condition {
             Cond::Class { names, .. } if class => names.iter_mut().for_each(&mut rename),
+            Cond::Load { class: Some(name), .. } if class => rename(name),
             // A destination or a step names an instance or a class.
             Cond::Destination { name, .. } => rename(name),
             Cond::Step { names, .. } => names.iter_mut().for_each(&mut rename),
@@ -558,6 +627,7 @@ fn state_name(state: State) -> Option<StateName> {
         State::Receiving => StateName::Receiving,
         State::Loading => StateName::Loading,
         State::Unloading => StateName::Unloading,
+        State::WaitingForParts => StateName::WaitingForParts,
         State::Failed | State::Stopped => StateName::Failed,
         State::Paused => StateName::Paused,
     })
@@ -608,6 +678,30 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     Condition::Step { destinations, equal: *equal }
                 }
                 Cond::Orientation { crosswise, equal } => Condition::Orientation { crosswise: crosswise == equal },
+                Cond::Attribute { name, comparison, value } => {
+                    let table = context.model.mu_attribute_table();
+                    let Some((attribute, kind)) = table.id(name).zip(table.kind(name)) else {
+                        if matches!(name.as_str(), "class" | "step" | "orientation") {
+                            return Err(format!("`{name}` is read without `mu.`: `{name} = …`"));
+                        }
+                        return Err(format!("no MU class has an attribute `{name}`{}", crate::suggest::did_you_mean(name, table.names.iter().map(String::as_str))));
+                    };
+                    if kind == crate::AttributeType::Text
+                        && let Some(problem) = context.model.text_problem(name, value)
+                    {
+                        return Err(problem);
+                    }
+                    Condition::Attribute { attribute, compare: compare(*comparison), value: attribute_value(name, kind, *comparison, value, &table)? }
+                }
+                Cond::Load { class, comparison, count } => {
+                    let kinds = match class {
+                        None => Vec::new(),
+                        Some(class) if !context.model.is_mu_class(class) => return Err(format!("`{class}` isn't an MU class")),
+                        // A class without MUs in the model stands for no kind at all.
+                        Some(class) => ids.map_or_else(Vec::new, |ids| ids.kinds.get(class).cloned().unwrap_or_else(|| vec![MuKindId::MAX])),
+                    };
+                    Condition::Load { kinds, compare: compare(*comparison), value: f64::from(*count) }
+                }
                 Cond::TimeOfDay { comparison, time } => Condition::TimeOfDay { compare: compare(*comparison), time: *time },
                 Cond::Compare { left, comparison, right: Against::Value(Target::State(state)) } => {
                     let reading = context.reading(left)?;

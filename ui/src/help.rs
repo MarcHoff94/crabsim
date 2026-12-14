@@ -75,6 +75,7 @@ pub fn meaning(kind: ObjectKind, state: State) -> &'static str {
         (_, State::Receiving) => "A place is taken for an MU a conveyor or a Station unloading is handing over, until the MU arrives, and nothing else is going on. Once begun, the MU always arrives, even if it is interrupted meanwhile.",
         (_, State::Loading) => "Taking the MU it was handed in, for its load time, before working on it. An interruption makes the loading wait.",
         (_, State::Unloading) => "Handing its finished MU over to the successor that took it, for its unload time, that successor receiving it meanwhile. Once begun, it always finishes, even if it is interrupted meanwhile.",
+        (_, State::WaitingForParts) => "An Assembly station holding its main MU while the parts it loads onto it haven't all come yet. The statistics count it as idle.",
         (_, State::Busy) => "Working on an MU.",
         (_, State::Blocked) => "Holding an MU whose work is done, but no successor can take it.",
         (_, State::Idle) => "Not busy, blocked or interrupted: waiting for an MU to arrive.",

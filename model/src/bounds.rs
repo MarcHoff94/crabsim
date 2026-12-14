@@ -119,7 +119,9 @@ struct Analysis<'a> {
     objects: Vec<Object>,
     successors: Vec<Vec<usize>>,
     predecessors: Vec<Vec<usize>>,
-    /// The model has user code, which can do what nothing else can (ADR 0029).
+    /// The model has user code, which can do what nothing else can (ADR 0029), or joins MUs, so
+    /// MUs in and out of an object no longer match (ADR 0036): either way only ranges, capacity
+    /// and contradictions are certain.
     code: bool,
     flows: RefCell<HashMap<(Sink, Stretch), Flow>>,
     least_lead: RefCell<Option<Vec<f64>>>,
@@ -204,11 +206,11 @@ impl<'a> Analysis<'a> {
                     can_fail: has.failures.as_ref().is_some_and(|list| !list.is_empty()),
                     can_receive: predecessors[i].iter().any(|&p| {
                         model.resolve(p).is_some_and(|r| {
-                            matches!(r.built_in, "Conveyor" | "CrossConveyor") || r.built_in == "Station" && r.attributes.unload_time.is_some_and(|time| time > SimTime::ZERO)
+                            matches!(r.built_in, "Conveyor" | "CrossConveyor") || (r.built_in == "Station" || crate::joins(r.built_in)) && r.attributes.unload_time.is_some_and(|time| time > SimTime::ZERO)
                         })
                     }),
-                    can_load: built_in == "Station" && has.load_time.is_some_and(|time| time > SimTime::ZERO),
-                    can_unload: built_in == "Station" && has.unload_time.is_some_and(|time| time > SimTime::ZERO),
+                    can_load: (built_in == "Station" || crate::joins(built_in)) && has.load_time.is_some_and(|time| time > SimTime::ZERO),
+                    can_unload: (built_in == "Station" || crate::joins(built_in)) && has.unload_time.is_some_and(|time| time > SimTime::ZERO),
                     in_loop: false,
                     why: String::new(),
                 };
@@ -220,7 +222,8 @@ impl<'a> Analysis<'a> {
                             object.why = format!("an MU every {}", short(interval));
                         }
                     }
-                    "Station" => {
+                    // An Assembly or Disassembly station works on one carrier at a time.
+                    "Station" | "AssemblyStation" | "DisassemblyStation" => {
                         let own = has.process_time.unwrap_or(SimTime::ZERO);
                         let capacity = has.capacity.map_or(1, crabsim::Capacity::limit);
                         // Its time by MU can give any of its lines' times (ADR 0030).
@@ -298,7 +301,7 @@ impl<'a> Analysis<'a> {
                 object
             })
             .collect::<Vec<Object>>();
-        let mut analysis = Analysis { model, objects, successors, predecessors, code: model.has_code(), flows: RefCell::new(HashMap::new()), least_lead: RefCell::new(None) };
+        let mut analysis = Analysis { model, objects, successors, predecessors, code: model.has_code() || model.joins_mus(), flows: RefCell::new(HashMap::new()), least_lead: RefCell::new(None) };
         for (i, in_loop) in in_loops(&analysis.successors).into_iter().enumerate() {
             analysis.objects[i].in_loop = in_loop;
         }

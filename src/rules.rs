@@ -86,6 +86,8 @@ pub enum StateName {
     Receiving,
     Loading,
     Unloading,
+    /// An Assembly station holding its main MU while parts are missing (ADR 0036).
+    WaitingForParts,
     Failed,
     Paused,
 }
@@ -96,7 +98,8 @@ impl StateName {
         match state {
             MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => StateName::Busy,
             MachineState::Blocked => StateName::Blocked,
-            MachineState::Idle | MachineState::WaitingForParts => StateName::Idle,
+            MachineState::Idle => StateName::Idle,
+            MachineState::WaitingForParts => StateName::WaitingForParts,
             MachineState::Receiving => StateName::Receiving,
             MachineState::Loading => StateName::Loading,
             MachineState::Unloading => StateName::Unloading,

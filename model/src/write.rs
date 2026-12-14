@@ -237,8 +237,32 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(capacity) = attributes.capacity {
         fields.insert("capacity".into(), self::capacity(capacity));
     }
+    if let Some(carrier) = attributes.carrier {
+        fields.insert("capacity".into(), json!({ "x": carrier.x, "y": carrier.y, "z": carrier.z }));
+    }
     if let Some(start) = attributes.start {
         fields.insert("start".into(), json!(crate::start_name(start)));
+    }
+    if let Some(start) = attributes.join_start {
+        fields.insert("start".into(), json!(crate::join_start_name(start)));
+    }
+    if let Some(limit) = attributes.limit {
+        fields.insert("limit".into(), json!(limit));
+    }
+    if let Some(declared) = &attributes.mu_attributes {
+        fields.insert("mu_attributes".into(), mu_attributes(declared));
+    }
+    if let Some(main) = &attributes.main {
+        fields.insert("main".into(), Value::Object(choose(main)));
+    }
+    if let Some(parts) = &attributes.parts {
+        fields.insert("parts".into(), Value::Array(parts.iter().map(part).collect()));
+    }
+    if let Some(parts_time) = attributes.parts_time {
+        fields.insert("parts_time".into(), json!(crate::parts_time_name(parts_time)));
+    }
+    if let Some(unload) = &attributes.unload {
+        fields.insert("unload".into(), Value::Array(unload.iter().map(unload_line).collect()));
     }
     if let Some(load_time) = attributes.load_time {
         fields.insert("load_time".into(), time(load_time));
@@ -368,6 +392,80 @@ pub(crate) fn mu_values(values: &crate::MuValues) -> Value {
     if let Some(plan) = &values.work_plan {
         fields.insert("work_plan".into(), work_plan(plan));
     }
+    for (attribute, value) in &values.attributes {
+        let value = match value {
+            crate::SourceMuValue::Value(value) => mu_value(value),
+            crate::SourceMuValue::Sequence => json!({ "from": "sequence" }),
+        };
+        fields.insert(attribute.clone(), value);
+    }
+    Value::Object(fields)
+}
+
+/// An MU attribute's value as a file writes it: a whole number without a point, a time as text.
+pub(crate) fn mu_value(value: &crate::MuValue) -> Value {
+    match value {
+        crate::MuValue::Number(number) if number.fract() == 0.0 && number.abs() < 9e15 => json!(*number as i64),
+        crate::MuValue::Number(number) => json!(number),
+        crate::MuValue::Bool(value) => json!(value),
+        crate::MuValue::Time(at) => time(*at),
+        crate::MuValue::Text(text) => json!(text),
+    }
+}
+
+/// An MU class's own attributes, each with its type and its default when the file gives one.
+fn mu_attributes(declared: &[crate::MuAttribute]) -> Value {
+    Value::Object(
+        declared
+            .iter()
+            .map(|attribute| {
+                let mut fields = Map::new();
+                fields.insert("type".into(), json!(crate::attribute_type_name(attribute.kind)));
+                if let Some(default) = &attribute.default {
+                    fields.insert("default".into(), mu_value(default));
+                }
+                (attribute.name.clone(), Value::Object(fields))
+            })
+            .collect(),
+    )
+}
+
+fn choose(choose: &crate::Choose) -> Map<String, Value> {
+    let mut fields = Map::new();
+    match choose {
+        crate::Choose::Entrance(entrance) => fields.insert("entrance".into(), json!(entrance)),
+        crate::Choose::Class(class) => fields.insert("class".into(), json!(class)),
+    };
+    fields
+}
+
+fn part(part: &crate::PartLine) -> Value {
+    let mut fields = choose(&part.choose);
+    fields.insert(
+        "count".into(),
+        match &part.count {
+            crate::PartsCount::Fixed(count) => json!(count),
+            crate::PartsCount::Attribute(attribute) => json!(format!("mu.{attribute}")),
+        },
+    );
+    if let Some(process_time) = part.process_time {
+        fields.insert("process_time".into(), time(process_time));
+    }
+    if let Some(attribute) = &part.matching {
+        fields.insert("match".into(), json!(attribute));
+    }
+    Value::Object(fields)
+}
+
+fn unload_line(line: &crate::UnloadLine) -> Value {
+    let mut fields = Map::new();
+    match &line.choose {
+        crate::UnloadChoose::Class(class) => fields.insert("class".into(), json!(class)),
+        crate::UnloadChoose::Where { attribute, equals } => fields.insert("where".into(), json!({ "attribute": attribute, "equals": mu_value(equals) })),
+    };
+    let count = crate::unload_count_written(line.count);
+    fields.insert("count".into(), if count == "1" { json!(1) } else { json!(count) });
+    fields.insert("exit".into(), json!(line.exit));
     Value::Object(fields)
 }
 

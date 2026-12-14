@@ -2371,6 +2371,8 @@ impl Shade {
             State::Receiving => Shade::Receiving,
             State::Loading => Shade::Loading,
             State::Unloading => Shade::Unloading,
+            // Counted as idle in the statistics (ADR 0036).
+            State::WaitingForParts => Shade::Idle,
         }
     }
 

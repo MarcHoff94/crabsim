@@ -18,3 +18,4 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 - Claude Code is reported to cut an MCP server's instructions at 2,048 characters, so crabsim's first message stays within that (a test checks it).
 - `crabsim-measure` on a recorded chat session (`--chat-log`) shows what operations sent the agent; the trial recordings are in the project's files under `trials/`.
+- A new `model_file_format` topic must reach three texts no test compares with `FORMAT_TOPICS`: the overview's "overview of <n> topics", the operation's `DESCRIPTION` (in the tool list, so its bytes count against the budget) and `catalogue/CLAUDE.md`. Missed in #235 PR 3's first draft.

@@ -918,7 +918,7 @@ fn crate_round(value: f64) -> f64 {
 pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
     Some(match built_in {
         "Source" => ObjectKind::Source,
-        "Station" | "IndexingTable" => ObjectKind::Station,
+        "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation" => ObjectKind::Station,
         "Buffer" => ObjectKind::Buffer,
         "Drain" => ObjectKind::Drain,
         "Conveyor" => ObjectKind::Conveyor,

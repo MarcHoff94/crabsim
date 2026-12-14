@@ -4,7 +4,9 @@
 use crate::{Attribute, Failures, Model, Origin, TimeDistribution};
 use crabsim::distribution::{DistributionRule, WeighBy, WeightedRule};
 use crabsim::random_numbers::Distribution;
-use crabsim::{DestinationId, FailureProfile, ModelDescription, PlanStep, SimTime, TimeBetweenFailures};
+use crabsim::attributes::SourceValue;
+use crabsim::{Assembly, Disassembly, PartCount, PartEntry, Select, UnloadEntry, UnloadSelect};
+use crabsim::{DestinationId, FailureProfile, ModelDescription, MuKindId, PlanStep, SimTime, TimeBetweenFailures};
 use std::collections::HashMap;
 
 pub(crate) fn build(model: &Model) -> ModelDescription {
@@ -101,6 +103,12 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 next_mu += starting;
                 buffer
             }
+            // Its entries come once every Source's MU kinds are known.
+            "AssemblyStation" | "DisassemblyStation" => {
+                let station = description.add_station(attributes.process_time.unwrap_or(SimTime::ZERO), failure_profile(attributes.failures.as_deref().and_then(<[_]>::first)));
+                description.set_handling_times(station, attributes.load_time.unwrap_or(SimTime::ZERO), attributes.unload_time.unwrap_or(SimTime::ZERO));
+                station
+            }
             "Drain" => description.add_drain(),
             "IndexingTable" => {
                 let places = attributes.places.as_deref().unwrap_or(&crate::DEFAULT_PLACES);
@@ -181,6 +189,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                     _ => found,
                 };
                 description.set_mu_kind(id, kind);
+                description.set_source_limit(id, resolved.attributes.limit.map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)));
                 if mu_classes.len() <= kind as usize {
                     mu_classes.resize(kind as usize + 1, String::new());
                 }
@@ -231,6 +240,7 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
             kinds.entry(name).or_default().push(kind as crabsim::MuKindId);
         }
     }
+    carrying(model, &mut description, &mu_classes, &kinds, &ids);
     let rule_ids = crate::rules::Ids { kinds: &kinds, destinations: &destinations };
     for index in 0..model.instances.len() {
         let resolved = model.resolve(index).expect("checked: every instance's chain of classes is sound");
@@ -238,13 +248,91 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
             description.set_rules(index as u32, model.rules_of(index, rules, &rule_ids));
         }
         // A Station's process time by MU, the same way.
-        if let Some(lines) = resolved.attributes.process_time_rules.as_deref().filter(|_| resolved.built_in == "Station") {
+        if let Some(lines) = resolved.attributes.process_time_rules.as_deref().filter(|_| resolved.built_in == "Station" || crate::joins(resolved.built_in)) {
             description.set_time_rules(index as u32, model.time_rules_of(index, lines, &rule_ids));
         }
     }
     let order = model.destination_names().into_iter().map(str::to_string).collect();
     let destinations = destinations.into_iter().map(|(name, id)| (name.to_string(), id)).collect();
     (description, Ids { mu_classes, kinds, destinations, order })
+}
+
+/// Carriers, joining and MU attributes (ADR 0036), once every Source's MU kinds are known: each
+/// kind's attributes and capacity from its class, each Source's values for its MUs, and each
+/// Assembly and Disassembly station's entries, a class standing for its kinds and an entrance for
+/// the object it comes from.
+fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[String], kinds: &HashMap<String, Vec<MuKindId>>, ids: &HashMap<&str, u32>) {
+    let table = model.mu_attribute_table();
+    for (kind, class) in mu_classes.iter().enumerate().filter(|(_, class)| !class.is_empty()) {
+        let Some(resolved) = model.resolve_class(class) else { continue };
+        for attribute in resolved.attributes.mu_attributes.iter().flatten() {
+            let Some((id, kind_of)) = table.id(&attribute.name).zip(table.kind(&attribute.name)) else { continue };
+            let default = attribute.default.as_ref().and_then(|value| crate::coerce(value, kind_of)).unwrap_or_else(|| crate::MuValue::default_of(kind_of));
+            description.declare_attribute(kind as MuKindId, id, table.engine_value(&default));
+        }
+        if let Some(carrier) = resolved.attributes.carrier {
+            description.set_capacity(kind as MuKindId, carrier.places());
+        }
+    }
+    // A class without MUs in this model stands for no kind at all.
+    let of_class = |class: &str| kinds.get(class).cloned().unwrap_or_else(|| vec![MuKindId::MAX]);
+    for (index, instance) in model.instances.iter().enumerate() {
+        let resolved = model.resolve(index).expect("checked: every instance's chain of classes is sound");
+        let id = index as u32;
+        let attributes = &resolved.attributes;
+        let select = |choose: &crate::Choose| match choose {
+            crate::Choose::Entrance(entrance) => {
+                let from = model.connections_in(&instance.name).get(*entrance as usize - 1).map(|connection| ids[connection.from.as_str()]);
+                Select::From(from.expect("checked: the station has the entrance"))
+            }
+            crate::Choose::Class(class) => Select::Kinds(of_class(class)),
+        };
+        match resolved.built_in {
+            "Source" => {
+                let class = model.source_mu_class(index).unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
+                let declared = model.mu_attributes_of(&class);
+                let values = attributes.mu_values.iter().flat_map(|values| &values.attributes).filter_map(|(name, value)| {
+                    let kind = declared.iter().find(|attribute| &attribute.name == name)?.kind;
+                    let value = match value {
+                        crate::SourceMuValue::Sequence => SourceValue::Sequence,
+                        crate::SourceMuValue::Value(value) => SourceValue::Value(table.engine_value(&crate::coerce(value, kind)?)),
+                    };
+                    Some((table.id(name)?, value))
+                });
+                description.set_source_values(id, values.collect());
+            }
+            "AssemblyStation" => {
+                let main = attributes.main.as_ref().expect("checked: an Assembly station has its main");
+                let parts = attributes.parts.iter().flatten().map(|part| PartEntry {
+                    select: select(&part.choose),
+                    count: match &part.count {
+                        crate::PartsCount::Fixed(count) => PartCount::Fixed(*count),
+                        crate::PartsCount::Attribute(attribute) => PartCount::Attribute(table.id(attribute).expect("checked: an MU class has the attribute")),
+                    },
+                    matching: part.matching.as_deref().and_then(|attribute| table.id(attribute)),
+                    process_time: part.process_time,
+                });
+                let assembly = Assembly { main: select(main), parts: parts.collect(), start: attributes.join_start.unwrap_or_default(), time: attributes.parts_time.unwrap_or_default() };
+                description.set_assembly(id, assembly);
+            }
+            "DisassemblyStation" => {
+                let unload = attributes.unload.iter().flatten().map(|line| UnloadEntry {
+                    select: match &line.choose {
+                        crate::UnloadChoose::Class(class) => UnloadSelect::Kinds(of_class(class)),
+                        crate::UnloadChoose::Where { attribute, equals } => {
+                            let kind = table.kind(attribute).expect("checked: an MU class has the attribute");
+                            let equals = crate::coerce(equals, kind).expect("checked: a value of the attribute's type");
+                            UnloadSelect::Where { attribute: table.id(attribute).expect("checked"), equals: table.engine_value(&equals) }
+                        }
+                    },
+                    count: line.count,
+                    exit: u16::try_from(line.exit - 1).unwrap_or(u16::MAX),
+                });
+                description.set_disassembly(id, Disassembly { unload: unload.collect() });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A distribution strategy as the engine takes it.

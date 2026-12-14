@@ -606,7 +606,7 @@ fn an_mu_class_is_derived_set_and_chosen_for_a_source_and_its_mus_have_its_value
     let tote = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Tote" }, "all": true }));
     assert_eq!((tote["built_in_class"].clone(), tote["chain"].clone()), (json!("MU"), json!(["MU"])));
     let names: Vec<&str> = tote["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
-    assert_eq!(names, ["description", "length", "width", "booking_point", "work_plan"], "an MU class has only an MU's attributes");
+    assert_eq!(names, ["capacity", "mu_attributes", "description", "length", "width", "booking_point", "work_plan"], "an MU class has only an MU's attributes");
     let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" }, "all": true }));
     let mu_class = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "mu_class").unwrap().clone();
     assert_eq!(mu_class, json!({ "attribute": "mu_class", "value": "Tote", "from": "instance" }));

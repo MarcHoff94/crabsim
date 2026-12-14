@@ -200,7 +200,7 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("an MU of no length", Box::new(|file| file["classes"][7]["attributes"]["length"] = json!(0))),
         ("a booking point beyond the rear", Box::new(|file| file["classes"][7]["attributes"]["booking_point"] = json!(1.5))),
         ("an MU class as a number", Box::new(|file| file["instances"][0]["attributes"]["mu_class"] = json!(3))),
-        ("an MU value there is none of", Box::new(|file| file["instances"][0]["attributes"]["mu_values"]["height"] = json!(1))),
+        ("an MU value counted from where there is none", Box::new(|file| file["instances"][0]["attributes"]["mu_values"]["height"] = json!({ "from": "elsewhere" }))),
         ("an MU value that isn't a number", Box::new(|file| file["instances"][0]["attributes"]["mu_values"]["width"] = json!("wide"))),
         ("a conveyor without a path", Box::new(|file| file["instances"][9]["attributes"]["path"] = json!([]))),
         ("a straight of 0", Box::new(|file| file["instances"][9]["attributes"]["path"][0]["straight"] = json!(0))),

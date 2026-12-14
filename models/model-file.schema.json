@@ -129,12 +129,49 @@
           "minimum": 0
         },
         "capacity": {
-          "description": "Station, Buffer: how many MUs it holds. A Station's is a whole number from 1 to 10,000, and 1 by default: one machine working on that many MUs at once. A Buffer's is unlimited by default.",
+          "description": "Station, Buffer: how many MUs it holds. A Station's is a whole number from 1 to 10,000, and 1 by default: one machine working on that many MUs at once. A Buffer's is unlimited by default. MU class: as a carrier, how many MUs each of its MUs carries, `{\"x\": 2, \"y\": 2, \"z\": 1}` places along each axis (ADR 0036). x·y·z MUs; the axes only arrange the drawing. Left out, its MUs carry nothing.",
           "$ref": "#/$defs/CapacityFile"
         },
         "start": {
-          "description": "Station: when it begins work on its MUs. Individual by default.",
+          "description": "Station: when it begins work on its MUs. Individual by default. AssemblyStation: `all_parts`, its work beginning once every part is on the main MU, or `each_part`, each part worked as it is loaded. all_parts by default.",
           "$ref": "#/$defs/StartFile"
+        },
+        "limit": {
+          "description": "Source: how many MUs it makes in a run before it stops, such as the carriers of a loop. No limit by default.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mu_attributes": {
+          "description": "MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a default, such as `{\"order\": {\"type\": \"int\"}, \"colour\": {\"type\": \"text\", \"default\": \"red\"}}`. A derived class has its parent's and its own. Left out, its MUs have none.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/MuAttributeFile"
+          }
+        },
+        "main": {
+          "description": "AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying them, by entrance or by MU class (ADR 0036).",
+          "$ref": "#/$defs/ChooseFile"
+        },
+        "parts": {
+          "description": "AssemblyStation: the parts loaded onto each main MU, each entry by entrance or by MU class, with how many, in order. Parts wait in front until the main MU is in.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartFile"
+          },
+          "minItems": 1
+        },
+        "parts_time": {
+          "description": "AssemblyStation with start all_parts: `station`, its own process time once all parts are on, or `sum`, that and each part entry's process time for each of its parts. station by default.",
+          "$ref": "#/$defs/PartsTimeFile"
+        },
+        "unload": {
+          "description": "DisassemblyStation: what it takes off each MU it works on and the exit each leaves by (ADR 0036), in order. Parts leave first, the carrier last, by an exit no entry names.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnloadFile"
+          },
+          "minItems": 1
         },
         "load_time": {
           "description": "Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0 by default.",
@@ -644,6 +681,9 @@
         },
         {
           "$ref": "#/$defs/MinusOne"
+        },
+        {
+          "$ref": "#/$defs/CarrierFile"
         }
       ]
     },
@@ -663,6 +703,28 @@
       "format": "int64",
       "const": -1
     },
+    "CarrierFile": {
+      "description": "A carrier's places along each axis, each from 1, 1 where left out.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "y": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "z": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "StartFile": {
       "oneOf": [
         {
@@ -674,8 +736,204 @@
           "description": "Work begins when the Station is full, and its entrance stays closed until it is empty.",
           "type": "string",
           "const": "batch"
+        },
+        {
+          "description": "AssemblyStation: work begins once every part is on the main MU.",
+          "type": "string",
+          "const": "all_parts"
+        },
+        {
+          "description": "AssemblyStation: each part is worked as it is loaded.",
+          "type": "string",
+          "const": "each_part"
         }
       ]
+    },
+    "MuAttributeFile": {
+      "description": "An MU attribute an MU class declares.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/MuAttributeTypeFile"
+        },
+        "default": {
+          "description": "Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s or no text by default.",
+          "$ref": "#/$defs/MuValueFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "MuAttributeTypeFile": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "float",
+            "bool",
+            "time"
+          ]
+        },
+        {
+          "description": "A whole number.",
+          "type": "string",
+          "const": "int"
+        },
+        {
+          "description": "A text, one of those the model names.",
+          "type": "string",
+          "const": "text"
+        }
+      ]
+    },
+    "MuValueFile": {
+      "description": "An MU attribute's value: a number for an int or a float, true or false for a bool, a time for a time, as text or a number of seconds, and text for a text.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ChooseFile": {
+      "description": "The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance, counted from 1, or those of an MU class and the classes derived from it. One of the two.",
+      "type": "object",
+      "properties": {
+        "entrance": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "class": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartFile": {
+      "description": "One of an Assembly station's part entries.",
+      "type": "object",
+      "properties": {
+        "entrance": {
+          "description": "Parts coming in by this entrance, counted from 1. Or `class`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "class": {
+          "description": "Parts of this MU class or one derived from it. Or `entrance`.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many: a number, 1 by default, or `\"mu.<attribute>\"`, the main MU's value of an int attribute.",
+          "$ref": "#/$defs/PartCountFile"
+        },
+        "process_time": {
+          "description": "Each part's own process time: with start each_part worked as it is loaded, with all_parts added to the station's when its time is sum. None by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "match": {
+          "description": "An attribute each part must share with the main MU, such as `order`. A part that doesn't waits in front, and a Buffer in front offers the next that does.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartCountFile": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^mu\\.[A-Za-z][A-Za-z0-9_]*$"
+        }
+      ]
+    },
+    "PartsTimeFile": {
+      "oneOf": [
+        {
+          "description": "The station's own process time alone.",
+          "type": "string",
+          "const": "station"
+        },
+        {
+          "description": "The station's own process time and each part entry's for each of its parts.",
+          "type": "string",
+          "const": "sum"
+        }
+      ]
+    },
+    "UnloadFile": {
+      "description": "One of a Disassembly station's unload entries.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "MUs of this MU class or one derived from it, at any depth of the load. Or `where`.",
+          "type": "string"
+        },
+        "where": {
+          "description": "MUs whose attribute has this value, at any depth of the load. Or `class`.",
+          "$ref": "#/$defs/UnloadWhereFile"
+        },
+        "count": {
+          "description": "1, `\"up to <n>\"` or `\"all\"`, all by default.",
+          "$ref": "#/$defs/UnloadCountFile"
+        },
+        "exit": {
+          "description": "The exit they leave by, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exit"
+      ]
+    },
+    "UnloadWhereFile": {
+      "type": "object",
+      "properties": {
+        "attribute": {
+          "type": "string"
+        },
+        "equals": {
+          "$ref": "#/$defs/MuValueFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attribute",
+        "equals"
+      ]
+    },
+    "UnloadCountFile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneFile"
+        },
+        {
+          "type": "string",
+          "pattern": "^(all|up to [1-9][0-9]*)$"
+        }
+      ]
+    },
+    "OneFile": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "const": 1
     },
     "TablePlaceFile": {
       "description": "One of an Indexing table's places.",
@@ -1008,7 +1266,7 @@
       ]
     },
     "MuValuesFile": {
-      "description": "A Source's own values for the MUs it makes, each changing its MU class's when set.",
+      "description": "A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key is one of the MU class's own attributes (ADR 0036), with a value of its type or `{\"from\": \"sequence\"}` for an int counting 1, 2, 3 and on.",
       "type": "object",
       "properties": {
         "length": {
@@ -1038,7 +1296,9 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/SourceMuValueFile"
+      }
     },
     "WorkStepFile": {
       "description": "One step of a work plan.",
@@ -1056,6 +1316,36 @@
       "additionalProperties": false,
       "required": [
         "at"
+      ]
+    },
+    "SourceMuValueFile": {
+      "description": "A value a Source gives an MU attribute: one for every MU, or a sequence.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MuValueFile"
+        },
+        {
+          "$ref": "#/$defs/SequenceFile"
+        }
+      ]
+    },
+    "SequenceFile": {
+      "description": "1 for the Source's first MU, 2 for its second and on: only for an int attribute.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/SequenceFromFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from"
+      ]
+    },
+    "SequenceFromFile": {
+      "type": "string",
+      "enum": [
+        "sequence"
       ]
     },
     "SegmentFile": {

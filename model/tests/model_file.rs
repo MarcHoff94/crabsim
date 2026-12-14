@@ -1631,7 +1631,7 @@ fn an_mus_footprint_is_above_0_and_its_booking_point_on_it() {
     assert_found(&text, "/instances/0/attributes/mu_values/booking_point", "from 0 (its front) to 1 (its rear)");
     assert_found(&text, "/instances/0/attributes/mu_values/length", "should be a number");
     let unknown = file(line_making(json!({ "mu_values": { "height": 1.0 } })));
-    assert_found(&unknown, "/instances/0/attributes/mu_values/height", "unknown field `height`");
+    assert_found(&unknown, "/instances/0/attributes/mu_values/height", "MU class `MU` has no attribute `height`");
 }
 
 // ---------- Conveyors (spec issue 133, PR 2) ----------

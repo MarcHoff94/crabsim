@@ -27,9 +27,12 @@ enum Finish {
 	ReadySince(SimTime),
 }
 
-/// A Station's load and unload times (ADR 0034), boxed, so a Station without them stays the size
-/// it was and pays one check at each entry and finish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub mod joining;
+
+/// A Station's load and unload times (ADR 0034), and what makes it an Assembly or Disassembly
+/// station (ADR 0036), boxed, so a Station without them stays the size it was and pays one check
+/// at each entry and finish.
+#[derive(Debug, Clone, Default)]
 pub struct Handling {
 	pub load: SimTime,
 	pub unload: SimTime,
@@ -37,11 +40,28 @@ pub struct Handling {
 	work: SimTime,
 	/// The successor that reserved a place for the MU being unloaded.
 	to: u32,
+	/// Its parts, if it loads or unloads them (ADR 0036).
+	join: Option<joining::Join>,
 }
 
 impl Handling {
 	pub fn new(load: SimTime, unload: SimTime) -> Handling {
-		Handling { load, unload, work: SimTime::ZERO, to: 0 }
+		Handling {
+			load,
+			unload,
+			work: SimTime::ZERO,
+			to: 0,
+			join: None,
+		}
+	}
+
+	/// Back to its default state, keeping its times and what it joins.
+	fn reset(&mut self) {
+		self.work = SimTime::ZERO;
+		self.to = 0;
+		if let Some(join) = &mut self.join {
+			join.reset();
+		}
 	}
 }
 
@@ -57,7 +77,8 @@ pub struct SingleStation {
 	pub interruptions: Interruptions,
 	/// The id of the MU it holds in its default state, a starting MU. An id rather than the MU,
 	/// which made room for its handling times (ADR 0034): every object takes the largest's size.
-	pub starting_content: Option<u32>,
+	/// `u32::MAX` for none, which left room for the flag of an Assembly station (ADR 0036).
+	starting_mu: u32,
 	pub content: Option<MoveableUnit>,
 	pub succ: Vec<u32>,
 	pub succ_pointer: usize,
@@ -72,8 +93,12 @@ pub struct SingleStation {
 	pub detour: DestinationId,
 	/// MUs worked on for their plan and off it, since statistics began.
 	plan: PlanCounts,
-	/// Its load and unload times, if it has either (ADR 0034).
+	/// Its load and unload times, if it has either (ADR 0034), and its parts, if it is an Assembly or
+	/// Disassembly station (ADR 0036).
 	handling: Option<Box<Handling>>,
+	/// It takes only some MUs (an Assembly station, ADR 0036), so whoever offers it one says which.
+	/// A flag of its own, since the move asks it of every Station it offers an MU.
+	pub(crate) selects: bool,
 }
 
 impl SingleStation {
@@ -92,7 +117,7 @@ impl SingleStation {
 			finish: Finish::Unknown,
 			stop_count: 0,
 			interruptions: Interruptions::new(Some(failure_profile)),
-			starting_content: content.as_ref().map(|mu| mu.id),
+			starting_mu: content.as_ref().map_or(u32::MAX, |mu| mu.id),
 			content,
 			succ,
 			succ_pointer: 0,
@@ -104,11 +129,28 @@ impl SingleStation {
 			detour: NO_DESTINATION,
 			plan: PlanCounts::default(),
 			handling: None,
+			selects: false,
 		}
+	}
+	/// The id of the MU it holds in its default state, if it has one.
+	pub fn starting_content(&self) -> Option<u32> {
+		(self.starting_mu != u32::MAX).then_some(self.starting_mu)
+	}
+	/// Gives it a starting MU, or none, held from Init. The MU it holds now is that one.
+	pub fn set_starting_content(&mut self, mu: Option<u32>) {
+		self.starting_mu = mu.unwrap_or(u32::MAX);
+		self.content = mu.map(MoveableUnit::starting);
 	}
 	/// Gives it a load time and an unload time (ADR 0034). Both 0 is a Station without them.
 	pub fn set_handling(&mut self, load: SimTime, unload: SimTime) {
-		self.handling = (load > SimTime::ZERO || unload > SimTime::ZERO).then(|| Box::new(Handling::new(load, unload)));
+		let join = self.handling.take().and_then(|handling| handling.join);
+		self.handling =
+			(load > SimTime::ZERO || unload > SimTime::ZERO || join.is_some()).then(|| {
+				Box::new(Handling {
+					join,
+					..Handling::new(load, unload)
+				})
+			});
 	}
 	/// Its load and unload times, 0 without them.
 	pub fn handling_times(&self) -> (SimTime, SimTime) {
@@ -143,18 +185,34 @@ impl SingleStation {
 	/// end, when its work begins (ADR 0034); otherwise begins its work.
 	#[cold]
 	#[inline(never)]
-	fn load_or_work(&mut self, mu_id: u32, work: SimTime, context: &mut EventContext) -> EventTemplate {
-		let handling = self.handling.as_deref_mut().expect("a Station with handling times");
+	fn load_or_work(
+		&mut self,
+		mu_id: u32,
+		work: SimTime,
+		context: &mut EventContext,
+	) -> Option<EventTemplate> {
+		let handling = self
+			.handling
+			.as_deref_mut()
+			.expect("a Station with handling times");
 		if handling.load == SimTime::ZERO {
-			return self.start_work(mu_id, work, context);
+			if handling.join.is_some() {
+				return self.joined_in(mu_id, work, context);
+			}
+			return Some(self.start_work(mu_id, work, context));
 		}
 		handling.work = work;
 		let load = handling.load;
 		self.finish = Finish::At(context.time + load);
 		self.entrancelocked = true;
 		self.state = ProcessState::Loading;
-		context.record(OccurrenceKind::Handling { mu_id, at: self.base.object_id, loading: true, duration: load });
-		self.exit_event(mu_id, load)
+		context.record(OccurrenceKind::Handling {
+			mu_id,
+			at: self.base.object_id,
+			loading: true,
+			duration: load,
+		});
+		Some(self.exit_event(mu_id, load))
 	}
 	/// Schedules what it does through `context`, in the order the queue's ties need.
 	fn handle_event(
@@ -165,18 +223,12 @@ impl SingleStation {
 	) -> Result<(), RunTimeError> {
 		match eventtype {
 			&EventType::MUExit(ticket) => {
-				// One check of a pointer for a Station without handling times (ADR 0034).
-				if self.handling.is_some() && matches!(self.state, ProcessState::Loading | ProcessState::Unloading) {
-					return self.handled(ticket, context, others);
+				// One check of a pointer for a Station without handling times (ADR 0034) or parts
+				// (ADR 0036).
+				if self.handling.is_some() {
+					return self.exit_handled(ticket, context, others);
 				}
-				if self.is_interrupted() || self.is_stale_exit(ticket) {
-					return Ok(());
-				}
-				self.finish = Finish::ReadySince(context.time);
-				if let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) {
-					context.record(OccurrenceKind::WorkFinished { mu_id, at: self.base.object_id });
-				}
-				self.pass_on(context, others)
+				self.finished(ticket, context, others)
 			}
 			// User code answered where its finished MU goes (ADR 0029).
 			EventType::Decided => {
@@ -200,8 +252,10 @@ impl SingleStation {
 				if !self.is_exit_allowed() {
 					return Ok(());
 				}
-				if self.unload_time() > SimTime::ZERO {
-					return self.unload(context, others, Some(from));
+				if self.handling.is_some() {
+					if let Some(handled) = self.pass_on_handled(context, others, Some(from)) {
+						return handled;
+					}
 				}
 				match retry_move_to_successor(self, context, others, from).map_err(|_| RunTimeError {})? {
 					Some(entered) if self.content.is_none() => {
@@ -224,10 +278,68 @@ impl SingleStation {
 			_ => self.handle_interruption(eventtype, context, others).unwrap_or(Err(RunTimeError {})),
 		}
 	}
+	/// Its work on its MU is finished, unless the exit is stale: it offers the MU on.
+	#[inline(always)]
+	fn finished(
+		&mut self,
+		ticket: ExitTicket,
+		context: &mut EventContext,
+		others: &mut OtherObjects<'_>,
+	) -> Result<(), RunTimeError> {
+		if self.is_interrupted() || self.is_stale_exit(ticket) {
+			return Ok(());
+		}
+		self.finish = Finish::ReadySince(context.time);
+		if let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) {
+			context.record(OccurrenceKind::WorkFinished {
+				mu_id,
+				at: self.base.object_id,
+			});
+		}
+		self.pass_on(context, others)
+	}
+	/// An exit of a Station with handling times or parts: the end of loading or unloading, or of
+	/// work, or one of its parts' (ADR 0034, ADR 0036).
+	#[cold]
+	#[inline(never)]
+	fn exit_handled(
+		&mut self,
+		ticket: ExitTicket,
+		context: &mut EventContext,
+		others: &mut OtherObjects<'_>,
+	) -> Result<(), RunTimeError> {
+		if self.joins() {
+			return self.joined_exit(ticket, context, others);
+		}
+		if matches!(self.state, ProcessState::Loading | ProcessState::Unloading) {
+			return self.handled(ticket, context, others);
+		}
+		self.finished(ticket, context, others)
+	}
 	/// Offers its finished MU to its successors: it moves on, or the Station is blocked.
-	fn pass_on(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
-		if self.handling.as_ref().is_some_and(|handling| handling.unload > SimTime::ZERO) {
-			return self.unload(context, others, None);
+	/// A Station with handling times or parts passing its MU on, answering a retry from `from` or
+	/// not: a Disassembly station sends its parts first, and an unload time is taken before the
+	/// handover (ADR 0034, ADR 0036). `None` when it passes the MU on as any Station does.
+	#[cold]
+	#[inline(never)]
+	fn pass_on_handled(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>, from: Option<u32>) -> Option<Result<(), RunTimeError>> {
+		if self.sends_parts() {
+			return Some(self.send_parts(context, others, from));
+		}
+		if self.unload_time() > SimTime::ZERO {
+			return Some(self.unload(context, others, from));
+		}
+		None
+	}
+	fn pass_on(
+		&mut self,
+		context: &mut EventContext,
+		others: &mut OtherObjects<'_>,
+	) -> Result<(), RunTimeError> {
+		if self.handling.is_some() {
+			if let Some(handled) = self.pass_on_handled(context, others, None) {
+				return handled;
+			}
 		}
 		match try_to_move_to_successor(self, context, others).map_err(|_| RunTimeError {})? {
 			Some(entered) => {
@@ -268,8 +380,14 @@ impl SingleStation {
 		}
 		let work = self.handling.as_ref().map_or(SimTime::ZERO, |handling| handling.work);
 		if let Some(mu_id) = self.content.as_ref().map(|mu| mu.id) {
-			let exit = self.start_work(mu_id, work, context);
-			context.schedule(exit);
+			let exit = if self.joins() {
+				self.joined_in(mu_id, work, context)
+			} else {
+				Some(self.start_work(mu_id, work, context))
+			};
+			if let Some(exit) = exit {
+				context.schedule(exit);
+			}
 		}
 		Ok(())
 	}
@@ -284,7 +402,13 @@ impl SingleStation {
 			self.set_state(ProcessState::Idle, context);
 			return self.notify_blocked_predecessors(context).map_err(|_| RunTimeError {});
 		};
-		match try_to_reserve_successor(self, context, others, mu_id, only) {
+		let reserved = match self.carrier_exits() {
+			Some(allowed) => {
+				crate::flows::reserve_among(self, context, others, mu_id, &allowed, only)
+			}
+			None => try_to_reserve_successor(self, context, others, mu_id, only),
+		};
+		match reserved {
 			Some(to) => {
 				let handling = self.handling.as_deref_mut().expect("a Station unloading has handling times");
 				handling.to = to;
@@ -341,6 +465,9 @@ impl SingleStation {
 		if self.state == ProcessState::Unloading {
 			return Err(crate::hooks::Refusal::new(format!("object {} is handing MU {mu_id} over", self.base.object_id)));
 		}
+		if self.joins() {
+			self.joined_taken_out(mu_id, context)?;
+		}
 		let mu = self.content.take().expect("checked above");
 		if matches!(self.finish, Finish::At(_) | Finish::Interrupted(_)) {
 			self.stop_count += 1;
@@ -387,10 +514,32 @@ impl SingleStation {
 			self.finish = Finish::Interrupted(completion.saturating_sub(context.time));
 			self.stop_count += 1;
 		}
+		if self.joins() {
+			self.joined_freeze(context);
+		}
 	}
 	/// The last interruption has ended, so the station picks up from where it was stopped.
-	fn resume(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
-		if matches!(self.state, ProcessState::Receiving | ProcessState::Unloading) {
+	fn resume(
+		&mut self,
+		context: &mut EventContext,
+		others: &mut OtherObjects<'_>,
+	) -> Result<(), RunTimeError> {
+		if self.joins() {
+			return self.joined_resume(context, others);
+		}
+		self.resume_plain(context, others)
+	}
+	/// Picks up from where it was stopped, as a Station without parts does.
+	#[inline(always)]
+	fn resume_plain(
+		&mut self,
+		context: &mut EventContext,
+		others: &mut OtherObjects<'_>,
+	) -> Result<(), RunTimeError> {
+		if matches!(
+			self.state,
+			ProcessState::Receiving | ProcessState::Unloading
+		) {
 			// Still receiving or unloading: the MU arrives in its own time, whatever happened
 			// meanwhile.
 			return Ok(());
@@ -445,6 +594,10 @@ impl SingleStation {
 	#[inline(always)]
 	pub(crate) fn take_in(&mut self, mut mu: MoveableUnit, arrival: Arrival, decided: Option<SimTime>, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
 		log::info!("MU {} entered SingleStation {}", mu.id, self.base.object_id);
+		// One check of a pointer for a Station without handling times (ADR 0034) or parts (ADR 0036).
+		if self.handling.is_some() {
+			return self.take_in_handled(mu, arrival, decided, context);
+		}
 		let mu_id = mu.id;
 		self.plan.count(arrival);
 		if self.detour != NO_DESTINATION {
@@ -453,7 +606,7 @@ impl SingleStation {
 		self.content = Some(mu);
 		self.statistics.count_mu_in();
 		let work = arrival.process_time(decided.unwrap_or(self.proc_time));
-		let exit = if self.handling.is_some() { self.load_or_work(mu_id, work, context) } else { self.start_work(mu_id, work, context) };
+		let exit = self.start_work(mu_id, work, context);
 		// An MU it was receiving arrives even while it is interrupted, and waits with its work
 		// frozen until the interruption ends. The exit just scheduled is then stale.
 		if self.is_interrupted() {
@@ -461,6 +614,30 @@ impl SingleStation {
 		}
 		self.update_statistics(context.time);
 		Ok(Some(exit))
+	}
+	/// `take_in` for a Station with handling times or parts: it loads the MU first, or takes it as a
+	/// part onto the MU it holds (ADR 0034, ADR 0036).
+	#[cold]
+	#[inline(never)]
+	fn take_in_handled(&mut self, mut mu: MoveableUnit, arrival: Arrival, decided: Option<SimTime>, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+		// Only an Assembly station takes an MU while it holds one: a part (ADR 0036).
+		if self.content.is_some() {
+			return self.take_part(mu, context);
+		}
+		let mu_id = mu.id;
+		self.plan.count(arrival);
+		if self.detour != NO_DESTINATION {
+			mu.detour = self.detour;
+		}
+		self.content = Some(mu);
+		self.statistics.count_mu_in();
+		let work = arrival.process_time(decided.unwrap_or(self.proc_time));
+		let exit = self.load_or_work(mu_id, work, context);
+		if self.is_interrupted() {
+			self.freeze_work(context);
+		}
+		self.update_statistics(context.time);
+		Ok(exit)
 	}
 	/// Tells the statistics what the station ended up doing. Inlined: PR 135's changes made the
 	/// compiler call it, from every event and entry, which cost the demo 1.8% of its instructions
@@ -489,7 +666,26 @@ impl MaterialFlow for SingleStation {
 		}
 		match self.state {
 			ProcessState::Idle => !self.is_interrupted(),
-			ProcessState::Processing | ProcessState::Blocked | ProcessState::Receiving | ProcessState::Loading | ProcessState::Unloading => false,
+			// Parts come in only by `accepts`, which an Assembly station is always asked (ADR 0036).
+			ProcessState::Processing
+			| ProcessState::Blocked
+			| ProcessState::Receiving
+			| ProcessState::Loading
+			| ProcessState::Unloading
+			| ProcessState::WaitingForParts => false,
+		}
+	}
+	/// An Assembly station takes only the MUs its main MU and part entries name (ADR 0036); every
+	/// other Station takes any MU it has room for.
+	fn accepts(&self, offer: &crate::flows::Offer, _now: SimTime) -> bool {
+		if self.selects {
+			return self.takes_offer(offer);
+		}
+		self.is_entrance_allowed()
+	}
+	fn arriving(&mut self, from: u32, _crosswise: bool) {
+		if self.selects {
+			self.arriving_from(from);
 		}
 	}
 	fn is_exit_allowed(&self) -> bool {
@@ -500,8 +696,11 @@ impl MaterialFlow for SingleStation {
 			ProcessState::Processing => false,
 			// Blocked: allow exit when not interrupted
 			ProcessState::Blocked => !self.is_interrupted(),
-			// Receiving, loading or unloading: it has nothing to pass on now
-			ProcessState::Receiving | ProcessState::Loading | ProcessState::Unloading => false,
+			// Receiving, loading, unloading or waiting for parts: it has nothing to pass on now
+			ProcessState::Receiving
+			| ProcessState::Loading
+			| ProcessState::Unloading
+			| ProcessState::WaitingForParts => false,
 		}
 	}
 	#[inline]
@@ -509,6 +708,9 @@ impl MaterialFlow for SingleStation {
 		self.take_in(mu, arrival, None, context)
 	}
 	fn reserve(&mut self, mu_id: u32, context: &mut EventContext) {
+		if self.selects && self.content.is_some() {
+			return self.reserve_part(mu_id, context);
+		}
 		self.entrancelocked = true;
 		self.set_state(ProcessState::Receiving, context);
 		context.record(OccurrenceKind::Reserved { object_id: self.base.object_id, mu_id });
@@ -548,7 +750,7 @@ impl EventInterface for SingleStation {
 	}
 	fn reset(&mut self) {
 		self.proc_time = self.configured_proc_time;
-		self.content = self.starting_content.map(MoveableUnit::starting);
+		self.content = self.starting_content().map(MoveableUnit::starting);
 		self.finish = Finish::Unknown;
 		self.stop_count = 0;
 		self.succ_pointer = 0;
@@ -559,27 +761,46 @@ impl EventInterface for SingleStation {
 		self.statistics.reset();
 		self.plan = PlanCounts::default();
 		if let Some(handling) = self.handling.as_deref_mut() {
-			*handling = Handling::new(handling.load, handling.unload);
+			handling.reset();
 		}
 	}
 	fn clear_statistics(&mut self, now: SimTime) {
 		self.interruptions.clear_statistics(now, &self.statistics);
 		self.statistics.clear(now);
 		self.plan = PlanCounts::default();
+		if let Some(join) = self
+			.handling
+			.as_deref_mut()
+			.and_then(|handling| handling.join.as_mut())
+		{
+			join.clear_statistics();
+		}
 	}
 	fn report(&self, now: SimTime) -> ObjectState {
 		let remaining = match self.finish {
 			// Loading and unloading aren't work.
-			_ if matches!(self.state, ProcessState::Loading | ProcessState::Unloading) => None,
+			_ if matches!(
+				self.state,
+				ProcessState::Loading | ProcessState::Unloading | ProcessState::WaitingForParts
+			) =>
+			{
+				None
+			}
 			Finish::Interrupted(left) => Some(left),
 			Finish::At(completion) => Some(completion.saturating_sub(now)),
 			_ => None,
 		};
+		let loading = self.loading_part();
 		ObjectState {
 			id: self.base.object_id,
 			kind: ObjectKind::Station,
-			contents: self.content.iter().map(|mu| mu.id).collect(),
-			content_kinds: self.content.iter().map(|mu| mu.kind()).collect(),
+			contents: self.content.iter().chain(loading).map(|mu| mu.id).collect(),
+			content_kinds: self
+				.content
+				.iter()
+				.chain(loading)
+				.map(|mu| mu.kind())
+				.collect(),
 			process: self.state.clone(),
 			interrupted: self.interruptions.most_serious(),
 			interruptions: self.interruptions.list(),
@@ -598,6 +819,8 @@ impl EventInterface for SingleStation {
 			positions: Vec::new(),
 			cross: None,
 			table: None,
+			joining: self.joining_state(now),
+			made: None,
 		}
 	}
 	fn get_object_id(&self) -> &u32 {

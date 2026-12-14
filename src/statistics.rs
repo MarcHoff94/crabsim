@@ -125,6 +125,10 @@ pub enum MachineState {
     Loading,
     /// A Station handing an MU over, for its unload time (ADR 0034).
     Unloading,
+    /// An Assembly station waiting for parts (ADR 0036): kept as idle time, which it is to the
+    /// likely-bottleneck rule, so no object's statistics grow. The station keeps the time apart
+    /// (`JoiningState::time_waiting_for_parts`).
+    WaitingForParts,
     Failed,
     Paused,
 }
@@ -141,6 +145,7 @@ impl MachineState {
             (None, ProcessState::Receiving) => MachineState::Receiving,
             (None, ProcessState::Loading) => MachineState::Loading,
             (None, ProcessState::Unloading) => MachineState::Unloading,
+            (None, ProcessState::WaitingForParts) => MachineState::WaitingForParts,
         }
     }
 }
@@ -316,9 +321,17 @@ fn add_time(statistics: &mut ObjectStatistics, state: MachineState, contents: u6
             statistics.time_busy_partly_blocked += time;
             (&mut statistics.time_busy, &mut statistics.mu_time_busy)
         }
-        MachineState::Blocked => (&mut statistics.time_blocked, &mut statistics.mu_time_blocked),
-        MachineState::Idle => (&mut statistics.time_idle, &mut statistics.mu_time_waiting),
-        MachineState::Receiving => (&mut statistics.time_receiving, &mut statistics.mu_time_waiting),
+        MachineState::Blocked => (
+            &mut statistics.time_blocked,
+            &mut statistics.mu_time_blocked,
+        ),
+        MachineState::Idle | MachineState::WaitingForParts => {
+            (&mut statistics.time_idle, &mut statistics.mu_time_waiting)
+        }
+        MachineState::Receiving => (
+            &mut statistics.time_receiving,
+            &mut statistics.mu_time_waiting,
+        ),
         MachineState::Loading => (&mut statistics.time_loading, &mut statistics.mu_time_busy),
         MachineState::Unloading => (&mut statistics.time_unloading, &mut statistics.mu_time_busy),
         MachineState::Failed => (&mut statistics.time_failed, &mut statistics.mu_time_interrupted),

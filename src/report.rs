@@ -56,7 +56,30 @@ pub enum OccurrenceKind {
     /// order, holds what it read and what it answered. Recorded only when asked for by name, never
     /// by `Recording::ALL`. The decision itself is kept apart, so an occurrence owns nothing on the
     /// heap: one that did made every recording run about 14% slower, dropping occurrences included.
-    Decided { mu_id: u32, at: u32 },
+    Decided {
+        mu_id: u32,
+        at: u32,
+    },
+    /// The MU `mu`, of MU kind `kind`, went onto `carrier` at the carrier's `place`, counted from 0,
+    /// at the object `at` (ADR 0036). Where it was, it has gone from; it is on the carrier now.
+    Loaded {
+        carrier: u32,
+        mu: u32,
+        place: u32,
+        kind: crate::flows::MuKindId,
+        at: u32,
+    },
+    /// The MU `mu` came off `carrier` at the object `at`, with its own load still on it, and is
+    /// held by `at` until its `MuMoved` (ADR 0036).
+    Unloaded {
+        carrier: u32,
+        mu: u32,
+        at: u32,
+    },
+    /// An Assembly station began to wait for parts for the main MU it holds (ADR 0036).
+    WaitingForParts {
+        object_id: u32,
+    },
 }
 
 /// The kinds of occurrence, for choosing which to record.
@@ -83,6 +106,9 @@ pub enum OccurrenceType {
     /// occurrences, for `SimulationRun::take_log_lines`, only while its recording names this.
     /// `Recording::ALL` leaves it out.
     Logged,
+    Loaded,
+    Unloaded,
+    WaitingForParts,
 }
 
 impl OccurrenceKind {
@@ -104,6 +130,9 @@ impl OccurrenceKind {
             OccurrenceKind::Handling { .. } => OccurrenceType::Handling,
             OccurrenceKind::Indexing { .. } => OccurrenceType::Indexing,
             OccurrenceKind::Indexed { .. } => OccurrenceType::Indexed,
+            OccurrenceKind::Loaded { .. } => OccurrenceType::Loaded,
+            OccurrenceKind::Unloaded { .. } => OccurrenceType::Unloaded,
+            OccurrenceKind::WaitingForParts { .. } => OccurrenceType::WaitingForParts,
         }
     }
 }
@@ -291,6 +320,51 @@ pub struct ObjectState {
     pub cross: Option<Box<crate::materialflow_objects::CrossStatistics>>,
     /// An Indexing table's places and the MU on each (ADR 0034). Only an Indexing table has it.
     pub table: Option<Box<TableState>>,
+    /// What an Assembly or Disassembly station is doing with parts (ADR 0036). Only they have it.
+    pub joining: Option<Box<JoiningState>>,
+    /// How many MUs a Source with a limit has made, and its limit (ADR 0036). Only such a Source has
+    /// it.
+    pub made: Option<SourceMade>,
+}
+
+/// What an Assembly or Disassembly station reports beyond a Station's state (ADR 0036).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JoiningState {
+    /// Loads parts onto a main MU, or takes them off a carrier.
+    pub assembles: bool,
+    /// An Assembly station: the parts each of its part entries still needs for the main MU it
+    /// holds, in the entries' order. Empty without one.
+    pub needed: Vec<u32>,
+    /// A Disassembly station: the MUs it has taken off its carrier's load and still has to send
+    /// on, in the order chosen, each with the exit, counted from 0, it goes to.
+    pub sending: Vec<(u32, u16)>,
+    /// How many parts it loaded, or sent on, since statistics began.
+    pub parts: u64,
+    /// How long it waited for parts since statistics began, the wait in progress included. The
+    /// statistics count it as idle, which waiting for parts is to the bottleneck rule.
+    pub time_waiting_for_parts: SimTime,
+}
+
+/// How many MUs a Source with a limit has made since Init, and its limit (ADR 0036).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceMade {
+    pub made: u64,
+    pub limit: u64,
+}
+
+/// What a carrier carries directly, in place order (ADR 0036).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadState {
+    pub carrier: u32,
+    pub carried: Vec<CarriedState>,
+}
+
+/// One MU on a carrier, at its place, counted from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarriedState {
+    pub place: u32,
+    pub mu_id: u32,
+    pub kind: crate::flows::MuKindId,
 }
 
 /// An Indexing table's places as they are now (ADR 0034): the MU on each, from place 1, where
@@ -353,4 +427,16 @@ pub struct RunState {
     /// What each watch the run was given has seen since statistics began (ADR 0030): how many MUs
     /// broke it and the first. Empty for a run that watches nothing. See `SimulationRun::watch`.
     pub watches: Vec<crate::watch::WatchState>,
+    /// What each carrier in the run carries, nested carriers included, in order of the carriers'
+    /// ids (ADR 0036). Empty for a run whose carriers carry nothing.
+    pub loads: Vec<LoadState>,
+}
+
+impl RunState {
+    /// What the carrier carries directly, in place order: empty if it carries nothing.
+    pub fn load_of(&self, carrier: u32) -> &[CarriedState] {
+        self.loads
+            .binary_search_by_key(&carrier, |load| load.carrier)
+            .map_or(&[], |at| self.loads[at].carried.as_slice())
+    }
 }

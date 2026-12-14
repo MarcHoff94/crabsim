@@ -22,6 +22,9 @@ pub const ZERO_TIME_EVENT_LIMIT: u64 = 1_000_000;
 struct RunExtras {
     watches: Option<crate::watch::Watching>,
     times: Option<crate::rules::TimeTable>,
+    /// The carriers' capacities, in a model that can carry (ADR 0036), carrying nothing: what
+    /// every context starts from.
+    loads: Option<crate::loads::Loads>,
 }
 
 /// What a bounded advance did.
@@ -158,8 +161,11 @@ impl SimulationRun {
     /// that watches nothing pays nothing; one that does pays one check at each move into a
     /// watched object. What each saw is in `RunState::watches`, in this order.
     pub fn watch(&mut self, watches: Vec<crate::watch::Watch>) {
-        self.expectations.get_or_insert_with(Box::default).watches = (!watches.is_empty()).then(|| crate::watch::Watching::new(watches));
-        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none()) {
+        self.expectations.get_or_insert_with(Box::default).watches =
+            (!watches.is_empty()).then(|| crate::watch::Watching::new(watches));
+        if self.expectations.as_ref().is_some_and(|extras| {
+            extras.watches.is_none() && extras.times.is_none() && extras.loads.is_none()
+        }) {
             self.expectations = None;
         }
         let mut context = std::mem::replace(&mut self.context, EventContext::new(1, Recording::NOTHING));
@@ -217,8 +223,29 @@ impl SimulationRun {
         EventContext::new(first_mu_id, self.recording)
             .with_routing(self.routing.clone())
             .with_hooks(self.hook_table.clone())
-            .with_watches(self.expectations.as_ref().and_then(|extras| extras.watches.as_ref()))
-            .with_times(self.expectations.as_ref().and_then(|extras| extras.times.as_ref()))
+            .with_watches(
+                self.expectations
+                    .as_ref()
+                    .and_then(|extras| extras.watches.as_ref()),
+            )
+            .with_times(
+                self.expectations
+                    .as_ref()
+                    .and_then(|extras| extras.times.as_ref()),
+            )
+            .with_loads(
+                self.expectations
+                    .as_ref()
+                    .and_then(|extras| extras.loads.as_ref()),
+            )
+    }
+
+    /// Lets the run's MUs carry others (ADR 0036): a carrier of each MU kind carries up to its
+    /// capacity, by `MuKindId`. Only a model that can carry has a table of loads.
+    pub(crate) fn attach_loads(&mut self, capacities: Vec<u32>) {
+        self.expectations.get_or_insert_with(Box::default).loads =
+            Some(crate::loads::Loads::new(Arc::new(capacities)));
+        self.context = self.default_context();
     }
 
     /// Gives every object routing by destination its table of which exits reach each
@@ -386,10 +413,16 @@ impl SimulationRun {
         for index in 0..self.objects.len() {
             let id = index as u32;
             let object = &mut self.objects[index];
-            object.set_random_seed(self.seed ^ self.streams[index].wrapping_mul(0x9E3779B97F4A7C15));
-            let events = object
-                .init(&mut self.context)
-                .map_err(|_| RunError::ObjectFailed { object_id: id, time: SimTime::ZERO })?;
+            object
+                .set_random_seed(self.seed ^ self.streams[index].wrapping_mul(0x9E3779B97F4A7C15));
+            let events = object.init(&mut self.context).map_err(|_| {
+                self.context
+                    .take_failure()
+                    .unwrap_or(RunError::ObjectFailed {
+                        object_id: id,
+                        time: SimTime::ZERO,
+                    })
+            })?;
             for event in events {
                 self.push_event(event.exec_time, event.eventtype, event.object_id);
             }
@@ -603,7 +636,14 @@ impl SimulationRun {
         let mut others = OtherObjects::new(before, after);
         let outcome = object[0].execute_event(&mut self.context, &eventtype, &mut others);
         self.queue_scheduled();
-        outcome.map_err(|_| RunError::ObjectFailed { object_id, time: self.time })
+        outcome.map_err(|_| {
+            self.context
+                .take_failure()
+                .unwrap_or(RunError::ObjectFailed {
+                    object_id,
+                    time: self.time,
+                })
+        })
     }
 
     /// Queues the events scheduled through the context since it was last emptied.
@@ -681,7 +721,12 @@ impl SimulationRun {
         let in_buffers: usize = self.objects.iter().map(|object| if let ModelObject::Buffer(buffer) = object { buffer.content_bytes() } else { 0 }).sum();
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
-        (size_of::<SimulationRun>() + objects + periods + self.queue.len() * size_of::<ScheduledEvent>()) as u64
+        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes);
+        (size_of::<SimulationRun>()
+            + objects
+            + periods
+            + loads
+            + self.queue.len() * size_of::<ScheduledEvent>()) as u64
     }
 
     /// Hands over everything an advance recorded, however it ended.
@@ -767,6 +812,10 @@ impl SimulationRun {
             objects: self.objects.iter().map(|object| object.report(self.time)).collect(),
             periods: self.periods.as_ref().map(Periods::report),
             watches: self.context.watch_states(),
+            loads: self
+                .context
+                .loads()
+                .map_or_else(Vec::new, crate::loads::Loads::report),
         }
     }
 
@@ -845,6 +894,19 @@ impl SimulationRun {
         }
     }
 
+    /// Why the object failed: what it said, or that it couldn't handle its event. Cold, so the
+    /// per-event path stays as it was.
+    #[cold]
+    #[inline(never)]
+    fn failure(&mut self, object_id: u32) -> RunError {
+        self.context
+            .take_failure()
+            .unwrap_or(RunError::ObjectFailed {
+                object_id,
+                time: self.time,
+            })
+    }
+
     fn process(&mut self, event: ScheduledEvent) -> Result<(), RunError> {
         if event.time >= self.stretch_next {
             self.roll_stretches(event.time);
@@ -870,7 +932,7 @@ impl SimulationRun {
         let mut scheduled = self.context.take_scheduled();
         if outcome.is_err() {
             self.context.return_scheduled(scheduled);
-            return Err(RunError::ObjectFailed { object_id: event.object_id, time: self.time });
+            return Err(self.failure(event.object_id));
         }
         for new_event in scheduled.drain(..) {
             self.push_event(self.time + new_event.exec_time, new_event.eventtype, new_event.object_id);

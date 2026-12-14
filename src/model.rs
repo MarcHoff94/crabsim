@@ -108,6 +108,9 @@ pub struct ModelDescription {
     rules: Vec<(u32, std::sync::Arc<crate::rules::Rules>)>,
     /// Each Station's process time by MU, by id (ADR 0030): only Stations with time rules.
     times: Vec<(u32, std::sync::Arc<crate::rules::TimeRules>)>,
+    /// How many MUs a carrier of each MU kind carries, by `MuKindId` (ADR 0036): 0, or past the
+    /// end, for a kind that carries nothing.
+    capacities: Vec<u32>,
 }
 
 impl Default for ModelDescription {
@@ -124,6 +127,7 @@ impl Default for ModelDescription {
             hook_table: crate::hooks::HookTable::default(),
             rules: Vec::new(),
             times: Vec::new(),
+            capacities: Vec::new(),
         }
     }
 }
@@ -262,6 +266,94 @@ impl ModelDescription {
         }
     }
 
+    /// Lets MUs of this kind carry up to `places` MUs (ADR 0036): an MU class's capacity, x·y·z.
+    /// 0, the default, carries nothing.
+    pub fn set_capacity(&mut self, kind: MuKindId, places: u32) {
+        let at = usize::from(kind);
+        if self.capacities.len() <= at {
+            self.capacities.resize(at + 1, 0);
+        }
+        self.capacities[at] = places;
+    }
+
+    /// How many MUs a carrier of this kind carries: 0 for one that carries nothing.
+    pub fn capacity(&self, kind: MuKindId) -> u32 {
+        self.capacities.get(usize::from(kind)).copied().unwrap_or(0)
+    }
+
+    /// Has a Source make `limit` MUs and then stay Idle for good, or without a limit, `None`, the
+    /// default (ADR 0036). Reset starts it counting from 0 again.
+    pub fn set_source_limit(&mut self, id: u32, limit: Option<u32>) {
+        match self.objects.get_mut(id as usize) {
+            Some(ModelObject::Source(source)) => source.limit = limit.unwrap_or(u32::MAX),
+            _ => panic!("object {id} is not a Source"),
+        }
+    }
+
+    /// A Source's limit, if it has one.
+    pub fn source_limit(&self, id: u32) -> Option<u32> {
+        match self.objects.get(id as usize) {
+            Some(ModelObject::Source(source)) => (source.limit != u32::MAX).then_some(source.limit),
+            _ => None,
+        }
+    }
+
+    /// An Assembly station (ADR 0036): a Station of capacity 1 that takes a main MU, then loads
+    /// parts onto it by its part entries, which wait upstream until it needs them. Its main MU's
+    /// class needs the capacity for them (`set_capacity`). It reports as a Station.
+    pub fn add_assembly_station(
+        &mut self,
+        process_time: SimTime,
+        failures: FailureProfile,
+        assembly: crate::materialflow_objects::Assembly,
+    ) -> u32 {
+        let id = self.add_station(process_time, failures);
+        if let ModelObject::Station(station) = &mut self.objects[id as usize] {
+            station
+                .set_join(crate::materialflow_objects::station::joining::Join::assembly(assembly));
+        }
+        id
+    }
+
+    /// A Disassembly station (ADR 0036): a Station of capacity 1 that works on a carrier, sends
+    /// what its unload entries name from the load to their exits, then the carrier by its own
+    /// strategy among the exits no entry names. It reports as a Station.
+    pub fn add_disassembly_station(
+        &mut self,
+        process_time: SimTime,
+        failures: FailureProfile,
+        disassembly: crate::materialflow_objects::Disassembly,
+    ) -> u32 {
+        let id = self.add_station(process_time, failures);
+        if let ModelObject::Station(station) = &mut self.objects[id as usize] {
+            station.set_join(
+                crate::materialflow_objects::station::joining::Join::disassembly(disassembly),
+            );
+        }
+        id
+    }
+
+    /// What makes the object `id` an Assembly station, if it is one, for views and agents.
+    pub fn assembly(&self, id: u32) -> Option<&crate::materialflow_objects::Assembly> {
+        match self.objects.get(id as usize) {
+            Some(ModelObject::Station(station)) => station.join()?.as_assembly(),
+            _ => None,
+        }
+    }
+
+    /// What makes the object `id` a Disassembly station, if it is one, for views and agents.
+    pub fn disassembly(&self, id: u32) -> Option<&crate::materialflow_objects::Disassembly> {
+        match self.objects.get(id as usize) {
+            Some(ModelObject::Station(station)) => station.join()?.as_disassembly(),
+            _ => None,
+        }
+    }
+
+    /// Whether its MUs can carry others: a kind has a capacity, or a Station loads or unloads.
+    fn carries(&self) -> bool {
+        self.capacities.iter().any(|&places| places > 0) || self.objects.iter().any(|object| matches!(object, ModelObject::Station(station) if station.join().is_some()))
+    }
+
     /// A Source that creates an MU every `interval`.
     pub fn add_source(&mut self, interval: SimTime) -> u32 {
         self.add(ModelObject::Source(Source::new(self.next_id(), interval, Vec::new())))
@@ -286,9 +378,27 @@ impl ModelDescription {
         let object = self.objects.get_mut(id as usize).unwrap_or_else(|| panic!("object {id} is not in the model"));
         let failures = object.failure_profiles().to_vec();
         let (proc_time, succ, mus, detour, handling) = match object {
-            ModelObject::Station(station) => (station.configured_proc_time, station.succ.clone(), station.starting_content.iter().copied().collect(), station.detour, station.handling_times()),
-            ModelObject::MultiStation(station) if station.indexing().is_some() => panic!("object {id} is an Indexing table, whose places are its capacity"),
-            ModelObject::MultiStation(station) => (station.configured_proc_time, station.succ.clone(), station.starting_mus.to_vec(), station.detour, (SimTime::ZERO, SimTime::ZERO)),
+            ModelObject::Station(station) if station.join().is_some() && capacity != 1 => {
+                panic!("object {id} is an Assembly or Disassembly station, whose capacity is 1")
+            }
+            ModelObject::Station(station) if station.join().is_some() => return,
+            ModelObject::Station(station) => (
+                station.configured_proc_time,
+                station.succ.clone(),
+                station.starting_content().into_iter().collect(),
+                station.detour,
+                station.handling_times(),
+            ),
+            ModelObject::MultiStation(station) if station.indexing().is_some() => {
+                panic!("object {id} is an Indexing table, whose places are its capacity")
+            }
+            ModelObject::MultiStation(station) => (
+                station.configured_proc_time,
+                station.succ.clone(),
+                station.starting_mus.to_vec(),
+                station.detour,
+                (SimTime::ZERO, SimTime::ZERO),
+            ),
             _ => panic!("object {id} is not a Station"),
         };
         assert!(capacity == 1 || handling == (SimTime::ZERO, SimTime::ZERO), "only a Station of capacity 1 has load and unload times");
@@ -345,7 +455,7 @@ impl ModelDescription {
                 general.interruptions.set_failure_profiles(station.interruptions.failure_profiles().to_vec());
                 general.succ = station.succ.clone();
                 general.detour = station.detour;
-                general.set_starting_mus(station.starting_content.iter().copied().collect());
+                general.set_starting_mus(station.starting_content().into_iter().collect());
                 *object = ModelObject::MultiStation(general);
             }
         }
@@ -365,9 +475,11 @@ impl ModelDescription {
             Some(ModelObject::Buffer(buffer)) => buffer.set_starting_mus(mus.to_vec()),
             Some(ModelObject::MultiStation(station)) => station.set_starting_mus(mus.to_vec()),
             Some(ModelObject::Station(station)) => {
-                assert!(mus.len() <= 1, "a Station of capacity 1 holds one MU at most");
-                station.starting_content = mus.first().copied();
-                station.content = station.starting_content.map(MoveableUnit::starting);
+                assert!(
+                    mus.len() <= 1,
+                    "a Station of capacity 1 holds one MU at most"
+                );
+                station.set_starting_content(mus.first().copied());
             }
             Some(_) => panic!("object {id} can't hold starting MUs"),
             None => panic!("object {id} is not in the model"),
@@ -575,7 +687,35 @@ impl ModelDescription {
                 }
             }
         }
-        let mut run = SimulationRun::new(objects, seed, self.streams.clone(), self.distributions.clone(), std::sync::Arc::new(routing));
+        for (id, object) in objects.iter().enumerate() {
+            if let Some(disassembly) = object
+                .as_station()
+                .and_then(|station| station.join())
+                .and_then(|join| join.as_disassembly())
+            {
+                let exits = object.successor_ids().len();
+                if let Some(entry) = disassembly
+                    .unload
+                    .iter()
+                    .find(|entry| usize::from(entry.exit) >= exits)
+                {
+                    panic!(
+                        "Disassembly station {id} sends MUs to exit {}, but has {exits} exits",
+                        entry.exit + 1
+                    );
+                }
+            }
+        }
+        let mut run = SimulationRun::new(
+            objects,
+            seed,
+            self.streams.clone(),
+            self.distributions.clone(),
+            std::sync::Arc::new(routing),
+        );
+        if self.carries() {
+            run.attach_loads(self.capacities.clone());
+        }
         if !self.hook_table.is_empty() {
             let hooks = self.hooks.clone().expect("a model with hooks has user code: set it with set_hooks");
             run.attach_hooks(self.hook_table.clone(), hooks);

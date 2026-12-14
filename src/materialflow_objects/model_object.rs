@@ -182,6 +182,18 @@ impl ModelObject {
         matches!(self, ModelObject::Conveyor(_))
     }
 
+    /// Whether it asks which MU it is offered before taking one: an object whose geometry counts,
+    /// or an Assembly station, which takes only the MUs it names (ADR 0036). Asked at every move,
+    /// so a Station checks one flag.
+    #[inline]
+    pub fn asks_which_mu(&self) -> bool {
+        match self {
+            ModelObject::Conveyor(_) => true,
+            ModelObject::Station(station) => station.selects,
+            _ => false,
+        }
+    }
+
     pub(crate) fn as_conveyor(&self) -> Option<&Conveyor> {
         match self {
             ModelObject::Conveyor(conveyor) => Some(conveyor),

@@ -17,3 +17,5 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 - In a cloud session a full debug build fills the disk: build with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, and remove `target/debug` when it's full.
 - Models without hooks ran 4 to 8% slower after user code's PR 1a, a cost spread over many small changes that profiling didn't pin down.
+- Never run `cargo fmt --all`: the repo isn't rustfmt-formatted (wide lines, tabs in the object files), so it rewrites about 250 files. Format only new files, if at all.
+- A cold path that calls the same monomorphization of a move function as a hot path (`retry_move_to_successor::<SingleStation>`, `try_to_move_to_successor_with_strategy` with `OnlySuccessor`) gives it a second caller, and LLVM stops inlining it into the hot event handler: +2% instructions on the demo in carriers' PR 1. Give the cold path a strategy type of its own (`Among`, `ByCode`) and compare per-function callgrind totals against `master`.

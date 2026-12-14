@@ -260,6 +260,9 @@ pub enum ProcessState {
 	/// A Station is handing its finished MU over to the successor that took it, for its unload
 	/// time (ADR 0034).
 	Unloading,
+	/// An Assembly station holds its main MU and waits for parts to load onto it (ADR 0036). It
+	/// isn't busy, to the likely-bottleneck rule.
+	WaitingForParts,
 }
 pub trait EventInterface {
 	/// Prepares the object for a run and returns its first events. Called from the default state.
@@ -705,11 +708,16 @@ pub fn try_to_move_to_successor_with_strategy<
 	let mut chosen = None;
 	for idx in strategy.order(n, obj.succ_pointer()) {
 		let succ_id = obj.successors()[idx];
-		// Only a successor whose geometry counts needs to know which MU (ADR 0021), so the rest
-		// keep the cheaper question on this, the busiest path of every run.
+		// Only a successor whose geometry counts (ADR 0021) or that takes only some MUs (ADR 0036)
+		// needs to know which MU, so the rest keep the cheaper question on this, the busiest path
+		// of every run.
 		let successor = others.get(succ_id);
-		let geometry = successor.reads_mu_kind();
-		let allowed = if geometry { accepts_offered(obj, successor, context.time) } else { successor.is_entrance_allowed() };
+		let geometry = successor.asks_which_mu();
+		let allowed = if geometry {
+			accepts_offered(obj, successor, context.time)
+		} else {
+			successor.is_entrance_allowed()
+		};
 		if allowed {
 			// We selected a successor that appears able to accept an MU.
 			// Now take the MU from the predecessor and attempt the transfer.
@@ -1085,6 +1093,108 @@ fn pick_exit<S: DistributionStrategy>(strategy: &mut S, successors: &[u32], poin
 	Some(exit)
 }
 
+/// Combines the exits an object may use for its MU now, `allowed`, with those that reach its
+/// destination, `toward`: those in both, or `allowed` alone if none is in both.
+fn both(allowed: &[bool], toward: Option<&[bool]>) -> Vec<bool> {
+	let both: Vec<bool> = allowed.iter().enumerate().map(|(idx, &ok)| ok && toward.is_none_or(|toward| toward.get(idx).copied().unwrap_or(false))).collect();
+	if both.contains(&true) { both } else { allowed.to_vec() }
+}
+
+/// Offers an MU only to the exits in `allowed`, in the order of the strategy inside, or only to
+/// the exit at `only`, answering its retry: a Disassembly station's carrier, which leaves by the
+/// exits no unload entry names (ADR 0036). A type of its own, as `ByCode` is, so the move code is
+/// compiled apart for it and the copies on every model's per-event path keep a single caller.
+struct Among<'a, S> {
+	allowed: &'a [bool],
+	only: Option<usize>,
+	inner: S,
+}
+
+impl<S: DistributionStrategy> DistributionStrategy for Among<'_, S> {
+	fn order(&self, n: usize, start: usize) -> impl Iterator<Item = usize> {
+		let allowed = self.allowed;
+		match self.only {
+			Some(index) => Either::A(std::iter::once(index)),
+			None => Either::B(self.inner.order(n, start).filter(move |&idx| allowed.get(idx).copied().unwrap_or(false))),
+		}
+	}
+	fn moved(&mut self, idx: usize, n: usize, pointer: &mut usize) {
+		self.inner.moved(idx, n, pointer);
+	}
+	fn answers_retry(&self) -> bool {
+		self.only.is_some()
+	}
+}
+
+/// The index of the exit to `from`, if it is one, and none without `from`; `Err` when `from` is
+/// no successor of `obj`, or one that `allowed` leaves out.
+fn exit_among<T: SuccessorContainer>(obj: &T, allowed: Option<&[bool]>, from: Option<u32>) -> Result<Option<usize>, ()> {
+	let Some(from) = from else { return Ok(None) };
+	match obj.successors().iter().position(|&succ| succ == from) {
+		Some(index) if allowed.is_none_or(|allowed| allowed.get(index).copied().unwrap_or(false)) => Ok(Some(index)),
+		_ => Err(()),
+	}
+}
+
+/// Passes on the MU `obj` offers by its own strategy among the exits in `allowed` alone, or answers
+/// the retry of `only`, if it is one of them: a Disassembly station's carrier (ADR 0036). Rules and
+/// user code choose among every exit, as they say.
+#[cold]
+#[inline(never)]
+pub(crate) fn move_among<T: SuccessorContainer + EventInterface>(
+	obj: &mut T,
+	context: &mut EventContext,
+	others: &mut OtherObjects<'_>,
+	allowed: &[bool],
+	only: Option<u32>,
+) -> Result<Option<EventTemplate>, MaterialflowError> {
+	let chooses = matches!(obj.distribution_mut(), Distributing::Code(_) | Distributing::Rules(_));
+	let Ok(index) = exit_among(obj, (!chooses).then_some(allowed), only) else { return Ok(None) };
+	if context.records_decisions() {
+		record_builtin(obj, context, others, index);
+	}
+	match obj.distribution_mut() {
+		Distributing::Code(_) => move_by_code(obj, context, others, only),
+		Distributing::Rules(_) => move_by_rules(obj, context, others, only),
+		Distributing::RoundRobin => try_to_move_to_successor_with_strategy(obj, context, others, &mut Among { allowed, only: index, inner: RoundRobinStrategy }),
+		Distributing::Weighted(_) => with_ranked(obj, |obj, ranked| try_to_move_to_successor_with_strategy(obj, context, others, &mut Among { allowed, only: index, inner: ranked })),
+		Distributing::ByDestination(_) => with_toward(obj, offered_destination(obj, context), |obj, toward, then| {
+			let allowed = both(allowed, toward);
+			try_to_move_to_successor_with_strategy(obj, context, others, &mut Among { allowed: &allowed, only: index, inner: then })
+		}),
+	}
+}
+
+/// Has a successor among the exits in `allowed` reserve a place for MU `mu_id`, or only `only`, if
+/// it is one of them, as `move_among` passes it on: a Disassembly station's carrier with an unload
+/// time (ADR 0036).
+#[cold]
+#[inline(never)]
+pub(crate) fn reserve_among<T: SuccessorContainer + EventInterface>(
+	obj: &mut T,
+	context: &mut EventContext,
+	others: &mut OtherObjects<'_>,
+	mu_id: u32,
+	allowed: &[bool],
+	only: Option<u32>,
+) -> Option<u32> {
+	let chooses = matches!(obj.distribution_mut(), Distributing::Code(_) | Distributing::Rules(_));
+	let index = exit_among(obj, (!chooses).then_some(allowed), only).ok()?;
+	if context.records_decisions() {
+		record_builtin(obj, context, others, index);
+	}
+	match obj.distribution_mut() {
+		Distributing::Code(_) => reserve_by_code(obj, context, others, mu_id, index),
+		Distributing::Rules(_) => reserve_by_rules(obj, context, others, mu_id, index),
+		Distributing::RoundRobin => reserve_with_strategy(obj, context, others, mu_id, &mut Among { allowed, only: index, inner: RoundRobinStrategy }),
+		Distributing::Weighted(_) => with_ranked(obj, |obj, ranked| reserve_with_strategy(obj, context, others, mu_id, &mut Among { allowed, only: index, inner: ranked })),
+		Distributing::ByDestination(_) => with_toward(obj, offered_destination(obj, context), |obj, toward, then| {
+			let allowed = both(allowed, toward);
+			reserve_with_strategy(obj, context, others, mu_id, &mut Among { allowed: &allowed, only: index, inner: then })
+		}),
+	}
+}
+
 /// Backwards-compatible default that uses round-robin ordering.
 pub fn try_to_move_to_successor<T: SuccessorContainer + EventInterface>(
 	obj: &mut T,
@@ -1429,7 +1539,13 @@ pub(crate) fn record_builtin(obj: &mut dyn PassesOn, context: &mut EventContext,
 	for idx in order {
 		let succ_id = obj.successors()[idx];
 		let successor = others.get(succ_id);
-		let takes = if successor.reads_mu_kind() { offer.as_ref().is_some_and(|offer| successor.accepts(offer, context.time)) } else { successor.is_entrance_allowed() };
+		let takes = if successor.asks_which_mu() {
+			offer
+				.as_ref()
+				.is_some_and(|offer| successor.accepts(offer, context.time))
+		} else {
+			successor.is_entrance_allowed()
+		};
 		offered.push(succ_id);
 		if takes {
 			break;

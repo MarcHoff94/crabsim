@@ -622,8 +622,8 @@ fn mean_time(total: SimTime, count: u64) -> f64 {
 }
 
 /// What the object is doing at its state's time, by the name of one of the model file's states:
-/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, failed, stopped
-/// or paused.
+/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, waiting_for_parts (an
+/// Assembly station, ADR 0036), failed, stopped or paused.
 pub fn state_name(object: &ObjectState) -> &'static str {
     match object.interrupted {
         Some(Interruption::Failed) => return "failed",
@@ -639,6 +639,7 @@ pub fn state_name(object: &ObjectState) -> &'static str {
         ProcessState::Receiving => "receiving",
         ProcessState::Loading => "loading",
         ProcessState::Unloading => "unloading",
+        ProcessState::WaitingForParts => "waiting_for_parts",
     }
 }
 

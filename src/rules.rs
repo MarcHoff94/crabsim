@@ -96,7 +96,7 @@ impl StateName {
         match state {
             MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => StateName::Busy,
             MachineState::Blocked => StateName::Blocked,
-            MachineState::Idle => StateName::Idle,
+            MachineState::Idle | MachineState::WaitingForParts => StateName::Idle,
             MachineState::Receiving => StateName::Receiving,
             MachineState::Loading => StateName::Loading,
             MachineState::Unloading => StateName::Unloading,

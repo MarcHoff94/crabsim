@@ -1519,6 +1519,7 @@ impl ViewState {
                 ProcessState::Receiving => Shade::Receiving,
                 ProcessState::Loading => Shade::Loading,
                 ProcessState::Unloading => Shade::Unloading,
+                ProcessState::WaitingForParts => Shade::Idle,
             },
         }
     }
@@ -1936,6 +1937,7 @@ impl ViewState {
                 ProcessState::Receiving => "Receiving",
                 ProcessState::Loading => "Loading",
                 ProcessState::Unloading => "Unloading",
+                ProcessState::WaitingForParts => "Waiting for parts",
             },
         };
         let blocked = pictured.filter(|pictured| pictured.process() == ProcessState::Blocked).map(|pictured| {

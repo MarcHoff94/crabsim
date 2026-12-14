@@ -99,6 +99,8 @@ impl EventInterface for Drain {
             positions: Vec::new(),
             cross: None,
             table: None,
+            joining: None,
+            made: None,
         }
     }
     fn get_object_id(&self) -> &u32 {
@@ -130,6 +132,10 @@ impl MaterialFlow for Drain {
         self.statistics.count_exit(context.time, lead_time);
         context.record(OccurrenceKind::MuLeft { mu_id: mu.id, at: self.base.object_id, lead_time });
         context.left_run(mu.id);
+        // It deletes the MU with everything on it (ADR 0036): one check in a model that can't carry.
+        if context.carries() {
+            context.delete_load(mu.id);
+        }
         log::info!(
             "MU {} exited at time {}.{:03}s",
             mu.id,

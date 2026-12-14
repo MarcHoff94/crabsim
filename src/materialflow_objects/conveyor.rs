@@ -1362,7 +1362,9 @@ impl Conveyor {
 			ProcessState::Idle => MachineState::Idle,
 			ProcessState::Receiving => MachineState::Receiving,
 			// Only a Station loads and unloads.
-			ProcessState::Loading | ProcessState::Unloading => unreachable!("a conveyor never loads or unloads"),
+			ProcessState::Loading | ProcessState::Unloading | ProcessState::WaitingForParts => {
+				unreachable!("a conveyor never loads, unloads or waits for parts")
+			}
 		};
 		match self.interruptions.most_serious() {
 			None => machine,
@@ -1582,6 +1584,8 @@ impl EventInterface for Conveyor {
 			belt: Some(Box::new(belt)),
 			cross: self.cross.as_ref().map(|cross| Box::new(cross.statistics.read(now))),
 			table: None,
+			joining: None,
+			made: None,
 			positions: (0..self.belt.len())
 				.map(|at| BeltPosition {
 					mu_id: self.belt[at].mu.id,

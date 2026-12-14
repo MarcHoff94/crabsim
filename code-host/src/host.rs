@@ -41,7 +41,7 @@ pub fn kind_code(kind: ObjectKind) -> i32 {
 /// What an object is doing, as the interface numbers it.
 pub fn state_code(state: MachineState) -> i32 {
     match state {
-        MachineState::Idle => 0,
+        MachineState::Idle | MachineState::WaitingForParts => 0,
         MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => 1,
         MachineState::Blocked => 2,
         MachineState::Receiving => 3,
@@ -296,7 +296,11 @@ impl<'h, 'r> Host<'h, 'r> {
             1 => TriggerPoint::Front,
             2 => TriggerPoint::BookingPoint,
             3 => TriggerPoint::Rear,
-            _ => return self.acted(Err(crabsim::Refusal(format!("{point} isn't a trigger point: 1 front, 2 booking point, 3 rear")))),
+            _ => {
+                return self.acted(Err(crabsim::Refusal(format!(
+                    "{point} isn't a trigger point: 1 front, 2 booking point, 3 rear"
+                ))));
+            }
         };
         let outcome = self.run.place_mu(mu, to, at, point);
         self.acted(outcome)

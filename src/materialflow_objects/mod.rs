@@ -19,6 +19,7 @@ pub use self::flows::BaseObject;
 pub use interruptions::{Change, Interruptible, Interruptions};
 pub use model_object::{ModelObject, OtherObjects};
 pub use station::SingleStation;
+pub use station::joining::{Assembly, Disassembly, PartEntry, PartsTime, Select, Start, UnloadCount, UnloadEntry};
 pub use multi_station::{Indexing, MultiStation, StartMode};
 pub use source::Source;
 pub use buffer::{Buffer, ExitStrategy};

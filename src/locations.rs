@@ -21,6 +21,9 @@ const WINDOW: usize = 4096;
 /// No MU has this id any more: gone into a Drain, or never made.
 const GONE: u32 = u32::MAX;
 
+/// The MU is on a carrier (ADR 0036): it is wherever its carrier is, which the run's loads say.
+pub const CARRIED: u32 = u32::MAX - 1;
+
 #[derive(Debug, Clone, Default)]
 pub struct MuLocations {
     /// The id of the window's first slot.
@@ -115,7 +118,7 @@ impl MuLocations {
     }
 
     /// The MU has left the run, into a Drain.
-    #[inline]
+    #[inline(always)]
     pub fn gone(&mut self, mu: u32) {
         match self.slot(mu) {
             Some(at) => {

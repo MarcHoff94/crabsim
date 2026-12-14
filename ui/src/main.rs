@@ -33,11 +33,11 @@ use crabsim_ui::view::{
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
     wall_time_roughly,
 };
-use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
+use crabsim_ui::keys::{Command, Direction, Key, Keys, Opens, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
 use crabsim_ui::dock::{BottomDock, DockTab};
-use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Palette};
+use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
@@ -70,7 +70,7 @@ struct Opts {
     /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
     /// and the agent's own login, instead of the one you chose in the chat. Left out, the chat
     /// starts the agent you chose from the ACP registry, and offers the registry's agents until
-    /// you have. Nothing starts until the chat is opened (t6).
+    /// you have. Nothing starts until the chat is opened (t9).
     #[arg(long)]
     agent: Option<String>,
     /// The folder crabsim installs agents into and keeps the one you chose in, when not crabsim's
@@ -502,7 +502,7 @@ fn chat_window(
                     position,
                     resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
                     resize_constraints: bevy::window::WindowResizeConstraints { min_width: CHAT_NARROWEST, min_height: CHAT_WINDOW_LOWEST, ..default() },
-                    // Brought to the front once it is there, below, as `t6` brings it later: Bevy
+                    // Brought to the front once it is there, below, as `t9` brings it later: Bevy
                     // takes a new window as focused already, so it would never ask to focus it.
                     focused: false,
                     ..default()
@@ -519,7 +519,7 @@ fn chat_window(
         }
         _ => {}
     }
-    // t6, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
+    // t9, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
     // soon as there is one, a window opened this frame being there the next. Esc in its own window
     // gives the keys back to the canvas, in the main window.
     let primary = windows.iter().find(|(.., primary)| *primary).map(|(entity, ..)| entity);
@@ -5033,7 +5033,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             if total == 0 {
                 window.horizontal(|row| {
                     row.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
-                    performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
+                    performance = row.small_button("Performance").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
                 });
                 if performance {
                     ui.performance_open = true;
@@ -5049,7 +5049,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             }
             window.horizontal(|row| {
                 row.label(egui::RichText::new(about).weak());
-                performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
+                performance = row.small_button("Performance").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
                 let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
                 if save.clicked() {
                     let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
@@ -7342,24 +7342,18 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::Tab(place) => {
-            // Until PR 7 of spec issue 297 numbers them again: t1 the Models panel, t3 the Paths
-            // settings, t4 Settings with the agents, and the dock's tabs t5 what the model must
-            // do, t2 Results, t9 Runs and t7 Log.
-            match place.clamp(1, 9) {
-                1 => show_place(ui, Place::Models),
-                2 => show_tab(ui, DockTab::Results),
-                3 => ui.paths_open = true,
-                4 => show_place(ui, Place::Settings),
-                9 => show_tab(ui, DockTab::Runs),
-                7 => show_tab(ui, DockTab::Log),
-                8 => ui.performance_open = true,
-                6 => {
+            match crabsim_ui::keys::t_key(place) {
+                Opens::Place(place) => show_place(ui, place),
+                Opens::Tab(DockTab::MustDo) => open_status(ui),
+                Opens::Tab(tab) => show_tab(ui, tab),
+                Opens::Chat => {
                     ui.chat.open();
                     open_the_chat(ui);
                     ui.chat.want_keyboard();
                 }
-                _ => open_status(ui),
             }
+            // For one release, the line at the foot of the canvas says where a key's old place went.
+            ui.key_note = crabsim_ui::keys::t_key_moved(place).map(str::to_string);
         }
         // With an instance selected, Enter opens its window at its first field.
         Command::Edit if ui.view.selected().is_some() && ui.view.selected_connection().is_none() => {
@@ -7766,6 +7760,14 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
             show_tab(ui, DockTab::Results);
             run_key(ctx, ui, session, Command::Centre, wall)
         }
+        PaletteEnter::Act(PaletteAction::Open(opening)) => {
+            match opening {
+                Opening::Settings => show_place(ui, Place::Settings),
+                Opening::Paths => ui.paths_open = true,
+                Opening::Performance => ui.performance_open = true,
+            }
+            None
+        }
         PaletteEnter::Act(PaletteAction::OpenClass(class)) => {
             let values = ui.workspace.class_attributes(&class);
             ui.class_selected = Some((class.clone(), values));
@@ -7935,7 +7937,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The History panel lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the dock's Results"), ("t5", "the dock's What the model must do, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the dock's Log of the model's code"), ("t8", "the Performance window"), ("t9", "the dock's Runs, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t2 t3 t4", "the rail's Study, Models, Libraries and History"), ("t5 t6 t7 t8", "the dock's What the model must do (at the next step, Esc giving the keys back), Results, Runs and Log"), ("t9", "the chat, with the cursor in it"), ("", "The t keys were numbered again in this release: one pressed says where its old place went."), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("Ctrl K", "the palette: find an object, class, command or result, or : for a command line"), ("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -8816,7 +8818,7 @@ const CHAT_STRIP: f32 = 44.0;
 
 /// The chat folded at the window's right edge (spec issue 297, PR 5): a strip with a speech
 /// bubble, a dot while the agent works or waits for an answer, and the agent's name down it. A
-/// click unfolds it, as `C` and `t6` do.
+/// click unfolds it, as `C` and `t9` do.
 fn chat_strip(root: &mut egui::Ui, workspace: &Workspace) -> Option<ChatAsk> {
     let conversation = workspace.chat().map(|chat| chat.conversation());
     let name = conversation.and_then(|conversation| conversation.header().agent.clone()).unwrap_or_else(|| "Chat".to_string());
@@ -8944,7 +8946,7 @@ fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 /// field to write in, at the foot.
 fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let mut asked = None;
-    // `t6`, a Stop or a new agent, in whichever window draws the chat.
+    // `t9`, a Stop or a new agent, in whichever window draws the chat.
     if state.take_keyboard_wish() {
         want_focus(panel.ctx(), "chat");
     }
@@ -10428,7 +10430,7 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
                     }
                 }
                 let more = if ui.paths_open { "Paths \u{25be}" } else { "Paths \u{25b8}" };
-                if row.selectable_label(ui.paths_open, more).on_hover_text("What routes and weights weigh, the route's ends and the routes found (t3).").clicked() {
+                if row.selectable_label(ui.paths_open, more).on_hover_text("What routes and weights weigh, the route's ends and the routes found.").clicked() {
                     ui.paths_open = !ui.paths_open;
                 }
             });
@@ -10630,7 +10632,7 @@ mod tests {
         want_focus(&ctx, "chat");
         frame(Vec::new(), &mut panel);
         frame(Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat");
         let typed = vec![egui::Event::Text("Add a Buffer".into()), key(egui::Key::Enter, egui::Modifiers::SHIFT), egui::Event::Text("before the Press".into())];
         assert!(frame(typed, &mut panel).is_none(), "Shift+Enter doesn't send");
         assert_eq!(panel.draft, "Add a Buffer\nbefore the Press");
@@ -10944,7 +10946,7 @@ mod tests {
         for _ in 0..3 {
             frame(&workspace, true, "after the reply", &mut problems);
         }
-        // C, then t6.
+        // C, then t9.
         frame(&workspace, false, "hidden", &mut problems);
         for _ in 0..3 {
             frame(&workspace, true, "after reopening", &mut problems);
@@ -11037,7 +11039,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// The chat's keys popped out: `t6` puts the cursor in its own window's field, Enter sends with
+    /// The chat's keys popped out: `t9` puts the cursor in its own window's field, Enter sends with
     /// the chips, Esc stops the agent while it works, the cursor staying, and otherwise gives the
     /// keys back to the canvas in the main window, and Dock and Hide are there as when docked.
     #[test]
@@ -11057,11 +11059,11 @@ mod tests {
         };
         panel.open();
         panel.pop_out();
-        // t6 in the main window.
+        // t9 in the main window.
         panel.want_keyboard();
         frame(&workspace, Vec::new(), &mut panel);
         frame(&workspace, Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat's own window");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat's own window");
         assert!(!panel.take_keyboard_wish(), "taken by the window that drew it");
         frame(&workspace, vec![egui::Event::Text("Which station is the bottleneck?".into())], &mut panel);
         let asked = frame(&workspace, vec![key(egui::Key::Enter)], &mut panel);
@@ -11409,11 +11411,11 @@ mod tests {
             let _ = ctx.run_ui(input, |root| asked = chat_side_panel(root, &workspace, &[], panel, &mut markdown));
             asked
         };
-        // t6
+        // t9
         want_focus(&ctx, "chat");
         frame(Vec::new(), &mut panel);
         frame(Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat after its agent ended too");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat after its agent ended too");
         assert!(ctx.memory(|memory| memory.focused().is_some()), "so the canvas, which takes keys while nothing has the keyboard, doesn't");
         assert!(frame(vec![egui::Event::Text("Try again".into())], &mut panel).is_none());
         assert_eq!(panel.draft, "Try again");

@@ -45,6 +45,16 @@ pub enum Action {
     Prompt(PromptKind),
     /// Selects the object with this id and shows the dock's Results.
     Results(u32),
+    /// Opens a panel or window no key opens.
+    Open(Opening),
+}
+
+/// What the palette opens that no key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    Settings,
+    Paths,
+    Performance,
 }
 
 /// One thing the palette can find.
@@ -81,16 +91,19 @@ pub fn commands() -> Vec<Entry> {
         Entry::command("Names and annotations", "i", Command::Labels),
         Entry::command("Fit the model", "0", Command::Fit),
         Entry::command("Centre on the selection", "zz", Command::Centre),
-        Entry::command("Results", "t2", Command::Tab(2)),
+        Entry::command("Study", "t1", Command::Tab(1)),
+        Entry::command("Models", "t2", Command::Tab(2)),
+        Entry::command("Libraries", "t3", Command::Tab(3)),
+        Entry::command("History", "t4", Command::Tab(4)),
         Entry::command("What the model must do", "t5", Command::Tab(5)),
-        Entry::command("Runs", "t9", Command::Tab(9)),
-        Entry::command("Log", "t7", Command::Tab(7)),
-        Entry::command("Models panel", "t1", Command::Tab(1)),
-        Entry::command("Paths", "t3", Command::Tab(3)),
-        Entry::command("Settings and agents", "t4", Command::Tab(4)),
-        Entry::command("Chat", "t6", Command::Tab(6)),
+        Entry::command("Results", "t6", Command::Tab(6)),
+        Entry::command("Runs", "t7", Command::Tab(7)),
+        Entry::command("Log", "t8", Command::Tab(8)),
+        Entry::command("Chat", "t9", Command::Tab(9)),
+        Entry { kind: Kind::Command, title: "Settings and agents".to_string(), detail: "the gear at the rail's foot".to_string(), key: None, action: Action::Open(Opening::Settings) },
+        Entry { kind: Kind::Command, title: "Paths settings".to_string(), detail: "routes, weights and strategies".to_string(), key: None, action: Action::Open(Opening::Paths) },
+        Entry { kind: Kind::Command, title: "Performance".to_string(), detail: "what the model's code cost".to_string(), key: None, action: Action::Open(Opening::Performance) },
         Entry::command("Show or hide the chat", "C", Command::ToggleChat),
-        Entry::command("Performance", "t8", Command::Tab(8)),
         Entry::command("Open the selection's window", "w", Command::OpenWindow),
         Entry::command("Close every object window", "gW", Command::CloseAllWindows),
         Entry::command("Add an object", "p", Command::Prefill(Prefill::Add)),

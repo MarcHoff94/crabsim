@@ -45,10 +45,11 @@ fn every_object_class_and_command_is_found_by_its_name() {
 #[test]
 fn a_command_shows_its_key_and_is_found_by_it() {
     let all = commands();
-    assert!(all.iter().filter(|entry| entry.action != Action::Line(String::new())).all(|entry| entry.key.is_some() || entry.title.starts_with(':')), "every command but a command line's has its key");
+    assert!(all.iter().filter(|entry| !matches!(entry.action, Action::Line(_) | Action::Open(_))).all(|entry| entry.key.is_some()), "every command a key does has its key");
     let found = |typed: &str| all[ranked(&all, typed)[0]].title.clone();
     assert_eq!(found("gt"), "Go to a time", "a key typed finds its command first");
     assert_eq!(found("t5"), "What the model must do");
+    assert_eq!(found("t6"), "Results", "the t keys as numbered again");
     assert_eq!(found("?"), "Keys");
     let add = &all[ranked(&all, "add")[0]];
     assert_eq!(add.title, "Add an object", "the key's command before the line it begins");

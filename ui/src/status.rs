@@ -6,7 +6,6 @@
 //! changes and removes lines of their own, changes a stage's check settings, checks a stage and
 //! removes requests. Plain Rust with no egui types, so it is tested without a window.
 
-use crate::chat::WindowPlace;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -931,16 +930,11 @@ pub struct Question {
     pub take_over: bool,
 }
 
-/// The Status window (spec issue 172, PR 4): a window of its own on the system, as the chat
-/// popped out is, where it was last and its size remembered, and what is typed and unfolded in
-/// it. No egui or Bevy types.
+/// The bottom dock's What the model must do tab (spec issue 172, PR 4, moved into the dock by spec
+/// issue 297, PR 4): what is typed and unfolded in it, and what takes the keyboard. No egui or
+/// Bevy types.
 #[derive(Debug, Clone, Default)]
-pub struct StatusWindow {
-    shown: bool,
-    /// Where it was last, kept for the next time it opens.
-    place: Option<WindowPlace>,
-    /// It is to come to the front, once.
-    to_front: bool,
+pub struct StatusTab {
     /// Its first control is to take the keyboard, once.
     keyboard_wanted: bool,
     /// The request whose card to scroll to, once.
@@ -976,28 +970,14 @@ pub struct StatusWindow {
     pub mixes: HashMap<String, Result<Vec<String>, String>>,
 }
 
-impl StatusWindow {
-    /// The window as crabsim remembered it, its place, closed.
-    pub fn with_place(place: Option<WindowPlace>) -> StatusWindow {
-        StatusWindow { place, new_line: LineEdit::new(), ..StatusWindow::default() }
+impl StatusTab {
+    pub fn new() -> StatusTab {
+        StatusTab { new_line: LineEdit::new(), ..StatusTab::default() }
     }
 
-    pub fn shown(&self) -> bool {
-        self.shown
-    }
-
-    /// `t5` or the top bar's Status button: opens it, or brings it to the front, with the
-    /// keyboard in its first control.
+    /// `t5` or a link to it: the keyboard goes to its first control.
     pub fn open(&mut self) {
-        self.shown = true;
-        self.to_front = true;
         self.keyboard_wanted = true;
-    }
-
-    /// Closing its window only closes it.
-    pub fn close(&mut self) {
-        self.shown = false;
-        self.had_keyboard = false;
     }
 
     /// Opens it at a request's card: the next step's Answer, or the chat card's Open in Status.
@@ -1010,20 +990,6 @@ impl StatusWindow {
     /// Puts the cursor in the field for a line of the user's own: the next step's Add a line.
     pub fn want_line(&mut self) {
         self.line_wanted = true;
-    }
-
-    pub fn place(&self) -> Option<&WindowPlace> {
-        self.place.as_ref()
-    }
-
-    /// Its window is now at `place`.
-    pub fn moved_to(&mut self, place: WindowPlace) {
-        self.place = Some(place);
-    }
-
-    /// Whether its window is to come to the front, once.
-    pub fn take_to_front(&mut self) -> bool {
-        std::mem::take(&mut self.to_front)
     }
 
     /// Whether its first control is to take the keyboard, once.
@@ -1102,11 +1068,9 @@ impl StatusWindow {
         }
     }
 
-    /// Another model opened: what was typed and unfolded for the last one goes, the window staying
-    /// open where it is.
+    /// Another model opened: what was typed and unfolded for the last one goes.
     pub fn another_model(&mut self) {
-        let place = self.place.take();
-        *self = StatusWindow { shown: self.shown, place, ..StatusWindow::with_place(None) };
+        *self = StatusTab::new();
     }
 
     /// Save on a draft refused, its agent having revised it since: the agent's new text shows above

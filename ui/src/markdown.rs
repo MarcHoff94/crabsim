@@ -244,24 +244,21 @@ fn link_line(line: &str, names: &[&str], out: &mut String, note: &mut impl FnMut
             }
         }
         // The agent's own link, kept whole.
-        if rest.starts_with('[') {
-            if let Some(middle) = rest.find("](") {
-                if let Some(end) = rest[middle..].find(')') {
+        if rest.starts_with('[')
+            && let Some(middle) = rest.find("](")
+                && let Some(end) = rest[middle..].find(')') {
                     out.push_str(&rest[..middle + end + 1]);
                     at += middle + end + 1;
                     continue;
                 }
-            }
-        }
         let before = line[..at].chars().next_back();
-        if !word(before) {
-            if let Some(name) = names.iter().find(|name| rest.starts_with(**name) && !word(rest[name.len()..].chars().next())) {
+        if !word(before)
+            && let Some(name) = names.iter().find(|name| rest.starts_with(**name) && !word(rest[name.len()..].chars().next())) {
                 out.push_str(&format!("[{name}]({})", object_link(name)));
                 note(name);
                 at += name.len();
                 continue;
             }
-        }
         let c = rest.chars().next().expect("not at the end");
         out.push(c);
         at += c.len_utf8();

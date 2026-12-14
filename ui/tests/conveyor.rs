@@ -174,7 +174,7 @@ fn the_object_window_and_the_statistics_window_show_a_conveyors_figures() {
     let value = |label: &str| rows.iter().find(|(name, _)| *name == label).unwrap_or_else(|| panic!("no {label} in {rows:?}")).1.clone();
     assert_eq!(value("Mean crossing"), "00:00:20");
     assert_eq!(value("  partly blocked"), "0.0 %");
-    let parts = ["  start taken", "  room at its start", "  partly blocked"].map(|label| value(label));
+    let parts = ["  start taken", "  room at its start", "  partly blocked"].map(value);
     assert!(parts.iter().all(|part| part.ends_with('%')), "{parts:?}");
     let details = inspection.details.clone().unwrap();
     assert!(!crabsim_ui::view::fill_bars(details.fill.as_ref().unwrap()).is_empty(), "its fill histogram, as a Buffer's");

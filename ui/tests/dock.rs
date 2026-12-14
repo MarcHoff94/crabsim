@@ -76,3 +76,13 @@ fn the_dock_is_kept_in_window_json_and_never_opens_maximized() {
     assert!(read.showing(DockTab::Log) && !read.maximized());
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn each_tabs_question_mark_says_what_it_is_for_in_one_or_two_sentences() {
+    use crabsim_ui::dock::DockTab;
+    for tab in DockTab::ALL {
+        let about = tab.about();
+        let sentences = about.matches(". ").count() + usize::from(about.ends_with('.'));
+        assert!((1..=2).contains(&sentences), "{}: {about}", tab.name());
+    }
+}

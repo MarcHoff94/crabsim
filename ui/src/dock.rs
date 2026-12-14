@@ -38,6 +38,16 @@ impl DockTab {
         }
     }
 
+    /// What the tab is for, a line or two for its ? (spec issue 297, PR 7).
+    pub fn about(self) -> &'static str {
+        match self {
+            DockTab::MustDo => "The model's stages from draft to validated, the requests agents made that wait for your answer, and the lines agreed with what the latest check found. The next step says what to do now.",
+            DockTab::Results => "The run's figures at shown time, the same an agent reads: throughput, lead times, the likely bottleneck with its neighbours as evidence and every object's shares of time. After five measuring periods each has a 95% interval.",
+            DockTab::Runs => "Every run of this models folder, newest first, an experiment's variants under its base. A click on an experiment opens its table, each variant against the base.",
+            DockTab::Log => "The lines the model's code wrote, up to shown time. Save keeps them in logs/ in the models folder.",
+        }
+    }
+
     /// Its key in `window.json`.
     fn key(self) -> &'static str {
         match self {

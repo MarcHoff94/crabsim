@@ -33,11 +33,11 @@ use crabsim_ui::view::{
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
     wall_time_roughly,
 };
-use crabsim_ui::keys::{Command, Direction, Key, Keys, PromptKind};
+use crabsim_ui::keys::{Command, Direction, Key, Keys, Opens, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
 use crabsim_ui::paths::{Paths, Strategy, Weigh};
 use crabsim_ui::dock::{BottomDock, DockTab};
-use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Palette};
+use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
@@ -70,7 +70,7 @@ struct Opts {
     /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
     /// and the agent's own login, instead of the one you chose in the chat. Left out, the chat
     /// starts the agent you chose from the ACP registry, and offers the registry's agents until
-    /// you have. Nothing starts until the chat is opened (t6).
+    /// you have. Nothing starts until the chat is opened (t9).
     #[arg(long)]
     agent: Option<String>,
     /// The folder crabsim installs agents into and keeps the one you chose in, when not crabsim's
@@ -370,6 +370,7 @@ fn main() {
             keys_help: false,
             palette: Palette::default(),
             palette_chosen: None,
+            dock_explained: false,
             field_had_keyboard: false,
             cursor: None,
             confirm_line: None,
@@ -502,7 +503,7 @@ fn chat_window(
                     position,
                     resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
                     resize_constraints: bevy::window::WindowResizeConstraints { min_width: CHAT_NARROWEST, min_height: CHAT_WINDOW_LOWEST, ..default() },
-                    // Brought to the front once it is there, below, as `t6` brings it later: Bevy
+                    // Brought to the front once it is there, below, as `t9` brings it later: Bevy
                     // takes a new window as focused already, so it would never ask to focus it.
                     focused: false,
                     ..default()
@@ -519,7 +520,7 @@ fn chat_window(
         }
         _ => {}
     }
-    // t6, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
+    // t9, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
     // soon as there is one, a window opened this frame being there the next. Esc in its own window
     // gives the keys back to the canvas, in the main window.
     let primary = windows.iter().find(|(.., primary)| *primary).map(|(entity, ..)| entity);
@@ -1077,6 +1078,8 @@ struct Ui {
     palette: Palette,
     /// What the palette's Enter or click asked, done at the start of the next frame with the keys.
     palette_chosen: Option<PaletteEnter>,
+    /// The dock's ? clicked: what its open tab is for shows under its tabs.
+    dock_explained: bool,
     /// Whether a widget had the keyboard as the last frame ended. egui gives it up on Escape
     /// before a frame begins, so this is how Esc in a field is told from Esc on the canvas.
     field_had_keyboard: bool,
@@ -3319,7 +3322,7 @@ fn several_view(
         });
         if ui
             .button("Attach them")
-            .on_hover_text("Line them up in flow order: the first stays where it is, and each of the others moves and turns so its end meets the one before it. At least one of each two must be a conveyor")
+            .on_hover_text("Line them up in flow order, each moving and turning so its end meets the one before it. At least one of each two must be a conveyor")
             .clicked()
         {
             asked = Some(SeveralAsk::Attach);
@@ -4487,12 +4490,15 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             .as_ref()
             .and_then(|inspection| inspector.mu_shown_in(&inspection.contents))
             .map(|mu| (mu, crabsim_ui::decisions::shown(view.picture().decisions_of(mu), workspace.decision_names())));
-        let mut open = true;
-        let mut window = egui::Window::new(egui::RichText::new(&object.name).strong())
-            .id(window_id(stream))
-            .open(&mut open)
-            .default_width(WINDOW_WIDTH);
-        if !inspector.placed {
+        let name = object.name.clone();
+        let kind = object.kind;
+        let mut close = false;
+        // Its own title row, since egui's title bar takes no buttons of ours: dragged by it as by
+        // any empty part of the window. Maximized it is another window, filling the canvas's area,
+        // so the place and size it had wait for Restore.
+        let mut window = egui::Window::new(egui::RichText::new(&name).strong()).title_bar(false).default_width(WINDOW_WIDTH);
+        window = if inspector.maximized { window.id(egui::Id::new(("object window maximized", stream))).fixed_rect(canvas) } else { window.id(window_id(stream)) };
+        if !inspector.placed && !inspector.maximized {
             inspector.placed = true;
             let offset = |corner: egui::Pos2| (corner.x - first_place.x, corner.y - first_place.y);
             let others: Vec<(f32, f32)> = corners.iter().filter(|(other, _)| *other != stream).map(|&(_, corner)| offset(corner)).collect();
@@ -4507,9 +4513,10 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             }
         }
         let shown = window
-            .resizable(true)
+            .resizable(!inspector.maximized)
             .vscroll(true)
             .show(ctx, |window| {
+                close = object_window_title(window, &name, kind, inspector);
                 for ask in object_window_contents(window, stream, inspector, inspection.as_ref(), decisions.as_ref(), editable, running, breakpoint) {
                     asked.push((id, stream, ask));
                 }
@@ -4519,7 +4526,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         {
             ctx.move_to_top(shown.response.layer_id);
         }
-        if !open {
+        if close {
             closed.push(stream);
         }
     }
@@ -4563,6 +4570,32 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             WindowAsk::MakeClass => ui.asking = Some(Asking { for_what: AskFor::MakeClass { instance: name }, typed: String::new() }),
         }
     }
+}
+
+/// An object window's title row: its name, and from the right close, Maximize or Restore, and ?,
+/// which shows what the object is under it (spec issue 297, PR 7). Says whether close was clicked.
+fn object_window_title(window: &mut egui::Ui, name: &str, kind: crabsim::ObjectKind, inspector: &mut crabsim_ui::inspector::Inspector) -> bool {
+    let mut close = false;
+    window.horizontal(|row| {
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            close = row.small_button("\u{d7}").on_hover_text("Close this window, as W does").clicked();
+            let (words, hint) = if inspector.maximized { ("Restore", "Back to its place and size") } else { ("Maximize", "Fill the canvas's area") };
+            if row.small_button(words).on_hover_text(hint).clicked() {
+                inspector.maximized = !inspector.maximized;
+            }
+            if row.selectable_label(inspector.explained, "?").on_hover_text("What this is").clicked() {
+                inspector.explained = !inspector.explained;
+            }
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                row.add(egui::Label::new(egui::RichText::new(name).strong().size(theme::TEXT_SIZE + 2.0)).truncate().selectable(false));
+            });
+        });
+    });
+    if inspector.explained {
+        window.label(egui::RichText::new(help::about(kind)).weak());
+    }
+    window.separator();
+    close
 }
 
 /// What an object window shows, in its sections, in order. Returns what it was asked for.
@@ -5033,7 +5066,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             if total == 0 {
                 window.horizontal(|row| {
                     row.label(egui::RichText::new("The lines your model's code logs show here as the run computes them.").weak());
-                    performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
+                    performance = row.small_button("Performance").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
                 });
                 if performance {
                     ui.performance_open = true;
@@ -5049,7 +5082,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             }
             window.horizontal(|row| {
                 row.label(egui::RichText::new(about).weak());
-                performance = row.small_button("Performance  (t8)").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
+                performance = row.small_button("Performance").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
                 let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
                 if save.clicked() {
                     let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
@@ -5842,7 +5875,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             } else {
                 row.label(text.weak())
             };
-            label.on_hover_text("Draft until a run without randomness meets every agreed verification line; verified then; validated once an experiment with randomness also meets the agreed validation lines. crabsim sets it from its checks");
+            label.on_hover_text("Verified once a run without randomness meets the verification lines, validated once an experiment meets the validation lines. crabsim sets it");
         }
     });
     let mut first_control: Option<egui::Response> = None;
@@ -6646,7 +6679,7 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
                 })
                 .response
                 .on_hover_text(
-                    "How the time from a repair to the next failure is spread: exponential, constant or Erlang with the mean the availability gives, or given whole with its mean, setting the availability",
+                    "How the time from a repair to the next failure is spread: exponential, constant or Erlang with the availability's mean, or given whole",
                 );
             });
             egui::Grid::new(("profile", salt, place)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
@@ -6936,7 +6969,7 @@ fn path_fields(ui: &mut egui::Ui, rows: &mut crabsim_ui::attributes::PathRows, l
         rows.refresh_text();
     }
     ui.horizontal(|line| {
-        line.label("Whole path").on_hover_text("The path in one line: segments separated by commas, a number a straight, such as 4, arc 2 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5. Negative angles, radii and turns go right");
+        line.label("Whole path").on_hover_text("The path in one line, segments separated by commas, such as 4, arc 2 90, helix 1.2 2 rise 3. Negative angles and turns go right");
         let field = line.add(egui::TextEdit::singleline(&mut rows.text).hint_text("such as 4, arc 2 90").desired_width(220.0));
         if field.lost_focus() {
             let before = rows.rows.clone();
@@ -7342,24 +7375,18 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::Tab(place) => {
-            // Until PR 7 of spec issue 297 numbers them again: t1 the Models panel, t3 the Paths
-            // settings, t4 Settings with the agents, and the dock's tabs t5 what the model must
-            // do, t2 Results, t9 Runs and t7 Log.
-            match place.clamp(1, 9) {
-                1 => show_place(ui, Place::Models),
-                2 => show_tab(ui, DockTab::Results),
-                3 => ui.paths_open = true,
-                4 => show_place(ui, Place::Settings),
-                9 => show_tab(ui, DockTab::Runs),
-                7 => show_tab(ui, DockTab::Log),
-                8 => ui.performance_open = true,
-                6 => {
+            match crabsim_ui::keys::t_key(place) {
+                Opens::Place(place) => show_place(ui, place),
+                Opens::Tab(DockTab::MustDo) => open_status(ui),
+                Opens::Tab(tab) => show_tab(ui, tab),
+                Opens::Chat => {
                     ui.chat.open();
                     open_the_chat(ui);
                     ui.chat.want_keyboard();
                 }
-                _ => open_status(ui),
             }
+            // For one release, the line at the foot of the canvas says where a key's old place went.
+            ui.key_note = crabsim_ui::keys::t_key_moved(place).map(str::to_string);
         }
         // With an instance selected, Enter opens its window at its first field.
         Command::Edit if ui.view.selected().is_some() && ui.view.selected_connection().is_none() => {
@@ -7766,6 +7793,14 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
             show_tab(ui, DockTab::Results);
             run_key(ctx, ui, session, Command::Centre, wall)
         }
+        PaletteEnter::Act(PaletteAction::Open(opening)) => {
+            match opening {
+                Opening::Settings => show_place(ui, Place::Settings),
+                Opening::Paths => ui.paths_open = true,
+                Opening::Performance => ui.performance_open = true,
+            }
+            None
+        }
         PaletteEnter::Act(PaletteAction::OpenClass(class)) => {
             let values = ui.workspace.class_attributes(&class);
             ui.class_selected = Some((class.clone(), values));
@@ -7935,7 +7970,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("u  Ctrl+R", "undo the last change to the model, redo it: 3u undoes three. The History panel lists the changes"),
             ],
         ),
-        ("Panels", &[("t1 t3 t4", "the Models panel, the Paths settings, and Settings with the agents"), ("t2", "the dock's Results"), ("t5", "the dock's What the model must do, at the next step, Esc giving the keys back"), ("t6", "the chat, with the cursor in it"), ("t7", "the dock's Log of the model's code"), ("t8", "the Performance window"), ("t9", "the dock's Runs, an experiment's variants under it"), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
+        ("Panels", &[("t1 t2 t3 t4", "the rail's Study, Models, Libraries and History"), ("t5 t6 t7 t8", "the dock's What the model must do (at the next step, Esc giving the keys back), Results, Runs and Log"), ("t9", "the chat, with the cursor in it"), ("", "The t keys were numbered again in this release: one pressed says where its old place went."), ("C", "show or hide the chat"), ("In the chat", "Enter sends, Shift+Enter starts a new line, Esc stops the agent while it works and otherwise gives the keys back"), ("Enter", "into the selection's first field, in its window, then Tab on"), ("o", "open a model file")]),
         ("Find", &[("Ctrl K", "the palette: find an object, class, command or result, or : for a command line"), ("/", "search by name, then n and N for the next and previous"), ("e", "go to a value, such as proc or Station 3.proc")]),
         ("Help", &[("?", "this list")]),
     ];
@@ -8252,7 +8287,7 @@ fn time_rules_field(ui: &mut egui::Ui, rules: &mut Option<String>) {
     let mut ruled = rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
-        .on_hover_text("When/then lines read in order as an MU enters, the first that holds giving its time, such as `when class = Frame then 30s` or `when step = Deburr then 1:20`, and `otherwise default`. A work plan step's own time wins for an MU on plan. Below is the Station's own time, for MUs no line gives one")
+        .on_hover_text("When/then lines read in order as an MU enters, the first that holds giving its time, such as `when class = Frame then 30s`. A work plan step's own time wins")
         .changed()
     {
         *rules = ruled.then(|| "otherwise default".to_string());
@@ -8297,14 +8332,14 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
                 }
             })
             .response
-            .on_hover_text("When the function is asked: as the MU wants to leave, or already as it enters, its answer kept until then. A cross conveyor's is always asked as it lets the MU in");
+            .on_hover_text("When it is asked: as the MU wants to leave, or as it enters, its answer kept until then. A cross conveyor always asks as it lets the MU in");
         });
         ui.label(egui::RichText::new("else").weak().small());
     }
     let mut ruled = choice.rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
-        .on_hover_text("When/then lines read in order, the first that holds deciding, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, and `otherwise default`. What's below decides when none holds")
+        .on_hover_text("When/then lines read in order, the first that holds deciding, such as `when class = Frame then smallest working_share`. What's below decides otherwise")
         .changed()
     {
         choice.rules = ruled.then(|| "otherwise default".to_string());
@@ -8314,7 +8349,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
         ui.label(egui::RichText::new("else").weak().small());
     }
     ui.checkbox(&mut choice.by_destination, "By destination").on_hover_text(
-        "Only the successors from which the MU's next destination can be reached, chosen among as below. An MU with no destination, or one none of them reaches, is offered to all",
+        "Only the successors that reach the MU's next destination, chosen among as below. An MU none of them reaches is offered to all",
     );
     if choice.by_destination {
         ui.label(egui::RichText::new("then").weak().small());
@@ -8816,7 +8851,7 @@ const CHAT_STRIP: f32 = 44.0;
 
 /// The chat folded at the window's right edge (spec issue 297, PR 5): a strip with a speech
 /// bubble, a dot while the agent works or waits for an answer, and the agent's name down it. A
-/// click unfolds it, as `C` and `t6` do.
+/// click unfolds it, as `C` and `t9` do.
 fn chat_strip(root: &mut egui::Ui, workspace: &Workspace) -> Option<ChatAsk> {
     let conversation = workspace.chat().map(|chat| chat.conversation());
     let name = conversation.and_then(|conversation| conversation.header().agent.clone()).unwrap_or_else(|| "Chat".to_string());
@@ -8944,7 +8979,7 @@ fn within_width<R>(panel: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 /// field to write in, at the foot.
 fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], state: &mut ChatPanel, markdown: &mut egui_commonmark::CommonMarkCache) -> Option<ChatAsk> {
     let mut asked = None;
-    // `t6`, a Stop or a new agent, in whichever window draws the chat.
+    // `t9`, a Stop or a new agent, in whichever window draws the chat.
     if state.take_keyboard_wish() {
         want_focus(panel.ctx(), "chat");
     }
@@ -9774,7 +9809,7 @@ fn profile_menu(row: &mut egui::Ui, workspace: &Workspace, asked: &mut Option<Ch
             }
         })
         .response
-        .on_hover_text("The agent profile: which agent, skills and tools the chat's agent has, and its first message. Profiles are files in agent/profiles/ in this models folder or your crabsim folder");
+        .on_hover_text("Which agent, skills and tools the chat's agent has, and its first message. Profiles are files in agent/profiles/");
 }
 
 fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
@@ -10143,12 +10178,14 @@ const DOCK_TABS_HEIGHT: f32 = 40.0;
 enum DockClick {
     Once(DockTab),
     Twice(DockTab),
+    /// The ? beside Maximize: what the open tab is for, under the tabs.
+    Help,
 }
 
 /// The dock's row of tabs, with fold and Maximize on the right. The buttons are placed first, from
 /// the right, and the tabs scroll sideways in the room they leave, so in a narrow window the two
 /// never draw over each other.
-fn dock_tabs(dock: &mut egui::Ui, bottom: &BottomDock, waiting: usize) -> Option<DockClick> {
+fn dock_tabs(dock: &mut egui::Ui, bottom: &BottomDock, waiting: usize, explained: bool) -> Option<DockClick> {
     let mut asked = None;
     dock.horizontal(|row| {
         row.set_min_height(DOCK_TABS_HEIGHT - 10.0);
@@ -10161,6 +10198,9 @@ fn dock_tabs(dock: &mut egui::Ui, bottom: &BottomDock, waiting: usize) -> Option
                 let (words, hint) = if bottom.maximized() { ("Restore", "Back to the height dragged to") } else { ("Maximize", "Over the canvas, as a double-click on a tab does") };
                 if row.small_button(words).on_hover_text(hint).clicked() {
                     asked = Some(DockClick::Twice(bottom.open()));
+                }
+                if row.selectable_label(explained, "?").on_hover_text("What this tab is for").clicked() {
+                    asked = Some(DockClick::Help);
                 }
             }
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
@@ -10210,13 +10250,17 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
     let shown = panel.frame(frame).show(root, |dock| {
         dock.set_min_width(dock.available_width());
         let waiting = ui.workspace.waiting_for_user();
-        match dock_tabs(dock, &ui.bottom, waiting) {
+        match dock_tabs(dock, &ui.bottom, waiting, ui.dock_explained) {
             Some(DockClick::Once(tab)) => clicked = Some(tab),
             Some(DockClick::Twice(tab)) => double = Some(tab),
+            Some(DockClick::Help) => ui.dock_explained = !ui.dock_explained,
             None => {}
         }
         if ui.bottom.folded() {
             return;
+        }
+        if ui.dock_explained {
+            dock.label(egui::RichText::new(ui.bottom.open().about()).weak());
         }
         dock.separator();
         match ui.bottom.open() {
@@ -10428,7 +10472,7 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
                     }
                 }
                 let more = if ui.paths_open { "Paths \u{25be}" } else { "Paths \u{25b8}" };
-                if row.selectable_label(ui.paths_open, more).on_hover_text("What routes and weights weigh, the route's ends and the routes found (t3).").clicked() {
+                if row.selectable_label(ui.paths_open, more).on_hover_text("What routes and weights weigh, the route's ends and the routes found.").clicked() {
                     ui.paths_open = !ui.paths_open;
                 }
             });
@@ -10630,7 +10674,7 @@ mod tests {
         want_focus(&ctx, "chat");
         frame(Vec::new(), &mut panel);
         frame(Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat");
         let typed = vec![egui::Event::Text("Add a Buffer".into()), key(egui::Key::Enter, egui::Modifiers::SHIFT), egui::Event::Text("before the Press".into())];
         assert!(frame(typed, &mut panel).is_none(), "Shift+Enter doesn't send");
         assert_eq!(panel.draft, "Add a Buffer\nbefore the Press");
@@ -10856,6 +10900,32 @@ mod tests {
     /// In a dock as narrow as the canvas left of a widened chat, Maximize and the fold button
     /// keep their place on the right and the tabs never draw under them (seen in the window on
     /// 2026-12-14, Maximize over the Runs tab).
+    /// Every hover text written in the window is one or two sentences, at most 160 characters:
+    /// the rest goes behind a ? (spec issue 297, PR 7, Marcus on 2026-12-13).
+    #[test]
+    fn every_hover_text_is_one_or_two_short_sentences() {
+        let source = include_str!("main.rs");
+        let source = &source[..source.find("\n#[cfg(test)]").unwrap_or(source.len())];
+        let mut long = Vec::new();
+        let mut rest = source;
+        while let Some(at) = rest.find("hover_text(") {
+            rest = &rest[at + "hover_text(".len()..];
+            let text = rest.trim_start().trim_start_matches('&').trim_start_matches("format!(").trim_start();
+            let Some(text) = text.strip_prefix('"') else { continue };
+            let mut end = 0;
+            let bytes = text.as_bytes();
+            while end < bytes.len() && !(bytes[end] == b'"' && (end == 0 || bytes[end - 1] != b'\\')) {
+                end += 1;
+            }
+            let text = &text[..end];
+            let sentences = text.matches(". ").count() + usize::from(text.trim_end().ends_with('.')).max(1);
+            if sentences > 2 || text.chars().count() > 160 {
+                long.push(format!("{} characters, {sentences} sentences: {text}", text.chars().count()));
+            }
+        }
+        assert!(long.is_empty(), "{}", long.join("\n"));
+    }
+
     #[test]
     fn the_docks_buttons_never_draw_over_its_tabs_when_it_is_narrow() {
         let ctx = styled();
@@ -10866,7 +10936,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0))), ..Default::default() };
                 output = Some(ctx.run_ui(input, |root| {
                     egui::CentralPanel::default().show(root, |panel| {
-                        let _ = dock_tabs(panel, &dock, 2);
+                        let _ = dock_tabs(panel, &dock, 2, false);
                     });
                 }));
             }
@@ -10944,7 +11014,7 @@ mod tests {
         for _ in 0..3 {
             frame(&workspace, true, "after the reply", &mut problems);
         }
-        // C, then t6.
+        // C, then t9.
         frame(&workspace, false, "hidden", &mut problems);
         for _ in 0..3 {
             frame(&workspace, true, "after reopening", &mut problems);
@@ -11037,7 +11107,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// The chat's keys popped out: `t6` puts the cursor in its own window's field, Enter sends with
+    /// The chat's keys popped out: `t9` puts the cursor in its own window's field, Enter sends with
     /// the chips, Esc stops the agent while it works, the cursor staying, and otherwise gives the
     /// keys back to the canvas in the main window, and Dock and Hide are there as when docked.
     #[test]
@@ -11057,11 +11127,11 @@ mod tests {
         };
         panel.open();
         panel.pop_out();
-        // t6 in the main window.
+        // t9 in the main window.
         panel.want_keyboard();
         frame(&workspace, Vec::new(), &mut panel);
         frame(&workspace, Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat's own window");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat's own window");
         assert!(!panel.take_keyboard_wish(), "taken by the window that drew it");
         frame(&workspace, vec![egui::Event::Text("Which station is the bottleneck?".into())], &mut panel);
         let asked = frame(&workspace, vec![key(egui::Key::Enter)], &mut panel);
@@ -11409,11 +11479,11 @@ mod tests {
             let _ = ctx.run_ui(input, |root| asked = chat_side_panel(root, &workspace, &[], panel, &mut markdown));
             asked
         };
-        // t6
+        // t9
         want_focus(&ctx, "chat");
         frame(Vec::new(), &mut panel);
         frame(Vec::new(), &mut panel);
-        assert!(panel.had_keyboard, "t6 puts the cursor in the chat after its agent ended too");
+        assert!(panel.had_keyboard, "t9 puts the cursor in the chat after its agent ended too");
         assert!(ctx.memory(|memory| memory.focused().is_some()), "so the canvas, which takes keys while nothing has the keyboard, doesn't");
         assert!(frame(vec![egui::Event::Text("Try again".into())], &mut panel).is_none());
         assert_eq!(panel.draft, "Try again");

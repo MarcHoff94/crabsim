@@ -2772,9 +2772,11 @@ dependencies = [
  "crabsim-model",
  "dirs",
  "egui_commonmark",
+ "image",
  "serde_json",
  "sha2 0.11.1",
  "ureq",
+ "winit",
 ]
 
 [[package]]

@@ -679,7 +679,13 @@ impl MaterialFlow for SingleStation {
 	/// other Station takes any MU it has room for.
 	fn accepts(&self, offer: &crate::flows::Offer, _now: SimTime) -> bool {
 		if self.selects {
-			return self.takes_offer(offer);
+			return self.takes_offer(offer, Default::default());
+		}
+		self.is_entrance_allowed()
+	}
+	fn accepts_with(&self, offer: &crate::flows::Offer, _now: SimTime, context: &crate::event::EventContext) -> bool {
+		if self.selects {
+			return self.takes_offer(offer, context.mu_facts());
 		}
 		self.is_entrance_allowed()
 	}

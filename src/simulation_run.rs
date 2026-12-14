@@ -25,6 +25,8 @@ struct RunExtras {
     /// The carriers' capacities, in a model that can carry (ADR 0036), carrying nothing: what
     /// every context starts from.
     loads: Option<crate::loads::Loads>,
+    /// The MU attributes declared, in a model with any (ADR 0036): no MU having values yet.
+    values: Option<crate::attributes::MuValues>,
 }
 
 /// What a bounded advance did.
@@ -164,7 +166,7 @@ impl SimulationRun {
         self.expectations.get_or_insert_with(Box::default).watches =
             (!watches.is_empty()).then(|| crate::watch::Watching::new(watches));
         if self.expectations.as_ref().is_some_and(|extras| {
-            extras.watches.is_none() && extras.times.is_none() && extras.loads.is_none()
+            extras.watches.is_none() && extras.times.is_none() && extras.loads.is_none() && extras.values.is_none()
         }) {
             self.expectations = None;
         }
@@ -238,6 +240,7 @@ impl SimulationRun {
                     .as_ref()
                     .and_then(|extras| extras.loads.as_ref()),
             )
+            .with_values(self.expectations.as_ref().and_then(|extras| extras.values.as_ref()))
     }
 
     /// Lets the run's MUs carry others (ADR 0036): a carrier of each MU kind carries up to its
@@ -245,6 +248,13 @@ impl SimulationRun {
     pub(crate) fn attach_loads(&mut self, capacities: Vec<u32>) {
         self.expectations.get_or_insert_with(Box::default).loads =
             Some(crate::loads::Loads::new(Arc::new(capacities)));
+        self.context = self.default_context();
+    }
+
+    /// Gives the run's MUs attributes (ADR 0036): each made with its class's defaults and its
+    /// Source's values. Only a model declaring some has a table of values.
+    pub(crate) fn attach_values(&mut self, declared: crate::attributes::Declared) {
+        self.expectations.get_or_insert_with(Box::default).values = Some(crate::attributes::MuValues::new(Arc::new(declared)));
         self.context = self.default_context();
     }
 
@@ -721,7 +731,7 @@ impl SimulationRun {
         let in_buffers: usize = self.objects.iter().map(|object| if let ModelObject::Buffer(buffer) = object { buffer.content_bytes() } else { 0 }).sum();
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
-        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes);
+        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes);
         (size_of::<SimulationRun>()
             + objects
             + periods
@@ -816,6 +826,7 @@ impl SimulationRun {
                 .context
                 .loads()
                 .map_or_else(Vec::new, crate::loads::Loads::report),
+            attributes: self.context.values().map_or_else(Vec::new, crate::attributes::MuValues::report),
         }
     }
 
@@ -1092,6 +1103,122 @@ impl HookRun<'_> {
         done
     }
 
+    /// The MU's value of an attribute, if it is in the run and its class has it (ADR 0036).
+    pub fn mu_value(&self, mu: u32, attribute: crate::attributes::AttributeId) -> Option<f64> {
+        self.run.context.mu_value(mu, attribute)
+    }
+
+    /// The MUs on the carrier `mu`, in place order, each with its place (ADR 0036).
+    pub fn load_of(&self, mu: u32) -> Vec<(u32, u32)> {
+        self.run.context.loads().map_or_else(Vec::new, |loads| loads.load_of(mu).iter().map(|carried| (carried.place, carried.mu.id)).collect())
+    }
+
+    pub fn set_mu_value(&mut self, mu: u32, attribute: crate::attributes::AttributeId, value: f64) -> Result<(), Refusal> {
+        let done = self.set_mu_value_unnoted(mu, attribute, value);
+        self.note_action(crate::hooks::Action::SetValue { mu, attribute, value }, &done);
+        done
+    }
+
+    pub fn load_onto(&mut self, mu: u32, carrier: u32, place: Option<u32>) -> Result<(), Refusal> {
+        let done = self.load_onto_unnoted(mu, carrier, place);
+        self.note_action(crate::hooks::Action::LoadOnto { mu, carrier, place }, &done);
+        done
+    }
+
+    pub fn unload_to(&mut self, mu: u32, to: u32) -> Result<(), Refusal> {
+        let done = self.unload_to_unnoted(mu, to);
+        self.note_action(crate::hooks::Action::UnloadTo { mu, to }, &done);
+        done
+    }
+
+    /// Sets the MU's value of an attribute its class has.
+    fn set_mu_value_unnoted(&mut self, mu: u32, attribute: crate::attributes::AttributeId, value: f64) -> Result<(), Refusal> {
+        self.allow(false)?;
+        self.holder(mu)?;
+        let values = self.run.context.values_mut().ok_or_else(|| Refusal::new("the model's MU classes have no attributes"))?;
+        if values.set(mu, attribute, value) { Ok(()) } else { Err(Refusal::new(format!("MU {mu}'s class has no attribute {attribute}"))) }
+    }
+
+    /// Takes the MU out of the object holding it, whatever it is doing, and loads it onto the
+    /// carrier `carrier`, which an object holds, at `place` or its first free place (ADR 0036).
+    fn load_onto_unnoted(&mut self, mu: u32, carrier: u32, place: Option<u32>) -> Result<(), Refusal> {
+        self.allow(true)?;
+        if mu == carrier {
+            return Err(Refusal::new(format!("MU {mu} can't carry itself")));
+        }
+        let from = self.holder(mu)?;
+        let run = &mut *self.run;
+        let now = run.time;
+        let Some(loads) = run.context.loads() else {
+            return Err(Refusal::new("no MU class of the model has a capacity, so nothing can carry"));
+        };
+        if loads.carrier_of(mu).is_some() {
+            return Err(Refusal::new(format!("MU {mu} is on a carrier: unload it first")));
+        }
+        if loads.carrier_of(carrier).is_some() {
+            return Err(Refusal::new(format!("MU {carrier} is itself carried: load onto an MU an object holds")));
+        }
+        let Some(at) = run.location_of(carrier) else {
+            return Err(Refusal::new(format!("MU {carrier} isn't in the run")));
+        };
+        let held = run.objects[at as usize].report(now);
+        let Some(kind) = held.contents.iter().position(|&held| held == carrier).and_then(|at| held.content_kinds.get(at).copied()) else {
+            return Err(Refusal::new(format!("object {at} doesn't hold MU {carrier}")));
+        };
+        let carrier_mu = crate::flows::MoveableUnit::new(carrier, SimTime::ZERO, kind);
+        let Some(loads) = run.context.loads() else { unreachable!("checked above") };
+        let free = loads.free_places(&carrier_mu);
+        match place {
+            Some(place) if place >= loads.capacity(kind) || loads.load_of(carrier).iter().any(|carried| carried.place == place) => {
+                return Err(Refusal::new(format!("MU {carrier} has no free place {place}")));
+            }
+            None if free == 0 => return Err(Refusal::new(format!("MU {carrier} has no free place"))),
+            _ => {}
+        }
+        let (before, from_object) = run.objects.split_at_mut(from as usize);
+        let (object, after) = from_object.split_at_mut(1);
+        let mut others = OtherObjects::new(before, after);
+        let taken = object[0].take_out(mu, &mut run.context, &mut others)?;
+        if let Some(Distributing::Code(coded)) = object[0].distribution_mut() {
+            coded.forget_mu(mu);
+        }
+        // It goes to the carrier's object first, as a view sees it, then onto the carrier.
+        if from != at {
+            run.context.record(crate::report::OccurrenceKind::MuMoved { mu_id: mu, from, to: at });
+        }
+        run.context.load(&carrier_mu, taken, place, at).map_err(|_| Refusal::new(format!("MU {carrier} has no room for MU {mu}")))?;
+        run.queue_scheduled();
+        Ok(())
+    }
+
+    /// Takes the carried MU off its carrier into an object that takes it now, connected or not
+    /// (ADR 0036), with what it carries in turn.
+    fn unload_to_unnoted(&mut self, mu: u32, to: u32) -> Result<(), Refusal> {
+        self.allow(true)?;
+        self.exists(to)?;
+        let run = &mut *self.run;
+        if run.context.loads().and_then(|loads| loads.carrier_of(mu)).is_none() {
+            return Err(Refusal::new(format!("MU {mu} isn't on a carrier")));
+        }
+        let target = &run.objects[to as usize];
+        if target.reads_mu_kind() {
+            return Err(Refusal::new(format!("object {to} is a conveyor: unload onto a Station, Buffer or Drain, then move it")));
+        }
+        if !target.is_entrance_allowed() {
+            return Err(Refusal::new(format!("object {to} doesn't take an MU now")));
+        }
+        let unloaded = run.context.unload(mu, to).expect("checked it is carried");
+        let (before, to_object) = run.objects.split_at_mut(to as usize);
+        let (object, after) = to_object.split_at_mut(1);
+        let _ = (before, after);
+        let entered = object[0].enter(unloaded, &mut run.context).expect("an object that takes an MU now takes it");
+        if let Some(entered) = entered {
+            run.context.schedule(entered);
+        }
+        run.queue_scheduled();
+        Ok(())
+    }
+
     fn allow(&self, needs_running: bool) -> Result<(), Refusal> {
         match self.access {
             Access::ReadOnly => Err(Refusal::new("the hook before Reset may only read and log")),
@@ -1137,7 +1264,7 @@ impl HookRun<'_> {
             if target.as_conveyor().and_then(Conveyor::cross).is_some_and(|cross| cross.entry_side(from).is_none()) {
                 return Err(Refusal::new(format!("object {to} is a cross conveyor, which takes an MU only from one of its predecessors, at the side it comes in by")));
             }
-            if !target.accepts(&Offer { kind, from, from_belt: false, crosswise: false }, now) {
+            if !target.accepts_with(&Offer { kind, mu, from, from_belt: false, crosswise: false }, now, &run.context) {
                 return Err(Refusal::new(format!("object {to} doesn't take MU {mu} now")));
             }
         } else if !target.is_entrance_allowed() {

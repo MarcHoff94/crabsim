@@ -111,6 +111,8 @@ pub struct ModelDescription {
     /// How many MUs a carrier of each MU kind carries, by `MuKindId` (ADR 0036): 0, or past the
     /// end, for a kind that carries nothing.
     capacities: Vec<u32>,
+    /// What the model says about MU attributes (ADR 0036): each kind's, and each Source's values.
+    attributes: crate::attributes::Declared,
 }
 
 impl Default for ModelDescription {
@@ -128,6 +130,7 @@ impl Default for ModelDescription {
             rules: Vec::new(),
             times: Vec::new(),
             capacities: Vec::new(),
+            attributes: Default::default(),
         }
     }
 }
@@ -349,6 +352,35 @@ impl ModelDescription {
         }
     }
 
+    /// Declares an attribute on MUs of `kind`, with its default for each new MU (ADR 0036, issue
+    /// 198): every value is an `f64` (`crabsim::attributes`). Declaring it again changes its default.
+    pub fn declare_attribute(&mut self, kind: MuKindId, attribute: crate::attributes::AttributeId, default: f64) {
+        let at = usize::from(kind);
+        if self.attributes.by_kind.len() <= at {
+            self.attributes.by_kind.resize(at + 1, Vec::new());
+        }
+        let declared = &mut self.attributes.by_kind[at];
+        match declared.iter_mut().find(|(id, _)| *id == attribute) {
+            Some(slot) => slot.1 = default,
+            None => declared.push((attribute, default)),
+        }
+    }
+
+    /// The attributes MUs of `kind` have, with their defaults.
+    pub fn attributes_of(&self, kind: MuKindId) -> &[(crate::attributes::AttributeId, f64)] {
+        self.attributes.of_kind(kind)
+    }
+
+    /// Gives every MU the Source `id` makes these values rather than its class's defaults: a value,
+    /// or 1, 2, 3 and on (ADR 0036). An attribute its class lacks is left out.
+    pub fn set_source_values(&mut self, id: u32, values: Vec<(crate::attributes::AttributeId, crate::attributes::SourceValue)>) {
+        if values.is_empty() {
+            self.attributes.by_source.remove(&id);
+        } else {
+            self.attributes.by_source.insert(id, values);
+        }
+    }
+
     /// Whether its MUs can carry others: a kind has a capacity, or a Station loads or unloads.
     fn carries(&self) -> bool {
         self.capacities.iter().any(|&places| places > 0) || self.objects.iter().any(|object| matches!(object, ModelObject::Station(station) if station.join().is_some()))
@@ -505,7 +537,7 @@ impl ModelDescription {
     /// Makes an interruption of a Buffer freeze the dwelling time of its MUs, rather than let it
     /// run on, which is the default.
     pub fn set_stop_freezes_dwelling(&mut self, id: u32, freezes: bool) {
-        self.buffer_mut(id).stop_freezes_dwelling = freezes;
+        self.buffer_mut(id).set_stop_freezes_dwelling(freezes);
     }
 
     /// Gives an object these failure profiles, replacing any it had, which for a Station
@@ -671,6 +703,14 @@ impl ModelDescription {
 
     fn build_with(&self, seed: u64, deterministic: bool) -> SimulationRun {
         let mut objects = self.objects.clone();
+        // A Buffer before an Assembly station offers its next ready MU when its first is refused,
+        // which a station matching its parts may do (ADR 0036).
+        let selecting: Vec<bool> = objects.iter().map(|object| matches!(object, ModelObject::Station(station) if station.selects)).collect();
+        for object in &mut objects {
+            if let ModelObject::Buffer(buffer) = object {
+                buffer.set_offers_matches(buffer.succ.iter().any(|&successor| selecting.get(successor as usize).copied().unwrap_or(false)));
+            }
+        }
         if deterministic {
             for object in &mut objects {
                 object.set_failure_profiles(Vec::new());
@@ -715,6 +755,9 @@ impl ModelDescription {
         );
         if self.carries() {
             run.attach_loads(self.capacities.clone());
+        }
+        if self.attributes.by_kind.iter().any(|declared| !declared.is_empty()) {
+            run.attach_values(self.attributes.clone());
         }
         if !self.hook_table.is_empty() {
             let hooks = self.hooks.clone().expect("a model with hooks has user code: set it with set_hooks");

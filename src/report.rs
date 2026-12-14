@@ -430,6 +430,9 @@ pub struct RunState {
     /// What each carrier in the run carries, nested carriers included, in order of the carriers'
     /// ids (ADR 0036). Empty for a run whose carriers carry nothing.
     pub loads: Vec<LoadState>,
+    /// Every MU in the run with attributes and their values, by id (ADR 0036). Empty for a model
+    /// that declares none.
+    pub attributes: Vec<crate::attributes::MuAttributes>,
 }
 
 impl RunState {

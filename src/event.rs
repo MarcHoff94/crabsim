@@ -83,6 +83,8 @@ struct Extras {
     stop_next: bool,
     /// What each carrier carries (ADR 0036), in a run whose model can carry.
     loads: Option<crate::loads::Loads>,
+    /// Every MU's attributes (ADR 0036), in a run whose model declares any.
+    values: Option<crate::attributes::MuValues>,
     /// Why the object handling the event failed, when it can say more than that it failed: the run
     /// reports this rather than `RunError::ObjectFailed`.
     failure: Option<crate::error::RunError>,
@@ -140,6 +142,7 @@ impl EventContext {
                 && !extras.resuming
                 && !extras.stop_next
                 && extras.loads.is_none()
+                && extras.values.is_none()
                 && extras.failure.is_none()
         }) {
             self.expectations = None;
@@ -168,6 +171,56 @@ impl EventContext {
         self.extras().loads = loads.map(crate::loads::Loads::fresh);
         self.tidy_extras();
         self
+    }
+
+    /// The same, no MU having values yet, with the attributes `values` declares, in a model that
+    /// declares any (ADR 0036).
+    pub(crate) fn with_values(mut self, values: Option<&crate::attributes::MuValues>) -> EventContext {
+        self.extras().values = values.map(crate::attributes::MuValues::fresh);
+        self.tidy_extras();
+        self
+    }
+
+    /// What a rule reads of an MU beyond itself: its attributes and load (ADR 0036).
+    pub(crate) fn mu_facts(&self) -> crate::rules::MuFacts<'_> {
+        crate::rules::MuFacts { values: self.values(), loads: self.loads() }
+    }
+
+    /// Every MU's attributes, in a run whose model declares any.
+    pub fn values(&self) -> Option<&crate::attributes::MuValues> {
+        self.expectations.as_ref().and_then(|extras| extras.values.as_ref())
+    }
+
+    pub(crate) fn values_mut(&mut self) -> Option<&mut crate::attributes::MuValues> {
+        self.expectations.as_mut().and_then(|extras| extras.values.as_mut())
+    }
+
+    /// The MU's value of `attribute`, if the run has values and its class the attribute.
+    pub fn mu_value(&self, mu: u32, attribute: crate::attributes::AttributeId) -> Option<f64> {
+        self.values()?.get(mu, attribute)
+    }
+
+    /// A Source made `mu`: it gets its class's attributes, if the run has any (ADR 0036). Called
+    /// behind the one check of `decides_times`, so a run without extras pays nothing more.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn made_with_extras(&mut self, mu: &crate::flows::MoveableUnit, source: u32) {
+        if let Some(values) = self.values_mut() {
+            values.made(mu.id, mu.kind(), source);
+        }
+    }
+
+    /// The MU left the run into a Drain, with everything it carries and every value (ADR 0036).
+    /// Called behind the one check of `decides_times`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn left_with_extras(&mut self, mu: u32) {
+        if self.carries() {
+            self.delete_load(mu);
+        }
+        if let Some(values) = self.values_mut() {
+            values.gone(mu);
+        }
     }
 
     /// What each carrier carries, in a run whose model can carry.
@@ -233,8 +286,14 @@ impl EventContext {
         let Some(loads) = self.loads_mut() else {
             return;
         };
-        for mu in loads.delete_load(carrier) {
+        let deleted = loads.delete_load(carrier);
+        for &mu in &deleted {
             self.locations.gone(mu);
+        }
+        if let Some(values) = self.values_mut() {
+            for mu in deleted {
+                values.gone(mu);
+            }
         }
     }
 

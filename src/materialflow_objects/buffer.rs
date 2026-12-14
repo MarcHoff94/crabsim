@@ -9,7 +9,7 @@ use crate::routing::Arrival;
 use crate::time::SimTime;
 use super::interruptions::{Interruptible, Interruptions};
 use super::flows::{
-    FailureProfile, list_blocked, passes_on_after_hold, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing, EventInterface,
+    FailureProfile, list_blocked, move_among, passes_on_after_hold, relist_blocked, retries_for_blocked, retry_move_to_successor, try_to_move_to_successor, waiting_ids, BaseObject, Distributing, EventInterface,
     MaterialFlow, MoveableUnit, ProcessState, SuccessorContainer, Waiting,
 };
 
@@ -37,6 +37,11 @@ struct Held {
 ///
 /// An unlimited Buffer grows as far as it's filled, 24 bytes for each MU held: the one case
 /// where a run's memory isn't flat (ADR 0019).
+/// `Buffer::settings`: an interruption freezes the dwelling time.
+const FREEZES_DWELLING: u8 = 1;
+/// `Buffer::settings`: offers the next matching MU when refused.
+const OFFERS_MATCHES: u8 = 2;
+
 #[derive(Clone)]
 pub struct Buffer {
     pub base: BaseObject,
@@ -62,9 +67,12 @@ pub struct Buffer {
     fill: Box<FillKeeper>,
     /// Its failures and pauses (ADR 0020). Interrupted, it takes and releases no MU.
     pub interruptions: Interruptions,
-    /// An interruption freezes the dwelling time of the MUs dwelling when it began, rather than
-    /// letting it run on, which is the default.
-    pub stop_freezes_dwelling: bool,
+    /// `FREEZES_DWELLING`: an interruption freezes the dwelling time of the MUs dwelling when it
+    /// began, rather than letting it run on, which is the default. `OFFERS_MATCHES`: a successor
+    /// takes only matching parts (an Assembly station, ADR 0036), so, refused, it offers its next
+    /// ready MU instead; set when the run is built. One byte for both, so a Buffer, the largest
+    /// object, grows no larger.
+    settings: u8,
     /// Bumped when an interruption freezes dwelling, so the exits queued before it are stale.
     stop_count: u32,
     /// When the interruption in progress began.
@@ -92,7 +100,7 @@ impl Buffer {
             statistics: StatisticsKeeper::new(capacity.limit()),
             fill: Box::new(FillKeeper::new(None)),
             interruptions: Interruptions::new(None),
-            stop_freezes_dwelling: false,
+            settings: 0,
             stop_count: 0,
             interrupted_at: SimTime::ZERO,
             incoming: 0,
@@ -164,6 +172,9 @@ impl Buffer {
     /// or in answer to a retry only to the successor that sent it. Each successor's event is
     /// scheduled as its MU goes in, and the retries for those waiting for room after them all.
     fn pass_on(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>, only: Option<u32>) -> Result<(), RunTimeError> {
+        if self.settings & OFFERS_MATCHES != 0 {
+            return self.pass_on_matching(context, others, only);
+        }
         let mut moved = false;
         while self.offered(context.time).is_some() {
             let held = self.content.len();
@@ -192,6 +203,72 @@ impl Buffer {
         Ok(())
     }
 
+    /// `pass_on` for a Buffer feeding a Station that takes only matching parts (an Assembly
+    /// station, ADR 0036): its first ready MU refused, it offers each other ready MU in its order.
+    /// A loop of its own, moving through a strategy of its own (`move_among`), so `pass_on` keeps
+    /// the move functions inlined and every other Buffer pays one check.
+    #[cold]
+    #[inline(never)]
+    fn pass_on_matching(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>, only: Option<u32>) -> Result<(), RunTimeError> {
+        let every = vec![true; self.succ.len()];
+        let mut moved = false;
+        while self.offered(context.time).is_some() {
+            let held = self.content.len();
+            let mut entered = move_among(self, context, others, &every, only).map_err(|_| RunTimeError {})?;
+            if self.content.len() == held {
+                match self.offer_next_match(context, others, only, &every)? {
+                    Some(next) => entered = next,
+                    None => {
+                        if !(self.distribution.is_code() && self.distribution.awaits(self.offered(context.time).map(|at| self.content[at].mu.id))) {
+                            self.set_blocked(true, context);
+                        }
+                        break;
+                    }
+                }
+            }
+            moved = true;
+            self.set_blocked(false, context);
+            if let Some(entered) = entered {
+                context.schedule(entered);
+            }
+        }
+        if moved {
+            retries_for_blocked(&mut self.blockedlist, self.base.object_id, context);
+        }
+        Ok(())
+    }
+
+    /// Its first ready MU was refused: offers each other ready MU in its order, moving each to
+    /// where the exit strategy looks for one offer and back to its own place if refused, so the
+    /// others keep their order (a field naming it instead would make every Buffer, and so every
+    /// object, larger). Gives what the one that went in queued, or `None` if none went.
+    fn offer_next_match(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>, only: Option<u32>, every: &[bool]) -> Result<Option<Option<EventTemplate>>, RunTimeError> {
+        if self.distribution.is_code() || self.content.len() < 2 {
+            return Ok(None);
+        }
+        let Some(first) = self.offered(context.time) else { return Ok(None) };
+        let held = self.content.len();
+        let front = first == 0;
+        for at in 0..held {
+            if at == first || self.content[at].ready_at > context.time {
+                continue;
+            }
+            let candidate = self.content.remove(at).expect("a place it holds");
+            if front {
+                self.content.push_front(candidate);
+            } else {
+                self.content.push_back(candidate);
+            }
+            let entered = move_among(self, context, others, every, only).map_err(|_| RunTimeError {})?;
+            if self.content.len() < held {
+                return Ok(Some(entered));
+            }
+            let candidate = if front { self.content.pop_front() } else { self.content.pop_back() }.expect("the candidate");
+            self.content.insert(at, candidate);
+        }
+        Ok(None)
+    }
+
     /// Notes whether it is blocked, reporting when that begins or ends.
     fn set_blocked(&mut self, blocked: bool, context: &mut EventContext) {
         let object_id = self.base.object_id;
@@ -201,6 +278,21 @@ impl Buffer {
             _ => {}
         }
         self.blocked = blocked;
+    }
+
+    /// Whether a successor takes only matching parts, so that a refused MU's place goes to the
+    /// next ready one (ADR 0036). Set when the run is built.
+    pub(crate) fn set_offers_matches(&mut self, offers: bool) {
+        self.settings = if offers { self.settings | OFFERS_MATCHES } else { self.settings & !OFFERS_MATCHES };
+    }
+
+    /// Whether an interruption freezes the dwelling time of the MUs dwelling when it begins.
+    pub fn set_stop_freezes_dwelling(&mut self, freezes: bool) {
+        self.settings = if freezes { self.settings | FREEZES_DWELLING } else { self.settings & !FREEZES_DWELLING };
+    }
+
+    pub fn stop_freezes_dwelling(&self) -> bool {
+        self.settings & FREEZES_DWELLING != 0
     }
 
     /// Blocked, holding or empty. Holding is reported as `Processing`, and counts as busy time.
@@ -449,7 +541,7 @@ impl Interruptible for Buffer {
     /// dwelling voids the exits queued, which the end of the interruption schedules afresh.
     fn stop_began(&mut self, context: &mut EventContext) {
         self.interrupted_at = context.time;
-        if self.stop_freezes_dwelling {
+        if self.stop_freezes_dwelling() {
             self.stop_count += 1;
         }
     }
@@ -457,7 +549,7 @@ impl Interruptible for Buffer {
     /// later by its length, each with an exit then. Every MU that may leave now is passed on,
     /// and those waiting for room hear of it.
     fn stop_ended(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
-        if self.stop_freezes_dwelling {
+        if self.stop_freezes_dwelling() {
             let (began, now) = (self.interrupted_at, context.time);
             let length = now.saturating_sub(began);
             for at in 0..self.content.len() {

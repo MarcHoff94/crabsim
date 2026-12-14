@@ -422,6 +422,42 @@ impl Mu {
     pub fn place_on(self, conveyor: Object, at: f64, point: Point) -> Result<(), Refusal> {
         done(sys::place_mu(self.n(), conveyor.n(), at, point.code()))
     }
+
+    /// Its value of an attribute its class declares (ADR 0036): an int, a bool (1 or 0), a time
+    /// in milliseconds or a float. `None` if its class has no such attribute.
+    pub fn get(self, attribute: &str) -> Option<f64> {
+        let id = sys::find_attribute(attribute);
+        if id < 0 {
+            return None;
+        }
+        let value = sys::mu_value(self.n(), id);
+        (!value.is_nan()).then_some(value)
+    }
+
+    /// Sets its value of an attribute its class declares.
+    pub fn set(self, attribute: &str, value: f64) -> Result<(), Refusal> {
+        let id = sys::find_attribute(attribute);
+        if id < 0 {
+            return Err(Refusal(format!("the model has no MU attribute named {attribute}")));
+        }
+        done(sys::set_mu_value(self.n(), id, value))
+    }
+
+    /// Takes it out of the object holding it and loads it onto `carrier`, which an object holds, at
+    /// `place` or the carrier's first free place.
+    pub fn load_onto(self, carrier: Mu, place: Option<u32>) -> Result<(), Refusal> {
+        done(sys::load_onto(self.n(), carrier.n(), place.map_or(-1, |place| place as i32)))
+    }
+
+    /// Takes it off its carrier into `to`, if `to` takes it now.
+    pub fn unload_to(self, to: Object) -> Result<(), Refusal> {
+        done(sys::unload_to(self.n(), to.n()))
+    }
+
+    /// The MUs it carries, in place order.
+    pub fn load(self) -> Vec<Mu> {
+        (0..sys::load_count(self.n())).filter_map(|at| u32::try_from(sys::load_mu(self.n(), at)).ok().map(Mu)).collect()
+    }
 }
 
 /// The simulation time now.

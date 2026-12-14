@@ -37,6 +37,13 @@ mod imports {
         pub fn refusal(ptr: i32, cap: i32) -> i32;
         pub fn log(ptr: i32, len: i32);
         pub fn fail(ptr: i32, len: i32);
+        pub fn find_attribute(ptr: i32, len: i32) -> i32;
+        pub fn mu_value(mu: i32, attribute: i32) -> f64;
+        pub fn set_mu_value(mu: i32, attribute: i32, value: f64) -> i32;
+        pub fn load_count(mu: i32) -> i32;
+        pub fn load_mu(mu: i32, at: i32) -> i64;
+        pub fn load_onto(mu: i32, carrier: i32, place: i32) -> i32;
+        pub fn unload_to(mu: i32, to: i32) -> i32;
     }
 }
 
@@ -103,6 +110,17 @@ numbers! {
     pause(o: i32, on: i32) -> i32;
     stop(o: i32, on: i32) -> i32;
     call_at(after: i64, data: i32) -> i32;
+    mu_value(mu: i32, attribute: i32) -> f64;
+    set_mu_value(mu: i32, attribute: i32, value: f64) -> i32;
+    load_count(mu: i32) -> i32;
+    load_mu(mu: i32, at: i32) -> i64;
+    load_onto(mu: i32, carrier: i32, place: i32) -> i32;
+    unload_to(mu: i32, to: i32) -> i32;
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn find_attribute(name: &str) -> i32 {
+    unsafe { imports::find_attribute(name.as_ptr() as i32, name.len() as i32) }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -142,7 +160,7 @@ pub fn fail(message: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{find_object, log, mu_class_name, object_name, param_text, refusal};
+pub use native::{find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal};
 
 /// Native mode: the same functions on the host of the call in progress.
 #[cfg(not(target_arch = "wasm32"))]
@@ -246,6 +264,27 @@ mod native {
     }
     pub fn refusal() -> String {
         with_host(|host| host.refusal().to_string())
+    }
+    pub fn find_attribute(name: &str) -> i32 {
+        with_host(|host| found(host.find_attribute(name)))
+    }
+    pub fn mu_value(mu: i32, attribute: i32) -> f64 {
+        with_host(|host| host.mu_value(id(mu), id(attribute)))
+    }
+    pub fn set_mu_value(mu: i32, attribute: i32, value: f64) -> i32 {
+        with_host(|host| host.set_mu_value(id(mu), id(attribute), value) as i32)
+    }
+    pub fn load_count(mu: i32) -> i32 {
+        with_host(|host| host.load_count(id(mu)) as i32)
+    }
+    pub fn load_mu(mu: i32, at: i32) -> i64 {
+        with_host(|host| host.load_mu(id(mu), at as u32).map_or(-1, i64::from))
+    }
+    pub fn load_onto(mu: i32, carrier: i32, place: i32) -> i32 {
+        with_host(|host| host.load_onto(id(mu), id(carrier), place) as i32)
+    }
+    pub fn unload_to(mu: i32, to: i32) -> i32 {
+        with_host(|host| host.unload_to(id(mu), id(to)) as i32)
     }
     pub fn log(message: &str) {
         with_host(|host| host.log(message))

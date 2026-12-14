@@ -143,6 +143,10 @@ impl Source {
 		// Its MU coming into being is its entry (ADR 0029).
 		if let Some(mu) = &self.content {
 			context.created(mu, self.base.object_id, self.proc_time);
+			// Its class's attributes and the Source's values (ADR 0036): one check without extras.
+			if context.decides_times() {
+				context.made_with_extras(mu, self.base.object_id);
+			}
 		}
 		if self.state == ProcessState::Blocked {
 			context.record(OccurrenceKind::Unblocked { object_id: self.base.object_id });

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use super::{Finish, SingleStation};
 use crate::error::{MaterialflowError, RunError, RunTimeError};
 use crate::event::{EventContext, EventTemplate, ExitTicket};
+use crate::attributes::AttributeId;
 use crate::flows::{MaterialFlow, MoveableUnit, MuKindId, Offer, ProcessState};
 use crate::materialflow_objects::OtherObjects;
 use crate::report::{JoiningState, OccurrenceKind};
@@ -50,11 +51,33 @@ impl Select {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartEntry {
     pub select: Select,
-    pub count: u32,
+    pub count: PartCount,
+    /// The part's value of this attribute must equal the main MU's (ADR 0036, `match`): a part
+    /// that doesn't is refused and waits.
+    pub matching: Option<AttributeId>,
     /// Each part's own time: its work with `Start::EachPart`, added to the station's with
     /// `PartsTime::Sum`. The station's process time when `None` with `EachPart`, nothing with
     /// `Sum`.
     pub process_time: Option<SimTime>,
+}
+
+/// How many parts an entry loads onto each main MU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartCount {
+    Fixed(u32),
+    /// The main MU's value of this int attribute (`mu.<attribute>`), none if it lacks it or it is
+    /// below 1.
+    Attribute(AttributeId),
+}
+
+impl PartCount {
+    /// The count for the main MU `main`.
+    fn of(self, main: u32, context: &EventContext) -> u32 {
+        match self {
+            PartCount::Fixed(count) => count,
+            PartCount::Attribute(attribute) => context.mu_value(main, attribute).map_or(0, |value| value.max(0.0).min(f64::from(u32::MAX)) as u32),
+        }
+    }
 }
 
 /// When an Assembly station works.
@@ -96,15 +119,33 @@ pub enum UnloadCount {
 
 /// One entry of a Disassembly station's unload list: the MUs of these kinds, at any depth of the
 /// load, up to a count, to the exit at `exit`, counted from 0.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnloadEntry {
-    pub kinds: Vec<MuKindId>,
+    pub select: UnloadSelect,
     pub count: UnloadCount,
     pub exit: u16,
 }
 
+/// Which MUs a Disassembly station's unload entry takes off, at any depth of the load.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnloadSelect {
+    /// Those of these MU kinds: an MU class and those derived from it.
+    Kinds(Vec<MuKindId>),
+    /// Those whose value of the attribute equals this (`where: {attribute, equals}`).
+    Where { attribute: AttributeId, equals: f64 },
+}
+
+impl UnloadSelect {
+    fn takes(&self, mu: u32, kind: MuKindId, context: &EventContext) -> bool {
+        match self {
+            UnloadSelect::Kinds(kinds) => kinds.contains(&kind),
+            UnloadSelect::Where { attribute, equals } => context.mu_value(mu, *attribute) == Some(*equals),
+        }
+    }
+}
+
 /// What makes a Station a Disassembly station (ADR 0036).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Disassembly {
     pub unload: Vec<UnloadEntry>,
 }
@@ -123,6 +164,8 @@ pub(crate) struct Assembling {
     config: Arc<Assembly>,
     /// The parts each entry still needs, in the entries' order.
     needed: Vec<u32>,
+    /// The main MU's value of each entry's `matching` attribute, in the entries' order.
+    matches: Vec<Option<f64>>,
     /// The main MU is in and loaded, so parts are what it waits for.
     main_in: bool,
     /// With `EachPart`, the main MU's own work is done.
@@ -138,6 +181,20 @@ pub(crate) struct Assembling {
     waiting_since_idle: Option<SimTime>,
     time_waiting: SimTime,
     parts: u64,
+}
+
+impl Assembling {
+    /// Whether the entry at `entry` still needs the MU `mu` of `kind` coming from `from`: it
+    /// selects it, and its value of the entry's `matching` attribute equals the main MU's.
+    fn wants(&self, entry: usize, from: u32, kind: MuKindId, mu: u32, facts: crate::rules::MuFacts<'_>) -> bool {
+        let config = &self.config.parts[entry];
+        self.needed[entry] > 0
+            && config.select.takes(from, kind)
+            && config.matching.is_none_or(|attribute| {
+                let main = self.matches[entry];
+                main.is_some() && facts.values.and_then(|values| values.get(mu, attribute)) == main
+            })
+    }
 }
 
 /// A Disassembly station's parts of the carrier it holds.
@@ -164,6 +221,7 @@ impl Join {
     pub(crate) fn assembly(config: Assembly) -> Join {
         let needed = vec![0; config.parts.len()];
         Join::Assembly(Box::new(Assembling {
+            matches: vec![None; config.parts.len()],
             config: Arc::new(config),
             needed,
             main_in: false,
@@ -284,7 +342,7 @@ impl SingleStation {
 
     /// Whether an Assembly station takes the MU offered: its main MU while empty, or a part an
     /// entry still needs while waiting for parts.
-    pub(super) fn takes_offer(&self, offer: &Offer) -> bool {
+    pub(super) fn takes_offer(&self, offer: &Offer, facts: crate::rules::MuFacts<'_>) -> bool {
         let Some(assembling) = self.assembling() else {
             return self.is_entrance_allowed();
         };
@@ -298,9 +356,7 @@ impl SingleStation {
             }
             Some(_) => {
                 self.takes_parts()
-                    && assembling.config.parts.iter().zip(&assembling.needed).any(
-                        |(entry, &needed)| needed > 0 && entry.select.takes(offer.from, offer.kind),
-                    )
+                    && (0..assembling.config.parts.len()).any(|entry| assembling.wants(entry, offer.from, offer.kind, offer.mu, facts))
             }
         }
     }
@@ -353,12 +409,8 @@ impl SingleStation {
             }
             None => return Some(self.start_work(mu_id, work, context)),
         };
-        assembling.needed = assembling
-            .config
-            .parts
-            .iter()
-            .map(|entry| entry.count)
-            .collect();
+        assembling.needed = assembling.config.parts.iter().map(|entry| entry.count.of(carrier.id, context)).collect();
+        assembling.matches = assembling.config.parts.iter().map(|entry| entry.matching.and_then(|attribute| context.mu_value(carrier.id, attribute))).collect();
         assembling.main_in = true;
         assembling.parts_phase = false;
         assembling.main_work = work;
@@ -443,11 +495,9 @@ impl SingleStation {
         };
         let from = assembling.from;
         let config = Arc::clone(&assembling.config);
-        let entry = config
-            .parts
-            .iter()
-            .zip(&assembling.needed)
-            .position(|(entry, &needed)| needed > 0 && entry.select.takes(from, mu.kind()))
+        let facts = context.mu_facts();
+        let entry = (0..config.parts.len())
+            .find(|&entry| assembling.wants(entry, from, mu.kind(), mu.id, facts))
             .or_else(|| assembling.needed.iter().position(|&needed| needed > 0))
             .unwrap_or(0);
         if let Some(needed) = assembling.needed.get_mut(entry) {
@@ -826,7 +876,7 @@ impl SingleStation {
                     }
                     false
                 });
-                if !carries_picked && kind.is_some_and(|kind| entry.kinds.contains(&kind)) {
+                if !carries_picked && kind.is_some_and(|kind| entry.select.takes(mu, kind, context)) {
                     picked.push((mu, entry.exit));
                     taken += 1;
                     continue;
@@ -900,13 +950,14 @@ impl SingleStation {
                 .map_or(0, |carried| carried.mu.kind());
             let offer = Offer {
                 kind,
+                mu: part,
                 from: station,
                 from_belt: false,
                 crosswise: false,
             };
             let successor = others.get(to);
             let takes = if successor.asks_which_mu() {
-                successor.accepts(&offer, context.time)
+                successor.accepts_with(&offer, context.time, context)
             } else {
                 successor.is_entrance_allowed()
             };

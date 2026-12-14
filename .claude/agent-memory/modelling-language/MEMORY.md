@@ -17,3 +17,4 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 ## Lessons
 
 - Every example in `syntax` is read by crabsim's own readers in a test, so the examples can't drift from the grammar.
+- A decision record's readout is worded in the same form as the line that read it (`mu.load.<class> = 3`, a figure in its unit), so an agent matches what it reads to what it wrote. A value whose type the engine doesn't keep (an MU attribute's bool, time or text, as f64) is worded by its declared type once the model file gives it (review of spec issue 235 PR 2, 2026-12-14).

@@ -46,6 +46,9 @@ pub struct DecisionNames {
     rules: Vec<Vec<String>>,
     /// Each instance's process-time lines, canonical, if it has any.
     times: Vec<Vec<String>>,
+    /// MU attributes' names, by `AttributeId` (ADR 0036). Empty until model files declare
+    /// attributes (spec issue 235, PR 3).
+    attributes: Vec<String>,
 }
 
 impl Model {
@@ -72,6 +75,7 @@ impl Model {
             destinations: ids.destination_names(),
             rules,
             times,
+            attributes: Vec::new(),
         }
     }
 }
@@ -88,6 +92,11 @@ impl DecisionNames {
 
     pub fn destination(&self, destination: crabsim::DestinationId) -> Option<String> {
         (destination != NO_DESTINATION).then(|| self.destinations.get(usize::from(destination)).cloned().unwrap_or_else(|| format!("destination {destination}")))
+    }
+
+    /// An MU attribute's name, by its id in a run.
+    pub fn attribute(&self, id: crabsim::AttributeId) -> String {
+        self.attributes.get(usize::from(id)).cloned().unwrap_or_else(|| format!("attribute {id}"))
     }
 
     fn objects(&self, ids: &[u32]) -> String {
@@ -151,6 +160,12 @@ impl DecisionNames {
                 format!("{}.{} {} = {value}", self.object(*object), figure.name(), scope_words(*scope))
             }
             Readout::ProcessTime { object, time } => format!("{}.process_time = {}", self.object(*object), time.map_or_else(none, crabsim::time::format_time_exact)),
+            Readout::Attribute { attribute, value } => format!("mu.{} = {}", self.attribute(*attribute), value.map_or_else(none, |value| value.to_string())),
+            Readout::Load { kinds, count } => match kinds.as_slice() {
+                [] => format!("mu.load = {count}"),
+                [kind] => format!("mu.load.{} = {count}", self.class(*kind)),
+                several => format!("mu.load of {} = {count}", several.iter().map(|&kind| self.class(kind)).collect::<Vec<_>>().join(", ")),
+            },
         }
     }
 

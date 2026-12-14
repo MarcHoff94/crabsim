@@ -4,8 +4,8 @@
 use crabsim::random_numbers::Distribution;
 use crabsim::{
     Assembly, Disassembly, EventType, FailureProfile, ModelDescription, MuKind, ObjectState,
-    Occurrence, OccurrenceKind, PartEntry, PartsTime, Picture, ProcessState, Recording, RunError,
-    RunState, Select, SessionOutput, SimTime, SimulationRun, Start, UnloadCount, UnloadEntry,
+    Occurrence, OccurrenceKind, PartCount, PartEntry, PartsTime, Picture, ProcessState, Recording, RunError,
+    RunState, Select, SessionOutput, SimTime, SimulationRun, Start, UnloadCount, UnloadEntry, UnloadSelect,
 };
 
 fn secs(s: u64) -> SimTime {
@@ -97,11 +97,7 @@ fn line(
         never_fails(),
         Assembly {
             main: Select::Kinds(vec![frame]),
-            parts: vec![PartEntry {
-                select: Select::From(parts),
-                count,
-                process_time: part_time.map(secs),
-            }],
+            parts: vec![PartEntry { select: Select::From(parts), count: PartCount::Fixed(count), matching: None, process_time: part_time.map(secs) }],
             start,
             time,
         },
@@ -400,11 +396,7 @@ fn pallet_loop(carriers: u32, count: u32, unload: UnloadCount) -> Loop {
         never_fails(),
         Assembly {
             main: Select::From(store),
-            parts: vec![PartEntry {
-                select: Select::Kinds(vec![product]),
-                count,
-                process_time: None,
-            }],
+            parts: vec![PartEntry { select: Select::Kinds(vec![product]), count: PartCount::Fixed(count), matching: None, process_time: None }],
             start: Start::AllParts,
             time: PartsTime::Station,
         },
@@ -414,7 +406,7 @@ fn pallet_loop(carriers: u32, count: u32, unload: UnloadCount) -> Loop {
         never_fails(),
         Disassembly {
             unload: vec![UnloadEntry {
-                kinds: vec![product],
+                select: UnloadSelect::Kinds(vec![product]),
                 count: unload,
                 exit: 1,
             }],
@@ -594,11 +586,7 @@ fn a_drain_deletes_a_carrier_with_its_whole_load_at_any_depth() {
         never_fails(),
         Assembly {
             main: Select::From(crates),
-            parts: vec![PartEntry {
-                select: Select::From(parts),
-                count: 2,
-                process_time: None,
-            }],
+            parts: vec![PartEntry { select: Select::From(parts), count: PartCount::Fixed(2), matching: None, process_time: None }],
             start: Start::AllParts,
             time: PartsTime::Station,
         },
@@ -608,11 +596,7 @@ fn a_drain_deletes_a_carrier_with_its_whole_load_at_any_depth() {
         never_fails(),
         Assembly {
             main: Select::Kinds(vec![frame]),
-            parts: vec![PartEntry {
-                select: Select::Kinds(vec![crate_kind]),
-                count: 1,
-                process_time: None,
-            }],
+            parts: vec![PartEntry { select: Select::Kinds(vec![crate_kind]), count: PartCount::Fixed(1), matching: None, process_time: None }],
             start: Start::AllParts,
             time: PartsTime::Station,
         },
@@ -681,11 +665,7 @@ fn a_disassembly_station_finds_what_its_entries_name_at_any_depth() {
         never_fails(),
         Assembly {
             main: Select::From(crates),
-            parts: vec![PartEntry {
-                select: Select::From(parts),
-                count: 2,
-                process_time: None,
-            }],
+            parts: vec![PartEntry { select: Select::From(parts), count: PartCount::Fixed(2), matching: None, process_time: None }],
             start: Start::AllParts,
             time: PartsTime::Station,
         },
@@ -695,11 +675,7 @@ fn a_disassembly_station_finds_what_its_entries_name_at_any_depth() {
         never_fails(),
         Assembly {
             main: Select::Kinds(vec![frame]),
-            parts: vec![PartEntry {
-                select: Select::Kinds(vec![crate_kind]),
-                count: 1,
-                process_time: None,
-            }],
+            parts: vec![PartEntry { select: Select::Kinds(vec![crate_kind]), count: PartCount::Fixed(1), matching: None, process_time: None }],
             start: Start::AllParts,
             time: PartsTime::Station,
         },
@@ -710,7 +686,7 @@ fn a_disassembly_station_finds_what_its_entries_name_at_any_depth() {
         never_fails(),
         Disassembly {
             unload: vec![UnloadEntry {
-                kinds: vec![part],
+                select: UnloadSelect::Kinds(vec![part]),
                 count: UnloadCount::UpTo(1),
                 exit: 1,
             }],

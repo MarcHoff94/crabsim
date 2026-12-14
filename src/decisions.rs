@@ -126,6 +126,10 @@ pub enum Readout {
     Figure { object: u32, figure: Figure, scope: RuleScope, value: Option<f64> },
     /// A Station's process time now, read by code.
     ProcessTime { object: u32, time: Option<SimTime> },
+    /// The MU's value of an attribute, `None` where its class lacks it (ADR 0036).
+    Attribute { attribute: crate::attributes::AttributeId, value: Option<f64> },
+    /// How many MUs the MU carries, of these kinds or of any with none listed (ADR 0036).
+    Load { kinds: Vec<crate::flows::MuKindId>, count: u32 },
 }
 
 /// What a decision answered.

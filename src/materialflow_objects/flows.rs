@@ -294,6 +294,11 @@ pub trait MaterialFlow: EventInterface {
 	fn accepts(&self, _offer: &Offer, _now: SimTime) -> bool {
 		self.is_entrance_allowed()
 	}
+	/// The same, reading the MU's attributes and load where it must: an Assembly station matching
+	/// its parts to its main MU (ADR 0036). Everything else answers as `accepts` does.
+	fn accepts_with(&self, offer: &Offer, now: SimTime, _context: &EventContext) -> bool {
+		self.accepts(offer, now)
+	}
 	/// Tells an object whose geometry counts who hands it the MU about to enter, and whether that MU
 	/// lies crosswise, just before it enters. The rest ignore it.
 	fn arriving(&mut self, _from: u32, _crosswise: bool) {}
@@ -325,6 +330,8 @@ pub trait MaterialFlow: EventInterface {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offer {
 	pub kind: MuKindId,
+	/// The MU's id, whose attributes an Assembly station matching its parts reads (ADR 0036).
+	pub mu: u32,
 	/// The predecessor offering it.
 	pub from: u32,
 	/// It comes from another geometry-aware object, with its front first rather than placed with
@@ -337,7 +344,7 @@ pub struct Offer {
 
 /// What `obj` offers at `now`, if it has an MU to hand over.
 pub fn offer_of<T: SuccessorContainer + EventInterface + ?Sized>(obj: &T, now: SimTime) -> Option<Offer> {
-	obj.offered_kind(now).map(|kind| Offer { kind, from: *obj.get_object_id(), from_belt: obj.on_belt(), crosswise: obj.offered_crosswise() })
+	obj.offered_mu(now).map(|mu| Offer { kind: mu.kind(), mu: mu.id, from: *obj.get_object_id(), from_belt: obj.on_belt(), crosswise: obj.offered_crosswise() })
 }
 
 /// A predecessor's place in the line for a successor to have room.
@@ -714,7 +721,7 @@ pub fn try_to_move_to_successor_with_strategy<
 		let successor = others.get(succ_id);
 		let geometry = successor.asks_which_mu();
 		let allowed = if geometry {
-			accepts_offered(obj, successor, context.time)
+			accepts_offered(obj, successor, context)
 		} else {
 			successor.is_entrance_allowed()
 		};
@@ -787,8 +794,8 @@ pub fn try_to_move_to_successor_with_strategy<
 /// which every run goes through for every move, so models without conveyors pay nothing for it.
 #[cold]
 #[inline(never)]
-fn accepts_offered<T: SuccessorContainer + EventInterface + ?Sized>(obj: &T, successor: &crate::materialflow_objects::ModelObject, now: SimTime) -> bool {
-	offer_of(obj, now).is_some_and(|offer| successor.accepts(&offer, now))
+fn accepts_offered<T: SuccessorContainer + EventInterface + ?Sized>(obj: &T, successor: &crate::materialflow_objects::ModelObject, context: &EventContext) -> bool {
+	offer_of(obj, context.time).is_some_and(|offer| successor.accepts_with(&offer, context.time, context))
 }
 
 /// Hands the MU `obj` passes on to a successor that may be a Station with time rules (ADR 0030),
@@ -1000,7 +1007,7 @@ fn reserve_with_strategy<T: SuccessorContainer + EventInterface, S: Distribution
 	let mut chosen = None;
 	for idx in strategy.order(n, obj.succ_pointer()) {
 		let succ_id = obj.successors()[idx];
-		if others.get(succ_id).accepts(&offer, context.time) {
+		if others.get(succ_id).accepts_with(&offer, context.time, context) {
 			chosen = Some((idx, succ_id));
 			break;
 		}
@@ -1362,7 +1369,7 @@ fn move_by_rules(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mu
 	let decided = if context.records_decisions() {
 		ruled.decide_recorded(&mu, destination, false, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(&mu, destination, false, obj.successors(), others, context.time)
+		ruled.decide(&mu, context.mu_facts(), destination, false, obj.successors(), others, context.time)
 	};
 	let result = match decided {
 		crate::rules::Decided::Listed => match index {
@@ -1403,7 +1410,7 @@ fn reserve_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, context
 	let decided = if context.records_decisions() {
 		ruled.decide_recorded(&mu, destination, crosswise, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(&mu, destination, crosswise, obj.successors(), others, context.time)
+		ruled.decide(&mu, context.mu_facts(), destination, crosswise, obj.successors(), others, context.time)
 	};
 	let reserved = match decided {
 		crate::rules::Decided::Listed => match index {
@@ -1451,7 +1458,7 @@ pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T,
 	let decided = if context.records_decisions() {
 		ruled.decide_recorded(mu, destination, crosswise, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(mu, destination, crosswise, obj.successors(), others, now)
+		ruled.decide(mu, context.mu_facts(), destination, crosswise, obj.successors(), others, now)
 	};
 	let mut pointer = obj.succ_pointer();
 	let successors = obj.successors();
@@ -1542,7 +1549,7 @@ pub(crate) fn record_builtin(obj: &mut dyn PassesOn, context: &mut EventContext,
 		let takes = if successor.asks_which_mu() {
 			offer
 				.as_ref()
-				.is_some_and(|offer| successor.accepts(offer, context.time))
+				.is_some_and(|offer| successor.accepts_with(offer, context.time, context))
 		} else {
 			successor.is_entrance_allowed()
 		};
@@ -1610,7 +1617,7 @@ pub(crate) fn record_exit<T: SuccessorContainer + EventInterface>(obj: &mut T, c
 		let succ_id = obj.successors()[idx];
 		let successor = others.get(succ_id);
 		offered.push(succ_id);
-		if successor.accepts(&offer(idx), context.time) {
+		if successor.accepts_with(&offer(idx), context.time, context) {
 			break;
 		}
 		refused.push((succ_id, refusal(successor, context.time)));

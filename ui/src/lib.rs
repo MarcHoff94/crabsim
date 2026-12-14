@@ -16,6 +16,7 @@ pub mod keys;
 pub mod markdown;
 pub mod marks;
 pub mod pace;
+pub mod palette;
 pub mod paths;
 pub mod rail;
 pub mod performance;

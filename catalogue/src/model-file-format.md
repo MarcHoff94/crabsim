@@ -2,7 +2,7 @@
 
 A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: `edit_model` with a batch of typed changes, `run_commands` with crabsim's command language, or `write_model` with a whole new text. Each takes `file` instead, a file in your drafts folder `.crabsim/drafts/<your name>/`, such as a model or a batch your script generated, so it needn't pass through you; a whole text without `expectations`, `requests` and `stages` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
 
-This is the overview of nine topics. Each is a file of its own beside this one in `.crabsim/format/`, named as listed, so read only the one you need; `model_file_format` gives the same text by the topic's name:
+This is the overview of ten topics. Each is a file of its own beside this one in `.crabsim/format/`, named as listed, so read only the one you need; `model_file_format` gives the same text by the topic's name:
 
 {topics}
 
@@ -61,7 +61,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 
 **Passing MUs on.** The successors are tried round robin in exit order, starting after the one that took the last MU, skipping any that can't take one now. When none can, the object is blocked: it keeps the MU and waits in line at each of them, and when a successor frees up, the predecessor whose MU has been ready to leave longest gets it first, whichever object holds it. An interrupted object waiting to pass an MU on keeps its place in line. Its `distribution` can choose otherwise (below, and topics `mu_classes`, `rules` and `code`).
 
-**Source** creates one MU, which takes its `interval`, then offers it on. It creates the next only once that one has left, so a blocked Source falls behind and loses arrivals rather than piling them up. Its `interval` is 0 by default, which creates the next MU as soon as one leaves, so such a Source must reach every Drain, and every Buffer with no limit, through an object that takes time. Its MUs are of its `mu_class` (topic `mu_classes`).
+**Source** creates one MU, which takes its `interval`, then offers it on. It creates the next only once that one has left, so a blocked Source falls behind and loses arrivals rather than piling them up. Its `interval` is 0 by default, which creates the next MU as soon as one leaves, so such a Source must reach every Drain, and every Buffer with no limit, through an object that takes time. Its MUs are of its `mu_class` (topic `mu_classes`). With a `limit`, a whole number from 1, it makes that many MUs in a run and then stays idle, such as the carriers of a loop (topic `carriers`).
 
 **Station** is one machine that works on up to its `capacity` of MUs at once, 1 by default and at most 10,000, each for its `process_time` (0 by default), then offers each on, blocked until a successor takes it.
 - `start` `"individual"`, the default, starts each MU on entry; `"batch"` begins work once the Station is full, all finishing together, and takes no MU until it is completely empty again.
@@ -137,7 +137,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor` and `IndexingTable`, and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `edit_model` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
 
@@ -149,11 +149,15 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 |---|---|---|---|
 | `interval` | Source | 0 | objects |
 | `mu_class` | Source | `"MU"` | mu_classes |
-| `mu_values` | Source | none | mu_classes |
-| `process_time` | Station | 0 | objects, rules |
-| `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | objects |
-| `start` | Station | `"individual"` | objects |
-| `load_time`, `unload_time` | Station of capacity 1 | 0 | objects |
+| `mu_values` | Source | none | mu_classes, carriers |
+| `limit` | Source | none | objects, carriers |
+| `process_time` | Station, AssemblyStation, DisassemblyStation | 0 | objects, rules |
+| `capacity` | Station, Buffer, MU class | 1 for a Station, `"unlimited"` for a Buffer, none for an MU class | objects, carriers |
+| `start` | Station, AssemblyStation | `"individual"`, `"all_parts"` | objects, carriers |
+| `load_time`, `unload_time` | Station of capacity 1, AssemblyStation, DisassemblyStation | 0 | objects, carriers |
+| `main`, `parts`, `parts_time` | AssemblyStation | none, none, `"station"` | carriers |
+| `unload` | DisassemblyStation | none | carriers |
+| `mu_attributes` | MU class | none | carriers |
 | `starting_mus` | Station, Buffer | 0 | objects |
 | `detour` | Station, IndexingTable | none | mu_classes |
 | `places`, `load_place`, `unload_place`, `index_time` | IndexingTable | four places of 0 s, 1, the last, 2 s | objects |
@@ -161,7 +165,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 | `exit_strategy` | Buffer | `"first_in_first_out"` | objects |
 | `histogram_bar_width` | Buffer | automatic | objects |
 | `stop_freezes_dwelling` | Buffer | false | objects |
-| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor, IndexingTable | `"round_robin"` | objects, mu_classes, rules, code |
+| `distribution` | Source, Station, Buffer, Conveyor, CrossConveyor, IndexingTable, AssemblyStation, DisassemblyStation | `"round_robin"` | objects, mu_classes, rules, code |
 | `failures` | any | none | objects |
 | `on_entry` | any | none | code |
 | `on_exit` | any but Drain | none | code |
@@ -170,7 +174,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 | `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 0.5, none | mu_classes |
 | `dimensions`, `description`, `state_notes` | all | by type, none, none | objects |
 
-`failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits` and code hooks are each inherited as a whole: setting one replaces the class's.
+`failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits`, `parts`, `unload` and code hooks are each inherited as a whole: setting one replaces the class's. `mu_attributes` add up: an MU class has its parents' and its own.
 
 **Renaming** an instance or class through `edit_model` renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines and expectations. Removing one something still names is refused until that goes too, or with its dependents.
 
@@ -185,7 +189,7 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 - `length`, along the way it travels, and `width`, across it, are its footprint in metres above 0, 0.6 by 0.4 by default.
 - `booking_point` is a share of its length from its front, 0 at the front to 1 at the rear, 0.5 by default: where it passes from one object to the next.
 - A class named `MU` with no parent is the model's own values for the built-in MU.
-- A Source makes MUs of its `mu_class`, `"MU"` by default. Its `mu_values` change any of `length`, `width`, `booking_point` and `work_plan` for its MUs alone.
+- A Source makes MUs of its `mu_class`, `"MU"` by default. Its `mu_values` change any of `length`, `width`, `booking_point` and `work_plan` for its MUs alone, and give values of the class's own attributes (topic `carriers`).
 - Only objects whose geometry counts, conveyors and cross conveyors, read an MU's footprint: a Source, Station, Buffer or Drain takes any MU.
 - Rules and expectations tell MUs apart by their class, a class standing for every MU class derived from it.
 
@@ -212,6 +216,56 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 - It offers the MU only to the successors from which its next destination can be reached along the connections, choosing among them by `then`, round robin when left out, or weighted, and waits for one of them when they are all blocked.
 - An MU with no destination left, or one none of them reaches, is offered to every successor by `then`. `validate_model` warns where it follows a Source's MUs through plans and detours to an object routing by destination none of whose successors leads where they go next.
 - A Source, Station, Buffer or Conveyor can route by destination; a cross conveyor routes by its `exits` instead (topic `conveyors`). Rules can read the destination and step too (topic `rules`).
+
+## Carriers, joining and MU attributes
+
+**A carrier** is an MU that carries other MUs, such as a pallet with parts on it or a box of items. Its MU class's `capacity` says how many, as places along each axis:
+
+```json
+{ "name": "Pallet", "parent": "MU", "attributes": { "capacity": { "x": 2, "y": 2, "z": 1 } } }
+```
+
+- It carries x·y·z MUs, 1 along an axis left out; the axes only arrange how a view draws them on it. Left out, its MUs carry nothing.
+- An MU it carries keeps its own class, values and the time it left its Source, and goes wherever the carrier goes. Conveyors read the carrier's footprint alone, and a Drain deletes a carrier with everything on it.
+- A carrier loop: a Source with a `limit` makes that many carriers, which go round, a Disassembly station taking their load off each time. Put a Buffer in the loop, so the stations never wait for each other: a loop that jams is a model to change.
+- **About each MU entering an object:** `<instance or class>.entering_mu.load[.<MU class>] <comparison> <count>` and `<instance or class>.entering_mu.<attribute> <comparison> <value>`, such as `Unload.entering_mu.load.Part = 2` or `Assembly.entering_mu.order >= 1` (topic `expectations`); an attribute's value is compared by its type, and an MU whose class lacks it isn't judged.
+- **An MU class's figures:** a run of a model that carries counts each MU class's MUs in the run, carried ones included, a class counting its derived classes' too: `mus` (`now`, or `always` for the most at any moment), `mean_mus` and `max_mus` (`since start`), and for a class of carriers `empty_share`, the share of its carriers carrying nothing, weighted by time. A line names the class, such as `Pallet.empty_share since start <= 30%` or `MU.mus always <= 200`, which makes a model without carriers count too. How many carriers a loop needs is for a sweep of the Source's `limit` to find.
+
+**An Assembly station** (`AssemblyStation`) takes a main MU, loads parts onto it, works on it and passes it on carrying them:
+
+```json
+{ "name": "Fit wheels", "class": "AssemblyStation", "attributes": {
+    "main": { "class": "Frame" },
+    "parts": [{ "class": "Wheel", "count": 4 }, { "entrance": 3, "count": "mu.doors", "match": "order" }],
+    "start": "all_parts", "parts_time": "station", "process_time": "1:00", "load_time": "2s" } }
+```
+
+- `main` takes the MU coming in by an `entrance`, counted from 1, or of an MU `class` and those derived from it. The main MU's class needs the `capacity` for its parts.
+- `parts` lists what it loads onto each main MU, in order: each entry by `entrance` or `class`, its `count`, 1 by default or `"mu.<attribute>"`, the main MU's value of an int attribute, its own `process_time` and `match`, an attribute each part must share with the main MU. Parts wait in front, in their lines, until a main MU is in; a part that doesn't match waits, and a Buffer in front offers the next that does.
+- `start` is `"all_parts"`, the default: work begins once every part is on, taking the station's `process_time` with `parts_time` `"station"`, the default, or that and each part entry's time for each part with `"sum"`. With `"each_part"` it works on the main MU for its own time, then on each part for the entry's time, or the station's without one, as the part is loaded.
+- Each part is loaded for the `load_time`. While it waits for parts it is `waiting_for_parts`. It reports as a Station, a main MU counting in its figures and its parts not.
+
+**A Disassembly station** (`DisassemblyStation`) works on a carrier, then takes off what its `unload` entries name:
+
+```json
+{ "name": "Unload", "class": "DisassemblyStation", "attributes": { "process_time": "20", "unload": [
+    { "class": "Wheel", "exit": 1 },
+    { "where": { "attribute": "line", "equals": "A" }, "count": "up to 2", "exit": 2 }
+] } }
+```
+
+- Each entry takes MUs of a `class` or those `where` an attribute has a value, at any depth of the load, `count` 1, `"up to <n>"` or `"all"`, the default, and sends them out by its `exit`, counted from 1. Parts leave first, in the entries' order, the carrier last, by an exit no entry names, chosen by its `distribution`; it is blocked until they have all gone.
+- To take parts by where they came from, give them an attribute at their Source, such as `"mu_values": { "line": "A" }`.
+
+**MU attributes** are values each MU of a class has, declared on its MU class:
+
+```json
+"mu_attributes": { "order": { "type": "int" }, "colour": { "type": "text", "default": "red" }, "baked": { "type": "time", "default": "1:30" } }
+```
+
+- `type` is `int`, a whole number, `float`, `bool`, `time` or `text`; `default`, 0, false, 0 s or no text when left out, is every MU's value unless a Source or code gives another. A derived class has its parent's attributes and its own. An attribute has one type in the whole model, and none is called `load`, `class`, `step`, `orientation`, `lead_time_s` or a figure's name (`list_figures`), which `entering_mu.` reads as their own.
+- A Source's `mu_values` give its MUs a value, such as `"colour": "blue"`, or `{"from": "sequence"}` for an int: 1 for its first MU, 2 for the next and on.
+- Rules read them as `mu.<attribute>` (topic `rules`), and code reads and sets them (topic `code`). Only MU classes that declare attributes cost memory in a run.
 
 ## Conveyors and cross conveyors
 
@@ -271,7 +325,9 @@ This is the overview of nine topics. Each is a file of its own beside this one i
   - `orientation = lengthwise` or `crosswise`, or `!=`, how the MU lies: crosswise only on a conveyor after a cross conveyor sent it out sideways, and as such a conveyor hands it to a Station with process-time lines;
   - `time of day <comparison> <hh:mm>`, counted from the run's start, a day long;
   - `<instance>.state now = <state>` or `!=`, a state its class can be in, a stop by hand reading as failed;
-  - `<instance>.<figure> <scope> <comparison> <value>`, the value with its unit as in an expectation, or another `<instance>.<figure> <scope>` in the same unit.
+  - `<instance>.<figure> <scope> <comparison> <value>`, the value with its unit as in an expectation, or another `<instance>.<figure> <scope>` in the same unit;
+  - `mu.<attribute> <comparison> <value>`, the MU's own value of an attribute (topic `carriers`), a value of its type: a bool or text compared with = or != only, a time with its unit. An MU whose class lacks it never holds. `mu.` always means the MU;
+  - `mu.load <comparison> <count>`, how many MUs it carries, or `mu.load.<MU class>`, how many of that class and those derived from it.
 - **What a rule reads:** the figures the statistics keep as the run goes: `mus` `now`, and the shares, `mus_in`, `mus_out`, `failures`, `availability`, `throughput_per_hour`, `mean_lead_time_s` and `mean_mus` `since start` or over `last <time>`, a stretch kept in 60 buckets, so it covers its length and up to one bucket more, and since statistics began while the run is younger than it. A rule names other objects, never the one deciding.
 - **Actions:**
   - `to <successor>`: the MU waits for it alone;
@@ -312,14 +368,13 @@ This is the overview of nine topics. Each is a file of its own beside this one i
 
 - `id` is required, unique and without spaces. `text` is one line, saved canonical. `stage` is `verification`, the default, or `validation`. `assumptions` and `source` are optional text. `length`, `warm_up` and `observations` are optional settings for its own check. `request` names the request it came from, none for the user's own.
 - **A line** is `[every|mean] <subject>.<figure> <scope> <comparison> <value>`:
-  - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; or `model`, its Drains together;
+  - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; `model`, its Drains together; or an MU class, its MUs in the run (topic `carriers`);
   - the figure is one of `list_figures`', one its subject's class has;
   - the scope is `since start` (after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, a limit at every moment, upper on `mus`;
   - the comparison is `>=`, `<=`, `>`, `<`, `=` or `!=`, a state only `=` or `!=`;
   - the value has an explicit unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time with its unit (`90s`, `30min`, `2h`, `1:30`), MUs and counts plainly (`20`), a state by its name (`busy`). A bare number for a share or a time is a problem.
   - Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h`, `model.mean_lead_time_s last 8h <= 2h`.
-- **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step, orientation or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Weld 1.entering_mu.orientation = lengthwise`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `orientation` takes `=` or `!=` with `lengthwise` or `crosswise`, how the MU lies as it enters, crosswise only off a conveyor it lies across, having turned at a cross conveyor; `lead_time_s` takes `<=`, `<`, `>=` or `>`. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
-- **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `lead_time_s` takes `<=`, `<`, `>=` or `>`. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
+- **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step, orientation, lead_time_s, load[.<MU class>] or an attribute> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Weld 1.entering_mu.orientation = lengthwise`, `Unload.entering_mu.load.Part = 2`, `Assembly.entering_mu.order >= 1`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `orientation` takes `=` or `!=` with `lengthwise` or `crosswise`, how the MU lies as it enters, crosswise only off a conveyor it lies across, having turned at a cross conveyor; `lead_time_s` takes `<=`, `<`, `>=` or `>`. `load` counts the MUs directly on the MU, `load.<MU class>` those of a class, with a whole number; an attribute is compared by its type, and an MU whose class lacks it isn't judged. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
 - **Stations needed:** `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: met when the class has exactly as many Stations as the rate and mix need (the rate times the mix's mean process time, divided by capacity, rounded up; failures don't count; the share left over is the other MU classes reaching them), and the mix entering them in a run is the line's, each share within the tolerance, 5 points by default. Not met, it names both mixes. `query_model` `mix` works out the mix the model sends there without a run.
 - **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Validation lines should be reference figures with their `source`: a bound (`>=`, `<=`, `>`, `<`) at validation is a target rather than a measurement, and `validate_model` warns of it.
 - **Verdicts:** met, not met, undecided while an experiment's 95% interval straddles the value (with about how many observations would decide it), or error when it couldn't be judged, such as a figure with no value. One observation, or a deterministic run, decides by its value. `every` takes its worst instance. A limit names where it was first broken.
@@ -365,7 +420,8 @@ What a run measures for each object, named as the results store, `run_results`, 
 - **A Conveyor:** `mean_length_taken_share` and `max_length_taken_share`, the length its MUs take, and `mean_crossing_time_s` and `max_crossing_time_s`, booking point to booking point.
 - **An Indexing table:** `mean_cycle_time_s`, from one indexing's end to the next's, and `mean_dwell_time_s`, the part of it standing before the indexing, longer than its places' work while it waits for MUs or for its unload place to empty. `get_attributes` gives the cycle and dwell its times make, which they are when nothing holds it up.
 - **A cross conveyor:** `switching_share`, part of its working, and `mus_out_front`, `mus_out_back`, `mus_out_left` and `mus_out_right`.
-- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, and `loading` and `unloading` for a Station's load and unload times.
+- **An MU class,** in a model that carries or with a line about one: `mus`, `mean_mus`, `max_mus` and, for carriers, `empty_share` (topic `carriers`).
+- **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, `loading` and `unloading` for a Station's load and unload times, and `waiting_for_parts` for an Assembly station holding its main MU while parts are missing (topic `carriers`), which its `idle_share` counts.
 - **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full, loading or unloading, or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
 - **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
 

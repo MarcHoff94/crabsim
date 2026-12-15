@@ -81,6 +81,15 @@ struct Extras {
     resuming: bool,
     /// The run stops before the next call, whatever it is: a debugger's step.
     stop_next: bool,
+    /// What each carrier carries (ADR 0036), in a run whose model can carry.
+    loads: Option<crate::loads::Loads>,
+    /// Every MU's attributes (ADR 0036), in a run whose model declares any.
+    values: Option<crate::attributes::MuValues>,
+    /// How many MUs of each class are in the run (ADR 0036), in a run asked to count them.
+    classes: Option<crate::mu_classes::ClassCounts>,
+    /// Why the object handling the event failed, when it can say more than that it failed: the run
+    /// reports this rather than `RunError::ObjectFailed`.
+    failure: Option<crate::error::RunError>,
 }
 
 impl EventContext {
@@ -125,7 +134,20 @@ impl EventContext {
 
     /// Drops the extras if they hold nothing, so a run without them checks one pointer.
     fn tidy_extras(&mut self) {
-        if self.expectations.as_ref().is_some_and(|extras| extras.watches.is_none() && extras.times.is_none() && extras.decisions.is_empty() && extras.logs.is_empty() && extras.breakpoints.is_empty() && !extras.break_before && !extras.resuming && !extras.stop_next) {
+        if self.expectations.as_ref().is_some_and(|extras| {
+            extras.watches.is_none()
+                && extras.times.is_none()
+                && extras.decisions.is_empty()
+                && extras.logs.is_empty()
+                && extras.breakpoints.is_empty()
+                && !extras.break_before
+                && !extras.resuming
+                && !extras.stop_next
+                && extras.loads.is_none()
+                && extras.values.is_none()
+                && extras.classes.is_none()
+                && extras.failure.is_none()
+        }) {
             self.expectations = None;
         }
     }
@@ -143,6 +165,226 @@ impl EventContext {
         self.extras().times = times.map(crate::rules::TimeTable::fresh);
         self.tidy_extras();
         self
+    }
+
+    /// The same, carrying nothing yet, with the carriers' capacities `loads` has, in a model that
+    /// can carry (ADR 0036). A model that can carry enters every MU as one with time rules does
+    /// (`decides_times`), which comes to the same.
+    pub(crate) fn with_loads(mut self, loads: Option<&crate::loads::Loads>) -> EventContext {
+        self.extras().loads = loads.map(crate::loads::Loads::fresh);
+        self.tidy_extras();
+        self
+    }
+
+    /// The same, no MU having values yet, with the attributes `values` declares, in a model that
+    /// declares any (ADR 0036).
+    pub(crate) fn with_values(mut self, values: Option<&crate::attributes::MuValues>) -> EventContext {
+        self.extras().values = values.map(crate::attributes::MuValues::fresh);
+        self.tidy_extras();
+        self
+    }
+
+    /// The same, counting the MUs of these classes from nothing (ADR 0036).
+    pub(crate) fn with_classes(mut self, classes: Option<&crate::mu_classes::ClassCounts>) -> EventContext {
+        self.extras().classes = classes.map(crate::mu_classes::ClassCounts::fresh);
+        self.tidy_extras();
+        self
+    }
+
+    /// How many MUs of each class are in the run, in a run counting them.
+    pub(crate) fn classes(&self) -> Option<&crate::mu_classes::ClassCounts> {
+        self.expectations.as_ref().and_then(|extras| extras.classes.as_ref())
+    }
+
+    /// The counts, and the loads to tell carriers by, together.
+    fn classes_and_loads(&mut self) -> Option<(&mut crate::mu_classes::ClassCounts, Option<&crate::loads::Loads>)> {
+        let extras = self.expectations.as_deref_mut()?;
+        Some((extras.classes.as_mut()?, extras.loads.as_ref()))
+    }
+
+    /// The MU is in the run, carrying nothing: a Source made it, or it starts there.
+    fn count_made(&mut self, mu: &crate::flows::MoveableUnit) {
+        let time = self.time;
+        if let Some((classes, loads)) = self.classes_and_loads() {
+            let carrier = loads.is_some_and(|loads| loads.capacity(mu.kind()) > 0);
+            classes.made(mu.kind(), carrier, time);
+        }
+    }
+
+    /// Forgets the counts' averages and maxima, as statistics start afresh.
+    pub(crate) fn clear_classes(&mut self) {
+        let time = self.time;
+        if let Some(classes) = self.expectations.as_mut().and_then(|extras| extras.classes.as_mut()) {
+            classes.clear(time);
+        }
+    }
+
+    /// What a rule reads of an MU beyond itself: its attributes and load (ADR 0036).
+    pub(crate) fn mu_facts(&self) -> crate::rules::MuFacts<'_> {
+        crate::rules::MuFacts { values: self.values(), loads: self.loads() }
+    }
+
+    /// Every MU's attributes, in a run whose model declares any.
+    pub fn values(&self) -> Option<&crate::attributes::MuValues> {
+        self.expectations.as_ref().and_then(|extras| extras.values.as_ref())
+    }
+
+    pub(crate) fn values_mut(&mut self) -> Option<&mut crate::attributes::MuValues> {
+        self.expectations.as_mut().and_then(|extras| extras.values.as_mut())
+    }
+
+    /// The MU's value of `attribute`, if the run has values and its class the attribute.
+    pub fn mu_value(&self, mu: u32, attribute: crate::attributes::AttributeId) -> Option<f64> {
+        self.values()?.get(mu, attribute)
+    }
+
+    /// A Source made `mu`: it gets its class's attributes, if the run has any (ADR 0036). Called
+    /// behind the one check of `decides_times`, so a run without extras pays nothing more.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn made_with_extras(&mut self, mu: &crate::flows::MoveableUnit, source: u32) {
+        if let Some(values) = self.values_mut() {
+            values.made(mu.id, mu.kind(), source);
+        }
+        self.count_made(mu);
+    }
+
+    /// The MU left the run into a Drain, with everything it carries and every value (ADR 0036).
+    /// Called behind the one check of `decides_times`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn left_with_extras(&mut self, mu: &crate::flows::MoveableUnit) {
+        let time = self.time;
+        if let Some((classes, loads)) = self.classes_and_loads() {
+            let carrier = loads.is_some_and(|loads| loads.capacity(mu.kind()) > 0);
+            let empty = !loads.is_some_and(|loads| loads.carries(mu.id));
+            classes.gone(mu.kind(), carrier, empty, time);
+        }
+        if self.carries() {
+            self.delete_load(mu.id);
+        }
+        if let Some(values) = self.values_mut() {
+            values.gone(mu.id);
+        }
+    }
+
+    /// What each carrier carries, in a run whose model can carry.
+    pub fn loads(&self) -> Option<&crate::loads::Loads> {
+        self.expectations
+            .as_ref()
+            .and_then(|extras| extras.loads.as_ref())
+    }
+
+    fn loads_mut(&mut self) -> Option<&mut crate::loads::Loads> {
+        self.expectations
+            .as_mut()
+            .and_then(|extras| extras.loads.as_mut())
+    }
+
+    /// Whether the run's model can carry: one check, made only where an MU may carry something.
+    #[inline]
+    pub(crate) fn carries(&self) -> bool {
+        self.expectations
+            .as_ref()
+            .is_some_and(|extras| extras.loads.is_some())
+    }
+
+    /// Puts `mu` on `carrier` at the object `at`, at `place` or the carrier's first free place, and
+    /// records it (ADR 0036). Gives the MU back if the carrier has no room there, or the model
+    /// can't carry.
+    pub(crate) fn load(
+        &mut self,
+        carrier: &crate::flows::MoveableUnit,
+        mu: crate::flows::MoveableUnit,
+        place: Option<u32>,
+        at: u32,
+    ) -> Result<u32, crate::flows::MoveableUnit> {
+        let (mu_id, kind) = (mu.id, mu.kind());
+        let Some(loads) = self.loads_mut() else {
+            return Err(mu);
+        };
+        let was_empty = !loads.carries(carrier.id);
+        let place = loads.load(carrier, mu, place)?;
+        if was_empty {
+            let time = self.time;
+            if let Some((classes, _)) = self.classes_and_loads() {
+                classes.load_changed(carrier.kind(), false, time);
+            }
+        }
+        self.locations.set(mu_id, crate::locations::CARRIED);
+        self.record(OccurrenceKind::Loaded {
+            carrier: carrier.id,
+            mu: mu_id,
+            place,
+            kind,
+            at,
+        });
+        Ok(place)
+    }
+
+    /// Takes the MU off its carrier at the object `at`, which holds it now, and records it (ADR
+    /// 0036). Gives the MU, its own load still on it, or `None` if it isn't carried.
+    pub(crate) fn unload(&mut self, mu: u32, at: u32) -> Option<crate::flows::MoveableUnit> {
+        let loads = self.loads_mut()?;
+        let carrier_kind = loads.carrier_kind(mu)?;
+        let (carrier, unloaded) = loads.unload(mu)?;
+        let emptied = !loads.carries(carrier);
+        if emptied {
+            let time = self.time;
+            if let Some((classes, _)) = self.classes_and_loads() {
+                classes.load_changed(carrier_kind, true, time);
+            }
+        }
+        self.locations.set(mu, at);
+        self.record(OccurrenceKind::Unloaded { carrier, mu, at });
+        Some(unloaded)
+    }
+
+    /// The MU leaves the run with everything it carries, at any depth: a Drain deletes it.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn delete_load(&mut self, carrier: u32) {
+        let Some(loads) = self.loads_mut() else {
+            return;
+        };
+        let deleted = loads.delete_load(carrier);
+        for (mu, _) in &deleted {
+            self.locations.gone(mu.id);
+        }
+        let time = self.time;
+        if let Some((classes, loads)) = self.classes_and_loads() {
+            for (mu, empty) in &deleted {
+                let carrier = loads.is_some_and(|loads| loads.capacity(mu.kind()) > 0);
+                classes.gone(mu.kind(), carrier, *empty, time);
+            }
+        }
+        if let Some(values) = self.values_mut() {
+            for (mu, _) in deleted {
+                values.gone(mu.id);
+            }
+        }
+    }
+
+    /// Notes why the object handling the event failed, which the run reports.
+    pub(crate) fn fail(&mut self, error: crate::error::RunError) {
+        self.extras().failure = Some(error);
+    }
+
+    /// Whether an object noted why it is failing, which the event it queued for that reports.
+    pub(crate) fn has_failure(&self) -> bool {
+        self.expectations
+            .as_ref()
+            .is_some_and(|extras| extras.failure.is_some())
+    }
+
+    /// Why the object that failed did, if it said.
+    pub(crate) fn take_failure(&mut self) -> Option<crate::error::RunError> {
+        let failure = self
+            .expectations
+            .as_mut()
+            .and_then(|extras| extras.failure.take());
+        self.tidy_extras();
+        failure
     }
 
     /// The time rules of the Station `id`, if it has any.
@@ -186,8 +428,12 @@ impl EventContext {
     fn check_watches(&mut self, mu: &crate::flows::MoveableUnit, to: u32, crosswise: bool) {
         let step = self.routing.next_destination(mu);
         let time = self.time;
-        if let Some(watches) = self.watches_mut() {
-            watches.check(mu, to, step, crosswise, time);
+        // The watches and the values and loads they read, borrowed apart from one another.
+        if let Some(extras) = self.expectations.as_deref_mut() {
+            if let Some(watches) = extras.watches.as_mut() {
+                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref() };
+                watches.check(mu, to, step, crosswise, time, facts);
+            }
         }
     }
 
@@ -304,14 +550,22 @@ impl EventContext {
         self.locations.gone(mu);
     }
 
-    /// The object holding the MU, if it is in the run.
+    /// The object holding the MU, if it is in the run: for a carried MU, the object holding the
+    /// carrier at the top of its carriers.
     pub fn location_of(&self, mu: u32) -> Option<u32> {
-        self.locations.of(mu)
+        match self.locations.of(mu)? {
+            crate::locations::CARRIED => self.locations.of(self.loads()?.outermost(mu)),
+            object => Some(object),
+        }
     }
 
     /// A starting MU is at `object`, from Init.
     pub(crate) fn starts_at(&mut self, mu: u32, object: u32) {
         self.locations.set(mu, object);
+        // A starting MU has no class of its own (kind 0) and carries nothing.
+        if self.classes().is_some() {
+            self.count_made(&crate::flows::MoveableUnit::starting(mu));
+        }
     }
 
     /// Whether the run has user code, which a conveyor asks before doing anything for its hooks.

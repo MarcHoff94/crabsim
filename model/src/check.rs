@@ -33,6 +33,7 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     checker.problems.extend(model.agreement_problems());
     checker.problems.extend(model.rule_problems());
     checker.problems.extend(model.time_rule_problems());
+    checker.problems.extend(model.carrying_problems());
     checker.problems
 }
 
@@ -543,7 +544,7 @@ impl<'m> Checker<'m> {
             let at = format!("{at}/{index}");
             if self.destination(owner, &format!("{at}/at"), &step.at)
                 && step.process_time.is_some()
-                && self.model.destination_built_in(&step.at) != Some("Station")
+                && !self.model.destination_built_in(&step.at).is_some_and(|built_in| built_in == "Station" || crate::joins(built_in))
             {
                 self.problem(
                     owner,
@@ -763,7 +764,7 @@ impl<'m> Checker<'m> {
                 continue;
             }
             let Some(resolved) = model.resolve(index) else { continue };
-            if resolved.attributes.interval != Some(SimTime::ZERO) || self.unreadable_in_chain(index, Attribute::Interval) {
+            if resolved.attributes.interval != Some(SimTime::ZERO) || resolved.attributes.limit.is_some() || self.unreadable_in_chain(index, Attribute::Interval) {
                 continue;
             }
             if let Some(path) = self.zero_time_path_to_a_drain(index) {
@@ -815,7 +816,7 @@ impl<'m> Checker<'m> {
                         path.reverse();
                         return Some(path);
                     }
-                    Some("Station") => resolved.is_some_and(|resolved| resolved.attributes.process_time == Some(SimTime::ZERO)),
+                    Some("Station" | "DisassemblyStation") => resolved.is_some_and(|resolved| resolved.attributes.process_time == Some(SimTime::ZERO)),
                     Some("Buffer") => resolved.is_some_and(|resolved| resolved.attributes.dwelling_time == Some(SimTime::ZERO)),
                     _ => false,
                 };

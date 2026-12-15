@@ -9,9 +9,12 @@ pub mod figures;
 pub mod findings;
 pub mod hooks;
 pub mod live_session;
+pub mod attributes;
+pub mod loads;
 pub mod locations;
 pub mod materialflow_objects;
 pub mod model;
+pub mod mu_classes;
 pub mod report;
 pub mod routing;
 pub mod rules;
@@ -33,9 +36,13 @@ pub use crate::live_session::{
     OUTPUT_BACKLOG_LIMIT,
 };
 pub use crate::materialflow_objects::{Buffer, CrossStatistics, Drain, ExitStrategy, Indexing, ModelObject, MultiStation, OtherObjects, Side, SingleStation, Source, StartMode};
+pub use crate::materialflow_objects::{Assembly, Disassembly, PartCount, PartEntry, PartsTime, Select, Start, UnloadCount, UnloadEntry, UnloadSelect};
 pub use crate::model::{Dimensions, ModelDescription, MuKind, Position};
 pub use crate::picture::{ObjectPicture, Picture};
 pub use crate::report::{Capacity, ActiveInterruption, TableFigures, TableState, ObjectKind, ObjectState, Occurrence, OccurrenceKind, OccurrenceType, Recording, RunState, Interruption};
+pub use crate::mu_classes::{ClassCounts, MuClassFigures};
+pub use crate::attributes::{AttributeId, AttributeType, MuAttributes, SourceValue};
+pub use crate::report::{CarriedState, JoiningState, LoadState, SourceMade};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};
 pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, CallReport, HookPoint, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Refusal, TriggerPoint, Triggers};
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};

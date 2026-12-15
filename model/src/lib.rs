@@ -11,6 +11,8 @@
 
 mod bounds;
 mod build;
+mod carrying;
+pub use carrying::AttributeTable;
 mod check;
 mod code;
 pub mod ends;
@@ -79,10 +81,21 @@ pub fn start_from_name(name: &str) -> Option<StartMode> {
 
 /// The built-in classes every chain of classes ends in: the material-flow objects, and the
 /// built-in MU class (ADR 0021).
-pub const BUILT_IN_CLASSES: [&str; 8] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", BUILT_IN_MU_CLASS];
+pub const BUILT_IN_CLASSES: [&str; 10] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", BUILT_IN_MU_CLASS];
 
 /// The built-in classes of material-flow objects, which instances are made from.
-pub const BUILT_IN_OBJECT_CLASSES: [&str; 7] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable"];
+pub const BUILT_IN_OBJECT_CLASSES: [&str; 9] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation"];
+
+/// Whether a built-in class runs on the Station's code (ADR 0034, ADR 0036): a Station, an Indexing
+/// table, an Assembly or a Disassembly station, each reported as a Station.
+pub fn station_like(built_in: &str) -> bool {
+    matches!(built_in, "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation")
+}
+
+/// Whether a built-in class loads or unloads MUs (ADR 0036): an Assembly or a Disassembly station.
+pub fn joins(built_in: &str) -> bool {
+    matches!(built_in, "AssemblyStation" | "DisassemblyStation")
+}
 
 /// The built-in classes whose geometry counts (ADR 0021): MUs must fit them.
 pub fn geometry_aware(built_in: &str) -> bool {
@@ -98,7 +111,7 @@ pub const BUILT_IN_MU_CLASS: &str = "MU";
 
 /// "a" or "an" before a built-in class's name, as in "an MU" or "a Station".
 pub fn article(built_in: &str) -> &'static str {
-    if built_in == BUILT_IN_MU_CLASS || built_in == "IndexingTable" { "an" } else { "a" }
+    if matches!(built_in, BUILT_IN_MU_CLASS | "IndexingTable" | "AssemblyStation") { "an" } else { "a" }
 }
 
 /// A model, as a file holds it: valid once `load` or `check` finds no problem.
@@ -238,6 +251,26 @@ pub struct Attributes {
     pub capacity: Option<Capacity>,
     /// When a Station with capacity begins work: on each MU's entry, the default, or once full.
     pub start: Option<StartMode>,
+    /// An MU class's carrier capacity (ADR 0036), written as its `capacity`: x by y places in a
+    /// layer, z layers. None by default: its MUs carry nothing.
+    pub carrier: Option<CarrierCapacity>,
+    /// How many MUs a Source makes before it stops for good (ADR 0036). None by default: no limit.
+    pub limit: Option<u64>,
+    /// An MU class's own attributes, each with its type and default (ADR 0036, issue 198), in the
+    /// order written. None by default. Inherited as a whole.
+    pub mu_attributes: Option<Vec<MuAttribute>>,
+    /// An Assembly station's main MU, by entrance or class (ADR 0036).
+    pub main: Option<Choose>,
+    /// An Assembly station's part entries, in order (ADR 0036). Inherited as a whole.
+    pub parts: Option<Vec<PartLine>>,
+    /// When an Assembly station starts work, written as its `start`: once every part is in, the
+    /// default, or on each part as it comes.
+    pub join_start: Option<crabsim::Start>,
+    /// What an Assembly station working once every part is in takes as its time, written as its
+    /// `time`: its own process time, the default, or that and each part entry's.
+    pub parts_time: Option<crabsim::PartsTime>,
+    /// A Disassembly station's unload entries, in order (ADR 0036). Inherited as a whole.
+    pub unload: Option<Vec<UnloadLine>>,
     /// How long a Station takes to load each MU it takes in, before working on it (ADR 0034). 0 by
     /// default. Only for a Station of capacity 1.
     pub load_time: Option<SimTime>,
@@ -351,6 +384,202 @@ pub fn table_cycle(attributes: &Attributes) -> (SimTime, SimTime) {
 /// An Indexing table's places when its file gives none: four that only carry.
 pub const DEFAULT_PLACES: [TablePlace; 4] = [TablePlace { process_time: SimTime::ZERO }; 4];
 
+/// An MU class's carrier capacity (ADR 0036): x by y places in a layer and z layers, x·y·z MUs.
+/// The three only arrange the places for drawing: no size is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarrierCapacity {
+    pub x: u32,
+    pub y: u32,
+    pub z: u32,
+}
+
+impl CarrierCapacity {
+    /// How many MUs it carries: x·y·z, saturating.
+    pub fn places(&self) -> u32 {
+        self.x.saturating_mul(self.y).saturating_mul(self.z)
+    }
+}
+
+pub use crabsim::AttributeType;
+
+/// An MU attribute type's name in a file.
+pub fn attribute_type_name(kind: AttributeType) -> &'static str {
+    match kind {
+        AttributeType::Int => "int",
+        AttributeType::Float => "float",
+        AttributeType::Bool => "bool",
+        AttributeType::Time => "time",
+        AttributeType::Text => "text",
+    }
+}
+
+/// The MU attribute type a file names, if it names one.
+pub fn attribute_type_named(name: &str) -> Option<AttributeType> {
+    [AttributeType::Int, AttributeType::Float, AttributeType::Bool, AttributeType::Time, AttributeType::Text].into_iter().find(|&kind| attribute_type_name(kind) == name)
+}
+
+/// A value of an MU attribute as a file writes it (ADR 0036).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MuValue {
+    /// An int or a float.
+    Number(f64),
+    Bool(bool),
+    Time(SimTime),
+    Text(String),
+}
+
+impl MuValue {
+    /// Its type's default: 0, false, 0 s or no text.
+    pub fn default_of(kind: AttributeType) -> MuValue {
+        match kind {
+            AttributeType::Int | AttributeType::Float => MuValue::Number(0.0),
+            AttributeType::Bool => MuValue::Bool(false),
+            AttributeType::Time => MuValue::Time(SimTime::ZERO),
+            AttributeType::Text => MuValue::Text(String::new()),
+        }
+    }
+
+    /// Whether it is a value of this type: an int a whole number.
+    pub fn fits(&self, kind: AttributeType) -> bool {
+        match (self, kind) {
+            (MuValue::Number(value), AttributeType::Int) => value.fract() == 0.0 && value.is_finite(),
+            (MuValue::Number(value), AttributeType::Float) => value.is_finite(),
+            (MuValue::Bool(_), AttributeType::Bool) | (MuValue::Time(_), AttributeType::Time) | (MuValue::Text(_), AttributeType::Text) => true,
+            _ => false,
+        }
+    }
+
+    /// As the engine holds it: a number, a bool 0 or 1, a time in milliseconds, a text by its
+    /// place in `texts`, -1 for one not there.
+    pub fn engine_value(&self, texts: &[String]) -> f64 {
+        match self {
+            MuValue::Number(value) => *value,
+            MuValue::Bool(value) => f64::from(u8::from(*value)),
+            MuValue::Time(time) => time.as_millis() as f64,
+            MuValue::Text(text) => texts.iter().position(|known| known == text).map_or(-1.0, |at| at as f64),
+        }
+    }
+
+    /// The value the engine holds, read back for `kind`, for people: `None` for a text index not
+    /// in `texts`.
+    pub fn from_engine(value: f64, kind: AttributeType, texts: &[String]) -> Option<MuValue> {
+        Some(match kind {
+            AttributeType::Int | AttributeType::Float => MuValue::Number(value),
+            AttributeType::Bool => MuValue::Bool(value != 0.0),
+            AttributeType::Time => MuValue::Time(SimTime::from_millis(value.max(0.0) as u64)),
+            AttributeType::Text => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
+        })
+    }
+
+    /// As a line writes it: a number, true or false, a time, a text as it is.
+    pub fn written(&self) -> String {
+        match self {
+            MuValue::Number(value) => value.to_string(),
+            MuValue::Bool(value) => value.to_string(),
+            MuValue::Time(time) => crabsim::time::format_time(*time),
+            MuValue::Text(text) => text.clone(),
+        }
+    }
+}
+
+/// A value read from a file as a value of `kind`, if it is one: a time written as a text or a
+/// number of seconds, an int a whole number.
+pub fn coerce(value: &MuValue, kind: AttributeType) -> Option<MuValue> {
+    let value = match (value, kind) {
+        (MuValue::Text(text), AttributeType::Time) => MuValue::Time(crabsim::time::parse_time(text)?),
+        (MuValue::Number(seconds), AttributeType::Time) if *seconds >= 0.0 && seconds.is_finite() => MuValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
+        (value, _) => value.clone(),
+    };
+    value.fits(kind).then_some(value)
+}
+
+/// An attribute an MU class declares (ADR 0036): its name, type and default, its type's own when
+/// the file gives none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MuAttribute {
+    pub name: String,
+    pub kind: AttributeType,
+    pub default: Option<MuValue>,
+}
+
+/// What a Source gives an MU attribute of each MU it makes (ADR 0036).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceMuValue {
+    /// The same value for every MU.
+    Value(MuValue),
+    /// 1, 2, 3 and on, counted by the Source from the run's start: `{"from": "sequence"}`.
+    Sequence,
+}
+
+/// What an Assembly station's main MU or part entry takes (ADR 0036): the MUs coming in by an
+/// entrance, counted from 1, or those of an MU class and the classes derived from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choose {
+    Entrance(u32),
+    Class(String),
+}
+
+/// How many parts an Assembly station's part entry takes (ADR 0036): a number, or the main MU's
+/// value of an int attribute, `mu.<attribute>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartsCount {
+    Fixed(u32),
+    Attribute(String),
+}
+
+/// One of an Assembly station's part entries (ADR 0036).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartLine {
+    pub choose: Choose,
+    pub count: PartsCount,
+    /// Each part's own time, worked as it comes in or added to the station's. None by default.
+    pub process_time: Option<SimTime>,
+    /// An attribute whose value each part must share with the main MU, written `match`.
+    pub matching: Option<String>,
+}
+
+/// What a Disassembly station's unload entry takes off, at any depth of the load (ADR 0036): the
+/// MUs of an MU class and those derived from it, or those whose attribute has a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnloadChoose {
+    Class(String),
+    Where { attribute: String, equals: MuValue },
+}
+
+/// One of a Disassembly station's unload entries (ADR 0036): what it takes off, how many, and
+/// the exit they leave by, counted from 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnloadLine {
+    pub choose: UnloadChoose,
+    pub count: crabsim::UnloadCount,
+    pub exit: u32,
+}
+
+/// An Assembly station's start mode's name in a file, written as its `start`.
+pub fn join_start_name(start: crabsim::Start) -> &'static str {
+    match start {
+        crabsim::Start::AllParts => "all_parts",
+        crabsim::Start::EachPart => "each_part",
+    }
+}
+
+/// An Assembly station's parts time's name in a file, written as its `time`.
+pub fn parts_time_name(time: crabsim::PartsTime) -> &'static str {
+    match time {
+        crabsim::PartsTime::Station => "station",
+        crabsim::PartsTime::Sum => "sum",
+    }
+}
+
+/// An unload entry's count as a file writes it: `1`, `"up to 3"` or `"all"`.
+pub fn unload_count_written(count: crabsim::UnloadCount) -> String {
+    match count {
+        crabsim::UnloadCount::UpTo(1) => "1".into(),
+        crabsim::UnloadCount::UpTo(n) => format!("up to {n}"),
+        crabsim::UnloadCount::All => "all".into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkStep {
     pub at: String,
@@ -371,6 +600,8 @@ pub struct MuValues {
     pub width: Option<f64>,
     pub booking_point: Option<f64>,
     pub work_plan: Option<Vec<WorkStep>>,
+    /// Values of the MU class's own attributes, by name, in the order written (ADR 0036).
+    pub attributes: Vec<(String, SourceMuValue)>,
 }
 
 /// What MUs with these resolved MU class values are made like, as the engine holds it.
@@ -554,8 +785,14 @@ impl Attributes {
             Attribute::ProcessTime => self.process_time.is_some(),
             Attribute::Failures => self.failures.is_some(),
             Attribute::StartingMus => self.starting_mus.is_some(),
-            Attribute::Capacity => self.capacity.is_some(),
-            Attribute::Start => self.start.is_some(),
+            Attribute::Capacity => self.capacity.is_some() || self.carrier.is_some(),
+            Attribute::Start => self.start.is_some() || self.join_start.is_some(),
+            Attribute::Limit => self.limit.is_some(),
+            Attribute::MuAttributes => self.mu_attributes.is_some(),
+            Attribute::Main => self.main.is_some(),
+            Attribute::Parts => self.parts.is_some(),
+            Attribute::PartsTime => self.parts_time.is_some(),
+            Attribute::Unload => self.unload.is_some(),
             Attribute::LoadTime => self.load_time.is_some(),
             Attribute::UnloadTime => self.unload_time.is_some(),
             Attribute::Places => self.places.is_some(),
@@ -604,8 +841,20 @@ impl Attributes {
             }
             Attribute::Failures => self.failures = from.failures.clone(),
             Attribute::StartingMus => self.starting_mus = from.starting_mus,
-            Attribute::Capacity => self.capacity = from.capacity,
-            Attribute::Start => self.start = from.start,
+            Attribute::Capacity => {
+                self.capacity = from.capacity;
+                self.carrier = from.carrier;
+            }
+            Attribute::Start => {
+                self.start = from.start;
+                self.join_start = from.join_start;
+            }
+            Attribute::Limit => self.limit = from.limit,
+            Attribute::MuAttributes => self.mu_attributes = from.mu_attributes.clone(),
+            Attribute::Main => self.main = from.main.clone(),
+            Attribute::Parts => self.parts = from.parts.clone(),
+            Attribute::PartsTime => self.parts_time = from.parts_time,
+            Attribute::Unload => self.unload = from.unload.clone(),
             Attribute::LoadTime => self.load_time = from.load_time,
             Attribute::UnloadTime => self.unload_time = from.unload_time,
             Attribute::Places => self.places = from.places.clone(),
@@ -654,6 +903,12 @@ pub enum Attribute {
     StartingMus,
     Capacity,
     Start,
+    Limit,
+    MuAttributes,
+    Main,
+    Parts,
+    PartsTime,
+    Unload,
     LoadTime,
     UnloadTime,
     Places,
@@ -692,13 +947,19 @@ pub enum Attribute {
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 41] = [
+    pub const ALL: [Attribute; 47] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
         Attribute::StartingMus,
         Attribute::Capacity,
         Attribute::Start,
+        Attribute::Limit,
+        Attribute::MuAttributes,
+        Attribute::Main,
+        Attribute::Parts,
+        Attribute::PartsTime,
+        Attribute::Unload,
         Attribute::LoadTime,
         Attribute::UnloadTime,
         Attribute::Places,
@@ -745,6 +1006,12 @@ impl Attribute {
             Attribute::StartingMus => "starting_mus",
             Attribute::Capacity => "capacity",
             Attribute::Start => "start",
+            Attribute::Limit => "limit",
+            Attribute::MuAttributes => "mu_attributes",
+            Attribute::Main => "main",
+            Attribute::Parts => "parts",
+            Attribute::PartsTime => "parts_time",
+            Attribute::Unload => "unload",
             Attribute::LoadTime => "load_time",
             Attribute::UnloadTime => "unload_time",
             Attribute::Places => "places",
@@ -787,9 +1054,15 @@ impl Attribute {
     pub fn applies_to(self, built_in: &str) -> bool {
         matches!(
             (built_in, self),
-            (BUILT_IN_MU_CLASS, Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan)
-                | ("Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor" | "IndexingTable", Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry)
-                | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable", Attribute::OnExit)
+            (BUILT_IN_MU_CLASS, Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan | Attribute::Capacity | Attribute::MuAttributes)
+                | (
+                    "Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation",
+                    Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry
+                )
+                | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
+                | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)
+                | ("AssemblyStation", Attribute::Main | Attribute::Parts | Attribute::Start | Attribute::PartsTime)
+                | ("DisassemblyStation", Attribute::Unload)
                 | (
                     "IndexingTable",
                     Attribute::Places | Attribute::LoadPlace | Attribute::UnloadPlace | Attribute::IndexTime | Attribute::Distribution | Attribute::Detour
@@ -810,7 +1083,7 @@ impl Attribute {
                         | Attribute::MaxIncline
                         | Attribute::Distribution
                 )
-                | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues)
+                | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues | Attribute::Limit)
                 | (
                     "Station",
                     Attribute::ProcessTime
@@ -857,13 +1130,16 @@ pub enum State {
     /// A Station handing a finished MU over to the successor that took it, for its unload time
     /// (ADR 0034).
     Unloading,
+    /// An Assembly station holding its main MU while it waits for parts (ADR 0036), which isn't
+    /// busy.
+    WaitingForParts,
 }
 
 /// A model's own notes on what states mean for a class or instance, by state.
 pub type StateNotes = std::collections::BTreeMap<State, String>;
 
 impl State {
-    pub const ALL: [State; 10] = [
+    pub const ALL: [State; 11] = [
         State::Busy,
         State::Holding,
         State::Blocked,
@@ -874,6 +1150,7 @@ impl State {
         State::Receiving,
         State::Loading,
         State::Unloading,
+        State::WaitingForParts,
     ];
 
     /// Its name in a file.
@@ -889,6 +1166,7 @@ impl State {
             State::Receiving => "receiving",
             State::Loading => "loading",
             State::Unloading => "unloading",
+            State::WaitingForParts => "waiting_for_parts",
         }
     }
 
@@ -913,6 +1191,7 @@ impl State {
             State::Receiving => "Receiving",
             State::Loading => "Loading",
             State::Unloading => "Unloading",
+            State::WaitingForParts => "Waiting for parts",
         }
     }
 
@@ -933,6 +1212,20 @@ impl State {
             // Working or indexing, its unloaded MU unable to leave, empty, or waiting for an MU a
             // conveyor hands over.
             "IndexingTable" => &[State::Busy, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
+            // Working, loading or unloading, or holding its main MU while parts are missing.
+            "AssemblyStation" => &[
+                State::Busy,
+                State::Loading,
+                State::Unloading,
+                State::WaitingForParts,
+                State::Blocked,
+                State::Idle,
+                State::Receiving,
+                State::Failed,
+                State::Stopped,
+                State::Paused,
+            ],
+            "DisassemblyStation" => &[State::Busy, State::Loading, State::Unloading, State::Blocked, State::Idle, State::Receiving, State::Failed, State::Stopped, State::Paused],
             _ => &[],
         }
     }
@@ -950,6 +1243,7 @@ impl State {
             State::Receiving => "receiving",
             State::Loading => "loading",
             State::Unloading => "unloading",
+            State::WaitingForParts => "waiting for parts",
         }
     }
 }
@@ -1364,6 +1658,15 @@ impl Model {
             attributes.load_time.get_or_insert(SimTime::ZERO);
             attributes.unload_time.get_or_insert(SimTime::ZERO);
         }
+        if joins(built_in) {
+            attributes.process_time.get_or_insert(SimTime::ZERO);
+            attributes.load_time.get_or_insert(SimTime::ZERO);
+            attributes.unload_time.get_or_insert(SimTime::ZERO);
+        }
+        if built_in == "AssemblyStation" {
+            attributes.join_start.get_or_insert_default();
+            attributes.parts_time.get_or_insert_default();
+        }
         if built_in == "IndexingTable" {
             let places = attributes.places.get_or_insert_with(|| DEFAULT_PLACES.to_vec()).len() as u16;
             attributes.load_place.get_or_insert(1);
@@ -1380,6 +1683,18 @@ impl Model {
             attributes.mu_class.get_or_insert_with(|| BUILT_IN_MU_CLASS.to_string());
         }
         if built_in == BUILT_IN_MU_CLASS {
+            // A class has its parents' attributes and its own, a name declared again taking its
+            // nearest declaration (ADR 0036).
+            let mut merged: Vec<MuAttribute> = Vec::new();
+            for declared in chain.iter().rev().filter_map(|class| class.attributes.mu_attributes.as_ref()).chain(own.and_then(|own| own.mu_attributes.as_ref())) {
+                for attribute in declared {
+                    match merged.iter_mut().find(|known| known.name == attribute.name) {
+                        Some(known) => *known = attribute.clone(),
+                        None => merged.push(attribute.clone()),
+                    }
+                }
+            }
+            attributes.mu_attributes = (!merged.is_empty()).then_some(merged);
             let mu = crabsim::MuKind::default();
             attributes.length.get_or_insert(mu.length);
             attributes.width.get_or_insert(mu.width);
@@ -1417,7 +1732,7 @@ impl Model {
         }
         let kind = match built_in {
             "Source" => ObjectKind::Source,
-            "Station" | "IndexingTable" => ObjectKind::Station,
+            "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation" => ObjectKind::Station,
             "Buffer" => ObjectKind::Buffer,
             _ => ObjectKind::Drain,
         };

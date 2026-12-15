@@ -125,6 +125,8 @@ fn the_classes_panel_is_a_tree_by_inheritance() {
             ("Conveyor".to_string(), 0, true),
             ("CrossConveyor".to_string(), 0, true),
             ("IndexingTable".to_string(), 0, true),
+            ("AssemblyStation".to_string(), 0, true),
+            ("DisassemblyStation".to_string(), 0, true),
             ("MU".to_string(), 0, true),
         ]
     );
@@ -328,7 +330,7 @@ fn a_built_in_classs_values_are_this_models_own_and_reach_everything_built_on_it
     assert_eq!(description.from, crabsim_ui::workspace::ValueFrom::Class("Station".into()), "a Mill inherits it");
     // The panel shows it as the built-in class, once.
     let names: Vec<String> = workspace.classes().into_iter().map(|entry| entry.name).collect();
-    assert_eq!(names, ["Source", "Station", "Mill", "Fast mill", "Buffer", "Store", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "MU"]);
+    assert_eq!(names, ["Source", "Station", "Mill", "Fast mill", "Buffer", "Store", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", "MU"]);
     // Nothing depends on it in a way removing it would take: the built-in is still there.
     assert_eq!(workspace.class_dependents("Station"), Dependents::default());
     // Restoring its last value removes it.
@@ -472,7 +474,7 @@ fn mu_classes_are_a_tree_of_their_own_chosen_for_a_source_and_never_placed() {
     assert_eq!(workspace.mu_classes(), ["MU", "Tote"]);
     let tote = workspace.class_attributes("Tote").unwrap();
     let names: Vec<&str> = tote.iter().map(|view| view.attribute.as_str()).collect();
-    assert_eq!(names, ["description", "length", "width", "booking_point", "work_plan"]);
+    assert_eq!(names, ["capacity", "mu_attributes", "description", "length", "width", "booking_point", "work_plan"]);
 
     let refused = workspace.add_instance("Tote", Position { x: 0.0, y: 8.0, z: 0.0 }, false).unwrap_err();
     assert!(refused.to_string().contains("`Tote` is an MU class"), "{refused}");

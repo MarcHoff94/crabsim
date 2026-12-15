@@ -1,7 +1,11 @@
-//! The Runs tab (spec issue 255, PR 3): the folder's runs, newest first, an experiment's variants
-//! grouped under it, and an experiment's table as `experiment_table` gives it, with no egui types.
+//! The Runs tab (spec issue 255, PR 3, a browser of the results store since spec issue 297's
+//! Runs and verdicts): the folder's runs, newest first, an experiment's variants grouped under it,
+//! filtered to the open model and by a search, and on the right a run's results or an
+//! experiment's table as `experiment_table` gives it, with no egui types.
 
+use crate::stored::StoredRun;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// One run in the list, or an experiment with its variants under it.
 #[derive(Debug, Clone, PartialEq)]
@@ -9,6 +13,8 @@ pub struct RunRow {
     pub id: String,
     pub label: Option<String>,
     pub model: String,
+    /// SHA-256 of the canonical model it ran, to tell a run of an older version of the model.
+    pub model_hash: String,
     pub state: String,
     pub observations: u64,
     /// How many of its observations have ended, counted by the list's own query (issue 292).
@@ -40,13 +46,31 @@ impl RunRow {
     pub fn is_experiment(&self) -> bool {
         !self.variants.is_empty()
     }
+
+    /// Whether it ran another version of the model than `hash`, the open file's model hash.
+    pub fn older(&self, hash: Option<&str>) -> bool {
+        hash.is_some_and(|hash| !self.model_hash.is_empty() && self.model_hash != hash)
+    }
+
+    /// Whether it, or for an experiment any of its variants, is still queued or running.
+    pub fn going(&self) -> bool {
+        std::iter::once(self).chain(&self.variants).any(|row| row.state == "queued" || row.state == "running")
+    }
+
+    /// Whether `search` finds it, by its id or label, case aside: an experiment if any of its
+    /// variants is found too.
+    fn found_by(&self, search: &str) -> bool {
+        let search = search.trim().to_lowercase();
+        let one = |row: &RunRow| row.id.to_lowercase().contains(&search) || row.label.as_deref().is_some_and(|label| label.to_lowercase().contains(&search));
+        search.is_empty() || one(self) || self.variants.iter().any(one)
+    }
 }
 
 /// The SQL the list is read with: runs other than stages' checks, newest first, at most
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
-        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id) FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
+        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
     )
 }
 
@@ -66,6 +90,7 @@ pub fn grouped(answer: &Value) -> Vec<RunRow> {
             state: text(&row[3]).unwrap_or_default(),
             observations: row[4].as_u64().unwrap_or_default(),
             ended: row[7].as_u64().unwrap_or_default(),
+            model_hash: text(&row[8]).unwrap_or_default(),
             started: text(&row[5]).unwrap_or_default(),
             variants: Vec::new(),
         };
@@ -226,29 +251,143 @@ pub fn table(answer: &Value) -> Table {
     }
 }
 
-/// The Runs tab's state: the runs read last, which experiment's table is open, and the table.
+/// What the Runs tab shows on its right: a run's results, or an experiment's table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// A run, or a variant of an experiment, by its id.
+    Run(String),
+    /// An experiment, by its base run's id.
+    Experiment(String),
+}
+
+/// The Runs tab's state (spec issue 297, after its stack): the runs read last, the filter, what
+/// shows on the right and what was read of it.
 #[derive(Debug, Clone, Default)]
 pub struct Runs {
     pub rows: Option<Result<Vec<RunRow>, String>>,
-    /// The experiment whose table is open, by its base run's id.
-    pub open: Option<String>,
+    /// Every model's runs, not only the open model's.
+    pub all_models: bool,
+    /// The search typed, by id or label.
+    pub search: String,
+    /// What shows on the right.
+    pub shown: Option<Shown>,
+    /// The experiment's table shown.
     pub table: Option<Result<Table, String>>,
+    /// The run's results shown.
+    pub run: Option<Result<StoredRun, String>>,
+    /// The results of runs that ended, by id, read once, since they never change.
+    pub kept: HashMap<String, StoredRun>,
     /// The experiments folded open in the list.
     pub unfolded: Vec<String>,
+    /// The run being labelled, with the label typed.
+    pub labelling: Option<(String, String)>,
+    /// The run the user asked to forget, waiting for their yes.
+    pub forgetting: Option<String>,
+    /// Why the last Label, Cancel or Forget was refused.
+    pub refusal: Option<String>,
 }
 
 impl Runs {
-    /// Opens an experiment's table, which the window then reads.
-    pub fn open_table(&mut self, experiment: &str) {
-        if self.open.as_deref() != Some(experiment) {
-            self.open = Some(experiment.to_string());
-            self.table = None;
+    /// Shows a run's results or an experiment's table on the right, which the window then reads.
+    pub fn show(&mut self, shown: Shown) {
+        if self.shown.as_ref() == Some(&shown) {
+            return;
+        }
+        self.table = None;
+        self.run = match &shown {
+            Shown::Run(id) => self.kept.get(id).cloned().map(Ok),
+            Shown::Experiment(_) => None,
+        };
+        self.shown = Some(shown);
+    }
+
+    /// Shows the run `id`, as a link to it does: an experiment's base shows its table. Unfolds the
+    /// experiment a variant is in, and lists every model's runs if it is another model's.
+    pub fn go_to(&mut self, id: &str) {
+        let rows: Vec<RunRow> = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).cloned().unwrap_or_default();
+        if let Some(experiment) = rows.iter().find(|row| row.variants.iter().any(|variant| variant.id == id))
+            && !self.is_unfolded(&experiment.id)
+        {
+            self.unfolded.push(experiment.id.clone());
+        }
+        if rows.iter().any(|row| row.id == id && row.is_experiment()) {
+            self.show(Shown::Experiment(id.to_string()));
+        } else {
+            self.show(Shown::Run(id.to_string()));
+        }
+        self.search.clear();
+    }
+
+    pub fn close(&mut self) {
+        self.shown = None;
+        self.table = None;
+        self.run = None;
+    }
+
+    /// The run shown, by its id, if a run shows.
+    pub fn shown_run(&self) -> Option<&str> {
+        match &self.shown {
+            Some(Shown::Run(id)) => Some(id),
+            _ => None,
         }
     }
 
-    pub fn close_table(&mut self) {
-        self.open = None;
-        self.table = None;
+    /// The experiment shown, by its base run's id, if one shows.
+    pub fn shown_experiment(&self) -> Option<&str> {
+        match &self.shown {
+            Some(Shown::Experiment(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether what shows on the right needs reading: nothing read yet, or still going.
+    pub fn wants_reading(&self) -> bool {
+        match &self.shown {
+            None => false,
+            Some(Shown::Run(_)) => self.run.as_ref().is_none_or(|run| run.as_ref().is_ok_and(StoredRun::going)),
+            Some(Shown::Experiment(_)) => self.table.as_ref().is_none_or(|table| table.as_ref().is_ok_and(Table::going)),
+        }
+    }
+
+    /// Takes a run's results as read, keeping them once it has ended.
+    pub fn read_run(&mut self, read: Result<StoredRun, String>) {
+        if let Ok(run) = &read
+            && !run.going()
+        {
+            self.kept.insert(run.id.clone(), run.clone());
+        }
+        self.run = Some(read);
+    }
+
+    /// Forgets what was kept of a run, as when it is relabelled or forgotten.
+    pub fn forget_kept(&mut self, id: &str) {
+        self.kept.remove(id);
+        if self.shown_run() == Some(id) {
+            self.run = None;
+        }
+    }
+
+    /// How many observations of the run `id` the list counted as ended.
+    pub fn ended_of(&self, id: &str) -> u64 {
+        self.rows
+            .as_ref()
+            .and_then(|rows| rows.as_ref().ok())
+            .and_then(|rows| rows.iter().flat_map(|row| std::iter::once(row).chain(&row.variants)).find(|row| row.id == id))
+            .map_or(0, |row| row.ended)
+    }
+
+    /// Whether the run `id` ran an older version of the model than `hash`: for a variant, whether
+    /// its experiment's base did, since a variant runs the model its commands changed.
+    pub fn older(&self, id: &str, hash: Option<&str>) -> bool {
+        let rows = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        rows.iter().find(|row| row.id == id || row.variants.iter().any(|variant| variant.id == id)).is_some_and(|row| row.older(hash))
+    }
+
+    /// The rows the list shows: the open model's (`model`, by its path) unless every model's are
+    /// asked for, found by the search.
+    pub fn visible(&self, model: Option<&str>) -> Vec<RunRow> {
+        let rows = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        rows.iter().filter(|row| self.all_models || model.is_none_or(|model| row.model == model)).filter(|row| row.found_by(&self.search)).cloned().collect()
     }
 
     /// Folds an experiment's variants open or shut in the list.
@@ -267,9 +406,8 @@ impl Runs {
 
     /// Whether anything shown is still going, so the window reads it again soon.
     pub fn going(&self) -> bool {
-        let listed = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).is_some_and(|rows| {
-            rows.iter().flat_map(|row| std::iter::once(row).chain(&row.variants)).any(|row| row.state == "queued" || row.state == "running")
-        });
-        listed || self.table.as_ref().and_then(|table| table.as_ref().ok()).is_some_and(Table::going)
+        let listed = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).is_some_and(|rows| rows.iter().any(RunRow::going));
+        let run = self.run.as_ref().and_then(|run| run.as_ref().ok()).is_some_and(StoredRun::going);
+        listed || run || self.table.as_ref().and_then(|table| table.as_ref().ok()).is_some_and(Table::going)
     }
 }

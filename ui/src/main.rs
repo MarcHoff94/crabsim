@@ -40,7 +40,7 @@ use crabsim_ui::paths::{Paths, Strategy, Weigh};
 use crabsim_ui::dock::{BottomDock, DockTab};
 use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
-use crabsim_ui::runs::{RunRow, Runs, Table};
+use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -921,6 +921,10 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         StatusAction::ShowProblems => {
             ui.validation = Some(ui.workspace.validate());
             ui.main_wanted = true;
+            return;
+        }
+        StatusAction::OpenRun(run) => {
+            open_run(ui, run);
             return;
         }
         StatusAction::Select(name) => {
@@ -2292,17 +2296,32 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if ui.left.open == Some(Place::History) && ui.history.is_none() && ui.workspace.opened().is_some() {
         ui.history = Some(ui.workspace.history());
     }
-    // The runs, for the Runs window, and the open experiment's table, read again every few seconds
+    // The runs, for the Runs tab, and the run or experiment it shows, read again every few seconds
     // on frames drawn anyway, and quickly while any shown is still going, which wakes the window.
-    if ui.bottom.showing(DockTab::Runs) || ui.runs.open.is_some() {
+    // A run that ended is read once and kept.
+    if ui.bottom.showing(DockTab::Runs) {
         let again = if ui.runs.going() { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
-        if ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again) || ui.runs.rows.is_none() || (ui.runs.open.is_some() && ui.runs.table.is_none()) {
-            if ui.bottom.showing(DockTab::Runs) {
-                ui.runs.rows = Some(ui.workspace.runs());
+        let due = ui.runs_read.is_none_or(|read| wall.saturating_sub(read) >= again);
+        if due || ui.runs.rows.is_none() {
+            ui.runs.rows = Some(ui.workspace.runs());
+        }
+        let unread = match &ui.runs.shown {
+            Some(Shown::Run(_)) => ui.runs.run.is_none(),
+            Some(Shown::Experiment(_)) => ui.runs.table.is_none(),
+            None => false,
+        };
+        if unread || (due && ui.runs.wants_reading()) {
+            match ui.runs.shown.clone() {
+                Some(Shown::Run(id)) => {
+                    let ended = ui.runs.ended_of(&id);
+                    let read = ui.workspace.run_results(&id, ended);
+                    ui.runs.read_run(read);
+                }
+                Some(Shown::Experiment(id)) => ui.runs.table = Some(ui.workspace.experiment_table(&id)),
+                None => {}
             }
-            if let Some(experiment) = ui.runs.open.clone() {
-                ui.runs.table = Some(ui.workspace.experiment_table(&experiment));
-            }
+        }
+        if due {
             ui.runs_read = Some(wall);
         }
         if ui.runs.going() {
@@ -2612,7 +2631,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let watched = ui.windows.follow(&ui.view);
     ui.view.watch(&watched);
     find_paths(ui);
-    experiment_window(&ctx, &mut ui.runs);
     let results_chosen = dock_chosen;
     match results_chosen {
         Some(Chosen::Select(id)) => {
@@ -2787,7 +2805,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let canvas = egui::Rect::from_min_max(egui::pos2(left_edge, bottom_of_bars), egui::pos2(canvas_right, dock_top));
     ui.canvas = Some(canvas);
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(CANVAS_RIGHT), canvas_right));
-    paths_bar(&ctx, ui, canvas);
+    // A maximized dock covers the canvas, and its bar with it.
+    if !ui.bottom.maximized() {
+        paths_bar(&ctx, ui, canvas);
+    }
     place_dragged_class(&ctx, ui, canvas);
     if let Some(path) = ask_new_model(&ctx, ui) {
         match ui.workspace.new_model(&path) {
@@ -6265,6 +6286,11 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                             for detail in line.details(&check.settings, check.checked_at.as_deref()) {
                                 prose(inside, &detail);
                             }
+                            if let Some(run) = &line.run
+                                && inside.link(format!("Open {run} in Runs")).on_hover_text("Shows the run that judged it, with every figure and verdict").clicked()
+                            {
+                                acted = Some(StatusAction::OpenRun(run.clone()));
+                            }
                             if crabsim_ui::status::is_needed_line(&line.text) {
                                 if inside.small_button("Check the mix").on_hover_text("Work out, without a run, the mix of MU classes the model sends to these Stations, and how many they need").clicked() {
                                     acted = Some(StatusAction::CheckMix { id: line.id.clone(), text: line.text.clone() });
@@ -8702,6 +8728,8 @@ enum ChatAsk {
     Send(String, crabsim_chat::Attached),
     /// Selects the object named on the canvas, from a link in the agent's message.
     Select(String),
+    /// Shows a run in the Runs tab, from a link in the agent's message or a run's tool call.
+    OpenRun(String),
     Stop,
     /// Takes back the message kept at a place in the queue, not sent to the agent yet.
     Withdraw(usize),
@@ -8819,6 +8847,7 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 }
             }
         }
+        ChatAsk::OpenRun(run) => open_run(ui, &run),
         ChatAsk::OpenStatus(path, request) => {
             open_status(ui);
             ui.status_tab.open_at(&request);
@@ -9337,7 +9366,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             if let ChatEntry::Tool(call) = entry
                 && !call.hidden
             {
-                run_bars(list, workspace, call);
+                run_bars(list, workspace, call, &mut asked);
             }
         }
         if conversation.loading() {
@@ -9357,12 +9386,21 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
 }
 
 /// A progress bar for each run a call of `start_run` or `check_stage` started, under its line, as
-/// the results store says it stands (spec issue 174, PR 6).
-fn run_bars(list: &mut egui::Ui, workspace: &Workspace, call: &crabsim_chat::ToolCall) {
+/// the results store says it stands (spec issue 174, PR 6), with Open in Runs beside it.
+fn run_bars(list: &mut egui::Ui, workspace: &Workspace, call: &crabsim_chat::ToolCall, asked: &mut Option<ChatAsk>) {
     for run in call.runs() {
         let Some(progress) = workspace.run_progress(&run) else { continue };
-        let bar = egui::ProgressBar::new(progress.fraction()).text(progress.text(&run)).desired_width(list.available_width());
-        list.add(bar).on_hover_text("How the run stands in the results store; run_results gives its figures once it is done");
+        list.horizontal(|row| {
+            let open = row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                let open = row.small_button("Open in Runs").on_hover_text("Shows its results in the Runs tab, so far while it runs").clicked();
+                let bar = egui::ProgressBar::new(progress.fraction()).text(progress.text(&run)).desired_width(row.available_width());
+                row.add(bar).on_hover_text("How the run stands in the results store");
+                open
+            });
+            if open.inner {
+                *asked = Some(ChatAsk::OpenRun(run.clone()));
+            }
+        });
     }
 }
 
@@ -9566,21 +9604,36 @@ fn new_row_unless_fits(row: &mut egui::Ui, text: &str) {
     }
 }
 
-/// The agent's Markdown in its blocks, the open model's objects linked: the object whose link was
+/// A link clicked in the agent's message: to an object on the canvas or to a run in the Runs tab.
+enum Linked {
+    Object(String),
+    Run(String),
+}
+
+/// The agent's Markdown in its blocks, the open model's objects and the runs linked: the link
 /// clicked, if one was. Its links are egui_commonmark's link hooks, so none opens a browser and
 /// none shows crabsim's own address on hover.
-fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, blocks: &[(crabsim_ui::markdown::Block, Vec<String>)]) -> Option<String> {
+fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, blocks: &[(crabsim_ui::markdown::Block, Vec<String>)]) -> Option<Linked> {
     let mut clicked = None;
     for (block, names) in blocks {
         match block {
             crabsim_ui::markdown::Block::Text(text) => {
+                let runs = crabsim_ui::markdown::linked_runs(text);
                 for name in names {
                     markdown.add_link_hook(crabsim_ui::markdown::object_link(name));
+                }
+                for run in &runs {
+                    markdown.add_link_hook(crabsim_ui::markdown::run_link(run));
                 }
                 egui_commonmark::CommonMarkViewer::new().show(list, markdown, text);
                 for name in names {
                     if markdown.get_link_hook(&crabsim_ui::markdown::object_link(name)) == Some(true) {
-                        clicked = Some(name.clone());
+                        clicked = Some(Linked::Object(name.clone()));
+                    }
+                }
+                for run in runs {
+                    if markdown.get_link_hook(&crabsim_ui::markdown::run_link(&run)) == Some(true) {
+                        clicked = Some(Linked::Run(run));
                     }
                 }
             }
@@ -9711,8 +9764,10 @@ fn chat_entry(list: &mut egui::Ui, at: usize, entry: &ChatEntry, markdown: &mut 
             list.add_space(4.0);
         }
         ChatEntry::Agent { text, .. } => {
-            if let Some(name) = linked_markdown(list, markdown, state.links.of_message(at, text)) {
-                *asked = Some(ChatAsk::Select(name));
+            match linked_markdown(list, markdown, state.links.of_message(at, text)) {
+                Some(Linked::Object(name)) => *asked = Some(ChatAsk::Select(name)),
+                Some(Linked::Run(run)) => *asked = Some(ChatAsk::OpenRun(run)),
+                None => {}
             }
         }
         ChatEntry::Thought { text, .. } => {
@@ -10126,81 +10181,374 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
     list.add_space(4.0);
 }
 
-/// The Runs tab (spec issue 255, PR 3): the folder's runs, newest first, an experiment folded with
-/// its variants under it, a click on one opening its table.
-fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs) {
+/// What the user did in the Runs tab.
+enum RunsAsk {
+    /// Shows a run's results or an experiment's table on the right.
+    Show(Shown),
+    /// Labels a run, or takes its label off.
+    Label(String, Option<String>),
+    Cancel(String),
+    /// Forgets a run, once the user said yes.
+    Forget(String),
+    /// Selects the object named on the canvas, or opens its window.
+    Object(Chosen),
+}
+
+/// The Runs tab (spec issue 297, after its stack; issue 292): the results store's runs on the
+/// left, the open model's unless every model's are asked for, found by a search, and what was
+/// chosen on the right: a run's results or an experiment's table. `model` is the open model's
+/// path and `hash` its canonical hash, `objects` the open model's objects by name.
+fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Option<&str>, objects: &HashMap<String, u32>) -> Option<RunsAsk> {
+    let mut asked = None;
     let rows = match &runs.rows {
         None => {
             panel.label("Reading the runs...");
-            return;
+            return None;
         }
         Some(Err(error)) => {
             panel.colored_label(c32(pal().problem), error);
-            return;
+            return None;
         }
-        Some(Ok(rows)) => rows.clone(),
+        Some(Ok(_)) => runs.visible(model),
     };
-    if rows.is_empty() {
-        panel.label("No runs yet. An agent's or your start_run, or `crabsim run`, puts them here.");
-        return;
+    panel.horizontal(|row| {
+        row.checkbox(&mut runs.all_models, "All models").on_hover_text("Lists every model's runs, not only the open model's");
+        row.add(egui::TextEdit::singleline(&mut runs.search).hint_text("Search by id or label").desired_width(180.0));
+    });
+    if let Some(refusal) = runs.refusal.clone() {
+        panel.horizontal_wrapped(|row| {
+            row.colored_label(c32(pal().problem), refusal);
+            if row.small_button("\u{d7}").on_hover_text("Hides this").clicked() {
+                runs.refusal = None;
+            }
+        });
     }
-    let line = |panel: &mut egui::Ui, row: &RunRow, indent: bool| -> bool {
-        let text = format!("{}{}  {}  {}, {}", if indent { "    " } else { "" }, row.name(), row.model, row.state, row.observations_words());
-        panel.selectable_label(false, text).on_hover_text(format!("Started {}", row.started)).clicked()
-    };
-    for row in &rows {
-        if row.is_experiment() {
-            let unfolded = runs.is_unfolded(&row.id);
-            panel.horizontal(|panel| {
-                if panel.small_button(if unfolded { "v" } else { ">" }).on_hover_text("Show or hide its variants").clicked() {
-                    runs.toggle(&row.id);
+    let height = panel.available_height();
+    let list_width = (panel.available_width() * 0.35).clamp(220.0, 360.0);
+    panel.horizontal_top(|row| {
+        row.allocate_ui_with_layout(egui::vec2(list_width, height), egui::Layout::top_down(egui::Align::Min), |left| {
+            egui::ScrollArea::vertical().id_salt("runs list").auto_shrink([false, false]).show(left, |left| {
+                if rows.is_empty() {
+                    let none = if runs.search.trim().is_empty() && !runs.all_models && model.is_some() {
+                        "No runs of this model yet. An agent's or your start_run, or `crabsim run`, puts them here."
+                    } else {
+                        "No runs found."
+                    };
+                    left.add(egui::Label::new(egui::RichText::new(none).weak()).wrap());
                 }
-                let text = format!("{}  {}  {} variants, {}", row.name(), row.model, row.variants.len(), row.state);
-                if panel
-                    .selectable_label(runs.open.as_deref() == Some(row.id.as_str()), text)
-                    .on_hover_text("Open the experiment's table: each variant's figures beside the base's")
-                    .clicked()
-                {
-                    runs.open_table(&row.id);
+                for row in &rows {
+                    runs_list_row(left, runs, row, hash, &mut asked);
                 }
             });
-            if unfolded {
-                for variant in &row.variants {
-                    if line(panel, variant, true) {
-                        runs.open_table(&row.id);
+        });
+        row.separator();
+        row.allocate_ui_with_layout(egui::vec2(row.available_width(), height), egui::Layout::top_down(egui::Align::Min), |right| {
+            egui::ScrollArea::both().id_salt("run shown").auto_shrink([false, false]).show(right, |right| match runs.shown.clone() {
+                None => {
+                    right.label(egui::RichText::new("Choose a run on the left to see its results, or an experiment for its table.").weak());
+                }
+                Some(Shown::Experiment(experiment)) => match &runs.table {
+                    None => {
+                        right.label(format!("Reading {experiment}..."));
                     }
+                    Some(Err(error)) => {
+                        right.colored_label(c32(pal().problem), error);
+                    }
+                    Some(Ok(table)) => {
+                        if let Some(run) = experiment_table(right, table) {
+                            asked = Some(RunsAsk::Show(Shown::Run(run)));
+                        }
+                    }
+                },
+                Some(Shown::Run(id)) => match &runs.run {
+                    None => {
+                        right.label(format!("Reading {id}..."));
+                    }
+                    Some(Err(error)) => {
+                        right.colored_label(c32(pal().problem), error);
+                    }
+                    Some(Ok(run)) => {
+                        if let Some(chosen) = stored_run_view(right, run, runs.older(&id, hash), objects) {
+                            asked = Some(RunsAsk::Object(chosen));
+                        }
+                    }
+                },
+            });
+        });
+    });
+    if let Some(id) = runs.forgetting.clone() {
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::new("confirm forgetting")).show(panel.ctx(), |modal| {
+            modal.set_max_width(420.0);
+            modal.heading(format!("Forget {id}?"));
+            modal.label("It deletes the run and all its results from the results store, for good.");
+            modal.add_space(8.0);
+            if let Some(chosen) = answers(modal, &["Forget", "Keep it"]) {
+                answer = Some(chosen == 0);
+            }
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            runs.forgetting = None;
+            if yes {
+                asked = Some(RunsAsk::Forget(id));
+            }
+        }
+    }
+    asked
+}
+
+/// One run in the Runs tab's list, an experiment with its variants folded under it, with its
+/// right-click menu and, while it's being labelled, the field for its label.
+fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Option<&str>, asked: &mut Option<RunsAsk>) {
+    let line = |left: &mut egui::Ui, runs: &mut Runs, run: &RunRow, indent: bool, asked: &mut Option<RunsAsk>| {
+        let chosen = runs.shown_run() == Some(run.id.as_str());
+        let model = if runs.all_models { format!("  {}", run.model) } else { String::new() };
+        let text = format!("{}{}{model}  {}, {}", if indent { "    " } else { "" }, run.name(), run.state, run.observations_words());
+        let response = left
+            .horizontal(|line| {
+                let response = line.selectable_label(chosen, text).on_hover_text(format!("Started {}. Right-click to label, cancel or forget it", crabsim_ui::status::when(&run.started)));
+                // A variant runs the model changed by its commands, so only its base tells.
+                if !indent && run.older(hash) {
+                    line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
+                }
+                response
+            })
+            .inner;
+        if response.clicked() {
+            *asked = Some(RunsAsk::Show(Shown::Run(run.id.clone())));
+        }
+        run_menu(&response, runs, run, asked);
+        label_field(left, runs, &run.id, asked);
+    };
+    if row.is_experiment() {
+        let unfolded = runs.is_unfolded(&row.id);
+        let chosen = runs.shown_experiment() == Some(row.id.as_str());
+        let response = left
+            .horizontal(|line| {
+                if line.small_button(if unfolded { "\u{25be}" } else { "\u{25b8}" }).on_hover_text("Shows or hides its variants").clicked() {
+                    runs.toggle(&row.id);
+                }
+                let model = if runs.all_models { format!("  {}", row.model) } else { String::new() };
+                let text = format!("{}{model}  {} variants, {}", row.name(), row.variants.len(), row.state);
+                let response = line.selectable_label(chosen, text).on_hover_text("Shows the experiment's table: each variant's figures beside the base's");
+                if row.older(hash) {
+                    line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
+                }
+                response
+            })
+            .inner;
+        if response.clicked() {
+            *asked = Some(RunsAsk::Show(Shown::Experiment(row.id.clone())));
+        }
+        run_menu(&response, runs, row, asked);
+        label_field(left, runs, &row.id, asked);
+        if unfolded {
+            for variant in &row.variants {
+                line(left, runs, variant, true, asked);
+            }
+        }
+    } else {
+        line(left, runs, row, false, asked);
+    }
+}
+
+/// A run's right-click menu: Label, Cancel while it goes, and Forget, which asks first.
+fn run_menu(response: &egui::Response, runs: &mut Runs, run: &RunRow, asked: &mut Option<RunsAsk>) {
+    response.context_menu(|menu| {
+        if menu.button("Label...").on_hover_text("Gives it a name of your own, shown beside its id").clicked() {
+            runs.labelling = Some((run.id.clone(), run.label.clone().unwrap_or_default()));
+            menu.close();
+        }
+        let going = run.state == "queued" || run.state == "running";
+        if menu.add_enabled(going, egui::Button::new("Cancel")).on_hover_text("Stops it: observations that ended keep their results").clicked() {
+            *asked = Some(RunsAsk::Cancel(run.id.clone()));
+            menu.close();
+        }
+        if menu.add_enabled(!going, egui::Button::new("Forget...")).on_hover_text("Deletes it and its results for good, asking first").on_disabled_hover_text("Cancel it first").clicked() {
+            runs.forgetting = Some(run.id.clone());
+            menu.close();
+        }
+    });
+}
+
+/// The field for a run's label while it's being labelled, under its row.
+fn label_field(left: &mut egui::Ui, runs: &mut Runs, id: &str, asked: &mut Option<RunsAsk>) {
+    let Some((labelling, text)) = runs.labelling.as_mut() else { return };
+    if labelling != id {
+        return;
+    }
+    let mut done = false;
+    left.horizontal(|row| {
+        let field = row.add(egui::TextEdit::singleline(text).hint_text("Its label").desired_width(160.0));
+        if !field.has_focus() && !field.lost_focus() {
+            field.request_focus();
+        }
+        let entered = field.lost_focus() && row.input(|input| input.key_pressed(egui::Key::Enter));
+        if row.small_button("Save").clicked() || entered {
+            let label = text.trim();
+            *asked = Some(RunsAsk::Label(id.to_string(), (!label.is_empty()).then(|| label.to_string())));
+            done = true;
+        }
+        if row.small_button("Cancel").clicked() {
+            done = true;
+        }
+    });
+    if done {
+        runs.labelling = None;
+    }
+}
+
+/// A verdict of a stored run as a word and its colour, as What the model must do marks a line.
+fn stored_verdict_mark(verdict: &str) -> (&'static str, egui::Color32) {
+    match verdict {
+        "met" => ("met", c32(pal().met)),
+        "undecided" => ("undecided", c32(pal().note)),
+        "error" => ("error", c32(pal().problem)),
+        _ => ("not met", c32(pal().problem)),
+    }
+}
+
+/// A stored run's results, laid out as the Results tab lays out the live session's: its settings,
+/// how far it got, failed observations, verdicts, gridlocks, the likely bottleneck and a table per
+/// kind of object, `older` when it ran an earlier version of the open model. A name of the open
+/// model's objects selects it on a click and opens its window on a double-click.
+fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older: bool, objects: &HashMap<String, u32>) -> Option<Chosen> {
+    let mut chosen = None;
+    let pick = |ui: &mut egui::Ui, name: &str, chosen: &mut Option<Chosen>| match objects.get(name) {
+        Some(&id) => {
+            let link = ui.link(name).on_hover_text("Click to select it on the canvas, double-click for its window");
+            if link.double_clicked() {
+                *chosen = Some(Chosen::Open(id));
+            } else if link.clicked() {
+                *chosen = Some(Chosen::Select(id));
+            }
+        }
+        None => {
+            ui.label(name).on_hover_text("The open model has no object of this name");
+        }
+    };
+    let title = match &run.label {
+        Some(label) => format!("{label} ({})", run.id),
+        None => run.id.clone(),
+    };
+    ui.horizontal_wrapped(|row| {
+        row.heading(title);
+        row.label(format!("{}, {}", run.model, run.state));
+        if older {
+            row.colored_label(c32(pal().note), "older model").on_hover_text("It ran an earlier version of this model: the file changed since");
+        }
+    });
+    ui.add(egui::Label::new(egui::RichText::new(run.settings_words()).weak()).wrap());
+    if let Some(progress) = run.progress_words() {
+        ui.colored_label(c32(pal().note), progress);
+    }
+    for failed in &run.failed {
+        let at = failed.at.as_deref().map(|at| format!(" at {at}")).unwrap_or_default();
+        ui.add(egui::Label::new(egui::RichText::new(format!("Observation {} failed{at}: {}", failed.observation, failed.error)).color(c32(pal().problem))).wrap());
+    }
+    ui.add_space(6.0);
+
+    if !run.verdicts.is_empty() {
+        ui.label(egui::RichText::new("What the model must do").strong()).on_hover_text("Each line's verdict in this run, judged on the observations that ended");
+        let names: Vec<String> = objects.keys().cloned().collect();
+        for verdict in &run.verdicts {
+            let (mark, colour) = stored_verdict_mark(&verdict.verdict);
+            ui.horizontal_wrapped(|row| {
+                row.colored_label(colour, mark);
+                row.strong(&verdict.id);
+                if let Some(name) = line_code(row, &verdict.text, &names)
+                    && let Some(&id) = objects.get(&name)
+                {
+                    chosen = Some(Chosen::Select(id));
+                }
+                if let Some(found) = &verdict.found {
+                    row.weak(found);
+                }
+            });
+            if let Some(note) = &verdict.note {
+                ui.indent(("verdict note", &verdict.id), |inside| {
+                    inside.add(egui::Label::new(egui::RichText::new(note).weak()).wrap());
+                });
+            }
+        }
+        ui.add_space(8.0);
+    }
+
+    for (says, _) in &run.findings {
+        ui.horizontal_wrapped(|row| {
+            row.colored_label(c32(pal().note), "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
+            row.label(says);
+        });
+    }
+    if !run.findings.is_empty() {
+        ui.add_space(8.0);
+    }
+
+    if let Some(drains) = run.table("Drains") {
+        stored_table(ui, drains, &pick, &mut chosen);
+        ui.add_space(8.0);
+    }
+    if let Some(likely) = &run.bottleneck {
+        ui.label(egui::RichText::new("Likely bottleneck").strong()).on_hover_text(crabsim_catalogue::bottleneck::RULE);
+        ui.horizontal(|row| {
+            pick(row, &likely.instance, &mut chosen);
+            row.label(format!("busy and full or interrupted {}", percent(likely.full_or_interrupted)));
+        });
+        for (name, blocked) in &likely.upstream {
+            ui.label(format!("Upstream {name}: blocked {}", percent(*blocked)));
+        }
+        for (name, idle) in &likely.downstream {
+            ui.label(format!("Downstream {name}: idle {}", percent(*idle)));
+        }
+        ui.add_space(8.0);
+    }
+    for table in run.tables.iter().filter(|table| table.heading != "Drains") {
+        stored_table(ui, table, &pick, &mut chosen);
+        ui.add_space(8.0);
+    }
+    if run.tables.is_empty() && !run.going() {
+        ui.label(egui::RichText::new("No figures: no observation of it ended.").weak());
+    }
+    chosen
+}
+
+/// One kind's table of a stored run: a row per object, a column per figure any of them has, each
+/// its mean ± half its 95% interval over the observations.
+fn stored_table(ui: &mut egui::Ui, table: &crabsim_ui::stored::KindTable, pick: &impl Fn(&mut egui::Ui, &str, &mut Option<Chosen>), chosen: &mut Option<Chosen>) {
+    ui.label(egui::RichText::new(table.heading).strong());
+    egui::ScrollArea::horizontal().id_salt(("stored", table.heading)).show(ui, |ui| {
+        egui::Grid::new(("stored table", table.heading)).num_columns(table.columns.len() + 1).spacing([10.0, 2.0]).striped(true).show(ui, |grid| {
+            grid.label("");
+            for column in &table.columns {
+                let header = grid.label(column.header);
+                if !column.hover.is_empty() {
+                    header.on_hover_text(column.hover);
                 }
             }
-        } else {
-            line(panel, row, false);
-        }
-    }
-}
-
-/// An experiment's table, in a window of its own: a row for the base and each variant, a column
-/// per figure with its mean, interval and difference from the base, and whether it meets every
-/// agreed line. A table only, no charts.
-fn experiment_window(ctx: &egui::Context, runs: &mut Runs) {
-    let Some(experiment) = runs.open.clone() else { return };
-    let mut open = true;
-    egui::Window::new(format!("Experiment {experiment}")).id(egui::Id::new("experiment table")).open(&mut open).resizable(true).default_width(640.0).show(ctx, |panel| match &runs.table {
-        None => {
-            panel.label("Reading the table...");
-        }
-        Some(Err(error)) => {
-            panel.colored_label(c32(pal().problem), error);
-        }
-        Some(Ok(table)) => experiment_table(panel, table),
+            grid.end_row();
+            for (name, figures) in &table.rows {
+                pick(grid, name, chosen);
+                for (column, figure) in table.columns.iter().zip(figures) {
+                    grid.label(figure.map_or_else(|| "–".to_string(), |figure| figure.text(column.unit)));
+                }
+                grid.end_row();
+            }
+        });
     });
-    if !open {
-        runs.close_table();
-    }
 }
 
-fn experiment_table(panel: &mut egui::Ui, table: &Table) {
+/// An experiment's table: a row for the base and each variant, a column per figure with its mean,
+/// interval and difference from the base, and whether it meets every agreed line. A table only,
+/// no charts. A variant's name opens its own results: the run clicked, if one was.
+fn experiment_table(panel: &mut egui::Ui, table: &Table) -> Option<String> {
+    let mut clicked = None;
+    panel.heading(format!("Experiment {}", table.experiment));
     panel.label(format!("{}, {} observations each, same seeds: a difference is paired by observation", table.model, table.observations));
     panel.separator();
-    egui::ScrollArea::both().show(panel, |panel| {
+    egui::ScrollArea::horizontal().id_salt("experiment rows").show(panel, |panel| {
         egui::Grid::new("experiment rows").striped(true).spacing([16.0, 4.0]).show(panel, |grid| {
             grid.strong("Variant");
             for figure in &table.figures {
@@ -10210,9 +10558,11 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) {
             grid.end_row();
             for row in &table.rows {
                 let label = if row.state == "done" { row.label.clone() } else { format!("{} ({})", row.label, row.state) };
-                let response = if row.base { grid.strong(label) } else { grid.label(label) };
-                let hover = if row.changes.is_empty() { row.run.clone() } else { format!("{}: {}", row.run, row.changes) };
-                response.on_hover_text(hover);
+                let text = if row.base { egui::RichText::new(label).strong() } else { egui::RichText::new(label) };
+                let hover = if row.changes.is_empty() { format!("{}: click for its results", row.run) } else { format!("{}: {}. Click for its results", row.run, row.changes) };
+                if grid.link(text).on_hover_text(hover).clicked() {
+                    clicked = Some(row.run.clone());
+                }
                 for cell in &row.cells {
                     match cell {
                         Some(cell) => {
@@ -10239,6 +10589,37 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) {
             }
         });
     });
+    clicked
+}
+
+/// Carries out what the user did in the Runs tab: an object chosen is given back for the canvas.
+fn runs_asked(ui: &mut Ui, asked: RunsAsk) -> Option<Chosen> {
+    let done = match asked {
+        RunsAsk::Object(chosen) => return Some(chosen),
+        RunsAsk::Show(shown) => {
+            ui.runs.show(shown);
+            ui.runs_read = None;
+            return None;
+        }
+        RunsAsk::Label(run, label) => ui.workspace.label_run(&run, label.as_deref()).map(|()| run),
+        RunsAsk::Cancel(run) => ui.workspace.cancel_run(&run).map(|()| run),
+        RunsAsk::Forget(run) => ui.workspace.forget_run(&run).map(|()| {
+            if ui.runs.shown_run() == Some(run.as_str()) || ui.runs.shown_experiment() == Some(run.as_str()) {
+                ui.runs.close();
+            }
+            run
+        }),
+    };
+    match done {
+        Ok(run) => {
+            ui.runs.refusal = None;
+            ui.runs.forget_kept(&run);
+        }
+        Err(error) => ui.runs.refusal = Some(error),
+    }
+    // The list and what shows are read again at once.
+    ui.runs_read = None;
+    None
 }
 
 /// Keeps the bottom dock's open tab, fold and height for the next window.
@@ -10260,6 +10641,13 @@ fn show_tab(ui: &mut Ui, tab: DockTab) {
 
 /// Shows what the model must do, `t5`, with the keyboard on its first control, and reads the
 /// status again.
+/// Shows the run `id` in the Runs tab, as a link to it does, reading it at once.
+fn open_run(ui: &mut Ui, id: &str) {
+    show_tab(ui, DockTab::Runs);
+    ui.runs.go_to(id);
+    ui.runs_read = None;
+}
+
 fn open_status(ui: &mut Ui) {
     show_tab(ui, DockTab::MustDo);
     ui.status_tab.open();
@@ -10363,6 +10751,7 @@ fn dock_panel<R>(root: &mut egui::Ui, bottom: &BottomDock, add: impl FnOnce(&mut
 /// canvas ends.
 fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option<Chosen>, f32) {
     let mut chosen = None;
+    let mut runs_ask = None;
     let mut status_ask = None;
     let mut clicked = None;
     let mut double = None;
@@ -10396,7 +10785,10 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
                 });
             }
             DockTab::Runs => {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(dock, |dock| runs_tab(dock, &mut ui.runs));
+                let objects: HashMap<String, u32> = ui.view.objects().iter().map(|object| (object.name.clone(), object.id)).collect();
+                let model = ui.workspace.opened().map(str::to_owned);
+                let hash = ui.workspace.model_hash().map(str::to_owned);
+                runs_ask = runs_tab(dock, &mut ui.runs, model.as_deref(), hash.as_deref(), &objects);
             }
             DockTab::Log => chosen = log_contents(dock, ui),
         }
@@ -10418,6 +10810,12 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
     if ui.bottom_unsaved && !ctx.input(|input| input.pointer.any_down()) {
         ui.bottom_unsaved = false;
         keep_bottom(ui);
+    }
+    if let Some(asked) = runs_ask {
+        if let Some(object) = runs_asked(ui, asked) {
+            chosen = Some(object);
+        }
+        ctx.request_repaint();
     }
     match status_ask {
         // Esc in a field of the tab gives the keyboard back to the canvas.

@@ -183,8 +183,38 @@ pub fn object_of_link(link: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Where a link to a run in the Runs tab points: crabsim's own, as an object's.
+const RUN_LINK: &str = "crabsim:run/";
+
+/// The run id at the start of `text`, such as `run-12`, if one is there whole.
+fn run_id_at(text: &str) -> Option<&str> {
+    let digits = text.strip_prefix("run-")?;
+    let count = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let next = digits[count..].chars().next();
+    (count > 0 && !next.is_some_and(|c| c.is_alphanumeric() || c == '_')).then(|| &text[..4 + count])
+}
+
+/// The link to the run `id` in the Runs tab.
+pub fn run_link(id: &str) -> String {
+    format!("{RUN_LINK}{id}")
+}
+
+/// The runs `link_objects` linked in its text, each once, in the order found.
+pub fn linked_runs(linked: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (at, _) in linked.match_indices(&format!("]({RUN_LINK}")) {
+        let rest = &linked[at + 2 + RUN_LINK.len()..];
+        if let Some(id) = run_id_at(rest)
+            && !found.iter().any(|known| known == id)
+        {
+            found.push(id.to_string());
+        }
+    }
+    found
+}
+
 /// The agent's Markdown with every object named in `names` a link to it on the canvas (spec
-/// issue 174, PR 2), the longest name first, and the names linked, each once, in the order found.
+/// issue 174, PR 2), and every run id such as `run-12` a link to it in the Runs tab, the longest name first, and the names linked, each once, in the order found.
 /// Only a whole name is one, not part of a longer word; a code span is one only if it holds a
 /// name and nothing else; fenced code and the agent's own links stay as they are.
 pub fn link_objects(text: &str, names: &[String]) -> (String, Vec<String>) {
@@ -237,7 +267,10 @@ fn link_line(line: &str, names: &[&str], out: &mut String, note: &mut impl FnMut
                         out.push_str(&format!("[{name}]({})", object_link(name)));
                         note(name);
                     }
-                    None => out.push_str(&rest[..ticks + close + ticks]),
+                    None => match run_id_at(inner.trim()).filter(|id| *id == inner.trim()) {
+                        Some(id) => out.push_str(&format!("[{id}]({})", run_link(id))),
+                        None => out.push_str(&rest[..ticks + close + ticks]),
+                    },
                 }
                 at += ticks + close + ticks;
                 continue;
@@ -259,6 +292,13 @@ fn link_line(line: &str, names: &[&str], out: &mut String, note: &mut impl FnMut
                 at += name.len();
                 continue;
             }
+        if !word(before)
+            && let Some(id) = run_id_at(rest)
+        {
+            out.push_str(&format!("[{id}]({})", run_link(id)));
+            at += id.len();
+            continue;
+        }
         let c = rest.chars().next().expect("not at the end");
         out.push(c);
         at += c.len_utf8();
@@ -268,6 +308,19 @@ fn link_line(line: &str, names: &[&str], out: &mut String, note: &mut impl FnMut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_ids_become_links_to_the_runs_tab() {
+        let names = vec!["Mill".to_string()];
+        let (linked, found) = link_objects("run-12 beat `run-3` at Mill; a rerun-4 and run-x aren't runs, nor [run-5](http://x).", &names);
+        assert_eq!(
+            linked,
+            "[run-12](crabsim:run/run-12) beat [run-3](crabsim:run/run-3) at [Mill](crabsim:object/Mill); a rerun-4 and run-x aren't runs, nor [run-5](http://x)."
+        );
+        assert_eq!(found, ["Mill"], "only objects are named as found");
+        assert_eq!(linked_runs(&linked), ["run-12", "run-3"]);
+        assert_eq!(link_objects("```\nrun-1\n```", &names).0, "```\nrun-1\n```", "fenced code stays as it is");
+    }
 
     fn table(header: &[&str], rows: &[&[&str]]) -> Block {
         Block::Table {

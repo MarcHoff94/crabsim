@@ -23,6 +23,7 @@ pub mod rail;
 pub mod performance;
 pub mod runs;
 pub mod status;
+pub mod stored;
 pub mod theme;
 pub mod view;
 pub mod workspace;

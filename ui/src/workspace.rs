@@ -254,6 +254,8 @@ fn stamp_of(file: &Path) -> Option<Stamp> {
 struct Read {
     stamp: Option<Stamp>,
     hash: String,
+    /// The canonical model's hash, as runs of it record it.
+    model_hash: Option<String>,
     changed_outside: bool,
 }
 
@@ -635,7 +637,12 @@ impl Workspace {
             }
         };
         let text = read["text"].as_str().unwrap_or_default();
-        let known = Read { stamp, hash: read["file_hash"].as_str().unwrap_or_default().to_string(), changed_outside: read["changed_outside"] == true };
+        let known = Read {
+            stamp,
+            hash: read["file_hash"].as_str().unwrap_or_default().to_string(),
+            model_hash: read["model_hash"].as_str().map(str::to_owned),
+            changed_outside: read["changed_outside"] == true,
+        };
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
@@ -690,6 +697,12 @@ impl Workspace {
     /// The open model file's hash as last read, which changes with every change to it.
     pub fn file_hash(&self) -> Option<&str> {
         self.read.as_ref().map(|read| read.hash.as_str())
+    }
+
+    /// The open model's canonical hash as last read, as runs of it record it, to tell a run of an
+    /// older version of it.
+    pub fn model_hash(&self) -> Option<&str> {
+        self.read.as_ref().and_then(|read| read.model_hash.as_deref())
     }
 
     /// Whether the open file's model changed and the window hasn't used it yet.
@@ -996,6 +1009,38 @@ impl Workspace {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let answer = catalogue.call("query_results", json!({ "sql": crate::runs::runs_query() })).map_err(|error| error.to_string())?;
         Ok(crate::runs::grouped(&answer))
+    }
+
+    /// A run's results for the Runs tab, read with `run_results` by default, for its verdicts and
+    /// likely bottleneck, and for every built-in class, for every object's figures. `ended` is how
+    /// many of its observations the list counted as ended.
+    pub fn run_results(&self, run: &str, ended: u64) -> Result<crate::stored::StoredRun, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let deciding = catalogue.call("run_results", json!({ "run": run })).map_err(|error| error.to_string())?;
+        let every = catalogue.call("run_results", json!({ "run": run, "classes": crate::stored::EVERY_OBJECT })).map_err(|error| error.to_string())?;
+        Ok(crate::stored::StoredRun::from_answers(&deciding, &every, ended))
+    }
+
+    /// Labels a run, or takes its label off with `None`, through `label_run`.
+    pub fn label_run(&self, run: &str, label: Option<&str>) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let input = match label {
+            Some(label) => json!({ "run": run, "label": label }),
+            None => json!({ "run": run }),
+        };
+        catalogue.call("label_run", input).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    /// Cancels a run through `cancel_run`: refused for a run another crabsim process started.
+    pub fn cancel_run(&self, run: &str) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("cancel_run", json!({ "run": run })).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    /// Deletes a run and its results for good through `forget_run`.
+    pub fn forget_run(&self, run: &str) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("forget_run", json!({ "run": run })).map(|_| ()).map_err(|error| error.to_string())
     }
 
     /// An experiment's table, by its base run's id, as `experiment_table` gives it.

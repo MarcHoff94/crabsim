@@ -64,6 +64,15 @@ impl EventInterface for RecordsThenFails {
         }
     }
     fn clear_statistics(&mut self, _now: SimTime) {}
+    fn glance(&self) -> crate::materialflow_objects::flows::Glance {
+        crate::materialflow_objects::flows::Glance { held: 0, process: ProcessState::Idle, interrupted: None }
+    }
+    fn held_mu(&self, index: usize) -> Option<&crate::materialflow_objects::flows::MoveableUnit> {
+        { let _ = index; None }
+    }
+    fn statistics_now(&self, now: SimTime) -> crate::statistics::ObjectStatistics {
+        { let _ = now; Default::default() }
+    }
     fn get_object_id(&self) -> &u32 {
         &self.base.object_id
     }

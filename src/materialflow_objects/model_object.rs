@@ -308,6 +308,15 @@ impl EventInterface for ModelObject {
     fn report(&self, now: SimTime) -> ObjectState {
         on_the_object!(self, object => object.report(now))
     }
+    fn glance(&self) -> crate::materialflow_objects::flows::Glance {
+        on_the_object!(self, object => object.glance())
+    }
+    fn held_mu(&self, index: usize) -> Option<&crate::materialflow_objects::flows::MoveableUnit> {
+        on_the_object!(self, object => object.held_mu(index))
+    }
+    fn statistics_now(&self, now: SimTime) -> crate::statistics::ObjectStatistics {
+        on_the_object!(self, object => object.statistics_now(now))
+    }
     fn clear_statistics(&mut self, now: SimTime) {
         on_the_object!(self, object => object.clear_statistics(now))
     }

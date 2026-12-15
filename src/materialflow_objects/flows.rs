@@ -245,6 +245,15 @@ impl FailureProfile {
 		self.dist_sampler_mtbf = DistributionSampler::new(mtbf_dist, self.seed.wrapping_add(1));
 	}
 }
+/// An object's `report` in brief: the length of its `contents`, its `process` and the most serious
+/// active interruption (`interrupted`), read without allocating. A test checks they agree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Glance {
+	pub held: usize,
+	pub process: ProcessState,
+	pub interrupted: Option<crate::report::Interruption>,
+}
+
 // Errors and states
 #[derive(Debug, Clone)]
 #[derive(PartialEq)]
@@ -280,6 +289,13 @@ pub trait EventInterface {
 	fn reset(&mut self);
 	/// Reports the object's current state at simulation time `now`.
 	fn report(&self, now: SimTime) -> ObjectState;
+	/// How many MUs it holds and what it is doing, as `report` gives them, without building the
+	/// report: what user code reads most (spec issue 156), at a few loads rather than allocations.
+	fn glance(&self) -> Glance;
+	/// The MU at `index` of `report`'s contents, without building them.
+	fn held_mu(&self, index: usize) -> Option<&MoveableUnit>;
+	/// Its statistics at `now`, as `report` gives them.
+	fn statistics_now(&self, now: SimTime) -> crate::statistics::ObjectStatistics;
 	/// Starts the object's statistics afresh from `now`, changing nothing else.
 	fn clear_statistics(&mut self, now: SimTime);
 	fn get_object_id(&self) -> &u32;

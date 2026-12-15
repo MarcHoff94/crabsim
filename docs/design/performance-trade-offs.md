@@ -16,6 +16,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Code reads an object without building its state (2026-12-15)
+- **Chosen:** user code's reads of an object (how many MUs it holds, what it is doing, the MU at a place, its statistics) go to three methods every object type answers from its own fields, `glance`, `held_mu` and `statistics_now`, through `HookRun::glance`, `held_mu` and `statistics`. Before, each read built the object's whole `ObjectState` (contents, every list, its statistics, a conveyor's positions) and dropped it, cached only while the code went on reading the same object. A test (`tests/glance.rs`) checks at every event of the demo, the buffered, conveyor and cross lines, Stations with a capacity and an Assembly station that the three agree with `report`. Chosen over caching every object's state for the call, which still builds each once.
+- **Gain,** wall time, 30 simulated days of Marcus's seat line (a trial model whose code reopens or closes four splits every simulated second, reading about 30 objects each time), `master` against this branch in the same session: as written 38.0 s → 23.8 s; the same code looking objects up by name only once 21.2 s → 8.6 s; without the polling 5.7 s → 4.7 s. In callgrind, building and dropping the states had been about 58% of the run. The investigation is in the thread "Investigate user code performance".
+- **Cost:** none on a run without code: the methods are called only by code's host, and the per-event path is unchanged (the seat line's older code, which reads nothing, ran 4.87 s and 4.70 s before against 4.90 s and 4.75 s after).
+- **Decided by** Marcus, 2026-12-15, the first of three fixes he asked for (with hooks on failure and repair, so code needn't poll, and guidance for agents).
+
 ### Loads drawn on their carriers, carriers' PR 4 (2026-12-14, spec issue 235, ADR 0036)
 - **Chosen:** `ModelDescription` keeps each carrier kind's x and y beside its capacity, for views only (`set_carrier_places`, `carrier_places`); the run never reads them, so the per-event path is untouched. The window walks its MU markers once more for loads only when some MU kind carries (`ViewState::carrier_places` empty otherwise), one look-up in the Picture's loads per marker drawn.
 - **Cost:** none measured on a run: no engine path a run takes changed. In the window, one hash look-up per MU drawn in a model that carries, only while MUs are drawn (zoomed in and slow enough to follow).
@@ -213,6 +219,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
   - Check for hooks only at objects that have them, rather than at every move of a model that has any (`note_entry`, `moved_hooked`).
   - Skip the `Decided` event's second pass through the move for a default answer, which tries the built-in strategy straight away.
   - Gain: up to most of the 190 ns a call, measured with `cargo bench -p crabsim-code --bench calls` and callgrind.
+- **Compile a run's code modules once.** The CLI compiles each module twice (the model's description and the list of modules run), about 40 ms each for a 50 KB module in the container. A run in the window or the catalogue could also keep compiled modules between runs (wasmtime's cache or our own), so Reset and each observation start at once. Found 2026-12-15 in the thread "Investigate user code performance".
 - **Don't clone the host's shared `Arc` on every call** in `Code::call`, a pair of atomic operations per call. Small.
 
 - **Keep the MU table only in runs with user code.**

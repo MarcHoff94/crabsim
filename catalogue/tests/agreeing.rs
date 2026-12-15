@@ -436,3 +436,109 @@ fn the_user_changes_a_draft_past_the_agents_claim_unless_the_agent_revised_it_si
     edit(json!([{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 350/h" }])).unwrap();
     both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 10, "y": 0 } }]));
 }
+
+/// A line of each subject kind: an instance, a class with `every` and `mean`, an MU class, a
+/// "needed" line counting a class's Stations, the model, and an instance's line naming an MU class.
+const EVERY_SUBJECT: &str = r#"{"format_version":3,"classes":[{"name":"Press","parent":"Station"},{"name":"Part","parent":"MU"}],"instances":[
+  {"name":"In","class":"Source","attributes":{"interval":"10","mu_class":"Part","limit":5}},
+  {"name":"Press A","class":"Press","attributes":{"process_time":"8"}},
+  {"name":"Out","class":"Drain"}],"connections":[
+  {"from":"In","to":"Press A","exit":1,"entrance":1},
+  {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
+
+/// The lines `agree_on_every_subject` agrees, by id.
+const SUBJECT_LINES: [(&str, &str); 7] = [
+    ("inst", "Press A.working_share since start >= 10%"),
+    ("every", "every Press.working_share since start >= 10%"),
+    ("mean", "mean Press.working_share since start >= 10%"),
+    ("fleet", "Part.mus now = 5"),
+    ("needed", "Press.count = needed for 60/h, 100% Part"),
+    ("model", "model.throughput_per_hour since start >= 1/h"),
+    ("entering", "Press A.entering_mu.class = Part"),
+];
+
+/// The user and an agent on `EVERY_SUBJECT`, the user having accepted the agent's request of
+/// `SUBJECT_LINES`.
+fn agree_on_every_subject(name: &str) -> Both {
+    let folder = TempFolder::new(name);
+    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    user.call("write_model", json!({ "path": "line.json", "text": EVERY_SUBJECT })).unwrap();
+    let agent = Both::agent_named(&folder, "test-harness");
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();
+    let both = Both { folder, user, agent };
+    let drafts: Vec<Value> = SUBJECT_LINES.iter().map(|(id, text)| json!({ "id": id, "text": text })).collect();
+    both.agent_edits(json!([{ "change": "add_request", "words": "keep the line going", "drafts": drafts }]));
+    both.answer("r1", "accept", None).unwrap();
+    both.agent.call("read_model", json!({ "path": "line.json" })).unwrap();
+    both
+}
+
+#[test]
+fn an_unchanged_agreed_line_is_never_counted_as_changed_whatever_its_subject() {
+    // Issue 319: a line on an MU class was always counted as changed, which refused every change
+    // an agent made to the file, the request asking to replace the line too.
+    let both = agree_on_every_subject("agreeing-every-subject");
+    // Asking first: a batch changing only the agent's own requests changes no agreed line, so it
+    // goes through even if comparing the lines went wrong.
+    for (id, _) in SUBJECT_LINES {
+        both.agent_edits(json!([{ "change": "add_request", "reason": "no longer needed", "drafts": [{ "removes": id }] }]));
+    }
+    both.agent_edits(json!([{ "change": "add_request", "reason": "the fleet may shrink", "drafts": [{ "id": "fleet-max", "text": "Part.mus always <= 5", "replaces": "fleet" }] }]));
+    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 9, "y": 9 } }]));
+    both.agent_edits(json!([{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "7" }]));
+    let lines: Vec<String> = both.model().expectations.iter().map(|line| line.text.clone()).collect();
+    assert_eq!(lines, SUBJECT_LINES.iter().map(|(_, text)| text.to_string()).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_agreed_line_follows_a_rename_of_its_class_or_mu_class() {
+    let both = agree_on_every_subject("agreeing-class-renames");
+    both.agent_edits(json!([{ "change": "rename_class", "name": "Part", "to": "Piece" }]));
+    both.agent_edits(json!([{ "change": "rename_class", "name": "Press", "to": "Presse" }]));
+    both.agent_edits(json!([{ "change": "rename_instance", "name": "Press A", "to": "Presse A" }]));
+    let lines: Vec<String> = both.model().expectations.iter().map(|line| line.text.clone()).collect();
+    assert_eq!(lines, [
+        "Presse A.working_share since start >= 10%",
+        "every Presse.working_share since start >= 10%",
+        "mean Presse.working_share since start >= 10%",
+        "Piece.mus now = 5",
+        "Presse.count = needed for 60/h, 100% Piece",
+        "model.throughput_per_hour since start >= 1/h",
+        "Presse A.entering_mu.class = Piece",
+    ]);
+}
+
+#[test]
+fn an_agent_still_cant_change_an_agreed_line_on_an_mu_class() {
+    let both = agree_on_every_subject("agreeing-mu-class-line");
+    // Writing the whole file with the line on another MU class is refused.
+    let mut model = both.model();
+    model.classes.push(crabsim_model::Class::new("Bolt", "MU"));
+    model.expectations.iter_mut().find(|line| line.id == "fleet").unwrap().text = "Bolt.mus now = 5".to_string();
+    let written = both.agent.call("write_model", json!({ "path": "line.json", "text": model.save(), "overwrite": true })).unwrap_err();
+    assert_eq!(written.kind, ErrorKind::Agreed, "{written}");
+    assert!(written.message.contains("changes the agreed expectation `fleet`"), "{written}");
+    // Two MU classes renamed in one batch can't swap the lines on them.
+    let mut model = both.model();
+    model.classes.push(crabsim_model::Class::new("Bolt", "MU"));
+    both.user.set_take_over(true);
+    both.user.call("write_model", json!({ "path": "line.json", "text": model.save(), "overwrite": true })).unwrap();
+    both.user.set_take_over(false);
+    both.agent.call("read_model", json!({ "path": "line.json" })).unwrap();
+    let mut swapped = both.model();
+    for class in swapped.classes.iter_mut() {
+        class.name = match class.name.as_str() {
+            "Part" => "Piece".to_string(),
+            "Bolt" => "Screw".to_string(),
+            name => name.to_string(),
+        };
+    }
+    for instance in swapped.instances.iter_mut().filter(|instance| instance.attributes.mu_class.as_deref() == Some("Part")) {
+        instance.attributes.mu_class = Some("Piece".to_string());
+    }
+    for line in swapped.expectations.iter_mut() {
+        line.text = line.text.replace("Part", "Screw");
+    }
+    let refused = both.agent.call("write_model", json!({ "path": "line.json", "text": swapped.save(), "overwrite": true })).unwrap_err();
+    assert!(refused.message.contains("changes the agreed expectation `fleet`"), "{refused}");
+}

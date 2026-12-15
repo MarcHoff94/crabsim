@@ -342,6 +342,10 @@ pub struct GetPerformanceOutput {
     /// How many more there are.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_functions: usize,
+    /// Functions called back by their timers more than once per 200 of the model's other events,
+    /// likely polling for a change, as run_results' findings give them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<crate::findings::Finding>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -355,7 +359,7 @@ const FUNCTIONS_LISTED: usize = 50;
 
 impl Operation for GetPerformance {
     const NAME: &'static str = "get_performance";
-    const DESCRIPTION: &'static str = "Tells how fast a stored run ran, apart from its results: the engine's events, wall time, events per second and simulated time per wall second, the share its user code took, the code modules it ran with their SHA-256, and each hook function at each object with its calls, fuel (WebAssembly instructions, the same on every machine) and wall time, slowest first. The `performance` table in the results store holds the same per observation.";
+    const DESCRIPTION: &'static str = "Tells how fast a stored run ran, apart from its results: the engine's events, wall time, events per second and simulated time per wall second, the share its user code took, the code modules it ran with their SHA-256, and each hook function at each object with its calls, fuel (WebAssembly instructions, the same on every machine) and wall time, slowest first and `timers` likely polling, as run_results' findings. The `performance` table in the results store holds the same per observation.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetPerformanceInput;
     type Output = GetPerformanceOutput;
@@ -398,6 +402,7 @@ impl Operation for GetPerformance {
             .prepare("SELECT module, hash FROM code_modules WHERE run = ?1 ORDER BY module")?
             .query_map([&input.run], |row| Ok(ModuleHash { module: row.get(0)?, hash: row.get(1)? }))?
             .collect::<Result<_, _>>()?;
+        let timers = crate::findings::timers_of_runs(connection, std::slice::from_ref(&input.run))?;
         let wall = engine_wall + code_wall;
         let per = |amount: f64, time: f64| if time > 0.0 { amount / time } else { 0.0 };
         Ok(GetPerformanceOutput {
@@ -413,6 +418,7 @@ impl Operation for GetPerformance {
             modules,
             functions,
             more_functions,
+            timers,
         })
     }
 }

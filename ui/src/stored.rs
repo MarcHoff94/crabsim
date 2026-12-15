@@ -210,8 +210,8 @@ pub struct StoredRun {
     pub failed: Vec<Failed>,
     /// Not met first, then undecided, then met, each in the model's order.
     pub verdicts: Vec<Verdict>,
-    /// crabsim's own notes, never verdicts: a gridlock, in a sentence, with the objects in it.
-    pub findings: Vec<(String, Vec<String>)>,
+    /// crabsim's own notes, never verdicts: a gridlock or a timer firing often, in a sentence.
+    pub findings: Vec<crate::status::FindingLine>,
     pub bottleneck: Option<Bottleneck>,
     pub tables: Vec<KindTable>,
 }
@@ -239,8 +239,7 @@ impl StoredRun {
             })
             .collect();
         verdicts.sort_by_key(Verdict::rank);
-        let names = |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
-        let findings = deciding["findings"].as_array().into_iter().flatten().map(|finding| (text(&finding["says"]), names(&finding["objects"]))).collect();
+        let findings = deciding["findings"].as_array().into_iter().flatten().map(crate::status::FindingLine::from_json).collect();
         let likely = &deciding["bottleneck"];
         let bottleneck = likely.is_object().then(|| Bottleneck {
             instance: text(&likely["instance"]),
@@ -376,7 +375,9 @@ mod tests {
         let bottleneck = run.bottleneck.as_ref().expect("a bottleneck");
         assert_eq!((bottleneck.instance.as_str(), bottleneck.upstream.len(), bottleneck.downstream.len()), ("Mill", 1, 1));
         assert_eq!(run.failed, vec![Failed { observation: 4, error: "an MU had nowhere to go".to_string(), at: Some("1:00:00".to_string()) }]);
-        assert_eq!(run.findings, vec![("A and B wait for each other for good.".to_string(), vec!["A".to_string(), "B".to_string()])]);
+        assert_eq!(run.findings.len(), 1);
+        let finding = &run.findings[0];
+        assert_eq!((finding.label(), finding.says.as_str(), finding.objects.clone()), ("Gridlock:", "A and B wait for each other for good.", vec!["A".to_string(), "B".to_string()]));
         assert_eq!(run.progress_words(), None, "a done run says nothing of progress");
     }
 

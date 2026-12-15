@@ -41,6 +41,7 @@ use crabsim_ui::dock::{BottomDock, DockTab};
 use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
+use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -315,6 +316,7 @@ fn main() {
     // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
     // The bottom dock's open tab, fold and height (spec issue 297, PR 4).
     let bottom = remembered_file.as_deref().map(BottomDock::read).unwrap_or_default();
+    let verdicts = remembered_file.as_deref().map(VerdictBadges::read).unwrap_or_default();
     // And the Performance window's (spec issue 156, PR 4b).
     let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
     if let Some(registry) = opts.registry {
@@ -440,6 +442,7 @@ fn main() {
             pending_lines: std::collections::VecDeque::new(),
             history: None,
             runs: Runs::default(),
+            verdicts,
             runs_read: None,
             status: None,
             status_tab: StatusTab::new(),
@@ -1168,6 +1171,8 @@ struct Ui {
     /// read, in wall time, so they are read again while the tab shows them.
     runs: Runs,
     runs_read: Option<Duration>,
+    /// The verdict badges on the canvas: whether they show, and each judging run's lines' subjects.
+    verdicts: VerdictBadges,
     /// Where the open model stands, as last read while the Status window is open, and when, in
     /// wall time. `None` reads it again.
     status: Option<(Result<Status, String>, Duration)>,
@@ -2330,11 +2335,21 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // Where the open model stands, for the Status window, read again every few seconds while it
     // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
-    if ui.bottom.showing(DockTab::MustDo) && ui.workspace.opened().is_some() {
+    // The verdict badges on the canvas read it too, while they show.
+    if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on()) && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) {
             ui.status = Some((ui.workspace.status(), wall));
+            // What each badged line is about, from the run that judged it, read once a run.
+            if ui.verdicts.on()
+                && let Some((Ok(status), _)) = &ui.status
+            {
+                for run in ui.verdicts.unread(&status.expectations) {
+                    let judged = ui.workspace.judged(&run).unwrap_or_default();
+                    ui.verdicts.judged.insert(run, judged);
+                }
+            }
         }
         if matches!(&ui.status, Some((Ok(status), _)) if status.checking()) {
             ctx.request_repaint_after(STATUS_READ_CHECKING);
@@ -3046,6 +3061,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if let Some((camera, size)) = ui.camera.and_then(|camera| Some((camera, label_size(&camera)?))) {
         labels(&ctx, &ui.view, &camera, canvas, size as f32, ui.labels);
         paths_labels(&ctx, ui, &camera, canvas, size as f32);
+        // A maximized dock covers the canvas, and its badges with it.
+        if ui.verdicts.on()
+            && !ui.bottom.maximized()
+            && let Some(line) = verdict_badges(&ctx, ui, &camera, canvas)
+        {
+            open_status(ui);
+            ui.status_tab.open_at_line(&line);
+        }
     }
     // A building change refused this frame, or from the canvas before it, says why last of all.
     if let Some(error) = ui.build_error.take() {
@@ -6225,6 +6248,10 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                 }
                 Row::Line(line) => {
                     let key = format!("line {}", line.id);
+                    // A verdict badge's click scrolls to its line.
+                    if scroll_to.as_deref() == Some(key.as_str()) {
+                        ui.scroll_to_cursor(Some(egui::Align::Min));
+                    }
                     let unfolded = state.is_unfolded(&key);
                     let (mark, colour) = verdict_mark(line);
                     ui.horizontal_wrapped(|row| {
@@ -10968,6 +10995,84 @@ fn settings_panel(panel: &mut egui::Ui, theme: Theme, keys_help: &mut bool) -> O
     chosen
 }
 
+/// A badge's colour role: the problem colour for not met, the note colour for undecided.
+fn badge_role(badge: &Badge) -> theme::Rgb {
+    match badge.standing() {
+        Standing::NotMet => pal().problem,
+        Standing::Undecided => pal().note,
+    }
+}
+
+/// A badge's colour, dimmed when its verdicts are from before a change.
+fn badge_colour(badge: &Badge) -> egui::Color32 {
+    let colour = c32(badge_role(badge));
+    if badge.stale() { colour.gamma_multiply(0.45) } else { colour }
+}
+
+/// The verdict badges (spec issue 297, after its stack): a round mark with its count of lines at
+/// the top right of each object a line not met or undecided is about, and a chip at the canvas's
+/// top right for the lines about the model or a class's mean. Hovering one lists its lines; a
+/// click gives the line to open in What the model must do.
+fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect) -> Option<String> {
+    let Some((Ok(status), _)) = &ui.status else { return None };
+    let names: Vec<String> = ui.view.objects().iter().map(|object| object.name.clone()).collect();
+    let badges = crabsim_ui::badges::badges(&status.expectations, &ui.verdicts.judged, &names);
+    if badges.is_empty() {
+        return None;
+    }
+    let mut clicked = None;
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
+    let screen = |point: Point| {
+        let at = camera.to_screen(point, size);
+        egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32)
+    };
+    const RADIUS: f32 = 9.0;
+    for object in ui.view.objects() {
+        let Some(badge) = badges.on.get(&object.name) else { continue };
+        let (sin, cos) = object.rotation_degrees.to_radians().sin_cos();
+        let half_height = (sin.abs() * object.length + cos.abs() * object.width) / 2.0;
+        let half_width = (cos.abs() * object.length + sin.abs() * object.width) / 2.0;
+        let corner = screen(Point { x: object.centre.x + half_width, y: object.centre.y + half_height });
+        if !canvas.contains(corner) {
+            continue;
+        }
+        let colour = badge_colour(badge);
+        let area = egui::Area::new(egui::Id::new(("verdict badge", &object.name))).fixed_pos(corner - egui::vec2(RADIUS, RADIUS)).order(egui::Order::Middle).show(ctx, |area| {
+            let (rect, response) = area.allocate_exact_size(egui::vec2(2.0 * RADIUS, 2.0 * RADIUS), egui::Sense::click());
+            let painter = area.painter();
+            painter.circle(rect.center(), RADIUS, colour, egui::Stroke::new(1.5, c32(theme::CANVAS)));
+            let count = badge.lines.len().to_string();
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, count, egui::FontId::proportional(12.0), {
+                let ink = c32(theme::ink_on(badge_role(badge)));
+                if badge.stale() { ink.gamma_multiply(0.6) } else { ink }
+            });
+            response.on_hover_text(badge.hover())
+        });
+        if area.inner.clicked() {
+            clicked = badge.first().map(str::to_owned);
+        }
+    }
+    if !badges.chip.lines.is_empty() {
+        let badge = &badges.chip;
+        let at = egui::pos2(canvas.max.x - 10.0, canvas.min.y + 10.0);
+        let area = egui::Area::new(egui::Id::new("verdict chip")).fixed_pos(at).pivot(egui::Align2::RIGHT_TOP).order(egui::Order::Middle).show(ctx, |area| {
+            egui::Frame::new().fill(c32(pal().panel)).stroke(egui::Stroke::new(1.5, badge_colour(badge))).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(area, |frame| {
+                let words = match badge.standing() {
+                    Standing::NotMet => "not met",
+                    Standing::Undecided => "undecided",
+                };
+                let count = badge.lines.len();
+                let text = format!("{count} line{} {words}", if count == 1 { "" } else { "s" });
+                frame.add(egui::Label::new(egui::RichText::new(text).color(badge_colour(badge))).sense(egui::Sense::click())).on_hover_text(badge.hover())
+            })
+        });
+        if area.inner.inner.clicked() {
+            clicked = badge.first().map(str::to_owned);
+        }
+    }
+    clicked
+}
+
 /// The Paths bar at the canvas's top left: a toggle for each view, and the settings behind them
 /// (`paths_tab`) in a window under the bar while open.
 fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
@@ -10990,6 +11095,14 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
                         if words == "Route" && *on {
                             ui.paths_open = true;
                         }
+                    }
+                }
+                if row.selectable_label(ui.verdicts.on(), "Verdicts").on_hover_text("A badge on each object a line not met or undecided is about.").clicked() {
+                    ui.verdicts.hidden = !ui.verdicts.hidden;
+                    if let Some(file) = &ui.remembered_file
+                        && let Err(error) = ui.verdicts.write(file)
+                    {
+                        ui.build_error = Some(format!("The badges' setting couldn't be kept for next time: {error}"));
                     }
                 }
                 let more = if ui.paths_open { "Paths \u{25be}" } else { "Paths \u{25b8}" };

@@ -939,7 +939,7 @@ pub struct Question {
 pub struct StatusTab {
     /// Its first control is to take the keyboard, once.
     keyboard_wanted: bool,
-    /// The request whose card to scroll to, once.
+    /// The request whose card, or the line whose row (`line <id>`), to scroll to, once.
     scroll_to: Option<String>,
     /// The field for a line of the user's own is to take the keyboard, once.
     line_wanted: bool,
@@ -989,6 +989,15 @@ impl StatusTab {
         self.scroll_to = Some(request.to_string());
     }
 
+    /// Opens it at an agreed line, unfolded: a verdict badge's click on the canvas.
+    pub fn open_at_line(&mut self, id: &str) {
+        let key = format!("line {id}");
+        self.open();
+        self.keyboard_wanted = false;
+        self.unfolded.insert(key.clone());
+        self.scroll_to = Some(key);
+    }
+
     /// Puts the cursor in the field for a line of the user's own: the next step's Add a line.
     pub fn want_line(&mut self) {
         self.line_wanted = true;
@@ -999,7 +1008,7 @@ impl StatusTab {
         std::mem::take(&mut self.keyboard_wanted)
     }
 
-    /// The request whose card to scroll to, once.
+    /// The request whose card, or the line whose row (`line <id>`), to scroll to, once.
     pub fn take_scroll(&mut self) -> Option<String> {
         self.scroll_to.take()
     }

@@ -153,6 +153,10 @@ fn a_runs_results_show_its_settings_verdicts_and_every_objects_figures_and_are_k
     tab.search = "13 s".to_string();
     assert_eq!(tab.visible(None).len(), 1, "an experiment is found by a variant's label");
 
+    // What its line is about, for the verdict badges.
+    let judged = workspace.judged(&alone.id).unwrap();
+    assert_eq!((judged["e1"].subject.as_str(), judged["e1"].aggregate.as_str()), ("Out", "one"));
+
     // Label and forget, as its right-click menu does.
     workspace.label_run(&alone.id, Some("by hand")).unwrap();
     assert_eq!(workspace.run_results(&alone.id, 3).unwrap().label.as_deref(), Some("by hand"));

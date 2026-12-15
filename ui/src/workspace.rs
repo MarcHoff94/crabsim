@@ -1021,6 +1021,13 @@ impl Workspace {
         Ok(crate::stored::StoredRun::from_answers(&deciding, &every, ended))
     }
 
+    /// What each line a run judged is about, by line id, from `run_results`, for the verdict badges.
+    pub fn judged(&self, run: &str) -> Result<std::collections::HashMap<String, crate::badges::Judged>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let answer = catalogue.call("run_results", json!({ "run": run })).map_err(|error| error.to_string())?;
+        Ok(crate::badges::judged_of(&answer))
+    }
+
     /// Labels a run, or takes its label off with `None`, through `label_run`.
     pub fn label_run(&self, run: &str, label: Option<&str>) -> Result<(), String> {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;

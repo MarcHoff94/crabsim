@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod attributes;
+pub mod badges;
 pub mod camera;
 pub mod chat;
 pub mod decisions;

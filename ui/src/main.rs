@@ -10321,30 +10321,54 @@ fn dock_tabs(dock: &mut egui::Ui, bottom: &BottomDock, waiting: usize, explained
     asked
 }
 
+/// The panel of the bottom dock, as `bottom` is: folded to its row of tabs, maximized over the
+/// canvas, or at the height the user dragged it to, `add` drawing in it. Every tab fills the dock,
+/// so the height never follows a tab with little to show, such as an empty Log: egui sizes a
+/// resizable panel by its contents. The height kept is the dock's own: when the window was too
+/// small for it, egui's kept size is let go once the window has room again.
+fn dock_panel<R>(root: &mut egui::Ui, bottom: &BottomDock, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    const RESIZABLE: &str = "bottom dock";
+    let available = root.available_rect_before_wrap().height();
+    let frame = egui::Frame::new().fill(c32(pal().panel)).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 });
+    // Each way of showing it is a panel of its own, so a maximized dock's height isn't kept as the
+    // height dragged to.
+    let panel = if bottom.folded() {
+        egui::Panel::bottom("bottom dock folded").exact_size(DOCK_TABS_HEIGHT).resizable(false)
+    } else if bottom.maximized() {
+        egui::Panel::bottom("bottom dock maximized").exact_size(available).resizable(false)
+    } else {
+        let most = (available - 120.0).max(BottomDock::LEAST);
+        let height = bottom.height().min(most);
+        let id = egui::Id::new(RESIZABLE);
+        let kept = egui::PanelState::load(root.ctx(), id).map(|state| state.size().y);
+        let dragging = root.ctx().input(|input| input.pointer.any_down());
+        if !dragging && kept.is_some_and(|kept| (kept - height).abs() >= 1.0) {
+            root.ctx().data_mut(|data| data.remove::<egui::PanelState>(id));
+        }
+        egui::Panel::bottom(RESIZABLE).resizable(true).default_size(height).size_range(BottomDock::LEAST..=most)
+    };
+    let folded = bottom.folded();
+    panel.frame(frame).show(root, |dock| {
+        dock.set_min_width(dock.available_width());
+        if !folded {
+            dock.set_min_height(dock.available_height());
+        }
+        add(dock)
+    })
+}
+
 /// The bottom dock (spec issue 297, PR 4): its row of tabs, "N waiting" on What the model must do
 /// while requests wait for the user, fold and maximize at its right, and the open tab's contents
 /// unless folded. Returns what a Results or Log line chose and where the dock's top is, where the
 /// canvas ends.
 fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option<Chosen>, f32) {
-    let available = root.available_rect_before_wrap().height();
-    let frame = egui::Frame::new().fill(c32(pal().panel)).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 });
-    // Each way of showing it is a panel of its own, so a maximized dock's height isn't kept as the
-    // height dragged to.
-    let panel = if ui.bottom.folded() {
-        egui::Panel::bottom("bottom dock folded").exact_size(DOCK_TABS_HEIGHT).resizable(false)
-    } else if ui.bottom.maximized() {
-        egui::Panel::bottom("bottom dock maximized").exact_size(available).resizable(false)
-    } else {
-        let most = (available - 120.0).max(BottomDock::LEAST);
-        egui::Panel::bottom("bottom dock").resizable(true).default_size(ui.bottom.height().min(most)).size_range(BottomDock::LEAST..=most)
-    };
     let mut chosen = None;
     let mut status_ask = None;
     let mut clicked = None;
     let mut double = None;
     let resizable = !ui.bottom.folded() && !ui.bottom.maximized();
-    let shown = panel.frame(frame).show(root, |dock| {
-        dock.set_min_width(dock.available_width());
+    let bottom = ui.bottom;
+    let shown = dock_panel(root, &bottom, |dock| {
         let waiting = ui.workspace.waiting_for_user();
         match dock_tabs(dock, &ui.bottom, waiting, ui.dock_explained) {
             Some(DockClick::Once(tab)) => clicked = Some(tab),
@@ -10384,7 +10408,10 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
         ui.bottom.click(tab);
         keep_bottom(ui);
     }
-    if resizable && ui.bottom.set_height(shown.response.rect.height()) {
+    // Only a drag of its top edge changes the height kept: one tab's contents never do, and
+    // neither does a window too small for it for now.
+    let dragging = ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+    if resizable && dragging && ui.bottom.set_height(shown.response.rect.height()) {
         ui.bottom_unsaved = true;
     }
     // The height is kept once the drag that changed it ends.
@@ -11020,6 +11047,39 @@ mod tests {
             }
         }
         assert!(long.is_empty(), "{}", long.join("\n"));
+    }
+
+    #[test]
+    fn the_dock_keeps_its_height_whatever_its_tab_shows_and_after_the_window_was_too_small() {
+        let ctx = styled();
+        let mut dock = crabsim_ui::dock::BottomDock::default();
+        dock.set_height(340.0);
+        // A tab with a line to show, as an empty Log has, then one that fills it, as Results does.
+        let mut heights = Vec::new();
+        let frame = |window: f32, fills: bool| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, window))), ..Default::default() };
+            let mut height = 0.0;
+            let _ = ctx.run_ui(input, |root| {
+                let shown = dock_panel(root, &dock, |inside| {
+                    if fills {
+                        egui::ScrollArea::both().auto_shrink([false, false]).show(inside, |inside| inside.label("Results"));
+                    } else {
+                        inside.label("The lines your model's code logs show here.");
+                    }
+                });
+                height = shown.response.rect.height();
+            });
+            height
+        };
+        for fills in [false, false, false, true, true, false, false] {
+            heights.push(frame(900.0, fills));
+        }
+        assert!(heights.iter().all(|&height| height == 340.0), "the dock was {heights:?} high");
+        // A window too small for it squeezes it, and it is as high as before once there is room.
+        let squeezed: Vec<f32> = (0..3).map(|_| frame(400.0, false)).collect();
+        assert!(squeezed.iter().all(|&height| height < 340.0), "in a small window the dock was {squeezed:?} high");
+        let again: Vec<f32> = (0..3).map(|_| frame(900.0, false)).collect();
+        assert_eq!(again.last(), Some(&340.0), "after the window grew the dock was {again:?} high");
     }
 
     #[test]

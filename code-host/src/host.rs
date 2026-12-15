@@ -41,7 +41,7 @@ pub fn kind_code(kind: ObjectKind) -> i32 {
 /// What an object is doing, as the interface numbers it.
 pub fn state_code(state: MachineState) -> i32 {
     match state {
-        MachineState::Idle => 0,
+        MachineState::Idle | MachineState::WaitingForParts => 0,
         MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => 1,
         MachineState::Blocked => 2,
         MachineState::Receiving => 3,
@@ -224,6 +224,31 @@ impl<'h, 'r> Host<'h, 'r> {
         self.run.location(mu)
     }
 
+    /// An MU attribute's id by its name (ADR 0036), if the model has it.
+    pub fn find_attribute(&self, name: &str) -> Option<u32> {
+        self.shared.options.attributes.iter().position(|attribute| attribute == name).map(|at| at as u32)
+    }
+
+    /// The MU's value of an attribute, NaN if it isn't in the run or its class lacks it. Noted for
+    /// the decision record as rules' reads are.
+    pub fn mu_value(&mut self, mu: u32, attribute: u32) -> f64 {
+        let Ok(attribute) = crabsim::AttributeId::try_from(attribute) else { return f64::NAN };
+        let value = self.run.mu_value(mu, attribute);
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::Attribute { attribute, value });
+        }
+        value.unwrap_or(f64::NAN)
+    }
+
+    /// How many MUs the MU carries, and the one at a place in the load's order.
+    pub fn load_count(&self, mu: u32) -> u32 {
+        self.run.load_of(mu).len() as u32
+    }
+
+    pub fn load_mu(&self, mu: u32, at: u32) -> Option<u32> {
+        self.run.load_of(mu).get(at as usize).map(|&(_, carried)| carried)
+    }
+
     /// When the MU left its Source, in milliseconds, if this call is about it.
     pub fn mu_left_source(&self, mu: u32) -> Option<i64> {
         self.call_mu(mu).map(|called| called.left_source().as_millis() as i64)
@@ -296,7 +321,11 @@ impl<'h, 'r> Host<'h, 'r> {
             1 => TriggerPoint::Front,
             2 => TriggerPoint::BookingPoint,
             3 => TriggerPoint::Rear,
-            _ => return self.acted(Err(crabsim::Refusal(format!("{point} isn't a trigger point: 1 front, 2 booking point, 3 rear")))),
+            _ => {
+                return self.acted(Err(crabsim::Refusal(format!(
+                    "{point} isn't a trigger point: 1 front, 2 booking point, 3 rear"
+                ))));
+            }
         };
         let outcome = self.run.place_mu(mu, to, at, point);
         self.acted(outcome)
@@ -315,6 +344,25 @@ impl<'h, 'r> Host<'h, 'r> {
             Ok(millis) => self.run.set_work_time(object, mu, SimTime::from_millis(millis)),
             Err(_) => Err(crabsim::Refusal(format!("a work time can't be negative: {millis} ms"))),
         };
+        self.acted(outcome)
+    }
+
+    pub fn set_mu_value(&mut self, mu: u32, attribute: u32, value: f64) -> bool {
+        let outcome = match crabsim::AttributeId::try_from(attribute) {
+            Ok(attribute) => self.run.set_mu_value(mu, attribute, value),
+            Err(_) => Err(crabsim::Refusal(format!("the model has no attribute {attribute}"))),
+        };
+        self.acted(outcome)
+    }
+
+    /// `place`: a place on the carrier, or below 0 for its first free one.
+    pub fn load_onto(&mut self, mu: u32, carrier: u32, place: i32) -> bool {
+        let outcome = self.run.load_onto(mu, carrier, u32::try_from(place).ok());
+        self.acted(outcome)
+    }
+
+    pub fn unload_to(&mut self, mu: u32, to: u32) -> bool {
+        let outcome = self.run.unload_to(mu, to);
         self.acted(outcome)
     }
 

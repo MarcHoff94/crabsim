@@ -463,10 +463,36 @@ pub struct AttributesFile {
     pub starting_mus: Option<u64>,
     /// Station, Buffer: how many MUs it holds. A Station's is a whole number from 1 to 10,000, and
     /// 1 by default: one machine working on that many MUs at once. A Buffer's is unlimited by
-    /// default.
+    /// default. MU class: as a carrier, how many MUs each of its MUs carries, `{"x": 2, "y": 2,
+    /// "z": 1}` places along each axis (ADR 0036). x·y·z MUs; the axes only arrange the drawing.
+    /// Left out, its MUs carry nothing.
     pub capacity: Option<CapacityFile>,
-    /// Station: when it begins work on its MUs. Individual by default.
+    /// Station: when it begins work on its MUs. Individual by default. AssemblyStation:
+    /// `all_parts`, its work beginning once every part is on the main MU, or `each_part`, each
+    /// part worked as it is loaded. all_parts by default.
     pub start: Option<StartFile>,
+    /// Source: how many MUs it makes in a run before it stops, such as the carriers of a loop. No
+    /// limit by default.
+    pub limit: Option<u64>,
+    /// MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a
+    /// default, such as `{"order": {"type": "int"}, "colour": {"type": "text", "default": "red"}}`.
+    /// A derived class has its parent's and its own. Left out, its MUs have none.
+    pub mu_attributes: Option<std::collections::BTreeMap<String, MuAttributeFile>>,
+    /// AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying
+    /// them, by entrance or by MU class (ADR 0036).
+    pub main: Option<ChooseFile>,
+    /// AssemblyStation: the parts loaded onto each main MU, each entry by entrance or by MU class,
+    /// with how many, in order. Parts wait in front until the main MU is in.
+    #[schemars(length(min = 1))]
+    pub parts: Option<Vec<PartFile>>,
+    /// AssemblyStation with start all_parts: `station`, its own process time once all parts are
+    /// on, or `sum`, that and each part entry's process time for each of its parts. station by
+    /// default.
+    pub parts_time: Option<PartsTimeFile>,
+    /// DisassemblyStation: what it takes off each MU it works on and the exit each leaves by
+    /// (ADR 0036), in order. Parts leave first, the carrier last, by an exit no entry names.
+    #[schemars(length(min = 1))]
+    pub unload: Option<Vec<UnloadFile>>,
     /// Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0
     /// by default.
     pub load_time: Option<Time>,
@@ -719,9 +745,10 @@ pub enum DirectionFile {
     Backward,
 }
 
-/// A Source's own values for the MUs it makes, each changing its MU class's when set.
+/// A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key
+/// is one of the MU class's own attributes (ADR 0036), with a value of its type or
+/// `{"from": "sequence"}` for an int counting 1, 2, 3 and on.
 #[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct MuValuesFile {
     /// In metres, above 0.
     #[schemars(extend("exclusiveMinimum" = 0))]
@@ -734,6 +761,157 @@ pub struct MuValuesFile {
     pub booking_point: Option<f64>,
     /// Its own work plan for the MUs it makes, in place of its MU class's (ADR 0026).
     pub work_plan: Option<Vec<WorkStepFile>>,
+    #[serde(flatten)]
+    pub attributes: std::collections::BTreeMap<String, SourceMuValueFile>,
+}
+
+/// A value a Source gives an MU attribute: one for every MU, or a sequence.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum SourceMuValueFile {
+    Value(MuValueFile),
+    Sequence(SequenceFile),
+}
+
+/// 1 for the Source's first MU, 2 for its second and on: only for an int attribute.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceFile {
+    pub from: SequenceFromFile,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SequenceFromFile {
+    Sequence,
+}
+
+/// An MU attribute's value: a number for an int or a float, true or false for a bool, a time
+/// for a time, as text or a number of seconds, and text for a text.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum MuValueFile {
+    Number(f64),
+    Bool(bool),
+    Text(String),
+}
+
+/// An MU attribute an MU class declares.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MuAttributeFile {
+    #[serde(rename = "type")]
+    pub kind: MuAttributeTypeFile,
+    /// Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s or
+    /// no text by default.
+    pub default: Option<MuValueFile>,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MuAttributeTypeFile {
+    /// A whole number.
+    Int,
+    Float,
+    Bool,
+    Time,
+    /// A text, one of those the model names.
+    Text,
+}
+
+/// The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance,
+/// counted from 1, or those of an MU class and the classes derived from it. One of the two.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseFile {
+    #[schemars(range(min = 1))]
+    pub entrance: Option<u32>,
+    pub class: Option<String>,
+}
+
+/// One of an Assembly station's part entries.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartFile {
+    /// Parts coming in by this entrance, counted from 1. Or `class`.
+    #[schemars(range(min = 1))]
+    pub entrance: Option<u32>,
+    /// Parts of this MU class or one derived from it. Or `entrance`.
+    pub class: Option<String>,
+    /// How many: a number, 1 by default, or `"mu.<attribute>"`, the main MU's value of an int
+    /// attribute.
+    pub count: Option<PartCountFile>,
+    /// Each part's own process time: with start each_part worked as it is loaded, with all_parts
+    /// added to the station's when its time is sum. None by default.
+    pub process_time: Option<Time>,
+    /// An attribute each part must share with the main MU, such as `order`. A part that doesn't
+    /// waits in front, and a Buffer in front offers the next that does.
+    #[serde(rename = "match")]
+    pub matching: Option<String>,
+}
+
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum PartCountFile {
+    Fixed(u32),
+    #[schemars(extend("pattern" = r"^mu\.[A-Za-z][A-Za-z0-9_]*$"))]
+    Attribute(String),
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PartsTimeFile {
+    /// The station's own process time alone.
+    Station,
+    /// The station's own process time and each part entry's for each of its parts.
+    Sum,
+}
+
+/// One of a Disassembly station's unload entries.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnloadFile {
+    /// MUs of this MU class or one derived from it, at any depth of the load. Or `where`.
+    pub class: Option<String>,
+    /// MUs whose attribute has this value, at any depth of the load. Or `class`.
+    #[serde(rename = "where")]
+    pub condition: Option<UnloadWhereFile>,
+    /// 1, `"up to <n>"` or `"all"`, all by default.
+    pub count: Option<UnloadCountFile>,
+    /// The exit they leave by, counted from 1.
+    #[schemars(range(min = 1))]
+    pub exit: u32,
+}
+
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnloadWhereFile {
+    pub attribute: String,
+    pub equals: MuValueFile,
+}
+
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum UnloadCountFile {
+    One(OneFile),
+    #[schemars(extend("pattern" = r"^(all|up to [1-9][0-9]*)$"))]
+    Text(String),
+}
+
+#[derive(JsonSchema)]
+#[schemars(extend("const" = 1))]
+pub struct OneFile(pub u64);
+
+/// A carrier's places along each axis, each from 1, 1 where left out.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CarrierFile {
+    #[schemars(range(min = 1))]
+    pub x: Option<u32>,
+    #[schemars(range(min = 1))]
+    pub y: Option<u32>,
+    #[schemars(range(min = 1))]
+    pub z: Option<u32>,
 }
 
 /// A whole number from 1, or `"unlimited"`: it then takes every MU and grows as far as it's
@@ -744,6 +922,7 @@ pub enum CapacityFile {
     Limited(FromOne),
     Unlimited(UnlimitedFile),
     MinusOne(MinusOne),
+    Carrier(CarrierFile),
 }
 
 #[derive(JsonSchema)]
@@ -767,6 +946,10 @@ pub enum StartFile {
     Individual,
     /// Work begins when the Station is full, and its entrance stays closed until it is empty.
     Batch,
+    /// AssemblyStation: work begins once every part is on the main MU.
+    AllParts,
+    /// AssemblyStation: each part is worked as it is loaded.
+    EachPart,
 }
 
 #[derive(JsonSchema)]

@@ -216,7 +216,7 @@ impl Model {
                 description.set_lifecycle_hook(moment, Some(function));
             }
         }
-        let options = Options { mu_classes, ..options };
+        let options = Options { mu_classes, attributes: self.mu_attribute_table().names, ..options };
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)

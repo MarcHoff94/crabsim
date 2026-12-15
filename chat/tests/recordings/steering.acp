@@ -1,13 +1,18 @@
 # Steering and stopping with Claude's adapter, which takes a message sent during a turn into it:
-# the user steers, both prompts end with the turn, then a second turn is stopped while a permission
-# waits, which is answered as cancelled, and a message sent after Stop waits for the turn to end.
+# the user steers, crabsim keeping the message, where the user can take it back, until the agent
+# starts its next tool call, both prompts end with the turn, then a second turn is stopped while a
+# permission waits, which is answered as cancelled, and a message sent after Stop waits for the turn
+# to end.
 -> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
 <- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Code","version":"0.113.0"}}}
 -> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
 <- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-2","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan Mode"}]}}}
 -> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Add a buffer before the Press"}]}}
 <- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Adding a Buffer"}}}}
+# Here the user sends "Make it hold 5", which crabsim keeps until the agent's next step.
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_19","title":"mcp__crabsim__get_status","kind":"other","status":"pending","rawInput":{"path":"line.json"}}}}
 -> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sess-2","prompt":[{"type":"text","text":"Make it hold 5"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_19","status":"completed"}}}
 <- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" that holds 5."}}}}
 <- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
 <- {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}

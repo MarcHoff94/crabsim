@@ -46,6 +46,11 @@ pub struct DecisionNames {
     rules: Vec<Vec<String>>,
     /// Each instance's process-time lines, canonical, if it has any.
     times: Vec<Vec<String>>,
+    /// MU attributes' names, types and the model's texts, by their ids in a run (ADR 0036).
+    attributes: crate::AttributeTable,
+    /// The MU kinds each MU class stands for, sorted, in the order of `Model::mu_classes`: how a
+    /// rule's `mu.load.<class>` reads.
+    classes_by_kinds: Vec<(Vec<crabsim::MuKindId>, String)>,
 }
 
 impl Model {
@@ -72,6 +77,16 @@ impl Model {
             destinations: ids.destination_names(),
             rules,
             times,
+            attributes: self.mu_attribute_table(),
+            classes_by_kinds: self
+                .mu_classes()
+                .into_iter()
+                .filter_map(|class| {
+                    let mut kinds = ids.kinds.get(class)?.clone();
+                    kinds.sort_unstable();
+                    Some((kinds, class.to_string()))
+                })
+                .collect(),
         }
     }
 }
@@ -88,6 +103,24 @@ impl DecisionNames {
 
     pub fn destination(&self, destination: crabsim::DestinationId) -> Option<String> {
         (destination != NO_DESTINATION).then(|| self.destinations.get(usize::from(destination)).cloned().unwrap_or_else(|| format!("destination {destination}")))
+    }
+
+    /// An MU attribute's name, by its id in a run.
+    pub fn attribute(&self, id: crabsim::AttributeId) -> String {
+        self.attributes.names.get(usize::from(id)).cloned().unwrap_or_else(|| format!("attribute {id}"))
+    }
+
+    /// A value of an MU attribute in words by its type, such as `true`, `0:01:30` or `red`.
+    pub fn attribute_value(&self, id: crabsim::AttributeId, value: f64) -> String {
+        self.attributes.word(id, value)
+    }
+
+    /// The MU class a rule named for these kinds, `mu.load.<class>`, if one stands for exactly
+    /// them.
+    fn class_of_kinds(&self, kinds: &[crabsim::MuKindId]) -> Option<&str> {
+        let mut sorted = kinds.to_vec();
+        sorted.sort_unstable();
+        self.classes_by_kinds.iter().find(|(known, _)| *known == sorted).map(|(_, class)| class.as_str())
     }
 
     fn objects(&self, ids: &[u32]) -> String {
@@ -151,6 +184,13 @@ impl DecisionNames {
                 format!("{}.{} {} = {value}", self.object(*object), figure.name(), scope_words(*scope))
             }
             Readout::ProcessTime { object, time } => format!("{}.process_time = {}", self.object(*object), time.map_or_else(none, crabsim::time::format_time_exact)),
+            Readout::Attribute { attribute, value } => format!("mu.{} = {}", self.attribute(*attribute), value.map_or_else(none, |value| self.attribute_value(*attribute, value))),
+            Readout::Load { kinds, count } => match (kinds.as_slice(), self.class_of_kinds(kinds)) {
+                ([], _) => format!("mu.load = {count}"),
+                (_, Some(class)) => format!("mu.load.{class} = {count}"),
+                ([kind], None) => format!("mu.load.{} = {count}", self.class(*kind)),
+                (several, None) => format!("mu.load of {} = {count}", several.iter().map(|&kind| self.class(kind)).collect::<Vec<_>>().join(", ")),
+            },
         }
     }
 
@@ -230,6 +270,7 @@ fn state_word(state: StateName) -> &'static str {
         StateName::Unloading => "unloading",
         StateName::Failed => "failed",
         StateName::Paused => "paused",
+        StateName::WaitingForParts => "waiting_for_parts",
     }
 }
 

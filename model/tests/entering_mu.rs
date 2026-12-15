@@ -63,10 +63,10 @@ fn todays_forms_are_read_and_written_in_the_new_one() {
 fn a_line_about_each_entering_mu_that_does_not_parse_says_at_which_character() {
     for (typed, at, part) in [
         // Counting characters from 1: `Weld 1.entering_mu.` is 19 of them.
-        ("Weld 1.entering_mu.colour = Frame", 20, "class, step, orientation or lead_time_s"),
-        ("Weld 1.entering_mu.mean_mus <= 3", 20, "class, step, orientation or lead_time_s"),
-        ("Weld 1.entering_mu.next_destination = Welding", 20, "class, step, orientation or lead_time_s"),
-        ("Weld 1.entering_mu. = Frame", 20, "class, step, orientation or lead_time_s"),
+        ("Weld 1.entering_mu.col-our = Frame", 20, "class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes"),
+        ("Weld 1.entering_mu.mean_mus <= 3", 20, "class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes"),
+        ("Weld 1.entering_mu.next_destination = Welding", 20, "class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes"),
+        ("Weld 1.entering_mu. = Frame", 20, "class, step, orientation, lead_time_s, load[.<MU class>] or one of its attributes"),
         ("Weld 1.entering_mu.orientation = sideways", 34, "`lengthwise` or `crosswise`"),
         ("Weld 1.entering_mu.orientation in lengthwise", 32, "`=` or `!=`"),
         ("Weld 1.entering_mu.class always = Frame", 26, "no scope"),

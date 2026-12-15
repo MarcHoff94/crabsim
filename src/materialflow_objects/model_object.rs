@@ -182,6 +182,18 @@ impl ModelObject {
         matches!(self, ModelObject::Conveyor(_))
     }
 
+    /// Whether it asks which MU it is offered before taking one: an object whose geometry counts,
+    /// or an Assembly station, which takes only the MUs it names (ADR 0036). Asked at every move,
+    /// so a Station checks one flag.
+    #[inline]
+    pub fn asks_which_mu(&self) -> bool {
+        match self {
+            ModelObject::Conveyor(_) => true,
+            ModelObject::Station(station) => station.selects,
+            _ => false,
+        }
+    }
+
     pub(crate) fn as_conveyor(&self) -> Option<&Conveyor> {
         match self {
             ModelObject::Conveyor(conveyor) => Some(conveyor),
@@ -211,7 +223,15 @@ impl ModelObject {
     /// The MU it would pass on at `now` as an object whose geometry counts sees it, if it has one.
     pub fn offer(&self, now: SimTime) -> Option<Offer> {
         let crosswise = self.as_conveyor().is_some_and(|conveyor| conveyor.offered_crosswise());
-        self.offered_kind(now).map(|kind| Offer { kind, from: *self.get_object_id(), from_belt: self.reads_mu_kind(), crosswise })
+        let mu = match self {
+            ModelObject::Source(source) => source.offered_mu(now),
+            ModelObject::Station(station) => station.offered_mu(now),
+            ModelObject::MultiStation(station) => station.offered_mu(now),
+            ModelObject::Buffer(buffer) => buffer.offered_mu(now),
+            ModelObject::Conveyor(conveyor) => conveyor.offered_mu(now),
+            _ => None,
+        }?;
+        Some(Offer { kind: mu.kind(), mu: mu.id, from: *self.get_object_id(), from_belt: self.reads_mu_kind(), crosswise })
     }
 
     /// Its kind, as views, figures and rules name it.
@@ -312,6 +332,12 @@ impl MaterialFlow for ModelObject {
     fn accepts(&self, offer: &Offer, now: SimTime) -> bool {
         on_the_object!(self, object => object.accepts(offer, now))
     }
+    fn accepts_with(&self, offer: &Offer, now: SimTime, context: &EventContext) -> bool {
+        match self {
+            ModelObject::Station(station) => station.accepts_with(offer, now, context),
+            other => other.accepts(offer, now),
+        }
+    }
     fn arriving(&mut self, from: u32, crosswise: bool) {
         on_the_object!(self, object => object.arriving(from, crosswise))
     }
@@ -348,7 +374,7 @@ pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver:
     let decided = if context.records_decisions() {
         decide_time_recorded(others, to, giver, &mu, crosswise, context)
     } else {
-        context.time_rules(to).and_then(|times| times.decide(&mu, context.routing.next_destination(&mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
+        context.time_rules(to).and_then(|times| times.decide(&mu, context.mu_facts(), context.routing.next_destination(&mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
     };
     others.get_mut(to).enter_timed(mu, decided, context)
 }
@@ -362,7 +388,7 @@ fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules:
     use crate::decisions::{Answer, DecidedBy, Noting, RecordedDecision};
     let step = context.routing.next_destination(mu);
     let mut noting = Noting::default();
-    let (line, decided) = context.time_rules(to)?.decide_noting(mu, step, crosswise, &crate::rules::Peers { others, giver }, context.time, &mut noting);
+    let (line, decided) = context.time_rules(to)?.decide_noting(mu, context.mu_facts(), step, crosswise, &crate::rules::Peers { others, giver }, context.time, &mut noting);
     let mut arriving = mu.clone();
     let answer = match (context.routing.arrive(&mut arriving, to), decided) {
         (Arrival::OnPlan(Some(time)), _) => Answer::PlanStep(time),

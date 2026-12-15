@@ -412,7 +412,7 @@ impl Operation for RunResults {
 
         // Their figures, in model order: the order they were written in.
         let mut rows = connection.prepare(
-            "SELECT object, class, built_in_class, observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 ORDER BY rowid",
+            "SELECT object, class, built_in_class, observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 AND built_in_class != 'MU' ORDER BY rowid",
         )?;
         let order = model_order(&model_text);
         let mut names: Vec<&String> = why.keys().collect();
@@ -517,7 +517,7 @@ pub(crate) fn choose_objects(
         for (statistic, floor, why) in [("working_share", 0.0, Why::Busiest), ("blocked_share", BLOCKED_FLOOR, Why::MostBlocked)] {
             let top = connection
                 .prepare(
-                    "SELECT object FROM statistics WHERE run = ?1 AND statistic = ?2 GROUP BY object HAVING avg(value) > ?3
+                    "SELECT object FROM statistics WHERE run = ?1 AND statistic = ?2 AND built_in_class != 'MU' GROUP BY object HAVING avg(value) > ?3
                      ORDER BY avg(value) DESC, min(rowid) LIMIT ?4",
                 )?
                 .query_map(params![id, statistic, floor, SUMMARY_TOP as i64], |row| row.get(0))?
@@ -558,7 +558,7 @@ fn drains(connection: &rusqlite::Connection, id: &str) -> Result<Vec<String>, Op
 /// by chance. With fewer than two observations there are no intervals, and so none.
 fn clearly_most_failed(connection: &rusqlite::Connection, run: &str) -> Result<Vec<String>, OperationError> {
     let mut values: Vec<(String, Vec<f64>)> = Vec::new();
-    let mut rows = connection.prepare("SELECT object, value FROM statistics WHERE run = ?1 AND statistic = 'failed_share' ORDER BY rowid")?;
+    let mut rows = connection.prepare("SELECT object, value FROM statistics WHERE run = ?1 AND statistic = 'failed_share' AND built_in_class != 'MU' ORDER BY rowid")?;
     for row in rows.query_map([run], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))? {
         let (object, value) = row?;
         match values.iter_mut().find(|(name, _)| *name == object) {

@@ -2018,7 +2018,9 @@ fn place_mus(
     let pool = &mut *pool;
     for (index, marker) in markers.iter().enumerate() {
         let wanted = Transform {
-            translation: Vec3::new(marker.at.x as f32, marker.at.y as f32, 0.2),
+            // A carried MU a little above its carrier (ADR 0036), at most 16 levels up, all under
+            // the outlines drawn over MUs from 0.22 (lit, the visual cursor, the box select).
+            translation: Vec3::new(marker.at.x as f32, marker.at.y as f32, 0.2 + 0.001 * marker.depth.min(16) as f32),
             rotation: Quat::from_rotation_z((marker.rotation_degrees as f32).to_radians()),
             // A little short of its footprint, so MUs closed up still show apart.
             scale: Vec3::new((marker.length as f32 * 0.94).max(0.05), (marker.width as f32 * 0.94).max(0.05), 1.0),
@@ -4761,6 +4763,17 @@ fn object_window_contents(
                 });
             }
             grid.end_row();
+            // What the MUs it holds carry (ADR 0036), each carrier on a line of its own.
+            if !inspection.loads.is_empty() {
+                grid.label("Carrying").on_hover_text("The MUs loaded onto each MU it holds, in the order of their places");
+                grid.vertical(|lines| {
+                    for (carrier, carried) in &inspection.loads {
+                        let listed: Vec<String> = carried.iter().map(|mu| format!("MU {mu}")).collect();
+                        lines.label(format!("MU {carrier}: {}", listed.join(", ")));
+                    }
+                });
+                grid.end_row();
+            }
             if let Some(remaining) = inspection.remaining {
                 grid.label("Work left");
                 grid.label(format_time_exact(remaining));
@@ -4918,8 +4931,7 @@ fn plural(count: usize) -> &'static str {
 }
 
 
-/// How many MUs an object holds have their numbers in the inspector, the rest counted.
-const HOLDS_LISTED: usize = 50;
+use crabsim_ui::view::HOLDS_LISTED;
 
 /// What an object window lists of the MUs an object holds: how many when more than one, the MUs
 /// listed, at most `HOLDS_LISTED` so the list stays short for a Buffer holding thousands, each a
@@ -8691,6 +8703,8 @@ enum ChatAsk {
     /// Selects the object named on the canvas, from a link in the agent's message.
     Select(String),
     Stop,
+    /// Takes back the message kept at a place in the queue, not sent to the agent yet.
+    Withdraw(usize),
     Answer(usize, usize),
     /// The user's answer on the request card at a place, with the comment typed on it.
     AnswerCard(usize, crabsim_chat::Answer, String),
@@ -8765,6 +8779,12 @@ fn stop_the_agent(ui: &mut Ui) {
 fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
     match asked {
         ChatAsk::Stop => stop_the_agent(ui),
+        ChatAsk::Withdraw(at) => {
+            if let Some(back) = ui.workspace.chat_mut().and_then(|chat| chat.withdraw(at)) {
+                ui.chat.give_back(back);
+                ui.chat.want_keyboard();
+            }
+        }
         ChatAsk::Hide => {
             ui.chat.toggle();
         }
@@ -9184,8 +9204,16 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     }
     egui::Panel::bottom("chat field").show(panel, |foot| {
         foot.add_space(4.0);
-        for waiting in conversation.queued() {
-            foot.weak(format!("Waits for the agent's turn to end: {waiting}"));
+        // What the agent hasn't been sent yet, each with Cancel, which puts it back in the field:
+        // once sent, only Stop takes it back, with the whole turn.
+        let when = if conversation.steers_at_next_step() { "Goes to the agent at its next step" } else { "Waits for the agent's turn to end" };
+        for (at, waiting) in conversation.queued().iter().enumerate() {
+            foot.horizontal_wrapped(|row| {
+                if row.small_button("Cancel").on_hover_text("Takes this message back before the agent is sent it, and puts it in the field").clicked() {
+                    asked = Some(ChatAsk::Withdraw(at));
+                }
+                row.weak(format!("{when}: {waiting}"));
+            });
         }
         // Enter sends, taken before the field would read it; Shift+Enter starts a new line, so
         // only an Enter with no modifier is taken (`consume_key` would take Shift+Enter too).
@@ -11149,6 +11177,68 @@ mod tests {
         }
         problems.dedup();
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A message sent while the agent works isn't sent to it yet: it shows under the conversation
+    /// with Cancel, which takes it back (Marcus, 2026-12-14).
+    #[test]
+    fn a_message_kept_for_the_agent_shows_with_cancel_which_takes_it_back() {
+        const WORKING: &str = r#"
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.117.1"}}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":"*"}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Adding a Buffer"}}}}
+-> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+"#;
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-withdraw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut workspace = Workspace::open(&folder);
+        workspace.set_agent_starter(
+            "fake agent",
+            Box::new(|setup, waker| {
+                let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::parse(WORKING).unwrap(), waker);
+                crabsim_chat::Chat::on(link, setup)
+            }),
+        );
+        workspace.open_chat(Arc::new(|| {}));
+        poll_until(&mut workspace, |phase| *phase == Phase::Ready);
+        workspace.chat_mut().unwrap().send("Add a buffer before the Press");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !workspace.chat().unwrap().conversation().entries().iter().any(|entry| matches!(entry, crabsim_chat::Entry::Agent { .. })) {
+            assert!(std::time::Instant::now() < deadline);
+            workspace.poll_chat();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(workspace.chat_mut().unwrap().send("Make it hold 5"), crabsim_chat::Sent::Queued);
+        let ctx = styled();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |events: Vec<egui::Event>, panel: &mut ChatPanel| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut asked = None;
+            let output = ctx.run_ui(input, |root| {
+                asked = egui::Panel::right("chat").show(root, |inside| chat_panel(inside, &workspace, &[], panel, &mut markdown)).inner;
+            });
+            (asked, output)
+        };
+        frame(Vec::new(), &mut panel);
+        let (_, output) = frame(Vec::new(), &mut panel);
+        assert!(drawn_text(&output).contains("Goes to the agent at its next step: Make it hold 5"), "{}", drawn_text(&output));
+        let cancel = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Text(text) if text.galley.job.text == "Cancel" => Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center()),
+            _ => None,
+        });
+        let at = cancel.expect("Cancel shows beside the message");
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(at)], &mut panel);
+        let (asked, _) = frame(vec![press(true), press(false)], &mut panel);
+        assert!(matches!(asked, Some(ChatAsk::Withdraw(0))), "Cancel takes it back");
+        assert_eq!(workspace.chat_mut().unwrap().withdraw(0).as_deref(), Some("Make it hold 5"));
+        assert!(workspace.chat().unwrap().conversation().queued().is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -96,6 +96,9 @@ pub enum Subject {
     Object,
     /// The MU an object is deciding about, for rules and user code. An expectation can't name it.
     Mu,
+    /// An MU class: its MUs in the run, carried ones included (ADR 0036). Only expectations read
+    /// it, from a run counting its classes (`SimulationRun::count_mu_classes`).
+    MuClass,
 }
 
 /// One figure of the vocabulary.
@@ -157,6 +160,12 @@ pub enum Figure {
     /// How many instances a class of Stations has, for a "needed" line (spec issue 255): read from
     /// the model, never from a run.
     Count,
+    /// The time-weighted share of an MU class's carriers carrying nothing (ADR 0036).
+    EmptyShare,
+    /// How many MUs the MU carries (ADR 0036).
+    Load,
+    /// The MU's value of one of its attributes, read by the attribute's own name (ADR 0036).
+    MuAttribute,
 }
 
 use Figure::*;
@@ -179,7 +188,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 44] = [
+    pub const ALL: [Figure; 47] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -224,6 +233,9 @@ impl Figure {
         Step,
         Orientation,
         Count,
+        EmptyShare,
+        Load,
+        MuAttribute,
     ];
 
     /// The figure called `name`.
@@ -278,6 +290,9 @@ impl Figure {
             Step => "step",
             Orientation => "orientation",
             Count => "count",
+            EmptyShare => "empty_share",
+            Load => "load",
+            MuAttribute => "mu_attribute",
         }
     }
 
@@ -301,9 +316,9 @@ impl Figure {
             Availability => "up time over up and failed time, from 0 to 1",
             ThroughputPerHour => "MUs an hour into this Drain over the time measured: since start, from the start or the last time statistics were cleared, such as after a warm-up; for the model, of every Drain together",
             MeanLeadTime => "mean time from an MU leaving its Source to entering this Drain; for the model, over every Drain",
-            MeanMus => "MUs it held on average, weighted by time",
+            MeanMus => "MUs it held on average, weighted by time; for an MU class, its MUs in the run on average, carried ones included",
             MinMus => "the fewest MUs it held for any time",
-            MaxMus => "the most MUs it held",
+            MaxMus => "the most MUs it held; for an MU class, the most of its MUs in the run at once",
             MedianMus => "the median of the MUs it held, weighted by time: the fewest of the histogram bar holding it",
             FullShare => "share of the time a Buffer with a limit was full",
             MusOnPlan => "MUs it worked on for their work plan's step or their detour",
@@ -319,7 +334,7 @@ impl Figure {
             MusOutBack => "MUs out of its back side",
             MusOutLeft => "MUs out of its left side",
             MusOutRight => "MUs out of its right side",
-            Mus => "the MUs it holds; always: the most at any moment, for an upper limit",
+            Mus => "the MUs it holds; for an MU class, its MUs in the run, carried ones included; always: the most at any moment, for an upper limit",
             LeadTime => "each MU's time from leaving its Source to entering this Drain, as a limit; for the model, at every Drain",
             State => "what it is doing: busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused",
             MuClass => "the MU's class; always: each MU's as it enters an object, as a limit on which it takes",
@@ -327,26 +342,30 @@ impl Figure {
             PlanStep => "the step of its work plan the MU is on, from 1",
             Count => "how many instances a class of Stations has, only in a needed line, `Weld.count = needed for 60/h, 30% Frame`: met when it has exactly as many as the rate and mix need",
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
+            Load => "how many MUs the MU carries, those on it and not what they carry in turn, of one MU class with `load.<class>`; always: each MU's as it enters an object, as a limit",
+            MuAttribute => "the MU's value of an attribute its class declares, read by the attribute's name, such as `entering_mu.order`; always: each MU's as it enters an object, as a limit, an MU without the attribute not judged",
+            EmptyShare => "for an MU class of carriers, the share of its carriers carrying nothing, weighted by time: its MUs with a capacity, a derived class's included",
             Orientation => "how the MU lies, `lengthwise` or `crosswise`, as it enters an object: crosswise off a conveyor it lies across, having turned at a cross conveyor; an object without geometry passes MUs on lengthwise; always: each MU's as it enters, as a limit on which it takes",
         }
     }
 
     pub fn unit(self) -> Unit {
         match self {
-            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count => Unit::Count,
+            MusIn | MusOut | Failures | MinMus | MaxMus | MedianMus | MusOnPlan | MusOffPlan | MusOutFront | MusOutBack | MusOutLeft | MusOutRight | Mus | PlanStep | Count | Load => Unit::Count,
             MeanMus => Unit::Mus,
             WorkingShare | BlockedShare | IdleShare | ReceivingShare | LoadingShare | UnloadingShare | FailedShare | PausedShare | WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare | Availability | FullShare
-            | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare => Unit::Share,
+            | MeanLengthTakenShare | MaxLengthTakenShare | SwitchingShare | EmptyShare => Unit::Share,
             ThroughputPerHour => Unit::PerHour,
             MeanLeadTime | MeanCrossingTime | MaxCrossingTime | MeanCycleTime | MeanDwellTime | LeadTime => Unit::Time,
             State => Unit::State,
-            MuClass | NextDestination | Step | Orientation => Unit::Name,
+            MuClass | NextDestination | Step | Orientation | MuAttribute => Unit::Name,
         }
     }
 
     pub fn subject(self) -> Subject {
         match self {
-            MuClass | NextDestination | PlanStep | Step | Orientation => Subject::Mu,
+            MuClass | NextDestination | PlanStep | Step | Orientation | Load | MuAttribute => Subject::Mu,
+            EmptyShare => Subject::MuClass,
             _ => Subject::Object,
         }
     }
@@ -363,7 +382,7 @@ impl Figure {
             MeanLengthTakenShare | MaxLengthTakenShare | MeanCrossingTime | MaxCrossingTime => BELTS,
             SwitchingShare | MusOutFront | MusOutBack | MusOutLeft | MusOutRight => CROSS,
             Mus => HOLDING_KINDS,
-            MuClass | NextDestination | PlanStep | Step | Orientation => NONE,
+            MuClass | NextDestination | PlanStep | Step | Orientation | EmptyShare | Load | MuAttribute => NONE,
         }
     }
 
@@ -379,7 +398,7 @@ impl Figure {
     /// Whether an expectation reads it of each MU entering an object, with `always`: a limit on
     /// which MUs the object takes (ADR 0030).
     pub fn of_entering(self) -> bool {
-        matches!(self, MuClass | Step | Orientation)
+        matches!(self, MuClass | Step | Orientation | Load | MuAttribute)
     }
 
     /// Whether the model as a whole has it: its Drains' together.
@@ -387,14 +406,44 @@ impl Figure {
         matches!(self, ThroughputPerHour | MeanLeadTime | LeadTime)
     }
 
+    /// Whether an MU class has it (ADR 0036): read from a run counting its classes, over the
+    /// scopes `mu_class_scopes` gives.
+    pub fn of_mu_class(self) -> bool {
+        matches!(self, Mus | MeanMus | MaxMus | EmptyShare)
+    }
+
+    /// The scopes an MU class's figure can be read over: its MUs now and at every moment, the rest
+    /// since start. A stretch (`last`) isn't kept for an MU class.
+    pub fn mu_class_scopes(self) -> &'static [ScopeKind] {
+        match self {
+            Mus => NOW_AND_ALWAYS,
+            MeanMus | MaxMus | EmptyShare => SINCE,
+            _ => &[],
+        }
+    }
+
+    /// Its value for an MU class over `scope`, from the class's figures (`RunState::mu_classes`):
+    /// for `always`, the most, as an upper limit; `None` for a lower limit, or a share of carriers
+    /// for a class that never had one in the run.
+    pub fn mu_class_value(self, class: &crate::mu_classes::MuClassFigures, scope: Scope, upper: bool) -> Option<f64> {
+        match (self, scope) {
+            (Mus, Scope::Now) => Some(f64::from(class.mus)),
+            (Mus, Scope::Always) => upper.then_some(f64::from(class.max_mus)),
+            (MeanMus, Scope::SinceStart) => Some(class.mean_mus),
+            (MaxMus, Scope::SinceStart) => Some(f64::from(class.max_mus)),
+            (EmptyShare, Scope::SinceStart) => class.empty_share,
+            _ => None,
+        }
+    }
+
     /// The scopes it can be read over.
     pub fn scopes(self) -> &'static [ScopeKind] {
         match self {
-            MinMus | MaxMus | MedianMus | MaxLengthTakenShare | MaxCrossingTime | Count => SINCE,
+            MinMus | MaxMus | MedianMus | MaxLengthTakenShare | MaxCrossingTime | Count | EmptyShare => SINCE,
             Mus => NOW_AND_ALWAYS,
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
-            Orientation => ALWAYS,
+            Orientation | Load | MuAttribute => ALWAYS,
             State | NextDestination | PlanStep => NOW,
             _ => SINCE_AND_LAST,
         }
@@ -449,7 +498,7 @@ impl Figure {
             MeanDwellTime => object.table.as_ref().and_then(|table| table.figures.mean_dwell()).map(SimTime::as_secs_f64),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => None,
         }
     }
 
@@ -465,7 +514,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }
@@ -622,8 +671,8 @@ fn mean_time(total: SimTime, count: u64) -> f64 {
 }
 
 /// What the object is doing at its state's time, by the name of one of the model file's states:
-/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, failed, stopped
-/// or paused.
+/// busy, holding (a Buffer's busy), blocked, idle, receiving, loading, unloading, waiting_for_parts (an
+/// Assembly station, ADR 0036), failed, stopped or paused.
 pub fn state_name(object: &ObjectState) -> &'static str {
     match object.interrupted {
         Some(Interruption::Failed) => return "failed",
@@ -639,6 +688,7 @@ pub fn state_name(object: &ObjectState) -> &'static str {
         ProcessState::Receiving => "receiving",
         ProcessState::Loading => "loading",
         ProcessState::Unloading => "unloading",
+        ProcessState::WaitingForParts => "waiting_for_parts",
     }
 }
 
@@ -652,7 +702,8 @@ mod tests {
             assert_eq!(Figure::named(figure.name()), Some(figure));
             assert!(!figure.meaning().is_empty());
             assert!(!figure.scopes().is_empty());
-            assert_eq!(figure.subject() == Subject::Mu, figure.kinds().is_empty(), "{figure:?}");
+            assert_eq!(figure.subject() != Subject::Object, figure.kinds().is_empty(), "{figure:?}");
+            assert_eq!(figure.of_mu_class(), !figure.mu_class_scopes().is_empty(), "{figure:?}");
         }
     }
 }

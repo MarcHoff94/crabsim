@@ -165,7 +165,7 @@ impl Operation for ExperimentTable {
             columns.push((object.to_string(), statistic.to_string()));
         }
 
-        let mut values = connection.prepare("SELECT observation, value FROM statistics WHERE run = ?1 AND object = ?2 AND statistic = ?3")?;
+        let mut values = connection.prepare("SELECT observation, value FROM statistics WHERE run = ?1 AND object = ?2 AND statistic = ?3 AND built_in_class != 'MU'")?;
         let mut of = |run: &str, object: &str, statistic: &str| -> rusqlite::Result<BTreeMap<u32, f64>> {
             values.query_map(params![run, object, statistic], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, f64>(1)?)))?.collect()
         };

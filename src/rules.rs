@@ -86,6 +86,8 @@ pub enum StateName {
     Receiving,
     Loading,
     Unloading,
+    /// An Assembly station holding its main MU while parts are missing (ADR 0036).
+    WaitingForParts,
     Failed,
     Paused,
 }
@@ -97,6 +99,7 @@ impl StateName {
             MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => StateName::Busy,
             MachineState::Blocked => StateName::Blocked,
             MachineState::Idle => StateName::Idle,
+            MachineState::WaitingForParts => StateName::WaitingForParts,
             MachineState::Receiving => StateName::Receiving,
             MachineState::Loading => StateName::Loading,
             MachineState::Unloading => StateName::Unloading,
@@ -126,6 +129,28 @@ pub enum Condition {
     Compare { left: Reading, compare: Compare, right: Operand },
     /// An object's state now is (or isn't) this one.
     State { object: u32, state: StateName, equal: bool },
+    /// The MU's value of an attribute against a number (ADR 0036, `mu.<attribute>`). An MU whose
+    /// class lacks the attribute holds nothing.
+    Attribute { attribute: crate::attributes::AttributeId, compare: Compare, value: f64 },
+    /// How many MUs the MU carries, of these kinds or of any with none listed, against a number
+    /// (ADR 0036, `mu.load`, `mu.load.<class>`): those on it, not what they carry in turn.
+    Load { kinds: Vec<MuKindId>, compare: Compare, value: f64 },
+}
+
+/// What a rule reads of the MU beyond itself: its attributes and its load (ADR 0036), in a run
+/// that has them.
+#[derive(Clone, Copy, Default)]
+pub struct MuFacts<'a> {
+    pub values: Option<&'a crate::attributes::MuValues>,
+    pub loads: Option<&'a crate::loads::Loads>,
+}
+
+impl MuFacts<'_> {
+    /// How many MUs `mu` carries, of `kinds`, or of any with none listed.
+    pub(crate) fn load_count(&self, mu: u32, kinds: &[MuKindId]) -> u32 {
+        let Some(loads) = self.loads else { return 0 };
+        loads.load_of(mu).iter().filter(|carried| kinds.is_empty() || kinds.contains(&carried.mu.kind())).count() as u32
+    }
 }
 
 /// What a rule decides.
@@ -380,8 +405,9 @@ impl Ruled {
     /// Decides where the MU goes: reads the lines in order, the first that holds deciding, at
     /// `now`, reading the objects in `others` and the deciding object's successors.
     #[inline]
-    pub(crate) fn decide(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
-        self.decide_noting(mu, destination, crosswise, successors, others, now, &mut ()).1
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
+        self.decide_noting(mu, facts, destination, crosswise, successors, others, now, &mut ()).1
     }
 
     /// Decides as `decide` does, and records the decision for the MU `object` passes on, with what
@@ -391,7 +417,7 @@ impl Ruled {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
         let mut noting = crate::decisions::Noting::default();
-        let (line, decided) = self.decide_noting(mu, destination, crosswise, successors, others, context.time, &mut noting);
+        let (line, decided) = self.decide_noting(mu, context.mu_facts(), destination, crosswise, successors, others, context.time, &mut noting);
         let allowed = |mask: &[bool]| successors.iter().enumerate().filter(|&(exit, _)| mask.get(exit).copied().unwrap_or(false)).map(|(_, &successor)| successor).collect();
         let answer = match decided {
             Decided::Listed => crate::decisions::Answer::Offered(self.order.iter().filter_map(|&exit| successors.get(exit).copied()).collect()),
@@ -406,11 +432,11 @@ impl Ruled {
 
     /// Decides, noting what it reads in `note`, and gives the line that held, if one did.
     #[allow(clippy::too_many_arguments)]
-    fn decide_noting(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
+    fn decide_noting(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
         let mut held = None;
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, destination, crosswise, others, now, &self.stretches, note) {
+            if line_holds(&line.when, mu, facts, destination, crosswise, others, now, &self.stretches, note) {
                 held = Some(at);
                 break;
             }
@@ -503,14 +529,14 @@ impl Reads for Peers<'_> {
 /// Whether a line's conditions hold for the MU at `now`: one group of them all holding, or none
 /// at all, as for `otherwise`. Notes what each condition it reads finds, in the order read.
 #[allow(clippy::too_many_arguments)]
-fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
-    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, destination, crosswise, reads, now, stretches, note)))
+fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, facts, destination, crosswise, reads, now, stretches, note)))
 }
 
 /// Whether one condition holds for the MU, whose next destination is `destination` and which lies
 /// crosswise or not, at `now`.
 #[allow(clippy::too_many_arguments)]
-fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
     use crate::decisions::Readout;
     let mut reading = |reading: &Reading| {
         let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
@@ -552,6 +578,16 @@ fn holds(condition: &Condition, mu: &MoveableUnit, destination: DestinationId, c
             let now_in = StateName::of(reads.object(*object).0.state());
             note.note(|| Readout::State { object: *object, state: now_in });
             (now_in == *state) == *equal
+        }
+        Condition::Attribute { attribute, compare, value } => {
+            let has = facts.values.and_then(|values| values.get(mu.id, *attribute));
+            note.note(|| Readout::Attribute { attribute: *attribute, value: has });
+            has.is_some_and(|has| compare.holds(has, *value))
+        }
+        Condition::Load { kinds, compare, value } => {
+            let count = facts.load_count(mu.id, kinds);
+            note.note(|| Readout::Load { kinds: kinds.clone(), count });
+            compare.holds(f64::from(count), *value)
         }
     }
 }
@@ -614,16 +650,17 @@ impl Timed {
     /// The time the first line that holds gives the MU, whose current step is `step`, at `now`:
     /// `None` for the Station's own, by `default` or with no line holding.
     #[inline]
-    pub(crate) fn decide(&self, mu: &MoveableUnit, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
-        self.decide_noting(mu, step, crosswise, reads, now, &mut ()).1
+    pub(crate) fn decide(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
+        self.decide_noting(mu, facts, step, crosswise, reads, now, &mut ()).1
     }
 
     /// Decides as `decide` does, noting what it reads in `note`, and gives the line that held, if
     /// one did.
-    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, step, crosswise, reads, now, &self.stretches, note) {
+            if line_holds(&line.when, mu, facts, step, crosswise, reads, now, &self.stretches, note) {
                 return (Some(at), line.then);
             }
         }

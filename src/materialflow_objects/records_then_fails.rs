@@ -59,6 +59,8 @@ impl EventInterface for RecordsThenFails {
             positions: Vec::new(),
             cross: None,
             table: None,
+            joining: None,
+            made: None,
         }
     }
     fn clear_statistics(&mut self, _now: SimTime) {}

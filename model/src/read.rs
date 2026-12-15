@@ -46,13 +46,19 @@ const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 41] = [
+const ATTRIBUTES: [&str; 47] = [
     "interval",
     "process_time",
     "failures",
     "starting_mus",
     "capacity",
     "start",
+    "limit",
+    "mu_attributes",
+    "main",
+    "parts",
+    "parts_time",
+    "unload",
     "load_time",
     "unload_time",
     "places",
@@ -779,8 +785,19 @@ impl Reader {
                 "process_time" => self.time(value, &at, name).map(|time| attributes.process_time = Some(time)),
                 "failures" => self.failure_list(value, &at, name).map(|failures| attributes.failures = Some(failures)),
                 "starting_mus" => self.count(value, &at, name).map(|count| attributes.starting_mus = Some(count)),
+                "capacity" if value.is_object() => self.carrier(value, &at, name).map(|carrier| attributes.carrier = Some(carrier)),
                 "capacity" => self.capacity(value, &at, name).map(|capacity| attributes.capacity = Some(capacity)),
+                "start" if matches!(value.as_str(), Some("all_parts" | "each_part")) => {
+                    attributes.join_start = Some(if value.as_str() == Some("each_part") { crabsim::Start::EachPart } else { crabsim::Start::AllParts });
+                    Some(())
+                }
                 "start" => self.start(value, &at, name).map(|start| attributes.start = Some(start)),
+                "limit" => self.count(value, &at, name).map(|limit| attributes.limit = Some(limit)),
+                "mu_attributes" => self.mu_attributes(value, &at, name).map(|declared| attributes.mu_attributes = Some(declared)),
+                "main" => self.choose(value, &at, name, "an Assembly station's `main`").map(|main| attributes.main = Some(main)),
+                "parts" => self.parts(value, &at, name).map(|parts| attributes.parts = Some(parts)),
+                "parts_time" => self.parts_time(value, &at, name).map(|time| attributes.parts_time = Some(time)),
+                "unload" => self.unload(value, &at, name).map(|unload| attributes.unload = Some(unload)),
                 "dwelling_time" => self.time(value, &at, name).map(|time| attributes.dwelling_time = Some(time)),
                 "load_time" => self.time(value, &at, name).map(|time| attributes.load_time = Some(time)),
                 "unload_time" => self.time(value, &at, name).map(|time| attributes.unload_time = Some(time)),
@@ -879,7 +896,11 @@ impl Reader {
     fn start(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<StartMode> {
         let start = value.as_str().and_then(start_from_name);
         if start.is_none() {
-            self.problem(pointer.to_owned(), name, format!("{value} is not a start: use \"individual\" or \"batch\""));
+            self.problem(
+                pointer.to_owned(),
+                name,
+                format!("{value} is not a start: use \"individual\" or \"batch\" for a Station, \"all_parts\" or \"each_part\" for an Assembly station"),
+            );
         }
         start
     }
@@ -1014,15 +1035,287 @@ impl Reader {
     }
 
     /// A Source's own values for its MUs, each optional. The values that can be read are kept.
+    /// Any other field is a value of the MU class's own attribute (ADR 0036), checked against
+    /// what the class declares later.
     fn mu_values(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<MuValues> {
-        let fields = self.object(value, pointer, name, "MU values", &MU_VALUES)?;
+        let Some(fields) = value.as_object() else {
+            self.problem(pointer.to_owned(), name, "MU values should be an object");
+            return None;
+        };
         let mut values = MuValues::default();
         let mut read = |key: &str| fields.get(key).and_then(|value| self.number_value(value, &format!("{pointer}/{key}"), name));
         values.length = read("length");
         values.width = read("width");
         values.booking_point = read("booking_point");
         values.work_plan = fields.get("work_plan").and_then(|plan| self.work_plan(plan, &format!("{pointer}/work_plan"), name));
+        for (key, value) in fields.iter().filter(|(key, _)| !MU_VALUES.contains(&key.as_str())) {
+            let at = format!("{pointer}/{}", escape(key));
+            if value.get("from").is_some() {
+                match value.as_object().filter(|fields| fields.len() == 1).and_then(|fields| fields.get("from")).and_then(Value::as_str) {
+                    Some("sequence") => values.attributes.push((key.clone(), crate::SourceMuValue::Sequence)),
+                    _ => self.problem(at, name, r#"a value counted by the Source is written {"from": "sequence"}"#),
+                }
+                continue;
+            }
+            if let Some(read) = self.mu_value(value, &at, name) {
+                values.attributes.push((key.clone(), crate::SourceMuValue::Value(read)));
+            }
+        }
         Some(values)
+    }
+
+    /// A value of an MU attribute as written, its type checked later: a number, true or false,
+    /// or text, which a time attribute reads as a time.
+    fn mu_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::MuValue> {
+        let read = match value {
+            Value::Number(number) => number.as_f64().map(crate::MuValue::Number),
+            Value::Bool(answer) => Some(crate::MuValue::Bool(*answer)),
+            Value::String(text) => Some(crate::MuValue::Text(text.clone())),
+            _ => None,
+        };
+        if read.is_none() {
+            self.problem(pointer.to_owned(), name, format!("{value} should be an MU attribute's value: a number, true or false, a time or text"));
+        }
+        read
+    }
+
+    /// An MU class's carrier capacity, `{"x": 2, "y": 2, "z": 1}`, each from 1, 1 where left out.
+    fn carrier(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::CarrierCapacity> {
+        let fields = self.object(value, pointer, name, "a carrier's capacity", &["x", "y", "z"])?;
+        let mut ok = true;
+        let mut read = |key: &str| match fields.get(key) {
+            None => 1,
+            Some(value) => match value.as_u64().filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok()) {
+                Some(n) => n,
+                None => {
+                    self.problem(format!("{pointer}/{key}"), name, format!("{value} should be a whole number from 1: how many places the carrier has along {key}"));
+                    ok = false;
+                    1
+                }
+            },
+        };
+        let carrier = crate::CarrierCapacity { x: read("x"), y: read("y"), z: read("z") };
+        ok.then_some(carrier)
+    }
+
+    /// An MU class's own attributes, `{"order": {"type": "int", "default": 0}}`, in the order
+    /// written.
+    fn mu_attributes(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::MuAttribute>> {
+        let Some(fields) = value.as_object() else {
+            self.problem(pointer.to_owned(), name, r#"an MU class's attributes are an object of names, such as {"order": {"type": "int", "default": 0}}"#);
+            return None;
+        };
+        let mut declared = Vec::new();
+        let mut ok = true;
+        for (attribute, value) in fields {
+            let at = format!("{pointer}/{}", escape(attribute));
+            if !crate::rules::is_name(attribute) {
+                self.problem(at.clone(), name, format!("`{attribute}` can't be an attribute's name: use letters, digits and _, starting with a letter"));
+                ok = false;
+                continue;
+            }
+            let Some(declaration) = self.object(value, &at, name, "an MU attribute", &["type", "default"]) else {
+                ok = false;
+                continue;
+            };
+            let kind = match declaration.get("type").map(|kind| kind.as_str().and_then(crate::attribute_type_named)) {
+                Some(Some(kind)) => kind,
+                Some(None) => {
+                    self.problem(format!("{at}/type"), name, format!("{} is not an attribute type: use \"int\", \"float\", \"bool\", \"time\" or \"text\"", declaration["type"]));
+                    ok = false;
+                    continue;
+                }
+                None => {
+                    self.problem(at.clone(), name, "`type` is missing: int, float, bool, time or text");
+                    ok = false;
+                    continue;
+                }
+            };
+            let default = match declaration.get("default") {
+                None => None,
+                Some(value) => {
+                    let pointer = format!("{at}/default");
+                    match self.mu_value(value, &pointer, name).map(|read| crate::coerce(&read, kind)) {
+                        Some(Some(read)) => Some(read),
+                        Some(None) => {
+                            self.problem(pointer, name, format!("{value} is not a value of type {}", crate::attribute_type_name(kind)));
+                            ok = false;
+                            continue;
+                        }
+                        None => {
+                            ok = false;
+                            continue;
+                        }
+                    }
+                }
+            };
+            declared.push(crate::MuAttribute { name: attribute.clone(), kind, default });
+        }
+        ok.then_some(declared)
+    }
+
+    /// An Assembly station's main MU or a part entry's choice: `{"entrance": 2}` or
+    /// `{"class": "Frame"}`, one of them, from the fields given.
+    fn choice(&mut self, fields: &Map<String, Value>, pointer: &str, name: Option<&str>, what: &str) -> Option<crate::Choose> {
+        match (fields.get("entrance"), fields.get("class")) {
+            (Some(entrance), None) => {
+                let number = entrance.as_u64().filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok());
+                if number.is_none() {
+                    self.problem(format!("{pointer}/entrance"), name, format!("{entrance} should be an entrance's number, from 1"));
+                }
+                number.map(crate::Choose::Entrance)
+            }
+            (None, Some(class)) => self.text(class, &format!("{pointer}/class"), name).map(crate::Choose::Class),
+            _ => {
+                self.problem(pointer.to_owned(), name, format!("{what} takes MUs by `entrance` or by `class`, one of them"));
+                None
+            }
+        }
+    }
+
+    fn choose(&mut self, value: &Value, pointer: &str, name: Option<&str>, what: &str) -> Option<crate::Choose> {
+        let fields = self.object(value, pointer, name, what, &["entrance", "class"])?;
+        self.choice(fields, pointer, name, what)
+    }
+
+    /// An Assembly station's part entries, each by entrance or class, with its `count` (1 by
+    /// default, or `"mu.<attribute>"`), `process_time` and `match`.
+    fn parts(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::PartLine>> {
+        const SAY: &str = r#"an Assembly station's parts are a list of entries, such as [{"class": "Wheel", "count": 4}, {"entrance": 2, "count": "mu.doors", "match": "order"}]"#;
+        let Some(items) = value.as_array().filter(|items| !items.is_empty()) else {
+            self.problem(pointer.to_owned(), name, SAY);
+            return None;
+        };
+        let mut parts = Vec::new();
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("{pointer}/{index}");
+            let Some(fields) = self.object(item, &at, name, "a part entry", &["entrance", "class", "count", "process_time", "match"]) else {
+                ok = false;
+                continue;
+            };
+            let choose = self.choice(fields, &at, name, "a part entry");
+            let count = match fields.get("count") {
+                None => Some(crate::PartsCount::Fixed(1)),
+                Some(Value::String(text)) => match text.strip_prefix("mu.").filter(|attribute| crate::rules::is_name(attribute)) {
+                    Some(attribute) => Some(crate::PartsCount::Attribute(attribute.to_owned())),
+                    None => {
+                        self.problem(format!("{at}/count"), name, format!("\"{text}\" is not a count: write a number, or \"mu.<attribute>\" for the main MU's int attribute"));
+                        None
+                    }
+                },
+                Some(count) => match count.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => Some(crate::PartsCount::Fixed(n)),
+                    None => {
+                        self.problem(format!("{at}/count"), name, format!("{count} is not a count: write a whole number, 0 or more, or \"mu.<attribute>\""));
+                        None
+                    }
+                },
+            };
+            let process_time = match fields.get("process_time") {
+                None => Some(None),
+                Some(time) => self.time(time, &format!("{at}/process_time"), name).map(Some),
+            };
+            let matching = match fields.get("match") {
+                None => Some(None),
+                Some(attribute) => self.text(attribute, &format!("{at}/match"), name).map(Some),
+            };
+            match (choose, count, process_time, matching) {
+                (Some(choose), Some(count), Some(process_time), Some(matching)) => parts.push(crate::PartLine { choose, count, process_time, matching }),
+                _ => ok = false,
+            }
+        }
+        ok.then_some(parts)
+    }
+
+    fn parts_time(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crabsim::PartsTime> {
+        let time = match value.as_str() {
+            Some("station") => Some(crabsim::PartsTime::Station),
+            Some("sum") => Some(crabsim::PartsTime::Sum),
+            _ => None,
+        };
+        if time.is_none() {
+            self.problem(pointer.to_owned(), name, format!("{value} is not an Assembly station's parts_time: use \"station\" for its own process time or \"sum\" for that and each part's"));
+        }
+        time
+    }
+
+    /// A Disassembly station's unload entries, each by `class` or `where`, with its `count` (all
+    /// by default) and `exit`.
+    fn unload(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::UnloadLine>> {
+        const SAY: &str = r#"a Disassembly station's unload entries are a list, such as [{"class": "Product", "exit": 2}, {"where": {"attribute": "line", "equals": "A"}, "count": "up to 2", "exit": 3}]"#;
+        let Some(items) = value.as_array().filter(|items| !items.is_empty()) else {
+            self.problem(pointer.to_owned(), name, SAY);
+            return None;
+        };
+        let mut unload = Vec::new();
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("{pointer}/{index}");
+            let Some(fields) = self.object(item, &at, name, "an unload entry", &["class", "where", "count", "exit"]) else {
+                ok = false;
+                continue;
+            };
+            let choose = match (fields.get("class"), fields.get("where")) {
+                (Some(class), None) => self.text(class, &format!("{at}/class"), name).map(crate::UnloadChoose::Class),
+                (None, Some(condition)) => {
+                    let pointer = format!("{at}/where");
+                    self.object(condition, &pointer, name, "an unload entry's `where`", &["attribute", "equals"]).and_then(|fields| {
+                        let attribute = match fields.get("attribute") {
+                            Some(attribute) => self.text(attribute, &format!("{pointer}/attribute"), name),
+                            None => {
+                                self.problem(pointer.clone(), name, "`attribute` is missing");
+                                None
+                            }
+                        };
+                        let equals = match fields.get("equals") {
+                            Some(equals) => self.mu_value(equals, &format!("{pointer}/equals"), name),
+                            None => {
+                                self.problem(pointer.clone(), name, "`equals` is missing");
+                                None
+                            }
+                        };
+                        Some(crate::UnloadChoose::Where { attribute: attribute?, equals: equals? })
+                    })
+                }
+                _ => {
+                    self.problem(at.clone(), name, "an unload entry takes MUs by `class` or by `where`, one of them");
+                    None
+                }
+            };
+            let count = match fields.get("count") {
+                None => Some(crabsim::UnloadCount::All),
+                Some(count) => {
+                    let read = match count {
+                        Value::String(text) if text == "all" => Some(crabsim::UnloadCount::All),
+                        Value::String(text) => text.strip_prefix("up to ").and_then(|n| n.trim().parse::<u32>().ok()).filter(|&n| n >= 1).map(crabsim::UnloadCount::UpTo),
+                        _ => count.as_u64().filter(|&n| n == 1).map(|_| crabsim::UnloadCount::UpTo(1)),
+                    };
+                    if read.is_none() {
+                        self.problem(format!("{at}/count"), name, format!("{count} is not an unload count: write 1, \"up to 3\" or \"all\""));
+                    }
+                    read
+                }
+            };
+            let exit = match fields.get("exit") {
+                None => {
+                    self.problem(at.clone(), name, "`exit` is missing: the number of the exit these MUs leave by");
+                    None
+                }
+                Some(exit) => {
+                    let number = exit.as_u64().filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok());
+                    if number.is_none() {
+                        self.problem(format!("{at}/exit"), name, format!("{exit} should be an exit's number, from 1"));
+                    }
+                    number
+                }
+            };
+            match (choose, count, exit) {
+                (Some(choose), Some(count), Some(exit)) => unload.push(crate::UnloadLine { choose, count, exit }),
+                _ => ok = false,
+            }
+        }
+        ok.then_some(unload)
     }
 
     /// A work plan: a list of steps, each `{"at": name}` with an optional `"process_time"`. Whether

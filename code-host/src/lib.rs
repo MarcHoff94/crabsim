@@ -393,6 +393,8 @@ pub struct Options {
     pub log: Option<LogSink>,
     /// The MU class of each MU kind, by its id, for code reading an MU's class.
     pub mu_classes: Vec<String>,
+    /// The name of each MU attribute, by its `AttributeId` (ADR 0036), for code naming one.
+    pub attributes: Vec<String>,
     /// How many log lines each run keeps for `Code::take_log`, counting those beyond. None by
     /// default.
     pub keep_log: usize,
@@ -400,7 +402,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), keep_log: 0 }
+        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), attributes: Vec::new(), keep_log: 0 }
     }
 }
 

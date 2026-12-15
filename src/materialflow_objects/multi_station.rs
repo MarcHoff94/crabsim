@@ -819,6 +819,8 @@ impl EventInterface for MultiStation {
 				}
 				Box::new(TableState { places, load_place: indexing.load, unload_place: indexing.unload, indexing: indexing.phase != Phase::Dwelling, figures: indexing.figures })
 			}),
+			joining: None,
+			made: None,
 		}
 	}
 	fn get_object_id(&self) -> &u32 {

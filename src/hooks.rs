@@ -201,6 +201,12 @@ pub enum Action {
     Pause { object: u32, on: bool },
     Stop { object: u32, on: bool },
     CallAt { after: SimTime, function: HookFunction, data: u32 },
+    /// Sets an MU's attribute (ADR 0036).
+    SetValue { mu: u32, attribute: crate::attributes::AttributeId, value: f64 },
+    /// Loads an MU onto a carrier, at a place or its first free one.
+    LoadOnto { mu: u32, carrier: u32, place: Option<u32> },
+    /// Takes a carried MU off its carrier into an object.
+    UnloadTo { mu: u32, to: u32 },
 }
 
 /// An action, with why the run refused it if it did.

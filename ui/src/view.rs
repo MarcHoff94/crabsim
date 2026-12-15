@@ -275,6 +275,9 @@ pub const MAX_LABEL_PIXELS: f64 = 16.0;
 /// How much of its place among several an MU may take, at most, so MUs side by side in an object
 /// show apart.
 const MU_FILL: f64 = 0.9;
+
+/// How many MUs an object holds have their numbers in the object window, the rest counted.
+pub const HOLDS_LISTED: usize = 50;
 /// MUs are drawn from this zoom on, where the built-in MU, 0.4 m wide, is 3 pixels across.
 pub const MU_MIN_PIXELS_PER_METRE: f64 = 7.5;
 /// The fastest speed at which MUs are drawn while advancing. Faster, they jump about too quickly
@@ -296,6 +299,9 @@ pub struct MuMarker {
     pub rotation_degrees: f64,
     /// Its MU kind, which its MU class gives, for its colour (`theme::mu_colour`).
     pub kind: usize,
+    /// How deep it is carried (ADR 0036): 0 for an MU in an object, 1 for one on such an MU's
+    /// load, and so on, each drawn above its carrier, a layer above the one below it.
+    pub depth: u32,
 }
 
 /// Which text the canvas shows, switched in turn by `i`. A conveyor's or a cross conveyor's name
@@ -383,6 +389,9 @@ pub struct ViewState {
     connections: Vec<Connection>,
     /// The model's kinds of MU, for an MU's size on a conveyor (ADR 0021).
     mu_kinds: Vec<crabsim::MuKind>,
+    /// How each MU kind that carries arranges its places, x along, y across and z layers, by
+    /// `MuKindId` (ADR 0036): empty in a model where nothing carries, so its MUs cost no look-up.
+    carrier_places: Vec<Option<[u32; 3]>>,
     picture: Picture,
     /// User code's log lines, as the log window shows them.
     code_log: crabsim::code_log::CodeLog,
@@ -470,6 +479,9 @@ pub struct Inspection {
     /// Busy, Blocked, Idle or Stopped.
     pub state: &'static str,
     pub contents: Vec<u32>,
+    /// What each of the first `HOLDS_LISTED` MUs it holds carries directly, in place order, for
+    /// those carrying any (ADR 0036): empty in a model where nothing carries.
+    pub loads: Vec<(u32, Vec<u32>)>,
     /// Time left on the work in progress, frozen while interrupted.
     pub remaining: Option<SimTime>,
     /// Why it's blocked: the MU it holds and what each successor is doing.
@@ -1060,6 +1072,10 @@ impl ViewState {
             objects,
             connections,
             mu_kinds: model.mu_kinds().to_vec(),
+            carrier_places: {
+                let places: Vec<_> = (0..model.mu_kinds().len()).map(|kind| model.carrier_places(kind as crabsim::MuKindId)).collect();
+                if places.iter().any(Option::is_some) { places } else { Vec::new() }
+            },
             picture: Picture::new(),
             code_log: Default::default(),
             performance: Default::default(),
@@ -1521,6 +1537,7 @@ impl ViewState {
                 ProcessState::Receiving => Shade::Receiving,
                 ProcessState::Loading => Shade::Loading,
                 ProcessState::Unloading => Shade::Unloading,
+                ProcessState::WaitingForParts => Shade::Idle,
             },
         }
     }
@@ -1643,6 +1660,7 @@ impl ViewState {
                         length,
                         width,
                         rotation_degrees: heading,
+                        depth: 0,
                     });
                 }
                 continue;
@@ -1667,6 +1685,7 @@ impl ViewState {
                         width,
                         rotation_degrees: holder.rotation_degrees + heading,
                         kind: usize::from(motion.kind),
+                        depth: 0,
                     });
                 }
                 continue;
@@ -1687,6 +1706,7 @@ impl ViewState {
                     width: kind.width * scale,
                     rotation_degrees: holder.rotation_degrees,
                     kind: usize::from(self.picture.kind_of(mu)),
+                    depth: 0,
                 });
                 }
                 continue;
@@ -1709,10 +1729,58 @@ impl ViewState {
                     width: kind.width * scale,
                     rotation_degrees: holder.rotation_degrees,
                     kind: usize::from(self.picture.kind_of(mu)),
+                    depth: 0,
                 });
             }
         }
+        // Each carrier's load on it, and theirs in turn: a marker pushed is looked at for its
+        // own load later in the same walk.
+        if !self.carrier_places.is_empty() {
+            let mut at = 0;
+            while at < markers.len() {
+                let carrier = markers[at];
+                self.push_load(&carrier, &mut markers);
+                at += 1;
+            }
+        }
         markers
+    }
+
+    /// The MUs the carrier `carrier` carries directly, each on its place (ADR 0036): its kind's
+    /// x by y places spread along and across its footprint, a later layer on the same spot above
+    /// the one before. Each is drawn at its own size, shrunk alike to fit its place when too
+    /// big, so a carrier's load turns and moves with it, on a conveyor too.
+    fn push_load(&self, carrier: &MuMarker, markers: &mut Vec<MuMarker>) {
+        let load = self.picture.load_of(carrier.mu);
+        if load.is_empty() {
+            return;
+        }
+        let Some([x, y, _]) = self.carrier_places.get(carrier.kind).copied().flatten() else { return };
+        let (cell_length, cell_width) = (carrier.length / f64::from(x), carrier.width / f64::from(y));
+        let size = |mu: u32| self.mu_kinds.get(usize::from(self.picture.kind_of(mu))).copied().unwrap_or_default();
+        let scale = load
+            .iter()
+            .map(|&(_, mu)| size(mu))
+            .map(|kind| (MU_FILL * cell_length / kind.length).min(MU_FILL * cell_width / kind.width))
+            .fold(1.0_f64, f64::min);
+        let (sin, cos) = carrier.rotation_degrees.to_radians().sin_cos();
+        for &(place, mu) in load {
+            let in_layer = place % (x * y);
+            let layer = place / (x * y);
+            let along = (f64::from(in_layer % x) + 0.5) * cell_length - carrier.length / 2.0;
+            let across = (f64::from(in_layer / x) + 0.5) * cell_width - carrier.width / 2.0;
+            let kind = size(mu);
+            markers.push(MuMarker {
+                mu,
+                holder: carrier.holder,
+                at: Point { x: carrier.at.x + cos * along - sin * across, y: carrier.at.y + sin * along + cos * across },
+                length: kind.length * scale,
+                width: kind.width * scale,
+                rotation_degrees: carrier.rotation_degrees,
+                kind: usize::from(self.picture.kind_of(mu)),
+                depth: carrier.depth + 1 + layer,
+            });
+        }
     }
 
     /// Which way each conveyor goes, as arrows along it: one about every 4 m, each across the
@@ -1963,6 +2031,7 @@ impl ViewState {
                 ProcessState::Receiving => "Receiving",
                 ProcessState::Loading => "Loading",
                 ProcessState::Unloading => "Unloading",
+                ProcessState::WaitingForParts => "Waiting for parts",
             },
         };
         let blocked = pictured.filter(|pictured| pictured.process() == ProcessState::Blocked).map(|pictured| {
@@ -2006,12 +2075,23 @@ impl ViewState {
             })
             .collect();
         let offered = self.initialised && !self.run_failed();
+        let loads = match pictured {
+            Some(pictured) if !self.carrier_places.is_empty() => pictured
+                .contents()
+                .iter()
+                .take(HOLDS_LISTED)
+                .map(|&mu| (mu, self.picture.load_of(mu).iter().map(|&(_, carried)| carried).collect::<Vec<u32>>()))
+                .filter(|(_, carried)| !carried.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
         Some(Inspection {
             id,
             kind: object.kind,
             name: object.name.clone(),
             state,
             contents: pictured.map(|pictured| pictured.contents().to_vec()).unwrap_or_default(),
+            loads,
             remaining: pictured.and_then(|pictured| pictured.remaining(self.picture.shown())),
             blocked,
             interrupted_by,
@@ -2396,6 +2476,8 @@ impl Shade {
             State::Receiving => Shade::Receiving,
             State::Loading => Shade::Loading,
             State::Unloading => Shade::Unloading,
+            // Counted as idle in the statistics (ADR 0036).
+            State::WaitingForParts => Shade::Idle,
         }
     }
 

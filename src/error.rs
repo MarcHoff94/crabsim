@@ -36,6 +36,16 @@ pub enum RunError {
     /// (`SimulationRun::set_breakpoints`), with that event and its calls done, and advancing
     /// again goes on from there. Only a run given breakpoints stops so.
     Breakpoint(Box<crate::hooks::BreakHit>),
+    /// An Assembly station was to load more parts onto its main MU than the MU's class has places
+    /// for (ADR 0036): a count read from an attribute that turned out too big, or a main MU of a
+    /// class that can't carry them.
+    LoadTooBig {
+        carrier: u32,
+        station: u32,
+        needed: u32,
+        free: u32,
+        time: SimTime,
+    },
 }
 
 /// Which call of user code failed, when, and why.
@@ -70,6 +80,11 @@ impl fmt::Display for RunError {
             RunError::Hook(failure) => {
                 write!(f, "user code failed at {} in {}: {}", crate::time::format_time_exact(failure.time), crate::hooks::describe(&failure.call), failure.message)
             }
+            RunError::LoadTooBig { carrier, station, needed, free, time } => write!(
+                f,
+                "at {} object {station} was to load {needed} parts onto MU {carrier}, which has room for {free} more: its MU class's capacity is too small for the parts the station loads",
+                crate::time::format_time_exact(*time)
+            ),
             RunError::BeyondTimeLimit { time } => write!(
                 f,
                 "a run can't go beyond {} (about 8,900 years), the latest time an MU can hold as when it left its Source, and was asked to reach {}",

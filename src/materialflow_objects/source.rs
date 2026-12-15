@@ -26,9 +26,15 @@ impl Source {
 	fn pass_on(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
 		let moved = try_to_move_to_successor(self, context, others).map_err(|_| RunTimeError {})?;
 		if self.content.is_none() {
-			let next_mu_event = self.create_mu(context).map_err(|_| RunTimeError {})?;
-			context.schedule(next_mu_event);
-		} else if moved.is_none() && !self.distribution.awaits(self.content.as_ref().map(|mu| mu.id)) {
+			// It has no MU now, so the only refusal is its limit reached (ADR 0036).
+			if let Ok(next_mu_event) = self.create_mu(context) {
+				context.schedule(next_mu_event);
+			}
+		} else if moved.is_none()
+			&& !self
+				.distribution
+				.awaits(self.content.as_ref().map(|mu| mu.id))
+		{
 			self.become_blocked(context);
 		}
 		if let Some(entered) = moved {
@@ -60,6 +66,10 @@ pub struct Source {
 	pub statistics: StatisticsKeeper,
 	/// The kind of every MU it creates (ADR 0021): 0, the built-in MU, unless set.
 	pub mu_kind: MuKindId,
+	/// How many MUs it makes before it stops for good (ADR 0036), `u32::MAX` without a limit.
+	pub limit: u32,
+	/// How many MUs it has made since Init.
+	made: u32,
 }
 impl Source {
 	pub fn new(
@@ -82,7 +92,29 @@ impl Source {
 			frozen: None,
 			statistics: StatisticsKeeper::new(0),
 			mu_kind: 0,
+			limit: u32::MAX,
+			made: 0,
 		}
+	}
+	/// Makes its first MU at Init, unless its limit is 0 (ADR 0036).
+	fn first_mu(&mut self, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+		if self.made >= self.limit {
+			return Ok(self.made_all(context));
+		}
+		self.create_mu(context).map(Some)
+	}
+	/// It has made all its limit allows: Idle for good.
+	#[cold]
+	#[inline(never)]
+	fn made_all(&mut self, context: &mut EventContext) -> Option<EventTemplate> {
+		if self.state == ProcessState::Blocked {
+			context.record(OccurrenceKind::Unblocked {
+				object_id: self.base.object_id,
+			});
+		}
+		self.state = ProcessState::Idle;
+		self.completion_time = None;
+		None
 	}
 	/// Gives it failures, or none with `None`.
 	pub fn set_failures(&mut self, failures: Option<FailureProfile>) {
@@ -95,7 +127,13 @@ impl Source {
 		if self.content.is_some() {
 			return Err(MaterialflowError::NoMU);
 		}
+		// Made all its limit allows (ADR 0036): Idle for good. One comparison without a limit.
+		if self.made >= self.limit {
+			self.made_all(context);
+			return Err(MaterialflowError::NoMU);
+		}
 		let mu_id = context.new_mu_id();
+		self.made += 1;
 		let mut mu = MoveableUnit::new(mu_id, context.time, self.mu_kind);
 		// Its work plan comes with its kind (ADR 0026), and it starts at the plan's first step.
 		mu.step = context.routing.first_step(self.mu_kind);
@@ -105,6 +143,10 @@ impl Source {
 		// Its MU coming into being is its entry (ADR 0029).
 		if let Some(mu) = &self.content {
 			context.created(mu, self.base.object_id, self.proc_time);
+			// Its class's attributes and the Source's values (ADR 0036): one check without extras.
+			if context.decides_times() {
+				context.made_with_extras(mu, self.base.object_id);
+			}
 		}
 		if self.state == ProcessState::Blocked {
 			context.record(OccurrenceKind::Unblocked { object_id: self.base.object_id });
@@ -200,10 +242,14 @@ impl Source {
 
 impl EventInterface for Source {
 	fn init(&mut self, context: &mut EventContext) -> Result<Vec<EventTemplate>, InitError> {
-		let mut events: Vec<EventTemplate> = self.interruptions.first_failure(self.base.object_id).into_iter().collect();
-		let outcome = match self.create_mu(context) {
+		let mut events: Vec<EventTemplate> = self
+			.interruptions
+			.first_failure(self.base.object_id)
+			.into_iter()
+			.collect();
+		let outcome = match self.first_mu(context) {
 			Ok(e) => {
-				events.push(e);
+				events.extend(e);
 				Ok(events)
 			}
 			Err(_) => Err(InitError {}),
@@ -231,6 +277,7 @@ impl EventInterface for Source {
 		self.stop_count = 0;
 		self.frozen = None;
 		self.statistics.reset();
+		self.made = 0;
 	}
 	fn clear_statistics(&mut self, now: SimTime) {
 		self.interruptions.clear_statistics(now, &self.statistics);
@@ -260,6 +307,11 @@ impl EventInterface for Source {
 			positions: Vec::new(),
 			cross: None,
 			table: None,
+			joining: None,
+			made: (self.limit != u32::MAX).then_some(crate::report::SourceMade {
+				made: u64::from(self.made),
+				limit: u64::from(self.limit),
+			}),
 		}
 	}
 	fn get_object_id(&self) -> &u32 {

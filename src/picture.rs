@@ -28,6 +28,9 @@ pub struct Picture {
     /// The decisions the session sent just before the occurrences that stand for them, each taken
     /// by its `Decided` occurrence in turn.
     pending: std::collections::VecDeque<crate::decisions::RecordedDecision>,
+    /// What each carrier carries directly, in place order: each MU's place and id (ADR 0036). A
+    /// carried MU is drawn on its carrier, wherever the carrier is.
+    loads: std::collections::HashMap<u32, Vec<(u32, u32)>>,
 }
 
 /// How many of an MU's latest decisions the picture keeps: an MU waiting at an object with rules
@@ -136,6 +139,12 @@ impl Picture {
         self.kinds.get(&mu_id).copied().unwrap_or(0)
     }
 
+    /// What the carrier carries directly, in place order, as each MU's place and id: empty if it
+    /// carries nothing (ADR 0036).
+    pub fn load_of(&self, carrier: u32) -> &[(u32, u32)] {
+        self.loads.get(&carrier).map_or(&[], Vec::as_slice)
+    }
+
     /// The latest decisions made for the MU while it is in the run, oldest first, each with where
     /// it went: empty unless the session records the decision record, as a live session does.
     pub fn decisions_of(&self, mu_id: u32) -> &[crate::decisions::Made] {
@@ -149,7 +158,31 @@ impl Picture {
         self.kinds = state
             .objects
             .iter()
-            .flat_map(|object| object.contents.iter().copied().zip(object.content_kinds.iter().copied()))
+            .flat_map(|object| {
+                object
+                    .contents
+                    .iter()
+                    .copied()
+                    .zip(object.content_kinds.iter().copied())
+            })
+            .chain(state.loads.iter().flat_map(|load| {
+                load.carried
+                    .iter()
+                    .map(|carried| (carried.mu_id, carried.kind))
+            }))
+            .collect();
+        self.loads = state
+            .loads
+            .iter()
+            .map(|load| {
+                (
+                    load.carrier,
+                    load.carried
+                        .iter()
+                        .map(|carried| (carried.place, carried.mu_id))
+                        .collect(),
+                )
+            })
             .collect();
         // A state asked for keeps what was decided so far; going back or Reset drops what came
         // after it and the MUs no longer in the run.
@@ -236,12 +269,60 @@ impl Picture {
             OccurrenceKind::MuLeft { mu_id, at, .. } => {
                 objects[at as usize].contents.retain(|&id| id != mu_id);
                 self.kinds.remove(&mu_id);
+                // A Drain deletes what the MU carries with it.
+                if !self.loads.is_empty() {
+                    let mut carriers = vec![mu_id];
+                    while let Some(carrier) = carriers.pop() {
+                        for (_, carried) in self.loads.remove(&carrier).unwrap_or_default() {
+                            self.kinds.remove(&carried);
+                            carriers.push(carried);
+                        }
+                    }
+                }
             }
             OccurrenceKind::WorkStarted { mu_id, at, duration } => {
                 let object = &mut objects[at as usize];
                 object.process = ProcessState::Processing;
-                // An MU a Station received while interrupted waits with all its work left.
-                object.work.push((mu_id, if object.is_interrupted() { duration } else { now + duration }));
+                // An MU a Station received while interrupted waits with all its work left. Work
+                // started again on an MU, as on an Assembly station's parts, replaces what it had.
+                let until = if object.is_interrupted() {
+                    duration
+                } else {
+                    now + duration
+                };
+                match object.work.iter_mut().find(|(id, _)| *id == mu_id) {
+                    Some(work) => work.1 = until,
+                    None => object.work.push((mu_id, until)),
+                }
+            }
+            OccurrenceKind::Loaded {
+                carrier,
+                mu,
+                place,
+                kind,
+                at,
+            } => {
+                let object = &mut objects[at as usize];
+                object.contents.retain(|&id| id != mu);
+                object.work.retain(|&(id, _)| id != mu);
+                self.kinds.insert(mu, kind);
+                let load = self.loads.entry(carrier).or_default();
+                let at = load.partition_point(|&(taken, _)| taken < place);
+                load.insert(at, (place, mu));
+            }
+            OccurrenceKind::Unloaded { carrier, mu, at } => {
+                if let Some(load) = self.loads.get_mut(&carrier) {
+                    load.retain(|&(_, carried)| carried != mu);
+                    if load.is_empty() {
+                        self.loads.remove(&carrier);
+                    }
+                }
+                objects[at as usize].contents.push(mu);
+            }
+            OccurrenceKind::WaitingForParts { object_id } => {
+                let object = &mut objects[object_id as usize];
+                object.process = ProcessState::WaitingForParts;
+                object.work.clear();
             }
             OccurrenceKind::Handling { at, loading, .. } => {
                 objects[at as usize].process = if loading { ProcessState::Loading } else { ProcessState::Unloading };
@@ -266,7 +347,10 @@ impl Picture {
             OccurrenceKind::Reserved { object_id, mu_id } => {
                 let object = &mut objects[object_id as usize];
                 object.reserved.push(mu_id);
-                if object.process == ProcessState::Idle {
+                if matches!(
+                    object.process,
+                    ProcessState::Idle | ProcessState::WaitingForParts
+                ) {
                     object.process = ProcessState::Receiving;
                 }
             }

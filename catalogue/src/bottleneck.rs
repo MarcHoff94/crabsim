@@ -72,7 +72,7 @@ pub struct LikelyBottleneck {
 /// The likely bottleneck among `objects`, with `connections` from predecessor to successor by
 /// name, or `None` without Stations or Conveyors. A tie goes to the one listed first.
 pub fn likely_bottleneck(objects: &[Shares], connections: &[(String, String)]) -> Option<LikelyBottleneck> {
-    let mut stations: Vec<&Shares> = objects.iter().filter(|object| matches!(object.built_in.as_str(), "Station" | "IndexingTable" | "Conveyor" | "CrossConveyor")).collect();
+    let mut stations: Vec<&Shares> = objects.iter().filter(|object| matches!(object.built_in.as_str(), "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation" | "Conveyor" | "CrossConveyor")).collect();
     // Stable, so a tie keeps the order the objects were listed in.
     stations.sort_by(|a, b| b.full_or_interrupted().total_cmp(&a.full_or_interrupted()));
     let found = *stations.first()?;
@@ -191,7 +191,7 @@ pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text:
         let mut objects: Vec<Shares> = Vec::new();
         let mut statement = connection.prepare(
             "SELECT object, built_in_class, statistic, avg(value) FROM statistics
-             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share')
+             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share') AND built_in_class != 'MU'
              GROUP BY object, statistic ORDER BY min(rowid)",
         )?;
         let rows = statement.query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;

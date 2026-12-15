@@ -1028,6 +1028,10 @@ fn action_words(taken: &crabsim::ActionTaken, names: &DecisionNames) -> String {
         Action::Pause { object: id, on } => format!("{} {}", if *on { "pause" } else { "end the pause of" }, object(*id)),
         Action::Stop { object: id, on } => format!("{} {}", if *on { "stop" } else { "end the stop of" }, object(*id)),
         Action::CallAt { after, data, .. } => format!("call again after {} with {data}", format_time_exact(*after)),
+        Action::SetValue { mu, attribute, value } => format!("set MU {mu}'s {} to {}", names.attribute(*attribute), names.attribute_value(*attribute, *value)),
+        Action::LoadOnto { mu, carrier, place: Some(place) } => format!("load MU {mu} onto MU {carrier} at place {place}"),
+        Action::LoadOnto { mu, carrier, place: None } => format!("load MU {mu} onto MU {carrier}"),
+        Action::UnloadTo { mu, to } => format!("unload MU {mu} into {}", object(*to)),
     };
     match &taken.refused {
         Some(why) => format!("{done}: refused, {why}"),

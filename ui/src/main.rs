@@ -26,6 +26,7 @@ use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostU
 use clap::Parser;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
+use crabsim_ui::logo;
 use crabsim_ui::theme::{self, Theme};
 use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, SPINNER_FRAME};
 use crabsim_ui::view::{
@@ -115,8 +116,65 @@ static THEME_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// The theme's colours (ADR 0037, spec issue 297, PR 1): every colour of the panels comes from
 /// here, never written by hand.
 fn pal() -> &'static theme::Palette {
-    let light = THEME_IN_USE.load(std::sync::atomic::Ordering::Relaxed);
-    (if light { Theme::Light } else { Theme::Dark }).palette()
+    theme_in_use().palette()
+}
+
+/// The theme the window is drawn in now.
+fn theme_in_use() -> Theme {
+    if THEME_IN_USE.load(std::sync::atomic::Ordering::Relaxed) { Theme::Light } else { Theme::Dark }
+}
+
+/// Where crabsim's wordmark is drawn.
+#[derive(Debug, Clone, Copy)]
+enum Logo {
+    /// In the top bar, for the theme's panel.
+    Bar,
+    /// On an empty canvas, which is dark in both themes, larger.
+    Canvas,
+}
+
+/// crabsim's wordmark as a texture of `ctx`, for `theme` where it goes in the top bar, with its
+/// width over its height. Decoded once per context and kept in its memory.
+fn logo_texture(ctx: &egui::Context, theme: Theme, at: Logo) -> (egui::TextureHandle, f32) {
+    let (name, png) = match at {
+        Logo::Bar => (if theme == Theme::Light { "logo-bar-light" } else { "logo-bar-dark" }, logo::bar_wordmark(theme)),
+        Logo::Canvas => ("logo-canvas", logo::CANVAS_WORDMARK),
+    };
+    let id = egui::Id::new(name);
+    if let Some(kept) = ctx.data(|data| data.get_temp::<(egui::TextureHandle, f32)>(id)) {
+        return kept;
+    }
+    let pixels = logo::decode(png).expect("the logo built into crabsim decodes");
+    let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &pixels.rgba);
+    let kept = (ctx.load_texture(name, image, egui::TextureOptions::LINEAR), pixels.aspect());
+    ctx.data_mut(|data| data.insert_temp(id, kept.clone()));
+    kept
+}
+
+/// Gives each window crabsim's icon, in its title bar and the taskbar, once winit has made it:
+/// Bevy has no setting for it. Runs on the main thread, where winit's windows are.
+fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows: Query<Entity, With<Window>>, mut given: Local<std::collections::HashSet<Entity>>) {
+    for entity in &windows {
+        if given.contains(&entity) {
+            continue;
+        }
+        bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
+            let Some(window) = winit_windows.get_window(entity) else { return };
+            let icon = logo::decode(logo::ICON).and_then(|pixels| winit::window::Icon::from_rgba(pixels.rgba, pixels.width, pixels.height).map_err(|error| error.to_string()));
+            match icon {
+                Ok(icon) => {
+                    #[cfg(windows)]
+                    {
+                        use winit::platform::windows::WindowExtWindows;
+                        window.set_taskbar_icon(Some(icon.clone()));
+                    }
+                    window.set_window_icon(Some(icon));
+                }
+                Err(error) => warn!("crabsim's icon: {error}"),
+            }
+            given.insert(entity);
+        });
+    }
 }
 
 /// A theme's colour as egui takes it.
@@ -420,6 +478,7 @@ fn main() {
                 .chain(),
         )
         .add_systems(Update, chat_window)
+        .add_systems(Update, give_windows_the_icon)
         .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
@@ -2941,6 +3000,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     }
 
+    // crabsim's wordmark over the hint until a model is open, where the canvas has room for both.
+    if ui.workspace.opened().is_none() && canvas.height() > 2.0 * logo::CANVAS_HEIGHT + 120.0 {
+        let (wordmark, aspect) = logo_texture(&ctx, Theme::Dark, Logo::Canvas);
+        let size = egui::vec2(logo::CANVAS_HEIGHT * aspect, logo::CANVAS_HEIGHT);
+        let place = egui::Rect::from_center_size(canvas.center() - egui::vec2(0.0, logo::CANVAS_HEIGHT * 0.5 + 28.0), size);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model"))).image(wordmark.id(), place, uv, egui::Color32::WHITE);
+    }
     if !ui.view.has_model() && canvas.height() > 60.0 {
         let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
             (false, _) => "No models folder is open",
@@ -4004,7 +4071,8 @@ fn top_bar(
     ui.add_space(4.0);
     ui.horizontal(|row| {
         row.set_min_height(34.0);
-        row.label(egui::RichText::new("crabsim").size(theme::HEADING_SIZE).color(c32(pal().mark)));
+        let (wordmark, aspect) = logo_texture(row.ctx(), theme_in_use(), Logo::Bar);
+        row.add(egui::Image::new(&wordmark).fit_to_exact_size(egui::vec2(logo::BAR_HEIGHT * aspect, logo::BAR_HEIGHT)).alt_text("crabsim"));
         row.add_space(4.0);
         // The open model as a menu: the folder's models, and checking it.
         let name = workspace.opened().unwrap_or("No model open");

@@ -80,8 +80,6 @@ pub struct Palette {
     pub selection: Rgb,
     /// Text on `selection`.
     pub selection_text: Rgb,
-    /// crabsim's mark.
-    pub mark: Rgb,
     /// A note, a warning, something undecided.
     pub note: Rgb,
     /// A problem, a refusal, a line not met.
@@ -143,7 +141,6 @@ pub const DARK: Palette = Palette {
     accent: hex(0x4EA8FF),
     selection: hex(0x1C3350),
     selection_text: hex(0xCFE5FF),
-    mark: hex(0xF08A3C),
     note: hex(0xF5C26B),
     problem: hex(0xFF8A8E),
     met: hex(0x5FD38D),
@@ -173,7 +170,6 @@ pub const LIGHT: Palette = Palette {
     accent: hex(0x0A5FC2),
     selection: hex(0xD6E8FF),
     selection_text: hex(0x0A3F80),
-    mark: hex(0x9F440A),
     note: hex(0x845000),
     problem: hex(0xB3261E),
     met: hex(0x1B7340),

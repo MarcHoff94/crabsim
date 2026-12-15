@@ -1,4 +1,12 @@
-# crabsim
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/crabsim-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/crabsim-logo-light.svg">
+  <img alt="crabsim" src="./assets/crabsim-logo-light.svg" width="380">
+</picture>
+
+</div>
 
 A discrete-event simulator for any material flow, such as a factory line, written in Rust. A model is made of Sources, Stations, Buffers and Drains that create, work on, hold and take out moveable units (MUs), and Conveyors that carry them along curved and rising paths. Any object can fail at random, be paused or be stopped by hand, and every object keeps statistics such as busy, blocked and failed time, lead time and throughput. Rules, or code of your own, decide where each MU goes and how long it takes, and expectations say what a model must do, so crabsim can check it.
 

@@ -27,12 +27,11 @@ fn grounds(palette: &Palette) -> [(&'static str, theme::Rgb); 4] {
     [("window", palette.window), ("panel", palette.panel), ("raised", palette.raised), ("hover", palette.hover)]
 }
 
-fn text_roles(palette: &Palette) -> [(&'static str, theme::Rgb); 7] {
+fn text_roles(palette: &Palette) -> [(&'static str, theme::Rgb); 6] {
     [
         ("text", palette.text),
         ("muted", palette.muted),
         ("accent", palette.accent),
-        ("mark", palette.mark),
         ("note", palette.note),
         ("problem", palette.problem),
         ("met", palette.met),

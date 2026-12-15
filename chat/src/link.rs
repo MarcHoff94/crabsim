@@ -442,6 +442,13 @@ impl Chat {
         back
     }
 
+    /// Takes back a message kept for the agent and not sent yet (`Conversation::withdraw`).
+    pub fn withdraw(&mut self, at: usize) -> Option<String> {
+        let back = self.conversation.withdraw(at);
+        self.flush();
+        back
+    }
+
     /// Answers a permission card (`Conversation::answer`).
     pub fn answer(&mut self, at: usize, choice: usize) -> Result<(), String> {
         let answered = self.conversation.answer(at, choice);

@@ -18,3 +18,5 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 - Claude Code is reported to cut an MCP server's instructions at 2,048 characters, so crabsim's first message stays within that (a test checks it).
 - `crabsim-measure` on a recorded chat session (`--chat-log`) shows what operations sent the agent; the trial recordings are in the project's files under `trials/`.
+- Agents in the chat often call crabsim through the CLI in their shell (`$CLI call edit_model --agent claude-code '{...}'`), not over MCP, so anything the chat learns only from its agent's MCP calls misses it (Marcus's test of 2026-12-14: answers never reached the agent). The chat knows its agent by the name it started it with; files also come from its shell's crabsim commands.
+- ACP has no way to take back one prompt once sent, only `session/cancel` for the whole turn: anything the user may still cancel has to stay in crabsim until it is sent.

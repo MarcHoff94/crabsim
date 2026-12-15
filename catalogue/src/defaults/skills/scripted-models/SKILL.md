@@ -1,6 +1,6 @@
 ---
 name: scripted-models
-description: How to build or change a large crabsim model with a script rather than by hand, through your drafts folder, and how to use crabsim's CLI in your shell. Use it when a model or a batch of changes is too big to write into a tool call.
+description: How to build or change a large crabsim model with a script rather than by hand, through your drafts folder, how to write its user code so runs stay fast, and how to use crabsim's CLI in your shell. Use it when a model or a batch of changes is too big to write into a tool call, or when you write a model's code.
 ---
 
 # Scripted models
@@ -22,6 +22,14 @@ Read the model file format first (`.crabsim/format/index.md` and the topic you n
 ## Run in this models folder
 
 Run experiments with `start_run` in this models folder, never in a scratch copy, so the user sees them and their results stay in the results store. Compare runs with `compare_runs` and read them with `run_results` or `query_results`.
+
+## User code that stays fast
+
+A hook runs at every MU, distribution or timer it is on, millions of times in a long run, so how you write it decides how long the user waits. Read `.crabsim/format/code.md` first.
+
+- **Find objects once.** Give them as `Object` parameters in `with`, or find each by name once and keep it in the module's state. Never build names with `format!` and `find` them on every call.
+- **React, don't poll.** Act in the hook where the change happens: on entry, on exit or in a distribution. Calling yourself back with a timer every second to see whether a station failed or a buffer filled is 2.6 million calls in 30 days, and can take most of the run. Keep timers for what happens at a time of its own, such as a shift.
+- **Look after a run.** get_performance gives each function's calls and cost against the engine's, and run_results' findings name a timer that fires often for the model's events. If code takes much of the run, make it cheaper before running longer.
 
 ## crabsim's CLI
 

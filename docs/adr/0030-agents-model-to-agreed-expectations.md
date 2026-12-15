@@ -212,3 +212,11 @@ How the "needed" line was built, where the design left it open:
 - **The mix is judged over every observation together:** a run counts each listed class's MUs and every MU entering the Stations (the engine's `Watched::Count`, a watch that only counts), the counts kept as the line's values in the results store, so no table changes.
 - **A model with more or fewer Stations than needed** is a bound too, `cannot_be_met` before any run.
 - **The on-demand check** is `query_model`'s `mix` question rather than an operation of its own, keeping the tool list small: each Source's MU class and rate, whether all, some or none of its MUs reach the Stations (following the exits its class can take), the mix from those whose every MU does, and each needed line's mix beside the model's. The Status window offers it as Check the mix in a needed line's details.
+
+## Amended on 2026-12-15, after the investigation of user code's cost in the seat line
+
+The agent's code in Marcus's seat line checked every simulated second whether a station had failed, and took 86% of a 30-day run. The owner asked for crabsim to tell agents so, and chose the rule.
+
+- **A timer is a second finding:** a function of user code called back by its timer more than once for every 200 of the model's other events, in an observation where it was called at least 1,000 times, likely code polling for a change. The seat line's 1 s poll fired once in 11 events and a 10 s poll once in 110; an hourly report fires once in about 40,000. Counts rather than wall time, so the note is the same on every machine.
+- **Read from the `performance` table** when a run's findings are read, so the store gains nothing and nothing runs per event: a function's calls at no object are its timer's, and its few calls as one of the model's hooks around Init and Reset count with them.
+- **It shows in `run_results`, a check's result, `get_performance` and the window,** but not in `get_status`'s next step, which stays about whether the model is right: a timer that polls is slow, not wrong.

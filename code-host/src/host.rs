@@ -5,7 +5,7 @@
 use crate::{Binding, KeptLog, LogLine, Shared, Value};
 use crabsim::hooks::{CallKind, HookCall};
 use crabsim::statistics::MachineState;
-use crabsim::{HookRun, ObjectKind, ObjectState, Readout, SimTime, TriggerPoint};
+use crabsim::{HookRun, ObjectKind, Readout, SimTime, TriggerPoint};
 use crabsim::figures::Figure;
 use crabsim::rules::{RuleScope, StateName};
 
@@ -21,9 +21,6 @@ pub struct Host<'h, 'r> {
     kept: &'h mut KeptLog,
     /// Why the last action was refused, for the code to read.
     refusal: String,
-    /// The last object state read, until the next action, since reading a list one item at a time
-    /// would otherwise build the state again for each.
-    cached: Option<ObjectState>,
 }
 
 /// An object's kind as the interface numbers it.
@@ -74,7 +71,7 @@ impl<'h, 'r> Host<'h, 'r> {
         random: &'h mut Vec<Option<u64>>,
         kept: &'h mut KeptLog,
     ) -> Host<'h, 'r> {
-        Host { run, shared, binding, call, random, kept, refusal: String::new(), cached: None }
+        Host { run, shared, binding, call, random, kept, refusal: String::new() }
     }
 
     /// Every object's name, by its id.
@@ -134,16 +131,9 @@ impl<'h, 'r> Host<'h, 'r> {
         time.map(|time| time.as_millis() as i64)
     }
 
-    fn state(&mut self, object: u32) -> Option<&ObjectState> {
-        if self.cached.as_ref().is_none_or(|state| state.id != object) {
-            self.cached = Some(self.run.state(object)?);
-        }
-        self.cached.as_ref()
-    }
-
     /// What it is doing (`state_code`), or -1 if there is no such object.
     pub fn object_state(&mut self, object: u32) -> i32 {
-        let Some(state) = self.state(object).map(|state| MachineState::of(state.interrupted, &state.process)) else { return -1 };
+        let Some(state) = self.run.glance(object).map(|glance| MachineState::of(glance.interrupted, &glance.process)) else { return -1 };
         if self.run.notes_reads() {
             self.run.note_read(Readout::State { object, state: StateName::of(state) });
         }
@@ -152,7 +142,7 @@ impl<'h, 'r> Host<'h, 'r> {
 
     /// How many MUs it holds.
     pub fn mus_held(&mut self, object: u32) -> u32 {
-        let held = self.state(object).map_or(0, |state| state.contents.len() as u32);
+        let held = self.run.glance(object).map_or(0, |glance| glance.held as u32);
         if self.run.notes_reads() {
             self.run.note_read(Readout::Figure { object, figure: Figure::Mus, scope: RuleScope::Now, value: Some(f64::from(held)) });
         }
@@ -162,15 +152,14 @@ impl<'h, 'r> Host<'h, 'r> {
     /// The MU it holds at this place, for a Buffer in the order they came in, for a conveyor front
     /// first.
     pub fn content(&mut self, object: u32, index: u32) -> Option<u32> {
-        self.state(object)?.contents.get(index as usize).copied()
+        self.run.held_mu(object, index as usize).map(|mu| mu.id)
     }
 
     /// A figure of its statistics (`statistic`), NaN if it has none.
     pub fn statistic(&mut self, object: u32, which: i32) -> f64 {
-        let Some(state) = self.state(object) else {
+        let Some(figures) = self.run.statistics(object) else {
             return f64::NAN;
         };
-        let figures = &state.statistics;
         let share = |time: SimTime| {
             let measured = figures.measured_time();
             if measured == SimTime::ZERO { f64::NAN } else { time.as_millis() as f64 / measured.as_millis() as f64 }
@@ -209,9 +198,7 @@ impl<'h, 'r> Host<'h, 'r> {
             return Some(called.kind() as u32);
         }
         let holder = self.run.location(mu)?;
-        let state = self.state(holder)?;
-        let at = state.contents.iter().position(|&held| held == mu)?;
-        state.content_kinds.get(at).map(|&kind| kind as u32)
+        (0..).map_while(|index| self.run.held_mu(holder, index)).find(|held| held.id == mu).map(|held| held.kind() as u32)
     }
 
     /// The name of the MU class an MU kind stands for.
@@ -295,7 +282,6 @@ impl<'h, 'r> Host<'h, 'r> {
     // Acting.
 
     fn acted(&mut self, outcome: Result<(), crabsim::Refusal>) -> bool {
-        self.cached = None;
         match outcome {
             Ok(()) => true,
             Err(crabsim::Refusal(reason)) => {

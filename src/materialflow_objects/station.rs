@@ -829,6 +829,15 @@ impl EventInterface for SingleStation {
 			made: None,
 		}
 	}
+	fn glance(&self) -> crate::materialflow_objects::flows::Glance {
+		crate::materialflow_objects::flows::Glance { held: usize::from(self.content.is_some()) + usize::from(self.loading_part().is_some()), process: self.state.clone(), interrupted: self.interruptions.most_serious() }
+	}
+	fn held_mu(&self, index: usize) -> Option<&crate::materialflow_objects::flows::MoveableUnit> {
+		self.content.iter().chain(self.loading_part()).nth(index)
+	}
+	fn statistics_now(&self, now: SimTime) -> crate::statistics::ObjectStatistics {
+		self.statistics.read(now)
+	}
 	fn get_object_id(&self) -> &u32 {
 		&self.base.object_id
 	}

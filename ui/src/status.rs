@@ -899,6 +899,8 @@ pub enum StatusAction {
     ShowProblems,
     /// Selects the object on the canvas.
     Select(String),
+    /// Shows a run in the Runs tab, such as the one that judged a line.
+    OpenRun(String),
     /// Shows the examples of lines `syntax` gives.
     Syntax,
     /// Works out, without a run, the mix the model sends to a needed line's Stations, by the

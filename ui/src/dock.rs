@@ -33,7 +33,7 @@ impl DockTab {
         match self {
             DockTab::MustDo => "The model's stages, the requests waiting for you and the lines agreed, with Verify and Validate.",
             DockTab::Results => "Throughput, lead times, the likely bottleneck and every object's shares of time, at shown time.",
-            DockTab::Runs => "The folder's runs, newest first, an experiment's variants under it.",
+            DockTab::Runs => "The runs kept in the results store, the open model's by default, each opening its results on a click.",
             DockTab::Log => "What the model's code wrote, up to shown time.",
         }
     }
@@ -43,7 +43,7 @@ impl DockTab {
         match self {
             DockTab::MustDo => "The model's stages from draft to validated, the requests agents made that wait for your answer, and the lines agreed with what the latest check found. The next step says what to do now.",
             DockTab::Results => "The run's figures at shown time, the same an agent reads: throughput, lead times, the likely bottleneck with its neighbours as evidence and every object's shares of time. After five measuring periods each has a 95% interval.",
-            DockTab::Runs => "Every run of this models folder, newest first, an experiment's variants under its base. A click on an experiment opens its table, each variant against the base.",
+            DockTab::Runs => "The results store's runs, the open model's unless All models is ticked, an experiment's variants under its base. A click shows a run's results over its observations or an experiment's table, and a right-click labels, cancels or forgets it.",
             DockTab::Log => "The lines the model's code wrote, up to shown time. Save keeps them in logs/ in the models folder.",
         }
     }

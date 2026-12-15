@@ -2,7 +2,7 @@
 //! grouped under it, and the experiment's table as the window shows it. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::runs::{grouped, Runs};
+use crabsim_ui::runs::{grouped, Runs, Shown};
 use crabsim_ui::workspace::Workspace;
 use serde_json::json;
 use std::path::PathBuf;
@@ -85,11 +85,79 @@ fn the_runs_list_groups_an_experiments_variants_under_it_newest_first() {
     assert!(tab.is_unfolded(&experiment));
     tab.toggle(&experiment);
     assert!(!tab.is_unfolded(&experiment));
-    tab.open_table(&experiment);
-    assert_eq!(tab.open.as_deref(), Some(experiment.as_str()));
+    tab.show(Shown::Experiment(experiment.clone()));
+    assert_eq!(tab.shown_experiment(), Some(experiment.as_str()));
+    assert!(tab.wants_reading(), "its table is read once shown");
     assert!(!tab.going(), "everything finished");
-    tab.close_table();
-    assert!(tab.open.is_none() && tab.table.is_none());
+    tab.close();
+    assert!(tab.shown.is_none() && tab.table.is_none());
+
+    // A link to a variant shows its own results and unfolds its experiment; to the experiment, its table.
+    let variant = tab.rows.as_ref().unwrap().as_ref().unwrap()[0].variants[1].id.clone();
+    tab.go_to(&variant);
+    assert_eq!(tab.shown_run(), Some(variant.as_str()));
+    assert!(tab.is_unfolded(&experiment));
+    tab.go_to(&experiment);
+    assert_eq!(tab.shown_experiment(), Some(experiment.as_str()));
+}
+
+#[test]
+fn a_runs_results_show_its_settings_verdicts_and_every_objects_figures_and_are_kept_once_it_ended() {
+    let folder = Folder::new("results");
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    workspace.wait_for_runs();
+    runs(&workspace);
+    let rows = workspace.runs().unwrap();
+    let alone = rows.iter().find(|row| row.label.as_deref() == Some("alone")).unwrap().clone();
+
+    let run = workspace.run_results(&alone.id, alone.ended).unwrap();
+    assert_eq!((run.id.as_str(), run.label.as_deref(), run.observations, run.state.as_str()), (alone.id.as_str(), Some("alone"), 3, "done"));
+    assert!(run.settings_words().contains("3 observations"), "{}", run.settings_words());
+    assert_eq!(run.verdicts.len(), 1);
+    assert_eq!((run.verdicts[0].id.as_str(), run.verdicts[0].verdict.as_str()), ("e1", "met"));
+    assert_eq!(run.bottleneck.as_ref().map(|likely| likely.instance.as_str()), Some("Press"));
+    let headings: Vec<&str> = run.tables.iter().map(|table| table.heading).collect();
+    assert_eq!(headings, ["Drains", "Stations", "Sources"]);
+    let press = &run.table("Stations").unwrap().rows[0];
+    assert_eq!(press.0, "Press");
+    let busy = run.table("Stations").unwrap().columns.iter().position(|column| column.figure == "working_share").unwrap();
+    let busy = press.1[busy].expect("a busy share");
+    assert!((busy.mean - 0.8).abs() < 0.05 && busy.ci95.is_some(), "{busy:?}");
+
+    // The open model is the one it ran, until the file changes.
+    assert!(!alone.older(workspace.model_hash()), "{:?} against {:?}", alone.model_hash, workspace.model_hash());
+    assert!(alone.older(Some("another")));
+    let probe = Runs { rows: Some(Ok(rows.clone())), ..Runs::default() };
+    let variant = rows.iter().find(|row| row.is_experiment()).unwrap().variants[0].id.clone();
+    assert!(!probe.older(&variant, workspace.model_hash()), "a variant is as old as its base, though its commands changed the model it ran");
+
+    // Once ended it is kept: shown again, it needs no reading.
+    let mut tab = Runs { rows: Some(Ok(rows)), ..Runs::default() };
+    tab.show(Shown::Run(alone.id.clone()));
+    assert!(tab.wants_reading());
+    tab.read_run(Ok(run));
+    tab.close();
+    tab.show(Shown::Run(alone.id.clone()));
+    assert!(!tab.wants_reading(), "a run that ended is kept");
+    tab.forget_kept(&alone.id);
+    assert!(tab.wants_reading(), "relabelled or forgotten, it is read again");
+
+    // The list shows the open model's runs, found by a search.
+    assert_eq!(tab.visible(Some("line.json")).len(), 2);
+    assert!(tab.visible(Some("other.json")).is_empty());
+    tab.all_models = true;
+    assert_eq!(tab.visible(Some("other.json")).len(), 2);
+    tab.search = "ALONE".to_string();
+    assert_eq!(tab.visible(None).iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [alone.id.as_str()]);
+    tab.search = "13 s".to_string();
+    assert_eq!(tab.visible(None).len(), 1, "an experiment is found by a variant's label");
+
+    // Label and forget, as its right-click menu does.
+    workspace.label_run(&alone.id, Some("by hand")).unwrap();
+    assert_eq!(workspace.run_results(&alone.id, 3).unwrap().label.as_deref(), Some("by hand"));
+    workspace.forget_run(&alone.id).unwrap();
+    assert!(workspace.runs().unwrap().iter().all(|row| row.id != alone.id));
 }
 
 #[test]

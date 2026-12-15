@@ -1059,6 +1059,22 @@ impl HookRun<'_> {
         self.object(id).map(|object| object.report(self.run.time))
     }
 
+    /// How many MUs the object holds and what it is doing, as `state` gives them, without building
+    /// its whole state, which code's reads did at a cost of most of a model's run time.
+    pub fn glance(&self, id: u32) -> Option<crate::Glance> {
+        self.object(id).map(|object| object.glance())
+    }
+
+    /// The MU at `index` of the object's contents, as `state` gives them.
+    pub fn held_mu(&self, id: u32, index: usize) -> Option<&crate::flows::MoveableUnit> {
+        self.object(id)?.held_mu(index)
+    }
+
+    /// The object's statistics now, as `state` gives them.
+    pub fn statistics(&self, id: u32) -> Option<crate::statistics::ObjectStatistics> {
+        self.object(id).map(|object| object.statistics_now(self.run.time))
+    }
+
     /// Whether what the code reads goes into the decision record: during a distribution's call
     /// while the run keeps the record (ADR 0030). The code's host notes each figure it reads then.
     pub fn notes_reads(&self) -> bool {

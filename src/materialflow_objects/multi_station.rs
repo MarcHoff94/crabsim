@@ -823,6 +823,15 @@ impl EventInterface for MultiStation {
 			made: None,
 		}
 	}
+	fn glance(&self) -> crate::materialflow_objects::flows::Glance {
+		crate::materialflow_objects::flows::Glance { held: self.places.len(), process: self.process_state(), interrupted: self.interruptions.most_serious() }
+	}
+	fn held_mu(&self, index: usize) -> Option<&crate::materialflow_objects::flows::MoveableUnit> {
+		self.places.get(index).map(|place| &place.mu)
+	}
+	fn statistics_now(&self, now: SimTime) -> crate::statistics::ObjectStatistics {
+		self.statistics.read(now)
+	}
 	fn get_object_id(&self) -> &u32 {
 		&self.base.object_id
 	}

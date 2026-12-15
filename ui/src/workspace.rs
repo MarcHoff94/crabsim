@@ -504,7 +504,7 @@ impl Workspace {
         catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.message))?;
         // The chat's card shows it, and its agent is given it if the chat hosts the agent.
         if let Some(chat) = self.chat.as_mut() {
-            chat.conversation_mut().answered_elsewhere();
+            chat.conversation_mut().answered_elsewhere(&path);
         }
         Ok(())
     }
@@ -539,7 +539,7 @@ impl Workspace {
         }
         // The chat's card for the request is revised, and its agent told if the chat hosts it.
         if let Some(chat) = self.chat.as_mut() {
-            chat.conversation_mut().answered_elsewhere();
+            chat.conversation_mut().answered_elsewhere(&path);
         }
         Ok(())
     }

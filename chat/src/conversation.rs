@@ -63,9 +63,9 @@ pub enum Phase {
 pub enum Sent {
     /// A turn of its own.
     Prompted,
-    /// Into the agent's running turn, which it steers.
-    Steered,
-    /// Kept until the agent's turn ends, or its session opens.
+    /// Kept by crabsim, so the user can still take it back (`withdraw`): until the agent's next
+    /// step where it steers, then sent into its running turn, and otherwise until its turn ends,
+    /// or its session opens.
     Queued,
     /// Not sent: it was empty, or the agent has ended.
     Not,
@@ -730,8 +730,11 @@ impl Conversation {
 
     // The user's actions.
 
-    /// Sends the user's message: a turn of its own while the agent waits, into its running turn
-    /// where it steers, and otherwise kept until its turn ends.
+    /// Sends the user's message: a turn of its own while the agent waits, and otherwise kept by
+    /// crabsim, where the user can take it back: until the agent starts its next tool call, then
+    /// into its running turn, where it steers, and else until its turn ends. A message handed to
+    /// the agent can't be taken back alone, only by stopping its whole turn, as ACP has no way to
+    /// withdraw one prompt (Marcus, 2026-12-14).
     pub fn send(&mut self, text: &str) -> Sent {
         self.send_attached(text, &Attached::default())
     }
@@ -747,10 +750,6 @@ impl Conversation {
             Phase::Ready => {
                 self.prompt(text.to_string(), false, attached.clone());
                 Sent::Prompted
-            }
-            Phase::Working if self.header.steers && !self.cancelling => {
-                self.prompt(text.to_string(), true, attached.clone());
-                Sent::Steered
             }
             _ => {
                 self.queued.push(text.to_string());
@@ -790,6 +789,36 @@ impl Conversation {
         self.prompts.insert(id);
         self.prompted.insert(id, self.entries.len() - 1);
         self.phase = Phase::Working;
+    }
+
+    /// Whether the messages kept go into the agent's running turn at its next step, rather than
+    /// waiting for the turn to end.
+    pub fn steers_at_next_step(&self) -> bool {
+        self.phase == Phase::Working && self.header.steers && !self.cancelling
+    }
+
+    /// Takes back the message kept at `at` in `queued`, which the agent hasn't been sent, giving
+    /// its text. None when there is no such message.
+    pub fn withdraw(&mut self, at: usize) -> Option<String> {
+        if at >= self.queued.len() {
+            return None;
+        }
+        let text = self.queued.remove(at);
+        if self.queued.is_empty() {
+            self.queued_attached = Attached::default();
+        }
+        Some(text)
+    }
+
+    /// The agent began a step, a tool call: the messages kept go into its running turn now, where
+    /// it steers, and it takes them in once the step ends.
+    fn steer_queued(&mut self) {
+        if !self.steers_at_next_step() || self.opening || self.queued.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.queued).join("\n\n");
+        let attached = std::mem::take(&mut self.queued_attached);
+        self.prompt(text, true, attached);
     }
 
     /// Stops the agent's turn, Stop or Esc: the agent is told, its open permission prompts are
@@ -858,8 +887,12 @@ impl Conversation {
 
     /// The name the agent goes by, which the `crabsim-mcp` it starts is told with `--agent`, so it
     /// is the agent its shell's CLI acts as (ADR 0033).
+    /// Its requests go by that name too, so the agent is known as theirs from the start, however
+    /// it makes them: through crabsim's MCP server or the CLI in its shell, with or without a claim
+    /// the window sees.
     pub fn set_agent_name(&mut self, name: &str) {
         self.agent_name = Some(name.to_string());
+        self.learn_agent(name);
     }
 
     /// crabsim's note as the agent is sent it with the user's first message: `NOTE`, for an agent
@@ -1282,7 +1315,13 @@ impl Conversation {
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => self.chunk(false, update),
             "agent_thought_chunk" => self.chunk(true, update),
-            "tool_call" | "tool_call_update" => self.tool_update(update),
+            "tool_call" | "tool_call_update" => {
+                let began = update["toolCallId"].as_str().is_none_or(|id| !self.tools.contains_key(id));
+                self.tool_update(update);
+                if began {
+                    self.steer_queued();
+                }
+            }
             "plan" => {
                 let steps: Vec<PlanStep> = update["entries"]
                     .as_array()
@@ -1400,7 +1439,17 @@ impl Conversation {
             call.whose = permissions::whose(update, &operations);
         }
         call.hidden |= permissions::is_plumbing(update);
-        let Whose::Crabsim { operation, read_only } = call.whose.clone() else { return };
+        let Whose::Crabsim { operation, read_only } = call.whose.clone() else {
+            // The agent's shell running crabsim's CLI, which acts as the agent (ADR 0033), names
+            // the files it works on as crabsim's operations do: the agent made its requests in
+            // them, through `crabsim call` (Marcus's test of 2026-12-14).
+            if let Some(command) = call.input["command"].as_str().filter(|command| crate::measure::runs_crabsim(command)) {
+                for path in paths_in(command) {
+                    self.note_file(path);
+                }
+            }
+            return;
+        };
         let (status, input, line) = (call.status, call.input.clone(), call.line());
         self.noted(&id, &operation, status, &input);
         // A change of crabsim's done with no card: the agent's own mode skipped asking, which crabsim
@@ -1414,14 +1463,19 @@ impl Conversation {
         }
     }
 
+    /// Notes a model file the agent works on, whose requests are read for it.
+    fn note_file(&mut self, path: String) {
+        if !self.files.contains(&path) {
+            self.files.push(path);
+        }
+    }
+
     /// Notes what a call of crabsim's operation says about the agent's requests: the files it
     /// works on, a claim whose holder tells the agent's name, and a wait for the user's answer,
     /// while which its cards should show.
     fn noted(&mut self, id: &str, operation: &str, status: ToolStatus, input: &Value) {
         let Some(path) = input["path"].as_str().map(str::to_string) else { return };
-        if !self.files.contains(&path) {
-            self.files.push(path.clone());
-        }
+        self.note_file(path.clone());
         match operation {
             "claim_model" if status == ToolStatus::Completed && self.claim_calls.insert(id.to_string()) => self.claims.push(path),
             "wait_for_answer" if self.wait_calls.insert(id.to_string()) => self.reading = true,
@@ -1435,6 +1489,24 @@ impl Conversation {
             _ => {}
         }
     }
+}
+
+/// The model files a shell command names as an operation's `"path"`, such as `crabsim call
+/// edit_model --models m '{"path":"line.json","changes":[...]}'`.
+fn paths_in(command: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut rest = command;
+    while let Some(at) = rest.find("\"path\"") {
+        rest = &rest[at + "\"path\"".len()..];
+        let Some(value) = rest.trim_start().strip_prefix(':').map(str::trim_start).and_then(|value| value.strip_prefix('"')) else { continue };
+        let Some(end) = value.find('"') else { break };
+        let path = &value[..end];
+        if !path.is_empty() && !paths.iter().any(|known| known == path) {
+            paths.push(path.to_string());
+        }
+        rest = &value[end..];
+    }
+    paths
 }
 
 /// A part of what fills the agent's context, for the Context section (spec issue 174, PR 6).
@@ -1877,9 +1949,11 @@ impl Conversation {
         Ok(())
     }
 
-    /// The user answered a request elsewhere, such as in the Status tab: its card is read again,
-    /// and the agent is given the answer.
-    pub fn answered_elsewhere(&mut self) {
+    /// The user answered a request in the file at `path` elsewhere, such as in What the model must
+    /// do: its card is read again, and the agent is given the answer. The file is one the agent
+    /// works on from now on, though none of its calls the chat saw named it.
+    pub fn answered_elsewhere(&mut self, path: &str) {
+        self.note_file(path.to_string());
         self.reading = true;
         self.delivery = true;
     }

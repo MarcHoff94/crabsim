@@ -103,6 +103,81 @@ pub struct ObjectHooks {
     /// leaves, and an MU with none, such as a starting MU, is asked when it wants to leave. A cross
     /// conveyor's distribution always runs as it lets the MU in.
     pub distribution_on_entry: Option<TriggerPoint>,
+    /// Its observer (ADR 0038), by its place in the table's observers.
+    pub on_change: Option<ObserverId>,
+}
+
+/// An observer's place in a `HookTable`'s observers.
+pub type ObserverId = u32;
+
+/// A value an observer watches (ADR 0038): an object's state, the MUs it holds or its process
+/// time, or an MU's attribute. Each changes only at events, or by an action of code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    State,
+    Mus,
+    ProcessTime,
+    Attribute(crate::attributes::AttributeId),
+}
+
+/// When an entry of an observer calls its code.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Watching {
+    /// At every change of its value.
+    Every,
+    /// When the object's state being (or, with `inside` false, not being) one of `states`, a
+    /// `StateName::bit` each, turns true or false.
+    States { states: u16, inside: bool },
+    /// When the value against a number turns true or false: MUs held, a process time in
+    /// milliseconds, or an attribute's value as the run holds it.
+    Compare { compare: crate::rules::Compare, value: f64 },
+}
+
+impl Watching {
+    /// Whether it holds for a value, a state given by its bit. `Every` always does.
+    pub fn holds(&self, value: f64) -> bool {
+        match self {
+            Watching::Every => true,
+            Watching::States { states, inside } => (states & value as u16 != 0) == *inside,
+            Watching::Compare { compare, value: against } => compare.holds(value, *against),
+        }
+    }
+}
+
+/// One thing an observer watches, and when it calls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub value: Observed,
+    pub when: Watching,
+}
+
+/// User code called when values of an object, or of each MU of some classes, change (ADR 0038).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observer {
+    pub function: HookFunction,
+    /// What it watches, in the order the model file lists them.
+    pub entries: Vec<Observation>,
+    /// Whether the model file lists them: without its own list, an observer watches every value
+    /// and its calls name no entry.
+    pub listed: bool,
+}
+
+impl crate::rules::StateName {
+    /// Its bit in an observer's set of states.
+    pub fn bit(self) -> u16 {
+        use crate::rules::StateName::*;
+        1 << match self {
+            Busy => 0,
+            Blocked => 1,
+            Idle => 2,
+            Receiving => 3,
+            Loading => 4,
+            Unloading => 5,
+            WaitingForParts => 6,
+            Failed => 7,
+            Paused => 8,
+        }
+    }
 }
 
 /// A moment in a run's life, around crabsim's own Init and Reset.
@@ -138,6 +213,10 @@ pub enum CallKind {
     Lifecycle(Lifecycle),
     /// A timer the code started with `HookRun::call_at`, with the number it gave.
     Timer { data: u32 },
+    /// An observed value changed (ADR 0038): of `object`, or of `mu`, which `object` holds or
+    /// carries. `entry` is the entry of the observer's list that called, none for an observer
+    /// without a list, and `holds` what a condition turned to, none for a value watched bare.
+    Changed { object: u32, mu: Option<MoveableUnit>, entry: Option<u16>, value: Observed, holds: Option<bool> },
 }
 
 /// One call of user code. The MU it is about is a copy, so code can read it even where the MU is
@@ -233,6 +312,7 @@ pub enum HookPoint {
     Exit,
     Distribution,
     Timer,
+    Changed,
 }
 
 impl HookPoint {
@@ -243,6 +323,7 @@ impl HookPoint {
             CallKind::Exit { .. } => Some(HookPoint::Exit),
             CallKind::Distribution { .. } => Some(HookPoint::Distribution),
             CallKind::Timer { .. } => Some(HookPoint::Timer),
+            CallKind::Changed { .. } => Some(HookPoint::Changed),
             CallKind::Lifecycle(_) => None,
         }
     }
@@ -253,7 +334,7 @@ impl Breakpoint {
     pub fn holds_for(&self, call: &HookCall, time: SimTime) -> bool {
         let Some(point) = HookPoint::of(&call.kind) else { return false };
         let object = match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         };
         self.function.is_none_or(|function| function == call.function)
@@ -337,6 +418,10 @@ pub struct HookTable {
     /// By object id. Shorter than the model where the last objects have none.
     objects: Vec<ObjectHooks>,
     lifecycle: [Option<HookFunction>; 4],
+    /// Observers (ADR 0038), which objects and MU kinds name by their place.
+    observers: Vec<Observer>,
+    /// By MU kind, its class's observer. Shorter than the kinds where the last have none.
+    mu_kinds: Vec<Option<ObserverId>>,
     /// By object id, whether it is a conveyor or cross conveyor, whose geometry spreads a move's
     /// trigger points over time. Given when a run is built.
     belts: Vec<bool>,
@@ -349,6 +434,40 @@ impl HookTable {
             self.objects.resize(id + 1, ObjectHooks::default());
         }
         self.objects[id] = hooks;
+    }
+
+    /// Adds an observer, for objects and MU kinds to name.
+    pub fn add_observer(&mut self, observer: Observer) -> ObserverId {
+        self.observers.push(observer);
+        self.observers.len() as ObserverId - 1
+    }
+
+    /// Gives every MU of the kind an observer, replacing any it had.
+    pub fn set_mu_kind_observer(&mut self, kind: crate::flows::MuKindId, observer: Option<ObserverId>) {
+        let kind = kind as usize;
+        if self.mu_kinds.len() <= kind {
+            self.mu_kinds.resize(kind + 1, None);
+        }
+        self.mu_kinds[kind] = observer;
+    }
+
+    pub fn observer(&self, id: ObserverId) -> &Observer {
+        &self.observers[id as usize]
+    }
+
+    /// The observer of MUs of this kind.
+    pub fn mu_kind_observer(&self, kind: crate::flows::MuKindId) -> Option<&Observer> {
+        self.mu_kinds.get(kind as usize).copied().flatten().map(|id| self.observer(id))
+    }
+
+    /// Whether some MU kind has an observer.
+    pub fn observes_mus(&self) -> bool {
+        self.mu_kinds.iter().any(Option::is_some)
+    }
+
+    /// The objects with an observer, and its id, in id order.
+    pub(crate) fn observed_objects(&self) -> impl Iterator<Item = (u32, ObserverId)> + '_ {
+        self.objects.iter().enumerate().filter_map(|(id, hooks)| hooks.on_change.map(|observer| (id as u32, observer)))
     }
 
     pub fn set_lifecycle(&mut self, moment: Lifecycle, function: Option<HookFunction>) {
@@ -375,7 +494,7 @@ impl HookTable {
 
     /// Whether anything at all would call code.
     pub fn is_empty(&self) -> bool {
-        self.lifecycle.iter().all(Option::is_none) && self.objects.iter().all(|hooks| *hooks == ObjectHooks::default())
+        self.lifecycle.iter().all(Option::is_none) && self.objects.iter().all(|hooks| *hooks == ObjectHooks::default()) && !self.observes_mus()
     }
 
     /// The objects with a distribution hook, and its function.
@@ -397,6 +516,8 @@ pub fn describe(call: &HookCall) -> String {
             Lifecycle::AfterReset => "after Reset",
         }),
         CallKind::Timer { data } => format!("a timer ({data})"),
+        CallKind::Changed { object, mu: Some(mu), .. } => format!("the observer of MU {}'s class, at object {object}", mu.id),
+        CallKind::Changed { object, mu: None, .. } => format!("the observer of object {object}"),
     }
 }
 

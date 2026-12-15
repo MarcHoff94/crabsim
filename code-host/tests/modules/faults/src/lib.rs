@@ -44,4 +44,11 @@ hook! {
         });
         log!("call {n}");
     }
+
+    /// Logs an observer's call as the module reads it.
+    fn observed(call: Call) {
+        if let CallKind::Changed { entry, value, holds } = call.kind {
+            log!("{} {entry:?} {value:?} {holds:?} {:?}", call.this().name(), call.mu().map(|mu| mu.id()));
+        }
+    }
 }

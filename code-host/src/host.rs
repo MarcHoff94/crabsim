@@ -188,6 +188,7 @@ impl<'h, 'r> Host<'h, 'r> {
     fn call_mu(&self, mu: u32) -> Option<&crabsim::MoveableUnit> {
         match &self.call.kind {
             CallKind::Entry { mu: called, .. } | CallKind::Exit { mu: called, .. } | CallKind::Distribution { mu: called, .. } if called.id == mu => Some(called),
+            CallKind::Changed { mu: Some(called), .. } if called.id == mu => Some(called),
             _ => None,
         }
     }
@@ -380,7 +381,7 @@ impl<'h, 'r> Host<'h, 'r> {
             return;
         }
         let at = match &self.call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         };
         if shown {

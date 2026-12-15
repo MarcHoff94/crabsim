@@ -75,6 +75,9 @@ pub struct SimulationRun {
     hook_table: Option<Arc<HookTable>>,
     /// A failure of the hooks around Reset, which can't fail, reported by the next Init.
     hook_error: Option<RunError>,
+    /// The objects observers watch, with their values when last looked at (ADR 0038): `None` for
+    /// a run without, which pays one check of it per event.
+    observing: Option<Box<crate::observers::Observing>>,
     /// The end of the measuring period in progress, or the end of time without periods, so
     /// checking for one costs the per-event path a single comparison.
     period_end: SimTime,
@@ -115,6 +118,7 @@ impl SimulationRun {
             hooks: None,
             hook_table: None,
             hook_error: None,
+            observing: None,
             period_end: SimTime::MAX,
             watched: Vec::new(),
             stretch_next: SimTime::MAX,
@@ -198,6 +202,7 @@ impl SimulationRun {
                 *distribution = Distributing::Code(Box::new(crate::hooks::Coded::new(function, builtin)));
             }
         }
+        self.observing = crate::observers::Observing::new(&table, &self.objects);
         self.hook_table = Some(Arc::new(table));
         self.context = self.default_context();
         self.hooks = Some(hooks);
@@ -408,6 +413,10 @@ impl SimulationRun {
                 }
                 // A weighted object may weigh it.
                 self.rank_successors();
+                // An observer of it is called as the run goes on.
+                if self.observing.is_some() {
+                    self.look();
+                }
                 Ok(())
             }
             Some(_) => Err(RunError::NotAStation(id)),
@@ -462,6 +471,10 @@ impl SimulationRun {
             self.run_calls()?;
         }
         self.lifecycle(Lifecycle::AfterInit)?;
+        // Observers call only at changes after Init.
+        if let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) {
+            observing.settle(table, &self.objects);
+        }
         self.start_periods();
         Ok(self.context.take_occurrences())
     }
@@ -473,6 +486,16 @@ impl SimulationRun {
             self.context.note(HookCall { function, kind: CallKind::Lifecycle(moment) });
         }
         if self.context.has_calls() { self.run_calls() } else { Ok(()) }
+    }
+
+    /// Notes the calls of observers whose values changed since they last looked (ADR 0038). Cold:
+    /// only a run with observed objects comes here.
+    #[cold]
+    #[inline(never)]
+    fn look(&mut self) {
+        let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) else { return };
+        let context = &mut self.context;
+        observing.look(table, &self.objects, &mut |call| context.note(call));
     }
 
     /// A timer user code started has come: its function is called.
@@ -533,6 +556,10 @@ impl SimulationRun {
                     self.record_code_decision(*object, mu, read, decision);
                 }
                 self.deliver(*object, mu.id, decision, &call)?;
+            }
+            // What the call did may have changed what observers watch.
+            if self.observing.is_some() {
+                self.look();
             }
         }
         match hit {
@@ -791,6 +818,9 @@ impl SimulationRun {
         self.counted_time = SimTime::ZERO;
         self.events_at_this_time = 0;
         self.initialised = false;
+        if let Some(observing) = &mut self.observing {
+            observing.sleep();
+        }
         self.statistics_since = SimTime::ZERO;
         self.periods = None;
         self.period_end = SimTime::MAX;
@@ -969,6 +999,9 @@ impl SimulationRun {
             self.push_event(self.time + new_event.exec_time, new_event.eventtype, new_event.object_id);
         }
         self.context.return_scheduled(scheduled);
+        if self.observing.is_some() {
+            self.look();
+        }
         if self.context.has_calls() {
             return self.run_calls();
         }
@@ -1172,7 +1205,40 @@ impl HookRun<'_> {
         self.allow(false)?;
         self.holder(mu)?;
         let values = self.run.context.values_mut().ok_or_else(|| Refusal::new("the model's MU classes have no attributes"))?;
-        if values.set(mu, attribute, value) { Ok(()) } else { Err(Refusal::new(format!("MU {mu}'s class has no attribute {attribute}"))) }
+        let before = values.get(mu, attribute);
+        if !values.set(mu, attribute, value) {
+            return Err(Refusal::new(format!("MU {mu}'s class has no attribute {attribute}")));
+        }
+        if let Some(before) = before {
+            self.observe_value(mu, attribute, before, value);
+        }
+        Ok(())
+    }
+
+    /// Notes the calls the MU's class's observer makes for its value changing (ADR 0038), which
+    /// run after this call.
+    fn observe_value(&mut self, mu: u32, attribute: crate::attributes::AttributeId, before: f64, after: f64) {
+        let Some(table) = self.run.hook_table.clone() else { return };
+        if !table.observes_mus() {
+            return;
+        }
+        let Some((object, unit)) = self.mu_copy(mu) else { return };
+        let Some(observer) = table.mu_kind_observer(unit.kind()) else { return };
+        for call in crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) {
+            self.run.context.note(call);
+        }
+    }
+
+    /// The object holding the MU, or carrying it at any depth, and a copy of it.
+    fn mu_copy(&self, mu: u32) -> Option<(u32, crate::flows::MoveableUnit)> {
+        let object = self.location(mu)?;
+        if let Some(loads) = self.run.context.loads() {
+            if let Some(carrier) = loads.carrier_of(mu) {
+                return loads.find(carrier, mu).map(|carried| (object, carried.mu.clone()));
+            }
+        }
+        let held = &self.run.objects[object as usize];
+        (0..held.glance().held).filter_map(|index| held.held_mu(index)).find(|unit| unit.id == mu).map(|unit| (object, unit.clone()))
     }
 
     /// Takes the MU out of the object holding it, whatever it is doing, and loads it onto the

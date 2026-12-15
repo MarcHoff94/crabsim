@@ -314,7 +314,7 @@ pub struct ObjectOutput {
     pub work_left: Option<String>,
 }
 
-const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
+const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, on_change, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
 
 impl Operation for DebugStart {
     const NAME: &'static str = "debug_start";
@@ -574,6 +574,7 @@ fn hook_name(point: HookPoint) -> &'static str {
         HookPoint::Exit => "on_exit",
         HookPoint::Distribution => "distribution",
         HookPoint::Timer => "timer",
+        HookPoint::Changed => "on_change",
     }
 }
 
@@ -671,7 +672,8 @@ impl Shared {
                 Some("on_exit") => Some(HookPoint::Exit),
                 Some("distribution") => Some(HookPoint::Distribution),
                 Some("timer") => Some(HookPoint::Timer),
-                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution or timer, not `{other}`"))),
+                Some("on_change") => Some(HookPoint::Changed),
+                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution, on_change or timer, not `{other}`"))),
             };
             let from = time("after", input.after.as_deref())?;
             let nth = match (input.call, from) {
@@ -725,6 +727,10 @@ impl Shared {
                 output.mu = Some(self.mu(run, mu));
             }
             CallKind::Timer { data } => output.data = Some(*data),
+            CallKind::Changed { object, mu, .. } => {
+                output.object = Some(self.names.object(*object));
+                output.mu = mu.as_ref().map(|mu| self.mu(run, mu));
+            }
             CallKind::Lifecycle(_) => {}
         }
         output
@@ -735,7 +741,7 @@ impl Shared {
         let state = run.state();
         let mut shown: Vec<(u32, &str)> = Vec::new();
         let object = call.and_then(|call| match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         });
         if let Some(object) = object {

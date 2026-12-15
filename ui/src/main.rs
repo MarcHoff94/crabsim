@@ -5261,7 +5261,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
 }
 
 /// What a gridlock is, worded for the user.
-const GRIDLOCK_HOVER: &str = "crabsim's own note, not a verdict: these objects are each blocked by the next in a cycle, all full and none interrupted, so nothing in it can move again. Such as two flows through shared cross conveyors. A buffer in the cycle, or keeping the flows apart, frees it.";
+use crabsim_ui::status::GRIDLOCK_HOVER;
 
 /// MUs by id, as "MU 4 and MU 7".
 fn mus_words(mus: &[u32]) -> String {
@@ -6041,7 +6041,10 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             let faint = inside.visuals().weak_text_color();
             prose_in(inside, &latest, faint);
             for finding in &check.findings {
-                prose_in(inside, &format!("Gridlock: {}", finding.says), c32(pal().note)).on_hover_text(GRIDLOCK_HOVER);
+                let line = prose_in(inside, &format!("{} {}", finding.label(), finding.says), c32(pal().note));
+                if let Some(hover) = finding.hover() {
+                    line.on_hover_text(hover);
+                }
             }
         });
         let wanted = state.take_field_wish(&format!("stage {stage}"));
@@ -10504,10 +10507,13 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
         ui.add_space(8.0);
     }
 
-    for (says, _) in &run.findings {
+    for finding in &run.findings {
         ui.horizontal_wrapped(|row| {
-            row.colored_label(c32(pal().note), "Gridlock:").on_hover_text(GRIDLOCK_HOVER);
-            row.label(says);
+            let label = row.colored_label(c32(pal().note), finding.label());
+            if let Some(hover) = finding.hover() {
+                label.on_hover_text(hover);
+            }
+            row.label(&finding.says);
         });
     }
     if !run.findings.is_empty() {

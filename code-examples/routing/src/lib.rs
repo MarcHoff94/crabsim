@@ -1,4 +1,5 @@
-//! Example hooks for crabsim: distributions written as code, a timer and a summary at Reset.
+//! Example hooks for crabsim: distributions written as code, an observer, a timer and a summary
+//! at Reset.
 
 use crabsim_guest::*;
 
@@ -51,6 +52,14 @@ hook! {
             *turn - 1
         });
         Answer::Successor(this.successor(turn % count).expect("within its successors"))
+    }
+
+    /// An observer (`on_change`): logs which value changed, by which `when` entry, and for a
+    /// condition whether it turned true, rather than asking on a timer.
+    fn watch(call: Call) {
+        if let CallKind::Changed { entry, value, holds } = call.kind {
+            log!("{} {value:?} changed (entry {entry:?}, holds {holds:?})", call.this().name());
+        }
     }
 
     /// Logs how many MUs `drain` has taken, now and then every `every` after.

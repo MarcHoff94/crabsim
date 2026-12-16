@@ -92,7 +92,7 @@ fn a_module_declares_its_functions_and_parameters() {
     let library = library_with("routing", common::routing());
     let module = library.module("routing").unwrap();
     let declared: Vec<String> = module.functions().iter().map(ToString::to_string).collect();
-    assert_eq!(declared, ["cycle()", "every_nth(n: int, left: object, right: object)", "pass()", "random_exit()", "report(drain: object, every: time)", "shortest_queue()"]);
+    assert_eq!(declared, ["cycle()", "every_nth(n: int, left: object, right: object)", "pass()", "random_exit()", "report(drain: object, every: time)", "shortest_queue()", "watch()"]);
     assert_eq!(module.hash().len(), 64, "a SHA-256 in hex");
 }
 

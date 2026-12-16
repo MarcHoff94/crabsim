@@ -658,6 +658,15 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
         crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
         crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
+        crabsim::CallKind::Changed { object, mu, value, .. } => {
+            let value = match value {
+                crabsim::Observed::State => "'s state",
+                crabsim::Observed::Mus => "'s MUs",
+                crabsim::Observed::ProcessTime => "'s process time",
+                crabsim::Observed::Attribute(_) => ", an MU's attribute",
+            };
+            (format!(", observing {}{value}", name(*object)), mu.as_ref().map_or_else(String::new, |mu| format!(", MU {}", mu.id)))
+        }
     };
     (function, at, mu)
 }

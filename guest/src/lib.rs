@@ -238,7 +238,7 @@ impl Call {
                     0 => Changed::State,
                     1 => Changed::Mus,
                     2 => Changed::ProcessTime,
-                    _ => Changed::Attribute(Attribute((kind >> 16) as u32)),
+                    _ => Changed::Attribute(Attribute((kind as u32) >> 16)),
                 };
                 let entry = extra & 0xffff;
                 let holds = match extra >> 16 {

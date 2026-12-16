@@ -85,6 +85,11 @@ impl Observing {
         self.live = true;
     }
 
+    /// About how many bytes it takes, for a checkpoint's size.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Observing>() + self.watched.iter().map(|watched| size_of::<Watched>() + watched.holds.len()).sum::<usize>()
+    }
+
     /// No longer live, until the next Init settles it: at Reset.
     pub(crate) fn sleep(&mut self) {
         self.live = false;

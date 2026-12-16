@@ -96,7 +96,7 @@ fn hooks_are_checked_against_their_code_where_they_are_written() {
     assert_eq!(
         messages(&model.code_problems(&library)),
         [
-            "/classes/0/attributes/on_entry/code/function \"Fast\": code module `routing` has no function `every_second`; it has cycle, every_nth, pass, random_exit, report, shortest_queue",
+            "/classes/0/attributes/on_entry/code/function \"Fast\": code module `routing` has no function `every_second`; it has cycle, every_nth, pass, random_exit, report, shortest_queue, watch",
             "/instances/1/attributes/distribution/code/with/n \"Fork\": parameter `n` of `routing.every_nth`: 1.5 isn't a whole number",
             "/instances/1/attributes/distribution/code/with/left \"Fork\": parameter `left` of `routing.every_nth`: there is no instance `Lfet`",
             "/instances/3/attributes/on_exit/code/function \"Right\": there is no code module `sorting`",

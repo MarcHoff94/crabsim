@@ -78,6 +78,10 @@ pub struct SimulationRun {
     /// The objects observers watch, with their values when last looked at (ADR 0038): `None` for
     /// a run without, which pays one check of it per event.
     observing: Option<Box<crate::observers::Observing>>,
+    /// Whether Init has ended, so observers call: an MU class's too, which `observing` doesn't
+    /// hold (nothing calls at Init, ADR 0038). Defensive for MU classes, and untested: no MU with
+    /// declared attributes exists during Init today.
+    observed: bool,
     /// The end of the measuring period in progress, or the end of time without periods, so
     /// checking for one costs the per-event path a single comparison.
     period_end: SimTime,
@@ -119,6 +123,7 @@ impl SimulationRun {
             hook_table: None,
             hook_error: None,
             observing: None,
+            observed: false,
             period_end: SimTime::MAX,
             watched: Vec::new(),
             stretch_next: SimTime::MAX,
@@ -475,6 +480,7 @@ impl SimulationRun {
         if let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) {
             observing.settle(table, &self.objects);
         }
+        self.observed = true;
         self.start_periods();
         Ok(self.context.take_occurrences())
     }
@@ -778,10 +784,12 @@ impl SimulationRun {
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
         let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes);
+        let observing = self.observing.as_ref().map_or(0, |observing| observing.bytes());
         (size_of::<SimulationRun>()
             + objects
             + periods
             + loads
+            + observing
             + self.queue.len() * size_of::<ScheduledEvent>()) as u64
     }
 
@@ -818,6 +826,7 @@ impl SimulationRun {
         self.counted_time = SimTime::ZERO;
         self.events_at_this_time = 0;
         self.initialised = false;
+        self.observed = false;
         if let Some(observing) = &mut self.observing {
             observing.sleep();
         }
@@ -1218,11 +1227,17 @@ impl HookRun<'_> {
     /// Notes the calls the MU's class's observer makes for its value changing (ADR 0038), which
     /// run after this call.
     fn observe_value(&mut self, mu: u32, attribute: crate::attributes::AttributeId, before: f64, after: f64) {
+        if !self.run.observed {
+            return;
+        }
         let Some(table) = self.run.hook_table.clone() else { return };
         if !table.observes_mus() {
             return;
         }
-        let Some((object, unit)) = self.mu_copy(mu) else { return };
+        let Some((object, unit)) = self.mu_copy(mu) else {
+            debug_assert!(false, "MU {mu} set a value but its holder doesn't hold it");
+            return;
+        };
         let Some(observer) = table.mu_kind_observer(unit.kind()) else { return };
         for call in crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) {
             self.run.context.note(call);

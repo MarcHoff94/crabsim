@@ -6885,6 +6885,7 @@ type EntryCheck<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
 /// the instance can be restored on its own. During a run, when they aren't `editable`, one line
 /// says when they can change. `grouping` is the built-in class, which names the groups, and which
 /// are open. Returns the change asked for, and whether it takes over from an agent.
+#[allow(clippy::too_many_arguments)]
 fn attributes_section(
     ui: &mut egui::Ui,
     attributes: &Result<Vec<AttributeView>, String>,
@@ -8778,6 +8779,9 @@ fn observer_fields(ui: &mut egui::Ui, observer: &mut crabsim_ui::observer::Obser
         ui.horizontal_wrapped(|line| {
             line.label(egui::RichText::new(format!("{place}")).monospace().strong())
                 .on_hover_text(format!("Entry {place}: the code is told this number when the entry turns true or false, or its value changes"));
+            if line.small_button("×").on_hover_text(format!("Take entry {place} out")).clicked() {
+                remove = Some(place);
+            }
             if let Some(written) = row.written.as_mut() {
                 let hover = "An entry as the file writes it, such as `mus >= 3`, kept since it doesn't read as a row";
                 commit |= line.add(egui::TextEdit::singleline(written).desired_width(160.0).font(egui::TextStyle::Monospace)).on_hover_text(hover).lost_focus();
@@ -8844,16 +8848,9 @@ fn observer_fields(ui: &mut egui::Ui, observer: &mut crabsim_ui::observer::Obser
                 _ => {}
             }
         });
-        ui.horizontal(|line| {
-            if let Some(problem) = row.own_problem().or_else(|| row.problem.clone()) {
-                line.colored_label(c32(pal().problem), problem);
-            }
-            line.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right| {
-                if right.small_button("Remove").on_hover_text(format!("Take entry {place} out")).clicked() {
-                    remove = Some(place);
-                }
-            });
-        });
+        if let Some(problem) = row.own_problem().or_else(|| row.problem.clone()) {
+            ui.colored_label(c32(pal().problem), problem);
+        }
     }
     let count = rows.len();
     if let Some(place) = remove {
@@ -8861,7 +8858,7 @@ fn observer_fields(ui: &mut egui::Ui, observer: &mut crabsim_ui::observer::Obser
     }
     if let Some(place) = observer.removing {
         ui.horizontal_wrapped(|line| {
-            let moved = if count - place == 2 { format!("entry {} becomes {place}", place + 1) } else { format!("entries {} to {} move down a number", place + 1, count - 1) };
+            let moved = if count - place == 2 { format!("Entry {} becomes {place}", place + 1) } else { format!("Entries {} to {} move down a number", place + 1, count - 1) };
             line.colored_label(c32(pal().note), format!("Take entry {place} out? {moved}, and your code may match on them."));
             if line.small_button("Take it out").clicked() {
                 observer.confirm_removal();

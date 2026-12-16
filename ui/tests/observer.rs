@@ -42,7 +42,7 @@ fn each_entry_reads_as_a_row_and_is_written_back_as_the_file_writes_it() {
 fn ticking_states_writes_one_with_equals_and_several_as_a_list() {
     let mut row = EntryRow::every("state");
     row.how = How::OneOf;
-    assert_eq!(row.own_problem().as_deref(), Some("tick at least one state"));
+    assert_eq!(row.own_problem().as_deref(), Some("Tick at least one state."));
     row.states = vec![State::Failed];
     assert_eq!(row.entry(), "state = failed");
     row.states.push(State::Blocked);

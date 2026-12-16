@@ -174,8 +174,8 @@ impl EntryRow {
     pub fn own_problem(&self) -> Option<String> {
         match self.how {
             _ if self.written.is_some() => None,
-            How::OneOf | How::NoneOf if self.states.is_empty() => Some("tick at least one state".into()),
-            How::Compare(_) if self.text.trim().is_empty() => Some(format!("give what `{}` is compared with", self.value)),
+            How::OneOf | How::NoneOf if self.states.is_empty() => Some("Tick at least one state.".into()),
+            How::Compare(_) if self.text.trim().is_empty() => Some(format!("Give what `{}` is compared with.", self.value)),
             _ => None,
         }
     }
@@ -295,7 +295,7 @@ impl ObserverForm {
         observer.insert("code".into(), self.code.call()?);
         if let Some(rows) = &self.when {
             if rows.is_empty() {
-                return Err("add an entry, or call it at every change".into());
+                return Err("Add an entry, or call it at every change.".into());
             }
             // Each row says its own problem; this only holds the value back.
             if rows.iter().any(|row| row.own_problem().is_some() || row.problem.is_some()) {

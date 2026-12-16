@@ -118,6 +118,16 @@ pub(crate) enum Observes<'a> {
     Mus { attributes: Vec<String> },
 }
 
+/// What an observer on a resolved class observes: each MU of an MU class, with its attributes,
+/// or an object of its built-in class.
+fn observes(resolved: &crate::Resolved) -> Observes<'static> {
+    if resolved.built_in == crate::BUILT_IN_MU_CLASS {
+        Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
+    } else {
+        Observes::Object { built_in: resolved.built_in }
+    }
+}
+
 /// The entry as the engine watches it, or why it doesn't fit what it observes.
 pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Observation, String> {
     let value = entry.value();
@@ -230,12 +240,7 @@ impl crate::Model {
         }
         for (index, class) in self.classes.iter().enumerate() {
             let Some(resolved) = self.resolve_class(&class.name) else { continue };
-            let observes = if resolved.built_in == crate::BUILT_IN_MU_CLASS {
-                Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
-            } else {
-                Observes::Object { built_in: resolved.built_in }
-            };
-            check(&resolved, format!("/classes/{index}"), observes, &class.name);
+            check(&resolved, format!("/classes/{index}"), observes(&resolved), &class.name);
         }
         problems
     }
@@ -250,11 +255,7 @@ impl crate::Model {
             Err(problem) => return Some(problem),
         };
         let resolved = self.resolve_class(class)?;
-        let observes = if resolved.built_in == crate::BUILT_IN_MU_CLASS {
-            Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
-        } else {
-            Observes::Object { built_in: resolved.built_in }
-        };
+        let observes = observes(&resolved);
         let text_problem = |name: &str, text: &str| self.text_problem(name, text);
         observation(&entry, &observes, &self.mu_attribute_table(), &text_problem).err()
     }

@@ -94,9 +94,9 @@ fn an_assembly_or_disassembly_station_is_not_explained_as_a_station() {
 #[test]
 fn a_window_says_which_class_an_object_is_and_what_its_built_on() {
     use crabsim_ui::help::what_it_is;
-    assert_eq!(what_it_is("Trim unload station", Some("DisassemblyStation")), "Trim unload station, a Disassembly station");
-    assert_eq!(what_it_is("Seat marriage", Some("AssemblyStation")), "Seat marriage, an Assembly station");
-    assert_eq!(what_it_is("Turntable", Some("IndexingTable")), "Turntable, an Indexing table");
+    assert_eq!(what_it_is("Trim unload station", Some("DisassemblyStation")), "Trim unload station, Disassembly station");
+    assert_eq!(what_it_is("Seat marriage", Some("AssemblyStation")), "Seat marriage, Assembly station");
+    assert_eq!(what_it_is("Turntable", Some("IndexingTable")), "Turntable, Indexing table");
     assert_eq!(what_it_is("DisassemblyStation", Some("DisassemblyStation")), "Disassembly station");
     assert_eq!(what_it_is("Station", Some("Station")), "Station");
     assert_eq!(what_it_is("Broken", None), "Broken", "a class whose chain isn't sound is named as it is");

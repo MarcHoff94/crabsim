@@ -74,15 +74,11 @@ pub fn in_words(built_in: &str) -> &str {
 }
 
 /// What an object window says it is, under its name: its class, and when that is a class of the
-/// model's own, the built-in class it is made from, such as "Trim unload station, a Disassembly
+/// model's own, the built-in class it is made from, such as "Trim unload station, Disassembly
 /// station". `built_in` is `None` while the class's chain isn't sound.
 pub fn what_it_is(class: &str, built_in: Option<&str>) -> String {
     match built_in {
-        Some(built_in) if built_in != class => {
-            let words = in_words(built_in);
-            let article = if words.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
-            format!("{class}, {article} {words}")
-        }
+        Some(built_in) if built_in != class => format!("{class}, {}", in_words(built_in)),
         Some(built_in) => in_words(built_in).to_string(),
         None => class.to_string(),
     }

@@ -792,6 +792,33 @@ impl EventContext {
         id
     }
 
+    /// How many occurrences it holds, to read those after it later (`occurrences_since`).
+    pub(crate) fn occurrence_count(&self) -> usize {
+        self.occurrences.len()
+    }
+
+    pub(crate) fn occurrences_since(&self, start: usize) -> &[Occurrence] {
+        &self.occurrences[start.min(self.occurrences.len())..]
+    }
+
+    /// Drops those from `start` on that `kept` doesn't keep: those a run with observers recorded
+    /// only for them (ADR 0038).
+    pub(crate) fn drop_since(&mut self, start: usize, kept: Recording) {
+        let start = start.min(self.occurrences.len());
+        if kept == Recording::NOTHING {
+            self.occurrences.truncate(start);
+        } else {
+            let mut at = start;
+            for index in start..self.occurrences.len() {
+                if kept.includes(&self.occurrences[index].kind) {
+                    self.occurrences.swap(at, index);
+                    at += 1;
+                }
+            }
+            self.occurrences.truncate(at);
+        }
+    }
+
     pub fn take_occurrences(&mut self) -> Vec<Occurrence> {
         std::mem::take(&mut self.occurrences)
     }

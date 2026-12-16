@@ -306,7 +306,7 @@ fn an_observed_object_changed_by_another_objects_event_calls_as_if_every_object_
     // Each object observed bare, in a line where failures block and starve them: a Source's MU
     // enters the Station in the Source's event, a free Station takes from the Buffer in its own,
     // a Conveyor hands over to the MultiStation in the Conveyor's. The run looks after an event
-    // only at the objects it touched; a debug build checks that no other changed.
+    // only at the objects its occurrences name; a debug build checks that no other changed.
     let mut model = ModelDescription::new();
     let source = model.add_source(secs(5));
     let failing = model.add_station(secs(4), FailureProfile::new(0.8, Distribution::EXPONENTIAL { mean: 120.0 }, 0));

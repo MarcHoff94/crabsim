@@ -112,6 +112,31 @@ pub enum OccurrenceType {
 }
 
 impl OccurrenceKind {
+    /// The objects it says something happened at, whose values may have changed: for observers
+    /// (ADR 0038), which reread those of them they watch.
+    pub(crate) fn objects(&self) -> [Option<u32>; 2] {
+        match *self {
+            OccurrenceKind::MuMoved { from, to, .. } => [Some(from), Some(to)],
+            OccurrenceKind::MuCreated { at, .. }
+            | OccurrenceKind::MuLeft { at, .. }
+            | OccurrenceKind::WorkStarted { at, .. }
+            | OccurrenceKind::WorkFinished { at, .. }
+            | OccurrenceKind::Handling { at, .. }
+            | OccurrenceKind::MotionPlanned { at, .. }
+            | OccurrenceKind::Loaded { at, .. }
+            | OccurrenceKind::Unloaded { at, .. } => [Some(at), None],
+            OccurrenceKind::Indexing { object_id, .. }
+            | OccurrenceKind::Indexed { object_id }
+            | OccurrenceKind::Blocked { object_id }
+            | OccurrenceKind::Unblocked { object_id }
+            | OccurrenceKind::Reserved { object_id, .. }
+            | OccurrenceKind::InterruptionBegan { object_id, .. }
+            | OccurrenceKind::InterruptionEnded { object_id, .. }
+            | OccurrenceKind::WaitingForParts { object_id } => [Some(object_id), None],
+            OccurrenceKind::RunInitialised | OccurrenceKind::Decided { .. } => [None, None],
+        }
+    }
+
     pub fn occurrence_type(&self) -> OccurrenceType {
         match self {
             OccurrenceKind::RunInitialised => OccurrenceType::RunInitialised,
@@ -150,6 +175,30 @@ impl Recording {
 
     pub fn only(types: &[OccurrenceType]) -> Recording {
         Recording(types.iter().fold(0, |bits, &occurrence_type| bits | 1 << occurrence_type as u32))
+    }
+
+    /// The kinds that say an object's state, MUs held or process time may have changed: what a
+    /// run with observers records, whatever else it was asked to (ADR 0038).
+    pub(crate) const CHANGES: Recording = {
+        use OccurrenceType::*;
+        let kinds = [MuCreated, MuMoved, MuLeft, WorkStarted, WorkFinished, Blocked, Unblocked, InterruptionBegan, InterruptionEnded, Reserved, MotionPlanned, Handling, Indexing, Indexed, Loaded, Unloaded, WaitingForParts];
+        let mut bits = 0;
+        let mut at = 0;
+        while at < kinds.len() {
+            bits |= 1 << kinds[at] as u32;
+            at += 1;
+        }
+        Recording(bits)
+    };
+
+    /// Both together.
+    pub(crate) const fn and(self, other: Recording) -> Recording {
+        Recording(self.0 | other.0)
+    }
+
+    /// Whether it keeps every kind `other` keeps.
+    pub(crate) const fn covers(self, other: Recording) -> bool {
+        self.0 & other.0 == other.0
     }
 
     /// The same, keeping this kind too.

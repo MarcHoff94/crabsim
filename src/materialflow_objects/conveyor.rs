@@ -1428,8 +1428,13 @@ impl MaterialFlow for Conveyor {
 	/// Another conveyor's MU has its front at the start: nothing else may enter until it has been
 	/// handed over (ADR 0023).
 	#[inline(never)]
-	fn reserve(&mut self, _mu_id: u32, context: &mut EventContext) {
+	fn reserve(&mut self, mu_id: u32, context: &mut EventContext) {
 		self.reserved_by = Some(NOBODY);
+		// A cross conveyor is busy from now on, with nothing of its own yet: said, so its picture
+		// and an observer of it follow (ADR 0038). A conveyor stays as it was.
+		if self.cross.is_some() {
+			context.record(OccurrenceKind::Reserved { object_id: self.base.object_id, mu_id });
+		}
 		// Its start is taken from now on.
 		self.update_state(context);
 		// A cross conveyor chooses the exit of the MU it has let in now, once it knows whose it is.

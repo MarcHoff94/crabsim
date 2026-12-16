@@ -12,6 +12,10 @@ rand = "0.9.2"
 [features]
 # Counts how many MUs conveyors walk when they work out their events again, for the benchmark.
 counters = []
+# Checks after every event of every run that each object whose state, MUs held or process time
+# changed is named by one of the event's occurrences, as observers rely on (ADR 0038). For tests
+# only: CI runs the engine's tests with it.
+check-reports = []
 
 [[bench]]
 name = "reference"

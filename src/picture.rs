@@ -347,11 +347,13 @@ impl Picture {
             OccurrenceKind::Reserved { object_id, mu_id } => {
                 let object = &mut objects[object_id as usize];
                 object.reserved.push(mu_id);
+                // A cross conveyor taking in a conveyor's MU is busy with it, not receiving.
+                let taking = if object.kind == ObjectKind::CrossConveyor { ProcessState::Processing } else { ProcessState::Receiving };
                 if matches!(
                     object.process,
                     ProcessState::Idle | ProcessState::WaitingForParts
                 ) {
-                    object.process = ProcessState::Receiving;
+                    object.process = taking;
                 }
             }
             OccurrenceKind::MotionPlanned { mu_id, at, front, speed, kind, crosswise, from_side } => {
@@ -462,11 +464,11 @@ impl ObjectPicture {
     fn follow_belt(&mut self) {
         // A cross conveyor's MU also stands while switching, when it is busy: it is blocked only
         // between its Blocked and Unblocked occurrences, and otherwise busy while it holds an MU.
-        // Busy with none of its own, releasing after a turned MU or with one coming in or going
-        // out that a conveyor beside it holds, says nothing either, so it shows idle until a full
-        // state.
+        // With one coming in that a conveyor beside it holds, which it reserved the place for, it
+        // is busy too. Busy with none of its own otherwise, releasing after a turned MU or with one
+        // going out whose rear is still on it, says nothing, so it shows idle until a full state.
         if self.kind == ObjectKind::CrossConveyor && self.process != ProcessState::Blocked {
-            self.process = if self.contents.is_empty() { ProcessState::Idle } else { ProcessState::Processing };
+            self.process = if self.contents.is_empty() && self.reserved.is_empty() { ProcessState::Idle } else { ProcessState::Processing };
         }
         if self.kind == ObjectKind::Conveyor {
             self.process = if self.contents.is_empty() {

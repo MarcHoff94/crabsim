@@ -5,11 +5,12 @@
 //!
 //! An object's values change only at events or by an action of code, so a run with observed
 //! objects looks at them after every event and after every call of code, comparing each with what
-//! it was. After an event it looks only at those the event touched (`Observing::look_touched`):
-//! the event's own object and those it reached through `OtherObjects::get_mut`, which notes them
-//! in `Touched`. After a call of code, an intervention or anything else, it looks at all of them
-//! (`Observing::look`). A run without them keeps `None` and pays one check of it per event, and
-//! one per `get_mut`. An MU's attribute changes only by code's `set_mu_value`, which asks `mu_value_changed`.
+//! it was. After an event it looks only at those the event reported something about
+//! (`Observing::look_reported`): its own object and those its occurrences name, which a run with
+//! observers records whatever else it records (`Recording::CHANGES`), dropping after the event
+//! those it wasn't asked for. After a call of code, an intervention or anything else, it looks at
+//! all of them (`Observing::look`). A run without them keeps `None` and pays one check of it per
+//! event. An MU's attribute changes only by code's `set_mu_value`, which asks `mu_value_changed`.
 //! Nothing calls at Init or as an MU is made: only changes after them.
 
 use crate::hooks::{CallKind, HookCall, HookTable, Observed, Observer, ObserverId, Watching};
@@ -21,14 +22,14 @@ use crate::time::SimTime;
 
 /// What an observed object's values were when last looked at.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Values {
+pub(crate) struct Values {
     state: StateName,
     mus: usize,
     process_time: Option<SimTime>,
 }
 
 impl Values {
-    fn of(object: &ModelObject) -> Values {
+    pub(crate) fn of(object: &ModelObject) -> Values {
         let glance = object.glance();
         Values { state: StateName::of(MachineState::of(glance.interrupted, &glance.process)), mus: glance.held, process_time: object.process_time() }
     }
@@ -62,34 +63,14 @@ pub(crate) struct Observing {
     watched: Vec<Watched>,
     /// Whether the values were taken since Init: before, a look calls nothing.
     live: bool,
-    /// The observed objects the event in hand touched.
-    touched: Touched,
-}
-
-/// Which observed objects an event touched, noted as it reaches them, so the look after it reads
-/// only those rather than every observed object.
-#[derive(Debug, Clone)]
-pub(crate) struct Touched {
-    /// Each object's place in `Observing::watched`, by id, `NOT_WATCHED` for one not observed.
+    /// Each object's place in `watched`, by id, `NOT_WATCHED` for one not observed.
     place: Vec<u32>,
-    /// The places of the observed objects touched since the last look, in the order reached,
-    /// perhaps more than once.
-    places: Vec<u32>,
+    /// The places of the observed objects an event reported on, kept between events for its
+    /// memory.
+    reported: Vec<u32>,
 }
 
 const NOT_WATCHED: u32 = u32::MAX;
-
-impl Touched {
-    /// Notes that the event in hand reached object `id`, which may change it.
-    #[inline]
-    pub(crate) fn note(&mut self, id: u32) {
-        if let Some(&place) = self.place.get(id as usize) {
-            if place != NOT_WATCHED {
-                self.places.push(place);
-            }
-        }
-    }
-}
 
 impl Observing {
     /// For the objects the table gives observers, if any.
@@ -105,12 +86,7 @@ impl Observing {
         for (at, watched) in watched.iter().enumerate() {
             place[watched.object as usize] = at as u32;
         }
-        (!watched.is_empty()).then(|| Box::new(Observing { watched, live: false, touched: Touched { place, places: Vec::new() } }))
-    }
-
-    /// Where the event in hand notes the observed objects it touches.
-    pub(crate) fn touched(&mut self) -> &mut Touched {
-        &mut self.touched
+        (!watched.is_empty()).then(|| Box::new(Observing { watched, live: false, place, reported: Vec::new() }))
     }
 
     /// Takes every value as it is, calling nothing: at the end of Init.
@@ -128,19 +104,17 @@ impl Observing {
     pub(crate) fn bytes(&self) -> usize {
         size_of::<Observing>()
             + self.watched.iter().map(|watched| size_of::<Watched>() + watched.holds.len()).sum::<usize>()
-            + size_of::<u32>() * (self.touched.place.len() + self.touched.places.capacity())
+            + size_of::<u32>() * (self.place.len() + self.reported.capacity())
     }
 
     /// No longer live, until the next Init settles it: at Reset.
     pub(crate) fn sleep(&mut self) {
         self.live = false;
-        self.touched.places.clear();
     }
 
     /// Notes a call for each change since the last look, objects in id order, each one's entries
     /// in their order.
     pub(crate) fn look(&mut self, table: &HookTable, objects: &[ModelObject], note: &mut impl FnMut(HookCall)) {
-        self.touched.places.clear();
         if !self.live {
             return;
         }
@@ -149,16 +123,26 @@ impl Observing {
         }
     }
 
-    /// As `look`, after an event on `object`: only at it and the observed objects the event
-    /// touched, which are the only ones whose values it can have changed. The calls are the same,
-    /// in the same order, since watched objects are in id order.
-    pub(crate) fn look_touched(&mut self, object: u32, table: &HookTable, objects: &[ModelObject], note: &mut impl FnMut(HookCall)) {
-        self.touched.note(object);
-        if !self.live || self.touched.places.is_empty() {
-            self.touched.places.clear();
+    /// Takes note of the observed objects among `object`, the event's own, and those its
+    /// occurrences name, for `look_reported`.
+    pub(crate) fn note_reported(&mut self, object: u32, occurrences: &[crate::report::Occurrence]) {
+        let place = &self.place;
+        let watched = |id: u32| place.get(id as usize).copied().filter(|&at| at != NOT_WATCHED);
+        self.reported.extend(watched(object));
+        for occurrence in occurrences {
+            self.reported.extend(occurrence.kind.objects().into_iter().flatten().filter_map(watched));
+        }
+    }
+
+    /// As `look`, after an event: only at the observed objects `note_reported` took note of,
+    /// which are the only ones it changed. The calls are the same, in the same order, since
+    /// watched objects are in id order.
+    pub(crate) fn look_reported(&mut self, table: &HookTable, objects: &[ModelObject], note: &mut impl FnMut(HookCall)) {
+        if !self.live || self.reported.is_empty() {
+            self.reported.clear();
             return;
         }
-        let mut places = std::mem::take(&mut self.touched.places);
+        let mut places = std::mem::take(&mut self.reported);
         if places.len() > 1 {
             places.sort_unstable();
             places.dedup();
@@ -167,11 +151,11 @@ impl Observing {
             look_at(&mut self.watched[place as usize], table, objects, note);
         }
         places.clear();
-        self.touched.places = places;
-        // Every object the event changed was noted: none it didn't note has changed.
+        self.reported = places;
+        // Every object the event changed was reported: none it didn't report has changed.
         #[cfg(debug_assertions)]
         for watched in &self.watched {
-            debug_assert_eq!(Values::of(&objects[watched.object as usize]), watched.values, "object {} changed in an event that didn't note it", watched.object);
+            debug_assert_eq!(Values::of(&objects[watched.object as usize]), watched.values, "object {} changed in an event that reported nothing about it", watched.object);
         }
     }
 }

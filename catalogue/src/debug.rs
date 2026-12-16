@@ -270,17 +270,17 @@ pub struct CallOutput {
     pub changed: Option<ChangedOutput>,
 }
 
-/// What an observer's call says changed, as the module reads it from `CallKind::Changed`.
+/// What changed, for an observer.
 #[derive(Serialize, JsonSchema)]
 pub struct ChangedOutput {
-    /// The value: `state`, `mus`, `process_time` or an MU attribute's name.
+    /// `state`, `mus`, `process_time` or an MU attribute.
     pub value: String,
-    /// The `when` entry that called, as written, with its place from 0; none without `when`.
+    /// The `when` entry, as written, and its place from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<u16>,
-    /// For a condition: whether it turned true.
+    /// Whether a condition turned true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds: Option<bool>,
 }

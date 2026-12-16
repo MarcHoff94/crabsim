@@ -286,6 +286,27 @@ fn a_gridlock_a_check_found_shows_under_its_stage_and_words_the_next_step() {
     assert_eq!(status.next_button(), None);
 }
 
+/// A timer finding is labelled as one, and the gridlock's next step skips it when it comes first.
+#[test]
+fn a_timer_finding_is_labelled_as_one_and_no_gridlock() {
+    let status = Status::from_json(&json!({
+        "next": "every verification line is met, but …",
+        "next_step": { "kind": "gridlock", "whose": "anyone", "stage": "verification" },
+        "verification": { "passed": true, "findings": [
+            { "kind": "timer", "function": "lines.poll", "says": "timer: lines.poll was called back 86400 times" },
+            { "kind": "gridlock", "objects": ["Press A", "Press B"], "says": "gridlock: Press A > Press B > Press A each wait for the next for good" }
+        ] }
+    }));
+
+    let findings = &status.check_of("verification").findings;
+    assert_eq!((findings[0].label(), findings[0].is_gridlock(), findings[0].objects.len()), ("Timer:", false, 0));
+    assert!(findings[0].hover().unwrap().contains("200"));
+    assert_eq!(findings[1].label(), "Gridlock:");
+    assert!(status.next_words().contains("`Press A`, `Press B` stuck for good"), "{}", status.next_words());
+    let unknown = crabsim_ui::status::FindingLine::from_json(&json!({ "kind": "later", "says": "something" }));
+    assert_eq!((unknown.label(), unknown.hover()), ("Note:", None));
+}
+
 /// What the model must do, grouped by stage: not met first, then undecided, not checked and met,
 /// a request's lines all met folded into one row, unfolding when one breaks, and a line's details.
 #[test]

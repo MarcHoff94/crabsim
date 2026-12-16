@@ -89,11 +89,47 @@ pub struct StageCheck {
 /// A finding of a check as the Status window shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FindingLine {
-    /// The objects in the cycle, each waiting for the next.
+    /// What was found: `gridlock`, or `timer`, user code's timer firing often for the model's
+    /// events.
+    pub kind: String,
+    /// A gridlock's objects in the cycle, each waiting for the next.
     pub objects: Vec<String>,
     /// crabsim's sentence about it.
     pub says: String,
 }
+
+impl FindingLine {
+    pub fn from_json(finding: &Value) -> FindingLine {
+        FindingLine { kind: text(&finding["kind"]), objects: texts(&finding["objects"]), says: text(&finding["says"]) }
+    }
+
+    pub fn is_gridlock(&self) -> bool {
+        self.kind == "gridlock"
+    }
+
+    /// The word the window puts before its sentence.
+    pub fn label(&self) -> &'static str {
+        match self.kind.as_str() {
+            "timer" => "Timer:",
+            "gridlock" => "Gridlock:",
+            _ => "Note:",
+        }
+    }
+
+    /// What its label says when hovered, if crabsim knows the kind.
+    pub fn hover(&self) -> Option<&'static str> {
+        match self.kind.as_str() {
+            "timer" => Some(TIMER_HOVER),
+            "gridlock" => Some(GRIDLOCK_HOVER),
+            _ => None,
+        }
+    }
+}
+
+/// A gridlock's label, hovered.
+pub const GRIDLOCK_HOVER: &str = "crabsim's own note, not a verdict: these objects are each blocked by the next in a cycle, all full and none interrupted, so nothing in it can move again. Such as two flows through shared cross conveyors. A buffer in the cycle, or keeping the flows apart, frees it.";
+/// A timer's label, hovered.
+pub const TIMER_HOVER: &str = "crabsim's own note, not a verdict: this function of the model's code was called back by its timer more than once for every 200 of the model's other events, as code that keeps looking whether something changed is. Acting in a hook where it changes is usually much faster; the Performance window shows what it costs.";
 
 /// An answer or a note in a request's thread.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -483,7 +519,7 @@ impl Status {
             settings: CheckSettings::from_json(&check["settings"]),
             findings: check["findings"]
                 .as_array()
-                .map(|findings| findings.iter().map(|finding| FindingLine { objects: texts(&finding["objects"]), says: text(&finding["says"]) }).collect())
+                .map(|findings| findings.iter().map(FindingLine::from_json).collect())
                 .unwrap_or_default(),
         };
         let step = &status["next_step"];
@@ -642,7 +678,7 @@ impl Status {
                 "Verified. To validate it, add randomness, such as failures, and reference figures from the real line: lines at the validation stage with a tolerance and their source, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`.".to_string()
             }
             "gridlock" => {
-                let cycle = self.check_of(stage).findings.first().map(|finding| finding.objects.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let cycle = self.check_of(stage).findings.iter().find(|finding| finding.is_gridlock()).map(|finding| finding.objects.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
                 format!("Every {stage} line is met, but its check found {cycle} stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to.")
             }
             "done" => "Nothing: every agreed line is met, and the model is validated.".to_string(),

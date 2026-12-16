@@ -159,6 +159,40 @@ fn a_run_records_its_modules_and_how_its_code_performed() {
     assert_eq!(left["rows"], json!([[0]]));
 }
 
+#[test]
+fn a_timer_firing_often_for_the_models_events_is_a_finding() {
+    let setup = with_routing("timer-finding");
+    // Hourly, the report fires once in thousands of the model's events: no finding.
+    let hourly = setup.start(json!({ "model": "every-nth.json", "length": "4:00:00", "observations": 1 }));
+    setup.finished(&hourly);
+    assert!(setup.ok("run_results", json!({ "run": hourly })).get("findings").is_none());
+    assert!(setup.ok("get_performance", json!({ "run": hourly })).get("timers").is_none());
+
+    // Every second, as code polling for a change would.
+    let polling = setup.folder.read("every-nth.json").replace("\"every\": \"1:00:00\"", "\"every\": \"0:00:01\"");
+    setup.folder.write("every-nth.json", &polling);
+    let run = setup.start(json!({ "model": "every-nth.json", "length": "4:00:00", "observations": 2 }));
+    setup.finished(&run);
+    let results = setup.ok("run_results", json!({ "run": run }));
+    assert_fits_its_schema(&setup.catalogue, "run_results", &results);
+    let findings = results["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{results}");
+    let timer = &findings[0];
+    assert_eq!(timer["kind"], "timer");
+    assert_eq!(timer["function"], "routing.report");
+    assert_eq!((timer["observation"].clone(), timer["found_in"].clone(), timer["of_observations"].clone()), (json!(1), json!(2), json!(2)));
+    assert_eq!(timer["calls"], 14_401, "after Init, then every second of 4 hours");
+    assert!(timer["events"].as_u64().unwrap() < 14_401 * 200, "{timer}");
+    assert!(timer.get("objects").is_none() && timer.get("mus").is_none(), "{timer}");
+    let says = timer["says"].as_str().unwrap();
+    assert!(says.starts_with("timer in 2 of 2 observations: routing.report was called back 14401 times"), "{says}");
+    assert!(says.contains("the model's other events") && says.contains("act in a hook where it changes instead"), "{says}");
+
+    let performance = setup.ok("get_performance", json!({ "run": run }));
+    assert_fits_its_schema(&setup.catalogue, "get_performance", &performance);
+    assert_eq!(performance["timers"], json!([timer]), "the same note");
+}
+
 /// The distribution's calls in observation 2.
 fn rows_of_second(setup: &Setup, run: &str) -> f64 {
     let rows = setup.ok("query_results", json!({ "sql": format!("SELECT calls FROM performance WHERE run = '{run}' AND observation = 2 AND function = 'routing.every_nth'") }));

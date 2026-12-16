@@ -291,7 +291,8 @@ pub struct StageCheck {
     /// In a few words, such as "met by run-4, not checked since change 12".
     pub summary: String,
     /// crabsim's own notes on its latest check's runs, never verdicts (ADR 0030): a gridlock,
-    /// objects stuck for good in a cycle. They change no stage.
+    /// objects stuck for good in a cycle, or a timer of user code firing often for the model's
+    /// events. They change no stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<crate::findings::Finding>,
 }
@@ -900,13 +901,13 @@ fn next_step(
             } else {
                 format!("change the model until {} {is} met, or change {it} if it can't be", ids(&failing))
             };
-            let next = match check.findings.first() {
+            let next = match check.findings.iter().find(|finding| finding.kind == "gridlock") {
                 Some(finding) => format!("{next}. Its check found a {}", finding.says),
                 None => next,
             };
             return Some((next, NextStep::of(NextKind::ChangeModel, Whose::Anyone).at(stage).lines(&failing)));
         }
-        if let Some(finding) = check.findings.first() {
+        if let Some(finding) = check.findings.iter().find(|finding| finding.kind == "gridlock") {
             let next = format!(
                 "every {} line is met, but its check found a {}. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to",
                 stage.name(),

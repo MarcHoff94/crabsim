@@ -30,7 +30,7 @@ pub enum SyntaxKind {
     WorkPlan,
     /// A length of time, in a model file's values and in lines.
     Time,
-    /// An observer's `when` entries, on an object or an MU class.
+    /// An observer's `when`.
     OnChange,
 }
 
@@ -97,7 +97,7 @@ pub struct Syntax;
 #[serde(deny_unknown_fields)]
 pub struct SyntaxInput {
     /// The kind of line or value: `expectation`, `entering_mu` (a limit on each MU entering an
-    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan`, `time` or `on_change` (an observer's `when`).
+    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan`, `time` or `on_change`.
     pub kind: SyntaxKind,
 }
 
@@ -309,7 +309,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
 
 impl Operation for Syntax {
     const NAME: &'static str = "syntax";
-    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan`, a `time` or `on_change`, what an observer watches. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
+    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan`, a `time` or `on_change`. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = SyntaxInput;
     type Output = SyntaxOutput;

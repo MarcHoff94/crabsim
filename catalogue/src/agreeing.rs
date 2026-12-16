@@ -11,7 +11,7 @@ use crate::error::{ErrorKind, OperationError};
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
-use crabsim_model::expect::{Aggregate, Check, CheckSubject};
+use crabsim_model::expect::{Check, CheckSubject};
 use crabsim_model::{Answer, Draft, Expectation, Model, Request, RequestState, Said};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,10 @@ fn renewed(before: &Model, after: &Model) -> Vec<String> {
 /// answered, or to another agent's request, each as a phrase.
 pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
     let mut touched = Vec::new();
-    for (index, was) in before.expectations.iter().enumerate() {
+    // A change only to requests leaves every agreed line as it was, so it never counts as changing
+    // one, whatever comparing them below would say: an agent can always ask (issue 319).
+    let lines_kept = same_but_for_requests(before, after);
+    for (index, was) in before.expectations.iter().enumerate().filter(|_| !lines_kept) {
         let id = &was.id;
         let Some(at) = after.expectations.iter().position(|expectation| &expectation.id == id) else {
             touched.push(format!("removes the agreed expectation `{id}`"));
@@ -183,6 +186,13 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
     touched
 }
 
+/// Whether `before` and `after` are the same model but for their requests.
+fn same_but_for_requests(before: &Model, after: &Model) -> bool {
+    let Model { schema, description, classes, instances, connections, hooks, libraries, expectations, requests: _, stages } = before;
+    (schema, description, classes, instances, connections, hooks, libraries, expectations, stages)
+        == (&after.schema, &after.description, &after.classes, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.expectations, &after.stages)
+}
+
 /// Whether two requests' drafts are the same but for names a rename changed in their lines.
 fn same_drafts(before: &Model, was: &Request, after: &Model, now: &Request) -> bool {
     was.drafts.len() == now.drafts.len()
@@ -198,29 +208,45 @@ fn same_drafts(before: &Model, was: &Request, after: &Model, now: &Request) -> b
         })
 }
 
-/// Whether two expectations check the same thing of the same subject: the same line but for its
-/// subject's name, which may follow a rename, an instance being the same when it keeps its stream
-/// (ADR 0012), and a class when its old name is gone and its new one new.
+/// Whether two expectations check the same thing of the same subjects: the same line but for the
+/// names a rename changed, an instance being the same when it keeps its stream (ADR 0012), and a
+/// class of objects or an MU class when its name is the same, or it was renamed: its old name gone
+/// and a new one in its place in the list. Every name the line reads, its subject and the classes and instances it lists, counts,
+/// whatever kind of subject the line has (issue 319: a line on an MU class was once taken for one
+/// on an instance it doesn't have).
 fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectation) -> bool {
     let (Ok(old), Ok(new)) = (Check::parse(&was.text), Check::parse(&now.text)) else {
         return was.text == now.text;
     };
-    let unnamed = |check: &Check| check.with_subject(CheckSubject::Model);
-    if unnamed(&old) != unnamed(&new) {
-        return false;
-    }
-    match (&old.subject, &new.subject) {
-        (CheckSubject::Model, CheckSubject::Model) => true,
-        (CheckSubject::Named(old_name), CheckSubject::Named(new_name)) if old.aggregate == Aggregate::One => {
-            let stream = |model: &Model, name: &str| model.instances.iter().find(|instance| instance.name == name).and_then(|instance| instance.stream);
-            let old_stream = stream(before, old_name);
-            old_stream.is_some() && old_stream == stream(after, new_name)
+    by_identity(old, before, after, "before") == by_identity(new, after, before, "after")
+}
+
+/// `check` with every instance of `model` it names written as its stream, and every class of
+/// `model` that `other` hasn't as its place among those, so lines before and after a change compare the
+/// same exactly when they check the same things. `side` keeps an instance without a stream from
+/// ever being the same as one.
+fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str) -> Check {
+    for instance in &model.instances {
+        let identity = match instance.stream {
+            Some(stream) => format!("\0instance {stream}"),
+            None => format!("\0instance {side} {}", instance.name),
+        };
+        if let Some(renamed) = check.renamed(&instance.name, &identity, false) {
+            check = renamed;
         }
-        (CheckSubject::Named(old_name), CheckSubject::Named(new_name)) => {
-            old_name == new_name || (after.class(old_name).is_none() && before.class(new_name).is_none() && after.class(new_name).is_some())
-        }
-        _ => false,
     }
+    // A rename keeps a class's place in the list, so the nth class gone pairs with the nth one new.
+    for (place, class) in model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate() {
+        let identity = format!("\0class renamed {place}");
+        if let Some(renamed) = check.renamed(&class.name, &identity, true) {
+            check = renamed;
+        }
+        // A line on an MU class names it as a single subject, which no instance of `model` took.
+        if let Some(renamed) = check.renamed_mu_class(&class.name, &identity) {
+            check = renamed;
+        }
+    }
+    check
 }
 
 // ---------- Notes in a request's thread ----------

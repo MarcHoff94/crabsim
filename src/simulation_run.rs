@@ -504,6 +504,15 @@ impl SimulationRun {
         observing.look(table, &self.objects, &mut |call| context.note(call));
     }
 
+    /// As `look`, after an event on `object`: only at the observed objects the event touched.
+    #[cold]
+    #[inline(never)]
+    fn look_touched(&mut self, object: u32) {
+        let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) else { return };
+        let context = &mut self.context;
+        observing.look_touched(object, table, &self.objects, &mut |call| context.note(call));
+    }
+
     /// A timer user code started has come: its function is called.
     #[cold]
     #[inline(never)]
@@ -996,7 +1005,7 @@ impl SimulationRun {
         }
         let (before, from_object) = self.objects.split_at_mut(index);
         let (object, after) = from_object.split_at_mut(1);
-        let mut others = OtherObjects::new(before, after);
+        let mut others = OtherObjects::noting(before, after, self.observing.as_deref_mut().map(crate::observers::Observing::touched));
         let outcome = object[0].execute_event(&mut self.context, &event.eventtype, &mut others);
         // Taken out and handed back, so the list keeps its memory from event to event.
         let mut scheduled = self.context.take_scheduled();
@@ -1009,7 +1018,7 @@ impl SimulationRun {
         }
         self.context.return_scheduled(scheduled);
         if self.observing.is_some() {
-            self.look();
+            self.look_touched(event.object_id);
         }
         if self.context.has_calls() {
             return self.run_calls();

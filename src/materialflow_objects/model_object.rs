@@ -413,14 +413,30 @@ fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules:
 /// its `Vec` around that object, so an object can reach its successors without shared ownership
 /// or `unsafe`. Asking for the object itself panics, which is what a connection from an object
 /// to itself does.
+/// Notes an observed object an event reaches: cold, so a run without observers keeps only the
+/// check in `OtherObjects::get_mut`.
+#[cold]
+#[inline(never)]
+fn note_touched(touched: &mut crate::observers::Touched, id: u32) {
+    touched.note(id);
+}
+
 pub struct OtherObjects<'a> {
     before: &'a mut [ModelObject],
     after: &'a mut [ModelObject],
+    /// In a run with observed objects, where the event in hand notes those it reaches, which may
+    /// change them (ADR 0038).
+    touched: Option<&'a mut crate::observers::Touched>,
 }
 
 impl<'a> OtherObjects<'a> {
     pub(crate) fn new(before: &'a mut [ModelObject], after: &'a mut [ModelObject]) -> OtherObjects<'a> {
-        OtherObjects { before, after }
+        OtherObjects { before, after, touched: None }
+    }
+
+    /// As `new`, noting in `touched` the observed objects reached through `get_mut`.
+    pub(crate) fn noting(before: &'a mut [ModelObject], after: &'a mut [ModelObject], touched: Option<&'a mut crate::observers::Touched>) -> OtherObjects<'a> {
+        OtherObjects { before, after, touched }
     }
 
     pub fn get(&self, id: u32) -> &ModelObject {
@@ -434,6 +450,9 @@ impl<'a> OtherObjects<'a> {
     }
 
     pub fn get_mut(&mut self, id: u32) -> &mut ModelObject {
+        if let Some(touched) = self.touched.as_deref_mut() {
+            note_touched(touched, id);
+        }
         let id = id as usize;
         let own = self.before.len();
         if id < own {

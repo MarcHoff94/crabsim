@@ -300,3 +300,38 @@ fn a_model_without_observers_runs_as_before() {
     run.advance_to(secs(100)).unwrap();
     assert_eq!(format!("{:?}", plain.state().objects), format!("{:?}", run.state().objects), "observing changes nothing in the run");
 }
+
+#[test]
+fn an_observed_object_changed_by_another_objects_event_calls_as_if_every_object_were_looked_at() {
+    // Each object observed bare, in a line where failures block and starve them: a Source's MU
+    // enters the Station in the Source's event, a free Station takes from the Buffer in its own,
+    // a Conveyor hands over to the MultiStation in the Conveyor's. The run looks after an event
+    // only at the objects it touched; a debug build checks that no other changed.
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(5));
+    let failing = model.add_station(secs(4), FailureProfile::new(0.8, Distribution::EXPONENTIAL { mean: 120.0 }, 0));
+    let buffer = model.add_buffer(Capacity::Limited(3));
+    let slow = model.add_station(secs(6), FailureProfile::new(0.9, Distribution::EXPONENTIAL { mean: 60.0 }, 0));
+    let belt = model.add_conveyor(6.0, 1.0, 0.5);
+    let multi = station(&mut model, 9);
+    model.set_station_capacity(multi, 2, crabsim::StartMode::Individual);
+    let drain = model.add_drain();
+    for (from, to) in [(source, failing), (failing, buffer), (buffer, slow), (slow, belt), (belt, multi), (multi, drain)] {
+        model.connect(from, to);
+    }
+    let code = Code::quiet();
+    let log = code.log.clone();
+    model.set_hooks(Box::new(code));
+    let every = |value| Observation { value, when: Watching::Every };
+    for object in [source, failing, buffer, slow, belt, multi, drain] {
+        observing(&mut model, object, vec![every(Observed::State), every(Observed::Mus), every(Observed::ProcessTime)], false);
+    }
+    let mut run = model.build(3);
+    run.init().unwrap();
+    run.advance_to(secs(6 * 3600)).unwrap();
+    let calls = log.lock().unwrap();
+    for object in [failing, buffer, slow, belt, multi] {
+        let mus = calls.iter().filter(|(_, call)| matches!(call.kind, CallKind::Changed { object: at, value: Observed::Mus, .. } if at == object)).count();
+        assert!(mus > 100, "object {object} saw its MUs change {mus} times");
+    }
+}

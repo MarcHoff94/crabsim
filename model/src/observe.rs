@@ -240,6 +240,25 @@ impl crate::Model {
         problems
     }
 
+    /// Why `entry`, one entry of a `when` as a file writes it, doesn't read or doesn't fit an
+    /// observer on an instance of `class` or on MU class `class`, none when it fits: what
+    /// `load` would say of it, for a form that checks each entry as it is typed. A class that
+    /// doesn't resolve has nothing to fit, so only the entry's form is checked.
+    pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
+        let entry = match Entry::parse(entry) {
+            Ok(entry) => entry,
+            Err(problem) => return Some(problem),
+        };
+        let resolved = self.resolve_class(class)?;
+        let observes = if resolved.built_in == crate::BUILT_IN_MU_CLASS {
+            Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
+        } else {
+            Observes::Object { built_in: resolved.built_in }
+        };
+        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
+        observation(&entry, &observes, &self.mu_attribute_table(), &text_problem).err()
+    }
+
     /// The entry of an observer's `when` that made a call, as the file writes it: of the MU
     /// class's observer when `mu_class` is given, else of instance `object`'s.
     pub fn observer_entry(&self, object: u32, mu_class: Option<&str>, entry: u16) -> Option<String> {

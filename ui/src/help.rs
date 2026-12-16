@@ -29,23 +29,66 @@ pub fn built_in(kind: ObjectKind) -> &'static str {
     }
 }
 
-/// What an object of `kind` is, in a sentence or two worded from GLOSSARY.md, for the ? in its
-/// window's title (spec issue 297, PR 7).
-pub fn about(kind: ObjectKind) -> &'static str {
-    match kind {
-        ObjectKind::Source => "A Source creates MUs and offers each to its successors. It is blocked while none can take the MU it holds.",
-        ObjectKind::Station => "A Station works on MUs for a process time. It is one machine, even when its capacity lets it work on several MUs at once.",
-        ObjectKind::Buffer => "A Buffer holds MUs without working on them, for a dwelling time if it has one, up to its capacity. It passes them on one at a time, chosen by its exit strategy.",
-        ObjectKind::Drain => "A Drain takes MUs out of the model, each with everything it carries. Its throughput is what most results are measured by.",
-        ObjectKind::Conveyor => "A Conveyor carries MUs along its path from its start to its end, as many as fit along its length. An MU stops when the one ahead of it stops.",
-        ObjectKind::CrossConveyor => "A Cross conveyor routes MUs, one at a time, out by the side that lists their next destination. Any other MU passes straight across.",
+/// The kind of object the engine reports a built-in class as: an Indexing table, an Assembly
+/// station and a Disassembly station run as Stations. `None` for a name that isn't an object's
+/// built-in class.
+pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
+    match built_in {
+        "Source" => Some(ObjectKind::Source),
+        "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation" => Some(ObjectKind::Station),
+        "Buffer" => Some(ObjectKind::Buffer),
+        "Drain" => Some(ObjectKind::Drain),
+        "Conveyor" => Some(ObjectKind::Conveyor),
+        "CrossConveyor" => Some(ObjectKind::CrossConveyor),
+        _ => None,
     }
 }
 
-/// Every state an object of `kind` can be in, in a fixed order, with what it means and the note
-/// from `notes`, the instance's `state_notes` as a model file writes them.
-pub fn states(kind: ObjectKind, notes: Option<&Value>) -> Vec<StateHelp> {
-    State::of(built_in(kind))
+/// What an object of the built-in class `built_in` is, in a sentence or two worded from
+/// GLOSSARY.md, for the ? in its window's title (spec issue 297, PR 7). The engine's kind isn't
+/// enough: it reports an Indexing table, an Assembly station and a Disassembly station as Stations.
+pub fn about(built_in: &str) -> &'static str {
+    match built_in {
+        "Source" => "A Source creates MUs and offers each to its successors. It is blocked while none can take the MU it holds.",
+        "Buffer" => "A Buffer holds MUs without working on them, for a dwelling time if it has one, up to its capacity. It passes them on one at a time, chosen by its exit strategy.",
+        "Drain" => "A Drain takes MUs out of the model, each with everything it carries. Its throughput is what most results are measured by.",
+        "Conveyor" => "A Conveyor carries MUs along its path from its start to its end, as many as fit along its length. An MU stops when the one ahead of it stops.",
+        "CrossConveyor" => "A Cross conveyor routes MUs, one at a time, out by the side that lists their next destination. Any other MU passes straight across.",
+        "IndexingTable" => "An Indexing table's places move on together, as a rotary table's do: MUs are loaded at its load place, worked at each place and unloaded at its unload place. It is one machine, so a failure stops all of it.",
+        "AssemblyStation" => "An Assembly station loads parts onto a main MU, which then leaves carrying them. While parts are missing it holds the main MU, Waiting for parts.",
+        "DisassemblyStation" => "A Disassembly station takes MUs off a carrier and sends each to an exit by its number. The parts leave first and the carrier last.",
+        _ => "A Station works on MUs for a process time. It is one machine, even when its capacity lets it work on several MUs at once.",
+    }
+}
+
+/// How a built-in class is written in words, as the glossary names it: "Disassembly station" for
+/// `DisassemblyStation`.
+pub fn in_words(built_in: &str) -> &str {
+    match built_in {
+        "CrossConveyor" => "Cross conveyor",
+        "IndexingTable" => "Indexing table",
+        "AssemblyStation" => "Assembly station",
+        "DisassemblyStation" => "Disassembly station",
+        other => other,
+    }
+}
+
+/// What an object window says it is, under its name: its class, and when that is a class of the
+/// model's own, the built-in class it is made from, such as "Trim unload station, Disassembly
+/// station". `built_in` is `None` while the class's chain isn't sound.
+pub fn what_it_is(class: &str, built_in: Option<&str>) -> String {
+    match built_in {
+        Some(built_in) if built_in != class => format!("{class}, {}", in_words(built_in)),
+        Some(built_in) => in_words(built_in).to_string(),
+        None => class.to_string(),
+    }
+}
+
+/// Every state an object of the built-in class `built_in` can be in, in a fixed order, with what
+/// it means and the note from `notes`, the instance's `state_notes` as a model file writes them.
+pub fn states(built_in: &str, notes: Option<&Value>) -> Vec<StateHelp> {
+    let kind = kind_of(built_in).unwrap_or(ObjectKind::Station);
+    State::of(built_in)
         .iter()
         .map(|&state| StateHelp {
             state,

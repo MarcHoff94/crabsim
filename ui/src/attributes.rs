@@ -8,6 +8,61 @@ use crabsim::Side;
 use crabsim_model::{Bend, Segment, State};
 use serde_json::{json, Map, Value};
 
+/// An attribute's name as people read it.
+pub fn label(attribute: &str) -> &str {
+    match attribute {
+        "interval" => "Interval",
+        "process_time" => "Process time",
+        "failures" => "Failures",
+        "starting_mus" => "Starting MUs",
+        "capacity" => "Capacity",
+        "dwelling_time" => "Dwelling time",
+        "exit_strategy" => "Exit strategy",
+        "histogram_bar_width" => "Histogram bar width",
+        "stop_freezes_dwelling" => "Dwelling in a stop",
+        "start" => "Start",
+        "load_time" => "Load time",
+        "unload_time" => "Unload time",
+        "places" => "Places",
+        "load_place" => "Load place",
+        "unload_place" => "Unload place",
+        "index_time" => "Index time",
+        "dimensions" => "Dimensions",
+        "description" => "Description",
+        "state_notes" => "State notes",
+        "distribution" => "Distribution",
+        "mu_class" => "MU class",
+        "mu_values" => "Own MU values",
+        "length" => "Length m",
+        "width" => "Width m",
+        "booking_point" => "Booking point",
+        "path" => "Path",
+        "speed" => "Speed m/s",
+        "gap" => "Gap m",
+        "accumulating" => "Accumulation",
+        "direction" => "Direction",
+        "min_radius" => "Min. radius m",
+        "max_incline" => "Max. incline °",
+        "work_plan" => "Work plan",
+        "detour" => "Detour",
+        "switch_time" => "Switch time",
+        "release_time" => "Release time",
+        "turns" => "Turns at",
+        "turn_time" => "Turn time",
+        "exits" => "Exits",
+        "limit" => "Limit",
+        "main" => "Main MU",
+        "parts" => "Parts",
+        "parts_time" => "Parts time",
+        "unload" => "Takes off",
+        "mu_attributes" => "MU attributes",
+        "on_entry" => "On entry",
+        "on_exit" => "On exit",
+        "on_change" => "On change",
+        other => other,
+    }
+}
+
 /// A model file's value as one short line, such as "2 × 1.5 × 1.5 m" or "95 % available, repair
 /// 00:01:00", for showing a class's values without fields.
 pub fn summary(value: &Value) -> String {

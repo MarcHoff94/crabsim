@@ -35,12 +35,12 @@ pub enum Watch {
 impl Watch {
     /// The ways a value of this kind is compared, in a menu's order.
     pub fn hows(&self) -> Vec<How> {
-        let compare = |comparisons: &[Comparison]| comparisons.iter().map(|&comparison| How::Compare(comparison));
-        match self {
-            Watch::State(_) => vec![How::Every, How::OneOf, How::NoneOf],
-            Watch::Attribute { kind: AttributeType::Bool | AttributeType::Text, .. } => std::iter::once(How::Every).chain(compare(&[Comparison::Equal, Comparison::NotEqual])).collect(),
-            _ => std::iter::once(How::Every).chain(compare(&COMPARISONS)).collect(),
-        }
+        let comparisons: &[Comparison] = match self {
+            Watch::State(_) => return vec![How::Every, How::OneOf, How::NoneOf],
+            Watch::Attribute { kind: AttributeType::Bool | AttributeType::Text, .. } => &COMPARISONS[..2],
+            _ => &COMPARISONS,
+        };
+        std::iter::once(How::Every).chain(comparisons.iter().map(|&comparison| How::Compare(comparison))).collect()
     }
 
     /// The hint in an empty field for what a value is compared with.

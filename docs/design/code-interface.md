@@ -11,7 +11,7 @@ The spec planned a WIT world under the component model, with a plain module and 
 ## A module
 
 - **Built for `wasm32-unknown-unknown`**, so it imports nothing but crabsim's functions: no files, network, clock or randomness of its own. A module importing anything else is refused, naming the import. `rust-toolchain.toml` installs the target.
-- **Declares its functions** in a custom section `crabsim-functions`, one line each, beginning with the interface version: `1|every_nth(n:Int,left:Object,right:Object,)`. `hook!` writes one line per function, and the linker joins them in an order of its own, so crabsim keeps them by name. A parameter's type is `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, in any case.
+- **Declares its functions** in a custom section `crabsim-functions`, one line each, beginning with the interface version and the additions to it the module was built with: `1.1|every_nth(n:Int,left:Object,right:Object,)`. A module built before an addition (`1|`) still loads, and runs everything but what the addition brought: addition 1 is observers' calls (ADR 0038), so a function of a module declaring `1|` can't be named in `on_change`. `hook!` writes one line per function, and the linker joins them in an order of its own, so crabsim keeps them by name. A parameter's type is `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, in any case.
 - **Exports each function** as `crabsim:<name>`, taking four `i32`s and returning one, and its memory as `memory`. An `_initialize` export is called once when an instance is made.
 - **Keeps its state in its memory** or in globals it exports. A compiler's shadow stack pointer, a global it doesn't export, is back where it began between calls; a module with more than one mutable global it doesn't export is refused, since a checkpoint couldn't copy it.
 
@@ -26,8 +26,9 @@ A hook function is called with `(kind, object, mu, extra)`:
 | 2 | distribution | the hook's object | the MU | -1 |
 | 3 | timer | -1 | -1 | the number given to `call_at` |
 | 4 to 7 | before Init, after Init, before Reset, after Reset | -1 | -1 | -1 |
+| 8 | an observer's (`on_change`, addition 1) | the observed object, or the one holding or carrying the MU | the MU, or -1 | the entry and what it turned to |
 
-For entry and exit, `kind >> 8` is the trigger point: 1 front, 2 booking point, 3 rear. A distribution answers a successor's id, -1 for default or -2 for hold; any other number ends the run with an error. Other calls' answers are ignored. A hook's parameters are read during the call with `param_int`, `param_float` and `param_text` by their place in the declaration: a bool is 1 or 0, a time milliseconds, an object its id, resolved from its name when the model is built, so a misspelled name is a problem before the run.
+For entry and exit, `kind >> 8` is the trigger point: 1 front, 2 booking point, 3 rear. For an observer's call, `(kind >> 8) & 0xff` is the value that changed, 0 state, 1 MUs held, 2 process time, 3 an MU attribute, whose id is `kind >> 16`; `extra & 0xffff` is the entry of its `when` that called, counted from 0, `0xffff` for an observer without one, and `extra >> 16` what its condition turned to, 1 false, 2 true, 0 for a value watched bare. A distribution answers a successor's id, -1 for default or -2 for hold; any other number ends the run with an error. Other calls' answers are ignored. A hook's parameters are read during the call with `param_int`, `param_float` and `param_text` by their place in the declaration: a bool is 1 or 0, a time milliseconds, an object its id, resolved from its name when the model is built, so a misspelled name is a problem before the run.
 
 ## crabsim's functions
 

@@ -18,6 +18,7 @@ pub mod keys;
 pub mod logo;
 pub mod markdown;
 pub mod marks;
+pub mod observer;
 pub mod pace;
 pub mod palette;
 pub mod paths;

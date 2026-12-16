@@ -154,6 +154,8 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
             };
             format!("{} {what} to exit {}", count(entry, "all"), entry["exit"])
         }),
+        // An observer by its function and what it watches (ADR 0038).
+        "on_change" => Some(crate::observer::summary(value)),
         _ => None,
     };
     words.unwrap_or_else(|| crate::attributes::summary(value))

@@ -250,7 +250,7 @@ pub struct LineOutput {
 pub struct CallOutput {
     /// `<module>.<function>`.
     pub function: String,
-    /// `on_entry`, `on_exit`, `distribution` or `timer`.
+    /// `on_entry`, `on_exit`, `distribution`, `on_change` or `timer`.
     pub hook: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
@@ -265,6 +265,24 @@ pub struct CallOutput {
     /// For a timer: the number it was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<u32>,
+    /// For an observer: what changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<ChangedOutput>,
+}
+
+/// What changed, for an observer.
+#[derive(Serialize, JsonSchema)]
+pub struct ChangedOutput {
+    /// `state`, `mus`, `process_time` or an MU attribute.
+    pub value: String,
+    /// The `when` entry, as written, and its place from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<u16>,
+    /// Whether a condition turned true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -314,7 +332,7 @@ pub struct ObjectOutput {
     pub work_left: Option<String>,
 }
 
-const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
+const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, on_change, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
 
 impl Operation for DebugStart {
     const NAME: &'static str = "debug_start";
@@ -574,6 +592,7 @@ fn hook_name(point: HookPoint) -> &'static str {
         HookPoint::Exit => "on_exit",
         HookPoint::Distribution => "distribution",
         HookPoint::Timer => "timer",
+        HookPoint::Changed => "on_change",
     }
 }
 
@@ -671,7 +690,8 @@ impl Shared {
                 Some("on_exit") => Some(HookPoint::Exit),
                 Some("distribution") => Some(HookPoint::Distribution),
                 Some("timer") => Some(HookPoint::Timer),
-                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution or timer, not `{other}`"))),
+                Some("on_change") => Some(HookPoint::Changed),
+                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution, on_change or timer, not `{other}`"))),
             };
             let from = time("after", input.after.as_deref())?;
             let nth = match (input.call, from) {
@@ -707,7 +727,7 @@ impl Shared {
     fn call(&self, run: &SimulationRun, call: &HookCall) -> CallOutput {
         let function = self.functions.iter().find(|(function, _)| *function == call.function).map(|(_, name)| name.clone()).unwrap_or_else(|| format!("function {}", call.function));
         let hook = HookPoint::of(&call.kind).map_or("lifecycle", hook_name).to_string();
-        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None };
+        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None, changed: None };
         match &call.kind {
             CallKind::Entry { object, mu, at } => {
                 output.object = Some(self.names.object(*object));
@@ -725,6 +745,19 @@ impl Shared {
                 output.mu = Some(self.mu(run, mu));
             }
             CallKind::Timer { data } => output.data = Some(*data),
+            CallKind::Changed { object, mu, entry, value, holds } => {
+                output.object = Some(self.names.object(*object));
+                output.mu = mu.as_ref().map(|mu| self.mu(run, mu));
+                let value = match value {
+                    crabsim::Observed::State => "state".to_string(),
+                    crabsim::Observed::Mus => "mus".to_string(),
+                    crabsim::Observed::ProcessTime => "process_time".to_string(),
+                    crabsim::Observed::Attribute(id) => self.names.attribute(*id),
+                };
+                let class = mu.as_ref().map(|mu| self.names.class(mu.kind()));
+                let text = (*entry).and_then(|entry| self.model.observer_entry(*object, class.as_deref(), entry));
+                output.changed = Some(ChangedOutput { value, entry: text, place: *entry, holds: *holds });
+            }
             CallKind::Lifecycle(_) => {}
         }
         output
@@ -735,7 +768,7 @@ impl Shared {
         let state = run.state();
         let mut shown: Vec<(u32, &str)> = Vec::new();
         let object = call.and_then(|call| match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         });
         if let Some(object) = object {

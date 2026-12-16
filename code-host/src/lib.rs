@@ -15,7 +15,7 @@ mod lines;
 pub mod native;
 mod wasm;
 
-use crabsim::hooks::{CallKind, Decision, HookCall, HookError, Hooks, Lifecycle};
+use crabsim::hooks::{CallKind, Decision, HookCall, HookError, Hooks, Lifecycle, Observed};
 use crabsim::{HookRun, ModelDescription, ObjectKind, SimTime, TriggerPoint};
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,6 +27,15 @@ pub use host::Host;
 /// The version of the interface between crabsim and a code module. A module built against
 /// another is refused when it loads.
 pub const INTERFACE_VERSION: u32 = 1;
+
+/// What was added to the interface since its version began, which a module built before still
+/// works without (`docs/design/code-interface.md`): 1, observers' calls (ADR 0038). A module
+/// declares its functions with `1.<addition>`, or `1` for none, and a function of a module built
+/// before an addition can't be named where it would get that addition's calls.
+pub const INTERFACE_ADDITION: u32 = 1;
+
+/// The addition that brought observers' calls (`CallKind::Changed`).
+pub const OBSERVERS_ADDITION: u32 = 1;
 
 /// The fuel a call may burn by default, in WebAssembly instructions: enough for any reasonable
 /// hook, and a loop that never ends is found in a fraction of a second.
@@ -139,6 +148,8 @@ pub struct Module {
     name: String,
     hash: String,
     signatures: Vec<Signature>,
+    /// The interface's additions it was built with.
+    addition: u32,
     kind: ModuleKind,
 }
 
@@ -166,6 +177,12 @@ impl Module {
 
     pub fn function(&self, name: &str) -> Option<&Signature> {
         self.signatures.iter().find(|signature| signature.name == name)
+    }
+
+    /// The interface's additions it was built with (`INTERFACE_ADDITION`): a native module is
+    /// built with this crabsim, so it has them all.
+    pub fn addition(&self) -> u32 {
+        self.addition
     }
 
     pub fn is_native(&self) -> bool {
@@ -207,7 +224,8 @@ impl Library {
         }
         let compiled = self.compile(name, bytes)?;
         let signatures = compiled.signatures.clone();
-        self.modules.push(Module { name: name.to_string(), hash: sha256_hex(bytes), signatures, kind: ModuleKind::Wasm(Arc::new(compiled), Arc::from(bytes)) });
+        let addition = compiled.addition;
+        self.modules.push(Module { name: name.to_string(), hash: sha256_hex(bytes), signatures, addition, kind: ModuleKind::Wasm(Arc::new(compiled), Arc::from(bytes)) });
         Ok(())
     }
 
@@ -239,7 +257,7 @@ impl Library {
                 }
                 ModuleKind::Native(functions) => ModuleKind::Native(functions.clone()),
             };
-            library.modules.push(Module { name: module.name.clone(), hash: module.hash.clone(), signatures: module.signatures.clone(), kind });
+            library.modules.push(Module { name: module.name.clone(), hash: module.hash.clone(), signatures: module.signatures.clone(), addition: module.addition, kind });
         }
         Ok(library)
     }
@@ -257,7 +275,7 @@ impl Library {
             return Err(format!("there are two code modules named `{}`", module.name));
         }
         let (signatures, functions) = module.functions.into_iter().unzip();
-        self.modules.push(Module { name: module.name, hash: "native".to_string(), signatures, kind: ModuleKind::Native(functions) });
+        self.modules.push(Module { name: module.name, hash: "native".to_string(), signatures, addition: INTERFACE_ADDITION, kind: ModuleKind::Native(functions) });
         Ok(())
     }
 
@@ -626,6 +644,21 @@ pub(crate) fn encode(call: &HookCall) -> (i32, i32, i32, i32) {
         CallKind::Exit { object, mu, at, to } => (abi::EXIT | point(*at), *object as i32, mu.id as i32, *to as i32),
         CallKind::Distribution { object, mu } => (abi::DISTRIBUTION, *object as i32, mu.id as i32, -1),
         CallKind::Timer { data } => (abi::TIMER, -1, -1, *data as i32),
+        CallKind::Changed { object, mu, entry, value, holds } => {
+            let value = match value {
+                Observed::State => abi::STATE,
+                Observed::Mus => abi::MUS,
+                Observed::ProcessTime => abi::PROCESS_TIME,
+                Observed::Attribute(attribute) => abi::ATTRIBUTE | (i32::from(*attribute) << 8),
+            };
+            let entry = entry.map_or(abi::NO_ENTRY, i32::from);
+            let holds = match holds {
+                None => 0,
+                Some(false) => abi::TURNED_FALSE,
+                Some(true) => abi::TURNED_TRUE,
+            };
+            (abi::CHANGED | (value << 8), *object as i32, mu.as_ref().map_or(-1, |mu| mu.id as i32), entry | holds)
+        }
         CallKind::Lifecycle(moment) => (
             match moment {
                 Lifecycle::BeforeInit => abi::BEFORE_INIT,
@@ -650,6 +683,17 @@ pub mod abi {
     pub const AFTER_INIT: i32 = 5;
     pub const BEFORE_RESET: i32 = 6;
     pub const AFTER_RESET: i32 = 7;
+    /// An observed value changed (ADR 0038, addition 1): which, from the second byte, `STATE`,
+    /// `MUS`, `PROCESS_TIME` or `ATTRIBUTE` with the attribute's id above it; the extra number's
+    /// low 16 bits the entry, `NO_ENTRY` for none, and above them what a condition turned to.
+    pub const CHANGED: i32 = 8;
+    pub const STATE: i32 = 0;
+    pub const MUS: i32 = 1;
+    pub const PROCESS_TIME: i32 = 2;
+    pub const ATTRIBUTE: i32 = 3;
+    pub const NO_ENTRY: i32 = 0xffff;
+    pub const TURNED_FALSE: i32 = 1 << 16;
+    pub const TURNED_TRUE: i32 = 2 << 16;
     /// A distribution's answers below 0.
     pub const DEFAULT: i32 = -1;
     pub const HOLD: i32 = -2;
@@ -668,7 +712,7 @@ impl Hooks for Code {
             *by_object = vec![Timed::default(); objects + 1];
         }
         let at = match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } => *object as usize + 1,
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => *object as usize + 1,
             CallKind::Timer { .. } | CallKind::Lifecycle(_) => 0,
         };
         let timing = by_object[at].figures.calls.is_multiple_of(TIMED_EVERY) || self.last.is_some();

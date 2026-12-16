@@ -26,6 +26,7 @@ pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
 pub mod needed;
+pub mod observe;
 pub mod path;
 mod read;
 mod routes;
@@ -361,6 +362,9 @@ pub struct Attributes {
     /// User code run as an MU leaves, after it has moved on. None by default, and a Drain has
     /// none. Inherited as a whole.
     pub on_exit: Option<CodeHook>,
+    /// An object's or MU class's observer: user code called when a value it watches changes
+    /// (ADR 0038). None by default. Inherited as a whole.
+    pub on_change: Option<ChangeHook>,
 }
 
 /// One step of a work plan: where the MU goes, an instance or a class standing for any of its
@@ -671,6 +675,14 @@ pub struct CodeHook {
     pub at: Vec<crabsim::TriggerPoint>,
 }
 
+/// An observer (ADR 0038): the code it calls and what it watches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeHook {
+    pub code: CodeCall,
+    /// The entries of its `when`, as read: none for an observer of every value.
+    pub when: Option<Vec<observe::Entry>>,
+}
+
 /// A distribution user code chooses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeDistribution {
@@ -828,6 +840,7 @@ impl Attributes {
             Attribute::Exits => self.exits.is_some(),
             Attribute::OnEntry => self.on_entry.is_some(),
             Attribute::OnExit => self.on_exit.is_some(),
+            Attribute::OnChange => self.on_change.is_some(),
         }
     }
 
@@ -890,6 +903,7 @@ impl Attributes {
             Attribute::Exits => self.exits = from.exits.clone(),
             Attribute::OnEntry => self.on_entry = from.on_entry.clone(),
             Attribute::OnExit => self.on_exit = from.on_exit.clone(),
+            Attribute::OnChange => self.on_change = from.on_change.clone(),
         }
     }
 }
@@ -944,10 +958,11 @@ pub enum Attribute {
     Exits,
     OnEntry,
     OnExit,
+    OnChange,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 47] = [
+    pub const ALL: [Attribute; 48] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -995,6 +1010,7 @@ impl Attribute {
         Attribute::Exits,
         Attribute::OnEntry,
         Attribute::OnExit,
+        Attribute::OnChange,
     ];
 
     /// Its name in a file.
@@ -1047,6 +1063,7 @@ impl Attribute {
             Attribute::Exits => "exits",
             Attribute::OnEntry => "on_entry",
             Attribute::OnExit => "on_exit",
+            Attribute::OnChange => "on_change",
         }
     }
 
@@ -1054,10 +1071,13 @@ impl Attribute {
     pub fn applies_to(self, built_in: &str) -> bool {
         matches!(
             (built_in, self),
-            (BUILT_IN_MU_CLASS, Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan | Attribute::Capacity | Attribute::MuAttributes)
+            (
+                BUILT_IN_MU_CLASS,
+                Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan | Attribute::Capacity | Attribute::MuAttributes | Attribute::OnChange
+            )
                 | (
                     "Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation",
-                    Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry
+                    Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry | Attribute::OnChange
                 )
                 | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
                 | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)

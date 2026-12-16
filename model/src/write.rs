@@ -373,6 +373,9 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(hook) = &attributes.on_exit {
         fields.insert("on_exit".into(), code_hook(hook));
     }
+    if let Some(hook) = &attributes.on_change {
+        fields.insert("on_change".into(), change_hook(hook));
+    }
     Value::Object(fields)
 }
 
@@ -548,6 +551,16 @@ pub(crate) fn code_hook(hook: &crate::CodeHook) -> Value {
     fields.insert("code".into(), code_call(&hook.code));
     if hook.at != [crabsim::TriggerPoint::BookingPoint] {
         fields.insert("at".into(), json!(hook.at.iter().map(|&point| crate::trigger_point_name(point)).collect::<Vec<_>>()));
+    }
+    Value::Object(fields)
+}
+
+/// An observer (ADR 0038), its entries canonical.
+pub(crate) fn change_hook(hook: &crate::ChangeHook) -> Value {
+    let mut fields = Map::new();
+    fields.insert("code".into(), code_call(&hook.code));
+    if let Some(when) = &hook.when {
+        fields.insert("when".into(), json!(when.iter().map(crate::observe::Entry::text).collect::<Vec<_>>()));
     }
     Value::Object(fields)
 }

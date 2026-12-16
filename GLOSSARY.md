@@ -503,8 +503,12 @@ A compiled WebAssembly file in the models folder's `code/` folder, holding funct
 _Avoid_: Library, plugin, DLL
 
 **Hook**:
-A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. A hook runs alone, and any hook its actions set off runs after it, at the same time.
+A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
 _Avoid_: Callback, event (an engine internal), trigger
+
+**Observer**:
+User code called when a value it watches changes, rather than asking on a timer: `on_change`, on an object, watching its state, the MUs it holds and its process time, or on an MU class, watching each of its MUs' attributes. Each entry of its optional `when` is a value written bare, which calls at every change, or a condition written as rules write them, such as `state in failed, blocked`, which calls as it turns true or false. Without `when` it watches every value. Nothing calls at Init (ADR 0038).
+_Avoid_: Listener, subscription, watch (an expectation's limit on entering MUs)
 
 **Trigger point**:
 Where along an MU a hook runs: its **front**, its **booking point**, the default, or its **rear**, entering or leaving, chosen by flags on the hook. At an object without geometry the three are the start of Receiving, the handover and the MU's rear leaving the conveyor before it, and all three are the same instant between two objects without geometry. A code distribution may be moved to another trigger point than its object's, at the user's own risk.

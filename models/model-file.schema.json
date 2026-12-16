@@ -352,6 +352,10 @@
         "on_exit": {
           "description": "Any type but Drain: user code run as an MU leaves, after it has moved on. None by default. Inherited as a whole.",
           "$ref": "#/$defs/CodeHookFile"
+        },
+        "on_change": {
+          "description": "Any type and MU classes: an observer, user code called when a value it watches changes (ADR 0038). None by default. Inherited as a whole.",
+          "$ref": "#/$defs/ChangeHookFile"
         }
       },
       "additionalProperties": false
@@ -1602,6 +1606,27 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/TriggerPointFile"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "ChangeHookFile": {
+      "description": "An observer (ADR 0038): user code called when a value it watches changes, an object's state, MUs held or process time, or an MU class's attributes.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CodeCallFile"
+        },
+        "when": {
+          "description": "What it watches, each a value written bare, called at every change of it, such as \"state\" or \"mus\", or a condition, called as it turns true or false, such as \"state in failed, blocked\", \"mus >= 3\", \"process_time > 90s\" or, for an MU class, \"quality = scrap\". Every value when left out.",
+          "type": "array",
+          "items": {
+            "type": "string"
           },
           "minItems": 1
         }

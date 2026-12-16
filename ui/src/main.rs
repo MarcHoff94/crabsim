@@ -660,6 +660,15 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
         crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
         crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
+        crabsim::CallKind::Changed { object, mu, value, .. } => {
+            let value = match value {
+                crabsim::Observed::State => "'s state",
+                crabsim::Observed::Mus => "'s MUs",
+                crabsim::Observed::ProcessTime => "'s process time",
+                crabsim::Observed::Attribute(_) => ", an MU's attribute",
+            };
+            (format!(", observing {}{value}", name(*object)), mu.as_ref().map_or_else(String::new, |mu| format!(", MU {}", mu.id)))
+        }
     };
     (function, at, mu)
 }
@@ -2501,6 +2510,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let states = crabsim_model::State::of(ui.workspace.built_in_of(&window.class).unwrap_or("Station"));
             let names = ui.workspace.names();
             window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
+            ui.workspace.observe(&mut window.forms, &[window.class.as_str()]);
         }
         window.values = Some(values);
     }
@@ -3624,6 +3634,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let editable = ui.view.reloads_now();
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
+    let workspace = &ui.workspace;
     let window = ui.class_window.as_mut()?;
     if let Some(field) = window.focus.take() {
         want_focus(ctx, &format!("class {field}"));
@@ -3642,7 +3653,9 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 match &window.values {
                     None => {}
                     Some(values) => {
-                        asked = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), editable, window.refused.as_ref(), "class ").map(|change| (window.class.clone(), change));
+                        let check = |class: &str, entry: &str| workspace.observer_entry_problem(class, entry);
+                        asked = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), editable, window.refused.as_ref(), "class ", &check)
+                            .map(|change| (window.class.clone(), change));
                     }
                 }
             });
@@ -4666,8 +4679,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let shown = window.resizable(!inspector.maximized).vscroll(false).show(ctx, |window| {
             close = object_window_title(window, &name, built_in, inspector);
             let what = WhatItIs { class: class.as_deref(), built_in };
+            let check = |class: &str, entry: &str| workspace.observer_entry_problem(class, entry);
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
-                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint) {
+                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, &check) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -4776,6 +4790,7 @@ fn object_window_contents(
     editable: bool,
     running: bool,
     breakpoint: Option<bool>,
+    check: EntryCheck,
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -5003,7 +5018,7 @@ fn object_window_contents(
         let Inspector { attributes, forms, refused, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), editable, refused.as_ref(), &salt)
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), editable, refused.as_ref(), &salt, check)
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -6860,12 +6875,17 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
     commit
 }
 
+/// Why an entry of an observer's `when` on an instance of a class, or on an MU class, doesn't fit,
+/// as the model file's reading says (`Workspace::observer_entry_problem`): the class, the entry.
+type EntryCheck<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
 /// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
 /// in it. Before Init or after Reset each can be changed, saved to the model file, and each set on
 /// the instance can be restored on its own. During a run, when they aren't `editable`, one line
 /// says when they can change. `grouping` is the built-in class, which names the groups, and which
 /// are open. Returns the change asked for, and whether it takes over from an agent.
+#[allow(clippy::too_many_arguments)]
 fn attributes_section(
     ui: &mut egui::Ui,
     attributes: &Result<Vec<AttributeView>, String>,
@@ -6874,6 +6894,7 @@ fn attributes_section(
     editable: bool,
     refused: Option<&(String, Refusal, Option<AttributeChange>)>,
     salt: &str,
+    check: EntryCheck,
 ) -> Option<(AttributeChange, bool)> {
     let attributes = match attributes {
         Ok(attributes) => attributes,
@@ -6933,7 +6954,8 @@ fn attributes_section(
                     let Some(value) = &view.value else { continue };
                     ui.horizontal_wrapped(|row| {
                         row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                        row.label(crabsim_ui::attributes::summary(value));
+                        let line = if view.attribute == "on_change" { crabsim_ui::observer::summary(value) } else { crabsim_ui::attributes::summary(value) };
+                        row.label(line);
                     });
                 }
                 return;
@@ -6973,6 +6995,10 @@ fn attributes_section(
                     }
                     if let Some(hook) = form.hook.as_mut() {
                         commit |= hook_fields(fields, hook, &format!("{salt}{}", view.attribute));
+                        return;
+                    }
+                    if let Some(observer) = form.observer.as_mut() {
+                        commit |= observer_fields(fields, observer, check, &format!("{salt}{}", view.attribute));
                         return;
                     }
                     if let Some(exits) = form.exits.as_mut() {
@@ -8635,10 +8661,10 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
         _ if known => hook.function.clone(),
         _ => format!("{} (not in code/)", hook.function),
     };
-    let none = if hook.at.is_some() { "none" } else { "choose a function" };
+    let none = if hook.optional { "none" } else { "choose a function" };
     let mut chosen = None;
     let combo = egui::ComboBox::from_id_salt(("function", salt)).selected_text(shown).width(220.0).show_ui(ui, |menu| {
-        if hook.at.is_some() && menu.selectable_label(!hook.is_set(), none).clicked() {
+        if hook.optional && menu.selectable_label(!hook.is_set(), none).clicked() {
             chosen = Some(String::new());
         }
         for function in &hook.functions {
@@ -8707,6 +8733,148 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
             }
         });
     }
+    commit
+}
+
+/// An observer's fields (ADR 0038): its function and parameters as a hook's, then whether every
+/// change of every value calls it or only the entries of its `when`, one row each: its number, the
+/// `entry` its code is told, the value it watches, how it's compared and what with, checked as
+/// the model file reads it (`check`). Returns whether to apply it now.
+fn observer_fields(ui: &mut egui::Ui, observer: &mut crabsim_ui::observer::ObserverForm, check: EntryCheck, salt: &str) -> bool {
+    use crabsim_ui::observer::{How, Watch};
+    let was_set = observer.code.is_set();
+    let mut commit = hook_fields(ui, &mut observer.code, salt);
+    if !observer.code.is_set() {
+        return commit;
+    }
+    // A new observer watches its first value, not everything.
+    if !was_set {
+        observer.start();
+    }
+    let classes = observer.classes.clone();
+    observer.check(|entry| classes.iter().find_map(|class| check(class, entry)));
+    ui.horizontal(|row| {
+        row.label("calls at");
+        let mut every = observer.when.is_none();
+        let all = row
+            .selectable_value(&mut every, true, "every change")
+            .on_hover_text("Every change of every value it watches calls it. On a busy object that is several calls for each MU");
+        let some = row.selectable_value(&mut every, false, "only these").on_hover_text("Only the entries below call it, each counted from 0 as the code is told");
+        if all.clicked() && observer.when.is_some() {
+            observer.when = None;
+            observer.removing = None;
+            commit = true;
+        }
+        if some.clicked() && observer.when.is_none() {
+            observer.when = Some(Vec::new());
+            observer.add_row();
+            commit = true;
+        }
+    });
+    let Some(rows) = observer.when.as_mut() else { return commit };
+    let watchable = observer.watchable.clone();
+    let mut remove = None;
+    for (place, row) in rows.iter_mut().enumerate() {
+        let id = (salt, "entry", place);
+        ui.horizontal_wrapped(|line| {
+            line.label(egui::RichText::new(format!("{place}")).monospace().strong())
+                .on_hover_text(format!("Entry {place}: the code is told this number when the entry turns true or false, or its value changes"));
+            if line.small_button("×").on_hover_text(format!("Take entry {place} out")).clicked() {
+                remove = Some(place);
+            }
+            if let Some(written) = row.written.as_mut() {
+                let hover = "An entry as the file writes it, such as `mus >= 3`, kept since it doesn't read as a row";
+                commit |= line.add(egui::TextEdit::singleline(written).desired_width(160.0).font(egui::TextStyle::Monospace)).on_hover_text(hover).lost_focus();
+            }
+            let shown = if row.written.is_some() { "as written".to_string() } else { row.value.clone() };
+            let mut watch = None;
+            egui::ComboBox::from_id_salt((id, "value")).selected_text(shown).width(110.0).show_ui(line, |menu| {
+                for value in &watchable {
+                    if menu.selectable_label(row.written.is_none() && row.value == value.name, &value.name).clicked() {
+                        watch = Some(value.clone());
+                    }
+                }
+            });
+            if let Some(value) = watch {
+                row.watch(&value);
+                commit = true;
+            }
+            let Some(kind) = watchable.iter().find(|value| value.name == row.value && row.written.is_none()).map(|value| value.kind.clone()) else {
+                return;
+            };
+            let mut how = None;
+            egui::ComboBox::from_id_salt((id, "how")).selected_text(row.how.label()).width(90.0).show_ui(line, |menu| {
+                for choice in kind.hows() {
+                    if menu.selectable_label(row.how == choice, choice.label()).clicked() {
+                        how = Some(choice);
+                    }
+                }
+            });
+            if let Some(how) = how.filter(|how| *how != row.how) {
+                row.how = how;
+                commit = true;
+            }
+            match (&kind, row.how) {
+                (Watch::State(states), How::OneOf | How::NoneOf) => {
+                    for state in states {
+                        let mut ticked = row.states.contains(state);
+                        if line.checkbox(&mut ticked, state.name()).changed() {
+                            if ticked {
+                                row.states.push(*state);
+                                // In the order the object's states are listed, as a file reads best.
+                                row.states.sort_by_key(|state| states.iter().position(|listed| listed == state));
+                            } else {
+                                row.states.retain(|listed| listed != state);
+                            }
+                            commit = true;
+                        }
+                    }
+                }
+                (_, How::Compare(_)) if !kind.choices().is_empty() => {
+                    let shown = if row.text.is_empty() { "choose".to_string() } else { row.text.clone() };
+                    egui::ComboBox::from_id_salt((id, "with")).selected_text(shown).width(100.0).show_ui(line, |menu| {
+                        for choice in kind.choices() {
+                            let label = if choice.is_empty() { "(no text)".to_string() } else { choice.clone() };
+                            if menu.selectable_label(row.text == choice, label).clicked() {
+                                row.text = choice;
+                                commit = true;
+                            }
+                        }
+                    });
+                }
+                (_, How::Compare(_)) => {
+                    commit |= line.add(egui::TextEdit::singleline(&mut row.text).hint_text(kind.hint()).desired_width(90.0)).lost_focus();
+                }
+                _ => {}
+            }
+        });
+        if let Some(problem) = row.own_problem().or_else(|| row.problem.clone()) {
+            ui.colored_label(c32(pal().problem), problem);
+        }
+    }
+    let count = rows.len();
+    if let Some(place) = remove {
+        commit |= observer.remove_row(place);
+    }
+    if let Some(place) = observer.removing {
+        ui.horizontal_wrapped(|line| {
+            let moved = if count - place == 2 { format!("Entry {} becomes {place}", place + 1) } else { format!("Entries {} to {} move down a number", place + 1, count - 1) };
+            line.colored_label(c32(pal().note), format!("Take entry {place} out? {moved}, and your code may match on them."));
+            if line.small_button("Take it out").clicked() {
+                observer.confirm_removal();
+                commit = true;
+            }
+            if line.small_button("Keep it").clicked() {
+                observer.removing = None;
+            }
+        });
+    }
+    if ui.small_button("Add an entry").on_hover_text("Another value or condition that calls it, numbered after the others").clicked() {
+        observer.add_row();
+        commit = true;
+    }
+    // What changed this frame is checked before it is applied.
+    observer.check(|entry| classes.iter().find_map(|class| check(class, entry)));
     commit
 }
 

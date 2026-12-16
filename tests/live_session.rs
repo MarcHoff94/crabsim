@@ -2688,7 +2688,7 @@ fn the_picture_of_a_cross_conveyor_is_busy_while_it_holds_an_mu_switching_or_mov
     assert_eq!(crosses.len(), 3);
     // Every object after a cross conveyor stops by hand for a while, so they are seen blocked.
     let after: Vec<u32> = crosses.iter().flat_map(|&id| watched.picture.object(id).unwrap().successors().to_vec()).collect();
-    let (mut switching, mut blocked) = (0, 0);
+    let (mut switching, mut blocked, mut coming_in) = (0, 0, 0);
     for step in 1..=400 {
         watched.at(step);
         watched.look();
@@ -2697,8 +2697,14 @@ fn the_picture_of_a_cross_conveyor_is_busy_while_it_holds_an_mu_switching_or_mov
             let pictured = watched.picture.object(id).unwrap().process();
             let own = &state.objects[id as usize];
             if own.contents.is_empty() {
-                // Busy with no MU of its own, releasing or with a conveyor's MU over it, shows idle.
-                assert_eq!(pictured, crabsim::ProcessState::Idle, "cross conveyor {id} at t={step}");
+                // Busy with a conveyor's MU coming in, which it reserved the place for, shows busy;
+                // releasing, or with its MU's rear still over it, shows idle.
+                if pictured == crabsim::ProcessState::Processing {
+                    assert_eq!(own.process, crabsim::ProcessState::Processing, "cross conveyor {id} at t={step}");
+                    coming_in += 1;
+                } else {
+                    assert_eq!(pictured, crabsim::ProcessState::Idle, "cross conveyor {id} at t={step}");
+                }
                 continue;
             }
             assert_eq!(pictured, own.process, "cross conveyor {id} at t={step}");
@@ -2718,6 +2724,7 @@ fn the_picture_of_a_cross_conveyor_is_busy_while_it_holds_an_mu_switching_or_mov
     }
     assert!(switching > 0, "an MU was seen switching");
     assert!(blocked > 0, "a cross conveyor was seen blocked");
+    assert!(coming_in > 0, "a cross conveyor was seen taking in a conveyor's MU");
 }
 
 /// A Source every 10 s, a Split sending an MU to B while A, working 25 s, holds one, else to A.

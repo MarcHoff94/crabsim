@@ -31,6 +31,10 @@ use std::any::Any;
 /// The interface version this crate speaks, which every function it declares carries.
 pub const INTERFACE_VERSION: u32 = 1;
 
+/// The additions to the interface since its version began that this crate speaks, declared with
+/// the version as `1.<addition>`: 1, observers' calls (ADR 0038).
+pub const INTERFACE_ADDITION: u32 = 1;
+
 /// A whole-number parameter.
 pub type Int = i64;
 /// A number parameter.
@@ -174,6 +178,39 @@ pub enum CallKind {
     AfterInit,
     BeforeReset,
     AfterReset,
+    /// A value an observer (`on_change`) watches changed: of the call's object, or of the call's
+    /// MU, which the call's object holds or carries. `entry` is the entry of the observer's `when`
+    /// that called, counted from 0, none without a `when`; `holds` what its condition turned to,
+    /// none for a value watched bare.
+    Changed { entry: Option<usize>, value: Changed, holds: Option<bool> },
+}
+
+/// Which value an observer saw change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changed {
+    /// The object's state, which `Object::state` reads.
+    State,
+    /// How many MUs the object holds.
+    Mus,
+    /// A Station's process time.
+    ProcessTime,
+    /// The MU's value of an attribute.
+    Attribute(Attribute),
+}
+
+/// An MU attribute, as a call names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attribute(u32);
+
+impl Attribute {
+    /// Whether it is the attribute of this name.
+    pub fn is(self, name: &str) -> bool {
+        sys::find_attribute(name) == self.0 as i32
+    }
+
+    pub fn id(self) -> u32 {
+        self.0
+    }
 }
 
 /// A call of a hook function.
@@ -196,6 +233,21 @@ impl Call {
             4 => CallKind::BeforeInit,
             5 => CallKind::AfterInit,
             6 => CallKind::BeforeReset,
+            8 => {
+                let value = match (kind >> 8) & 0xff {
+                    0 => Changed::State,
+                    1 => Changed::Mus,
+                    2 => Changed::ProcessTime,
+                    _ => Changed::Attribute(Attribute((kind as u32) >> 16)),
+                };
+                let entry = extra & 0xffff;
+                let holds = match extra >> 16 {
+                    1 => Some(false),
+                    2 => Some(true),
+                    _ => None,
+                };
+                CallKind::Changed { entry: (entry != 0xffff).then_some(entry as usize), value, holds }
+            }
             _ => CallKind::AfterReset,
         };
         Call { kind, object: some_id(object).map(Object), mu: some_id(mu).map(Mu) }
@@ -615,7 +667,7 @@ macro_rules! hook {
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LINE: &str = concat!("1|", stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), ",",)* ")\n");
+                const LINE: &str = concat!("1.1|", stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), ",",)* ")\n");
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
                 static DECLARED: [u8; LINE.len()] = $crate::__bytes::<{ LINE.len() }>(LINE);

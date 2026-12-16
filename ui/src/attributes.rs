@@ -82,6 +82,10 @@ pub fn summary(value: &Value) -> String {
         if let Some(point) = value.get("asked_on_entry").and_then(Value::as_str) {
             line += &format!(", asked on entry at {}", point.replace('_', " "));
         }
+        // An observer's entries (ADR 0038).
+        if let Some(entries) = value.get("when").and_then(Value::as_array) {
+            line += &format!(" when {}", entries.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+        }
         if let Some(then) = value.get("default") {
             line += &format!("; else {}", summary(then));
         }
@@ -396,6 +400,8 @@ pub struct Form {
     pub time_rules: Option<String>,
     /// For a hook on entry or exit (ADR 0029): its function, parameters and trigger points.
     pub hook: Option<HookForm>,
+    /// For an observer (ADR 0038): its function, parameters and the rows of its `when`.
+    pub observer: Option<crate::observer::ObserverForm>,
 }
 
 /// The names of the open model that forms offer to choose from.
@@ -860,7 +866,7 @@ impl Form {
                 form: Form::new("failure", Some(profile)),
             })
             .collect();
-        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
+        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The profiles as a model file writes them, each with its stream. An empty list is none at
@@ -1078,8 +1084,10 @@ impl Form {
         let parts = if time_rules.is_some() { vec![part("", text_of(value.and_then(|value| value.get("default"))))] } else { parts };
         // A hook on entry or exit: its function and parameters instead of parts.
         let hook = matches!(attribute, "on_entry" | "on_exit").then(|| HookForm::hook(value));
-        let parts = if hook.is_some() { Vec::new() } else { parts };
-        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules, hook }
+        // An observer: its function, parameters and entries instead of parts.
+        let observer = (attribute == "on_change").then(|| crate::observer::ObserverForm::from_value(value));
+        let parts = if hook.is_some() || observer.is_some() { Vec::new() } else { parts };
+        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules, hook, observer }
     }
 
     /// The fields for `attribute`, whatever it is: state notes need the `states` the object can be
@@ -1104,6 +1112,13 @@ impl Form {
                 let mut form = Form::new(attribute, value);
                 if let Some(hook) = form.hook.as_mut() {
                     hook.declare(&names.functions, &names.instances);
+                }
+                form
+            }
+            "on_change" => {
+                let mut form = Form::new(attribute, value);
+                if let Some(observer) = form.observer.as_mut() {
+                    observer.declare(&names.functions, &names.instances);
                 }
                 form
             }
@@ -1150,7 +1165,7 @@ impl Form {
             functions: Vec::new(),
             objects: Vec::new(),
         };
-        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
+        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The fields for state notes: one per state the object can be in, labelled with the state and
@@ -1160,7 +1175,7 @@ impl Form {
             .iter()
             .map(|state| part(state.label(), value.and_then(|notes| notes.get(state.name())).and_then(Value::as_str).unwrap_or_default()))
             .collect();
-        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None }
+        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The states a state notes form has a field for.
@@ -1405,6 +1420,7 @@ impl Form {
             }
             "work_plan" => self.plan.as_ref().map_or(Ok(json!([])), PlanRows::value),
             "on_entry" | "on_exit" => self.hook.as_ref().map_or(Ok(Value::Null), HookForm::hook_value),
+            "on_change" => self.observer.as_ref().map_or(Ok(Value::Null), crate::observer::ObserverForm::value),
             "exits" => Ok(self.exits.as_ref().map_or(json!({}), ExitLists::value)),
             // None is no detour, which a model file says by leaving it out.
             "detour" if text(0).is_empty() => Ok(Value::Null),
@@ -1438,6 +1454,9 @@ impl Form {
         }
         if let Some(hook) = &self.hook {
             return hook.matches_hook(value);
+        }
+        if let Some(observer) = &self.observer {
+            return observer.matches(value);
         }
         if self.attribute == "exits" {
             // Each side's names are a set, and a side listing none lists nothing.
@@ -1516,6 +1535,9 @@ pub struct HookForm {
     pub functions: Vec<CodeFunction>,
     /// The model's instances, which a parameter of type object names.
     pub objects: Vec<String>,
+    /// Whether none can be chosen, taking the code off: a hook's or an observer's, never a
+    /// distribution's, whose Code tick does that.
+    pub optional: bool,
 }
 
 /// Trigger points as a model file names them, with their labels.
@@ -1530,7 +1552,7 @@ fn parameter_text(value: &Value) -> String {
 }
 
 /// Numbers compared as numbers, so `1` and `1.0` are the same value.
-fn loosely(value: Value) -> Value {
+pub(crate) fn loosely(value: Value) -> Value {
     match value {
         Value::Number(number) => number.as_f64().map_or(Value::Number(number), |x| json!(x)),
         Value::Array(items) => Value::Array(items.into_iter().map(loosely).collect()),
@@ -1550,7 +1572,7 @@ impl HookForm {
             .flatten()
             .map(|(name, value)| HookParameter { name: name.clone(), ty: String::new(), text: parameter_text(value), given: Some(value.clone()) })
             .collect();
-        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Vec::new() }
+        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Vec::new(), optional: at.is_some() }
     }
 
     /// The fields of a hook on entry or exit, `{"code": {…}, "at": [...]}`, or of none.
@@ -1561,6 +1583,12 @@ impl HookForm {
             None => [false, true, false],
         };
         HookForm::of_call(value.and_then(|value| value.get("code")), Some(at))
+    }
+
+    /// The fields of an observer's call (ADR 0038), `{"function": …, "with": {…}}`, or of none,
+    /// which has no trigger points.
+    pub fn observer(call: Option<&Value>) -> HookForm {
+        HookForm { optional: true, ..HookForm::of_call(call, None) }
     }
 
     /// The fields of a distribution by code, `{"code": {…}, "asked_on_entry": …}`.

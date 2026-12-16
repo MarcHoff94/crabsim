@@ -75,6 +75,15 @@ pub struct SimulationRun {
     hook_table: Option<Arc<HookTable>>,
     /// A failure of the hooks around Reset, which can't fail, reported by the next Init.
     hook_error: Option<RunError>,
+    /// The objects observers watch, with their values when last looked at (ADR 0038): `None` for
+    /// a run without, which pays one check of it per event.
+    observing: Option<Box<crate::observers::Observing>>,
+    /// Whether Init has ended, so observers call: an MU class's too, which `observing` doesn't
+    /// hold (nothing calls at Init, ADR 0038). Defensive for MU classes, and untested: no MU with
+    /// declared attributes exists during Init today.
+    observed: bool,
+    /// The occurrences before it hold nothing recorded only for observers (ADR 0038).
+    unkept_from: usize,
     /// The end of the measuring period in progress, or the end of time without periods, so
     /// checking for one costs the per-event path a single comparison.
     period_end: SimTime,
@@ -115,6 +124,9 @@ impl SimulationRun {
             hooks: None,
             hook_table: None,
             hook_error: None,
+            observing: None,
+            observed: false,
+            unkept_from: 0,
             period_end: SimTime::MAX,
             watched: Vec::new(),
             stretch_next: SimTime::MAX,
@@ -156,7 +168,7 @@ impl SimulationRun {
             self.stretch_next = SimTime::ZERO;
         }
         self.expectations.get_or_insert_with(Box::default).times = Some(table);
-        self.context = self.default_context();
+        self.set_context(self.default_context());
     }
 
     /// Checks every MU entering these objects against these limits on which MUs each takes
@@ -198,8 +210,9 @@ impl SimulationRun {
                 *distribution = Distributing::Code(Box::new(crate::hooks::Coded::new(function, builtin)));
             }
         }
+        self.observing = crate::observers::Observing::new(&table, &self.objects);
         self.hook_table = Some(Arc::new(table));
-        self.context = self.default_context();
+        self.set_context(self.default_context());
         self.hooks = Some(hooks);
     }
 
@@ -228,7 +241,7 @@ impl SimulationRun {
 
     /// A context for events from now on, handing out MU ids from `first_mu_id`.
     fn new_context(&self, first_mu_id: u32) -> EventContext {
-        EventContext::new(first_mu_id, self.recording)
+        EventContext::new(first_mu_id, self.context_recording())
             .with_routing(self.routing.clone())
             .with_hooks(self.hook_table.clone())
             .with_watches(
@@ -258,7 +271,7 @@ impl SimulationRun {
     pub fn count_mu_classes(&mut self, groups: Vec<Vec<crate::flows::MuKindId>>) {
         self.expectations.get_or_insert_with(Box::default).classes =
             (!groups.is_empty()).then(|| crate::mu_classes::ClassCounts::new(&groups));
-        self.context = self.default_context();
+        self.set_context(self.default_context());
     }
 
     /// Lets the run's MUs carry others (ADR 0036): a carrier of each MU kind carries up to its
@@ -266,14 +279,14 @@ impl SimulationRun {
     pub(crate) fn attach_loads(&mut self, capacities: Vec<u32>) {
         self.expectations.get_or_insert_with(Box::default).loads =
             Some(crate::loads::Loads::new(Arc::new(capacities)));
-        self.context = self.default_context();
+        self.set_context(self.default_context());
     }
 
     /// Gives the run's MUs attributes (ADR 0036): each made with its class's defaults and its
     /// Source's values. Only a model declaring some has a table of values.
     pub(crate) fn attach_values(&mut self, declared: crate::attributes::Declared) {
         self.expectations.get_or_insert_with(Box::default).values = Some(crate::attributes::MuValues::new(Arc::new(declared)));
-        self.context = self.default_context();
+        self.set_context(self.default_context());
     }
 
     /// Gives every object routing by destination its table of which exits reach each
@@ -310,7 +323,37 @@ impl SimulationRun {
     /// part of a run's progress, so Reset leaves it alone.
     pub fn set_recording(&mut self, recording: Recording) {
         self.recording = recording;
-        self.context.set_recording(recording);
+        self.context.set_recording(self.context_recording());
+    }
+
+    /// Puts a new context in place, which holds no occurrences yet.
+    fn set_context(&mut self, context: EventContext) {
+        self.context = context;
+        self.unkept_from = 0;
+    }
+
+    /// Drops the occurrences recorded only for observers since it last did (ADR 0038).
+    fn drop_unkept(&mut self) {
+        let recording = self.context_recording();
+        if !self.recording.covers(recording) {
+            self.context.drop_since(self.unkept_from, self.recording);
+        }
+        self.unkept_from = self.context.occurrence_count();
+    }
+
+    /// Hands over what was recorded, without what was recorded only for observers.
+    fn take_occurrences(&mut self) -> Vec<Occurrence> {
+        if self.observing.is_some() || cfg!(feature = "check-reports") {
+            self.drop_unkept();
+        }
+        self.unkept_from = 0;
+        self.context.take_occurrences()
+    }
+
+    /// What the run records: what it was asked to, and with observed objects the occurrences
+    /// that say where values may have changed (ADR 0038).
+    fn context_recording(&self) -> Recording {
+        if self.observing.is_some() || cfg!(feature = "check-reports") { self.recording.and(Recording::CHANGES) } else { self.recording }
     }
 
     /// Starts every object's statistics afresh from the current time, such as at the end of a
@@ -408,6 +451,10 @@ impl SimulationRun {
                 }
                 // A weighted object may weigh it.
                 self.rank_successors();
+                // An observer of it is called as the run goes on.
+                if self.observing.is_some() {
+                    self.look();
+                }
                 Ok(())
             }
             Some(_) => Err(RunError::NotAStation(id)),
@@ -434,7 +481,7 @@ impl SimulationRun {
         if let Some(error) = self.hook_error.take() {
             return Err(error);
         }
-        self.context = self.default_context();
+        self.set_context(self.default_context());
         self.context.time = SimTime::ZERO;
         self.context.record(OccurrenceKind::RunInitialised);
         self.lifecycle(Lifecycle::BeforeInit)?;
@@ -462,8 +509,13 @@ impl SimulationRun {
             self.run_calls()?;
         }
         self.lifecycle(Lifecycle::AfterInit)?;
+        // Observers call only at changes after Init.
+        if let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) {
+            observing.settle(table, &self.objects);
+        }
+        self.observed = true;
         self.start_periods();
-        Ok(self.context.take_occurrences())
+        Ok(self.take_occurrences())
     }
 
     /// Calls the model's hook at this moment of the run's life, if it has one, and whatever its
@@ -473,6 +525,49 @@ impl SimulationRun {
             self.context.note(HookCall { function, kind: CallKind::Lifecycle(moment) });
         }
         if self.context.has_calls() { self.run_calls() } else { Ok(()) }
+    }
+
+    /// Notes the calls of observers whose values changed since they last looked (ADR 0038). Cold:
+    /// only a run with observed objects comes here.
+    #[cold]
+    #[inline(never)]
+    fn look(&mut self) {
+        let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) else { return };
+        let context = &mut self.context;
+        observing.look(table, &self.objects, &mut |call| context.note(call));
+    }
+
+    /// Every object whose values changed in the event on `object` is it or named by one of the
+    /// event's occurrences, which observers rely on (ADR 0038).
+    #[cfg(feature = "check-reports")]
+    fn check_reports(&self, before: &[crate::observers::Values], object: u32, start: usize, event: &EventType) {
+        let named: Vec<u32> = self.context.occurrences_since(start).iter().flat_map(|occurrence| occurrence.kind.objects()).flatten().collect();
+        for (id, (before, after)) in before.iter().zip(self.objects.iter().map(crate::observers::Values::of)).enumerate() {
+            let id = id as u32;
+            assert!(*before == after || id == object || named.contains(&id), "{event:?} at object {object} changed object {id} ({:?}) from {before:?} to {after:?}, and no occurrence says so", self.objects[id as usize].kind());
+        }
+    }
+
+    /// Where this event's occurrences will start, after dropping those recorded only for observers
+    /// since the last event, by calls of code.
+    #[cold]
+    #[inline(never)]
+    fn reports_start(&mut self) -> usize {
+        self.drop_unkept();
+        self.context.occurrence_count()
+    }
+
+    /// As `look`, after an event on `object` whose occurrences start at `start`: only at the
+    /// observed objects among it and those its occurrences name, the rest of which go.
+    #[cold]
+    #[inline(never)]
+    fn look_reported(&mut self, object: u32, start: usize) {
+        let Some(observing) = self.observing.as_mut() else { return };
+        observing.note_reported(object, self.context.occurrences_since(start));
+        self.drop_unkept();
+        let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) else { return };
+        let context = &mut self.context;
+        observing.look_reported(table, &self.objects, &mut |call| context.note(call));
     }
 
     /// A timer user code started has come: its function is called.
@@ -533,6 +628,10 @@ impl SimulationRun {
                     self.record_code_decision(*object, mu, read, decision);
                 }
                 self.deliver(*object, mu.id, decision, &call)?;
+            }
+            // What the call did may have changed what observers watch.
+            if self.observing.is_some() {
+                self.look();
             }
         }
         match hit {
@@ -740,7 +839,7 @@ impl SimulationRun {
     /// Hands over whatever has been recorded and not yet returned. Only an advance cut short by
     /// a panic leaves anything behind.
     pub(crate) fn take_recorded(&mut self) -> Vec<Occurrence> {
-        self.context.take_occurrences()
+        self.take_occurrences()
     }
 
     /// About how much memory a clone of this run takes.
@@ -751,16 +850,18 @@ impl SimulationRun {
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
         let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes);
+        let observing = self.observing.as_ref().map_or(0, |observing| observing.bytes());
         (size_of::<SimulationRun>()
             + objects
             + periods
             + loads
+            + observing
             + self.queue.len() * size_of::<ScheduledEvent>()) as u64
     }
 
     /// Hands over everything an advance recorded, however it ended.
     fn hand_over<T>(&mut self, outcome: Result<T, RunError>) -> Result<(T, Vec<Occurrence>), AdvanceFailure> {
-        let occurrences = self.context.take_occurrences();
+        let occurrences = self.take_occurrences();
         match outcome {
             Ok(value) => Ok((value, occurrences)),
             Err(error) => Err(AdvanceFailure { error, occurrences }),
@@ -791,11 +892,15 @@ impl SimulationRun {
         self.counted_time = SimTime::ZERO;
         self.events_at_this_time = 0;
         self.initialised = false;
+        self.observed = false;
+        if let Some(observing) = &mut self.observing {
+            observing.sleep();
+        }
         self.statistics_since = SimTime::ZERO;
         self.periods = None;
         self.period_end = SimTime::MAX;
         self.clear_stretches();
-        self.context = self.default_context();
+        self.set_context(self.default_context());
         self.rank_successors();
         if let Some(hooks) = &mut self.hooks {
             hooks.clear();
@@ -955,6 +1060,10 @@ impl SimulationRun {
                 _ => Err(RunError::UnknownObject(event.object_id)),
             };
         }
+        // A run with observed objects takes a path of its own, so the others pay one check.
+        if self.observing.is_some() || cfg!(feature = "check-reports") {
+            return self.process_observed(event, index);
+        }
         let (before, from_object) = self.objects.split_at_mut(index);
         let (object, after) = from_object.split_at_mut(1);
         let mut others = OtherObjects::new(before, after);
@@ -969,6 +1078,36 @@ impl SimulationRun {
             self.push_event(self.time + new_event.exec_time, new_event.eventtype, new_event.object_id);
         }
         self.context.return_scheduled(scheduled);
+        if self.context.has_calls() {
+            return self.run_calls();
+        }
+        Ok(())
+    }
+
+    /// As the end of `process`, in a run with observed objects: the event's occurrences tell
+    /// which of them to look at again (ADR 0038). Cold, so the per-event path of other runs stays
+    /// as it was.
+    #[cold]
+    #[inline(never)]
+    fn process_observed(&mut self, event: ScheduledEvent, index: usize) -> Result<(), RunError> {
+        let start = self.reports_start();
+        #[cfg(feature = "check-reports")]
+        let values: Vec<crate::observers::Values> = self.objects.iter().map(crate::observers::Values::of).collect();
+        let (before, from_object) = self.objects.split_at_mut(index);
+        let (object, after) = from_object.split_at_mut(1);
+        let mut others = OtherObjects::new(before, after);
+        let outcome = object[0].execute_event(&mut self.context, &event.eventtype, &mut others);
+        if outcome.is_err() {
+            let scheduled = self.context.take_scheduled();
+            self.context.return_scheduled(scheduled);
+            return Err(self.failure(event.object_id));
+        }
+        #[cfg(feature = "check-reports")]
+        self.check_reports(&values, event.object_id, start, &event.eventtype);
+        self.queue_scheduled();
+        if self.observing.is_some() {
+            self.look_reported(event.object_id, start);
+        }
         if self.context.has_calls() {
             return self.run_calls();
         }
@@ -1172,7 +1311,46 @@ impl HookRun<'_> {
         self.allow(false)?;
         self.holder(mu)?;
         let values = self.run.context.values_mut().ok_or_else(|| Refusal::new("the model's MU classes have no attributes"))?;
-        if values.set(mu, attribute, value) { Ok(()) } else { Err(Refusal::new(format!("MU {mu}'s class has no attribute {attribute}"))) }
+        let before = values.get(mu, attribute);
+        if !values.set(mu, attribute, value) {
+            return Err(Refusal::new(format!("MU {mu}'s class has no attribute {attribute}")));
+        }
+        if let Some(before) = before {
+            self.observe_value(mu, attribute, before, value);
+        }
+        Ok(())
+    }
+
+    /// Notes the calls the MU's class's observer makes for its value changing (ADR 0038), which
+    /// run after this call.
+    fn observe_value(&mut self, mu: u32, attribute: crate::attributes::AttributeId, before: f64, after: f64) {
+        if !self.run.observed {
+            return;
+        }
+        let Some(table) = self.run.hook_table.clone() else { return };
+        if !table.observes_mus() {
+            return;
+        }
+        let Some((object, unit)) = self.mu_copy(mu) else {
+            debug_assert!(false, "MU {mu} set a value but its holder doesn't hold it");
+            return;
+        };
+        let Some(observer) = table.mu_kind_observer(unit.kind()) else { return };
+        for call in crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) {
+            self.run.context.note(call);
+        }
+    }
+
+    /// The object holding the MU, or carrying it at any depth, and a copy of it.
+    fn mu_copy(&self, mu: u32) -> Option<(u32, crate::flows::MoveableUnit)> {
+        let object = self.location(mu)?;
+        if let Some(loads) = self.run.context.loads() {
+            if let Some(carrier) = loads.carrier_of(mu) {
+                return loads.find(carrier, mu).map(|carried| (object, carried.mu.clone()));
+            }
+        }
+        let held = &self.run.objects[object as usize];
+        (0..held.glance().held).filter_map(|index| held.held_mu(index)).find(|unit| unit.id == mu).map(|unit| (object, unit.clone()))
     }
 
     /// Takes the MU out of the object holding it, whatever it is doing, and loads it onto the

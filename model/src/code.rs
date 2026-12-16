@@ -46,6 +46,8 @@ struct Named<'m> {
     /// Its pointer, up to and including `code`.
     pointer: String,
     name: Option<String>,
+    /// An observer's: its module must have been built with observers' calls (ADR 0038).
+    observes: bool,
 }
 
 impl Model {
@@ -78,7 +80,7 @@ impl Model {
         }
         for (key, _, call) in self.hooks.each() {
             if let Some(call) = call {
-                calls.push(Named { call, pointer: format!("/hooks/{key}/code"), name: None });
+                calls.push(Named { call, pointer: format!("/hooks/{key}/code"), name: None, observes: false });
             }
         }
         calls
@@ -144,6 +146,17 @@ impl Model {
         let ids = self.instance_ids();
         let mut problems = Vec::new();
         for named in self.code_calls() {
+            // A module built before observers would read an observer's call as another (ADR 0038).
+            if named.observes
+                && let Some(module) = named.call.function.split_once('.').and_then(|(module, _)| library.module(module))
+                && module.addition() < crabsim_code::OBSERVERS_ADDITION
+            {
+                problems.push(Problem {
+                    pointer: format!("{}/function", named.pointer),
+                    name: named.name.clone(),
+                    message: format!("code module `{}` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name()),
+                });
+            }
             if let Err(found) = library.bind(&named.call.function, &named.call.with, &|name| ids.get(name).copied()) {
                 for problem in found {
                     let pointer = match &problem.parameter {
@@ -206,8 +219,27 @@ impl Model {
                 hooks.distribution = Some(bind(&code.code));
                 hooks.distribution_on_entry = code.asked_on_entry;
             }
+            if let Some(on_change) = &attributes.on_change {
+                let observes = crate::observe::Observes::Object { built_in: resolved.built_in };
+                let observer = self.observer(on_change, &observes, bind(&on_change.code));
+                hooks.on_change = Some(description.add_observer(observer));
+            }
             if hooks != ObjectHooks::default() {
                 description.set_object_hooks(index as u32, hooks);
+            }
+        }
+        // Each MU kind gets its class's observer, one for each class however many kinds it has.
+        let mut observers: HashMap<&str, Option<crabsim::ObserverId>> = HashMap::new();
+        for (kind, class) in mu_classes.iter().enumerate() {
+            let observer = *observers.entry(class.as_str()).or_insert_with(|| {
+                let resolved = self.resolve_class(class)?;
+                let on_change = resolved.attributes.on_change.as_ref()?;
+                let attributes = resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect();
+                let observer = self.observer(on_change, &crate::observe::Observes::Mus { attributes }, bind(&on_change.code));
+                Some(description.add_observer(observer))
+            });
+            if observer.is_some() {
+                description.set_mu_kind_observer(kind as crabsim::MuKindId, observer);
             }
         }
         for (_, moment, call) in self.hooks.each() {
@@ -220,6 +252,17 @@ impl Model {
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)
+    }
+
+    /// An observer as the engine runs it, its entries checked (`observer_problems`).
+    fn observer(&self, on_change: &crate::ChangeHook, observes: &crate::observe::Observes<'_>, function: u32) -> crabsim::Observer {
+        let table = self.mu_attribute_table();
+        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
+        let entries = match &on_change.when {
+            Some(when) => when.iter().map(|entry| crate::observe::observation(entry, observes, &table, &text_problem).expect("checked: every entry fits")).collect(),
+            None => crate::observe::every_value(observes, &table),
+        };
+        crabsim::Observer { function, entries, listed: on_change.when.is_some() }
     }
 
     /// The model built with its code, loaded as `load_code` does: every problem with the code, or
@@ -237,11 +280,14 @@ impl Model {
 fn push_calls<'m>(calls: &mut Vec<Named<'m>>, attributes: &'m crate::Attributes, owner: String, name: &str) {
     for (key, hook) in [("on_entry", &attributes.on_entry), ("on_exit", &attributes.on_exit)] {
         if let Some(hook) = hook {
-            calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()) });
+            calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()), observes: false });
         }
     }
     if let Some(DistributionStrategy::Code(code)) = &attributes.distribution {
-        calls.push(Named { call: &code.code, pointer: format!("{owner}/attributes/distribution/code"), name: Some(name.to_string()) });
+        calls.push(Named { call: &code.code, pointer: format!("{owner}/attributes/distribution/code"), name: Some(name.to_string()), observes: false });
+    }
+    if let Some(hook) = &attributes.on_change {
+        calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/on_change/code"), name: Some(name.to_string()), observes: true });
     }
 }
 

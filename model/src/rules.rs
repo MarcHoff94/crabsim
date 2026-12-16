@@ -207,12 +207,12 @@ fn reading(text: &str) -> Result<(Named, &str), String> {
     Ok((Named { name: name.to_string(), figure, scope, last_written }, rest))
 }
 
-fn comparison(text: &str) -> Option<(Comparison, &str)> {
+pub(crate) fn comparison(text: &str) -> Option<(Comparison, &str)> {
     let text = text.trim_start();
     COMPARISONS.iter().find(|(written, _)| text.starts_with(written)).map(|(written, comparison)| (*comparison, text[written.len()..].trim()))
 }
 
-fn written(comparison: Comparison) -> &'static str {
+pub(crate) fn written(comparison: Comparison) -> &'static str {
     COMPARISONS.iter().find(|(_, found)| *found == comparison).map(|(written, _)| *written).expect("every comparison is written")
 }
 
@@ -325,8 +325,10 @@ fn mu_condition(rest: &str) -> Result<Cond, String> {
 pub(crate) fn attribute_value(reader: &str, name: &str, kind: crate::AttributeType, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
     use crate::AttributeType;
     let kind_name = crate::attribute_type_name(kind);
+    // An observer of an MU class names its attributes bare (ADR 0038).
+    let named = if reader.is_empty() { name.to_string() } else { format!("{reader}.{name}") };
     if matches!(kind, AttributeType::Bool | AttributeType::Text) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
-        return Err(format!("`{reader}.{name}` is a {kind_name}, compared with = or !="));
+        return Err(format!("`{named}` is a {kind_name}, compared with = or !="));
     }
     let read = match kind {
         AttributeType::Int | AttributeType::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(crate::MuValue::Number),
@@ -339,7 +341,7 @@ pub(crate) fn attribute_value(reader: &str, name: &str, kind: crate::AttributeTy
         AttributeType::Text => Some(crate::MuValue::Text(value.to_string())),
     };
     let article = if kind == AttributeType::Int { "an" } else { "a" };
-    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{reader}.{name}`, which is {article} {kind_name}"))
+    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{named}`, which is {article} {kind_name}"))
 }
 
 fn action(text: &str) -> Result<Act, String> {
@@ -621,7 +623,7 @@ pub(crate) fn compare(comparison: Comparison) -> Compare {
     }
 }
 
-fn state_name(state: State) -> Option<StateName> {
+pub(crate) fn state_name(state: State) -> Option<StateName> {
     Some(match state {
         State::Busy | State::Holding => StateName::Busy,
         State::Blocked => StateName::Blocked,

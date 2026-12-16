@@ -186,6 +186,9 @@ impl Inspector {
                 .iter()
                 .map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names)))
                 .collect();
+            if let Some(class) = workspace.class_of(name) {
+                workspace.observe(&mut self.forms, &[class]);
+            }
         }
         self.attributes = Some(read);
         self.refused = None;

@@ -28,7 +28,7 @@ Run experiments with `start_run` in this models folder, never in a scratch copy,
 A hook runs at every MU, distribution or timer it is on, millions of times in a long run, so how you write it decides how long the user waits. Read `.crabsim/format/code.md` first.
 
 - **Find objects once.** Give them as `Object` parameters in `with`, or find each by name once and keep it in the module's state. Never build names with `format!` and `find` them on every call.
-- **React, don't poll.** Act in the hook where the change happens: on entry, on exit or in a distribution. Calling yourself back with a timer every second to see whether a station failed or a buffer filled is 2.6 million calls in 30 days, and can take most of the run. Keep timers for what happens at a time of its own, such as a shift.
+- **React, don't poll.** Act in the hook where the change happens: on entry, on exit or in a distribution. To react to a station failing or a buffer filling, give the object an `on_change` observer with a `when` condition, such as `state = failed` or `mus >= 8`, which is called only as it turns. Calling yourself back with a timer every second to look is 2.6 million calls in 30 days, and can take most of the run. Keep timers for what happens at a time of its own, such as a shift.
 - **Look after a run.** get_performance gives each function's calls and cost against the engine's, and run_results' findings name a timer that fires often for the model's events. If code takes much of the run, make it cheaper before running longer.
 
 ## crabsim's CLI

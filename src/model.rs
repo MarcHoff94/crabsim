@@ -879,6 +879,17 @@ impl ModelDescription {
         }
     }
 
+    /// Adds an observer (ADR 0038), for `ObjectHooks::on_change` and `set_mu_kind_observer` to
+    /// name.
+    pub fn add_observer(&mut self, observer: crate::hooks::Observer) -> crate::hooks::ObserverId {
+        self.hook_table.add_observer(observer)
+    }
+
+    /// Gives every MU of the kind an observer of its attributes (ADR 0038).
+    pub fn set_mu_kind_observer(&mut self, kind: MuKindId, observer: Option<crate::hooks::ObserverId>) {
+        self.hook_table.set_mu_kind_observer(kind, observer);
+    }
+
     /// Sets the model's hook at a moment of a run's life.
     pub fn set_lifecycle_hook(&mut self, moment: crate::hooks::Lifecycle, function: Option<crate::hooks::HookFunction>) {
         self.hook_table.set_lifecycle(moment, function);

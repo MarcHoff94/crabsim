@@ -4,7 +4,7 @@
 use crate::debug::Debugging;
 use crate::host::Host;
 use crate::lines::LineInfo;
-use crate::{Options, Signature, INTERFACE_VERSION};
+use crate::{Options, Signature, INTERFACE_ADDITION, INTERFACE_VERSION};
 use std::sync::Arc;
 use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, Extern, InstancePre, Linker, Memory, ModulePC, Mutability, Store, StoreContextMut, Trap, TypedFunc};
 
@@ -36,6 +36,8 @@ pub(crate) struct Compiled {
     engine: Engine,
     pre: InstancePre<StoreData>,
     pub(crate) signatures: Vec<Signature>,
+    /// The interface's additions it was built with (`INTERFACE_ADDITION`).
+    pub(crate) addition: u32,
     /// The mutable globals it exports, which a checkpoint copies with its memory.
     mutable_globals: Vec<String>,
     has_initialize: bool,
@@ -165,11 +167,16 @@ impl Runtime {
             }
         }
         let mut signatures: Vec<Signature> = Vec::new();
+        let mut addition = INTERFACE_ADDITION;
         for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
             let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
-            if version.trim() != INTERFACE_VERSION.to_string() {
-                return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}: build it again against this crabsim's crabsim-guest", version.trim()));
+            // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
+            let (major, minor) = version.trim().split_once('.').unwrap_or((version.trim(), "0"));
+            let minor = minor.parse::<u32>().ok().filter(|&minor| minor <= INTERFACE_ADDITION);
+            if major != INTERFACE_VERSION.to_string() || minor.is_none() {
+                return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
             }
+            addition = addition.min(minor.unwrap_or(0));
             let signature = Signature::parse(text)?;
             if signatures.iter().any(|other| other.name == signature.name) {
                 return Err(format!("declares the function `{}` twice", signature.name));
@@ -221,7 +228,7 @@ impl Runtime {
         }
         let pre = self.linker.instantiate_pre(&module).map_err(|error| format!("can't be instantiated: {error:#}"))?;
         let lines = if self.debug { LineInfo::read(bytes, &format!("{EXPORT_PREFIX}{}", signatures[0].name)).map(Arc::new) } else { None };
-        Ok(Compiled { engine: self.engine.clone(), pre, signatures, mutable_globals: exported_mutable, has_initialize, module, lines })
+        Ok(Compiled { engine: self.engine.clone(), pre, signatures, addition, mutable_globals: exported_mutable, has_initialize, module, lines })
     }
 }
 

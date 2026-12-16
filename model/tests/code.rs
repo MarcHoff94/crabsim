@@ -234,6 +234,31 @@ fn an_observers_entries_are_checked_against_what_it_observes() {
 }
 
 #[test]
+fn one_entry_is_checked_as_a_form_types_it() {
+    let mut file = every_nth();
+    file["classes"] = json!([
+        { "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "quality": { "type": "text", "default": "good" }, "order": { "type": "int" } } } }
+    ]);
+    file["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
+    file["instances"][0]["attributes"]["mu_class"] = json!("Part");
+    let model = load(&file.to_string()).unwrap();
+    let problem = |class: &str, entry: &str| model.observer_entry_problem(class, entry);
+    for fits in ["state in failed, blocked", "mus >= 3", "process_time > 90s", "state"] {
+        assert_eq!(problem("Station", fits), None, "{fits}");
+    }
+    assert_eq!(problem("Station", "state = holding").as_deref(), Some("a Station is never holding"));
+    assert_eq!(problem("Drain", "process_time > 1s").as_deref(), Some("a Drain has no process time"));
+    assert_eq!(problem("Station", "state =").as_deref(), Some("`state =` names no state"));
+    assert_eq!(problem("Part", "quality = scrap"), None);
+    assert_eq!(problem("Part", "order >= 2"), None);
+    assert!(problem("Part", "quality = scarp").is_some_and(|problem| problem.contains("scarp")));
+    assert!(problem("Part", "colour").is_some_and(|problem| problem.starts_with("the MU class has no attribute `colour`")));
+    // A class that isn't there has nothing to fit: only the entry's form is checked.
+    assert_eq!(problem("Nowhere", "mus >= 3"), None);
+    assert!(problem("Nowhere", "mus >=").is_some());
+}
+
+#[test]
 fn an_observer_runs_with_its_code() {
     let folder = folder("observer");
     let mut file = every_nth();

@@ -118,6 +118,16 @@ pub(crate) enum Observes<'a> {
     Mus { attributes: Vec<String> },
 }
 
+/// What an observer on a resolved class observes: each MU of an MU class, with its attributes,
+/// or an object of its built-in class.
+fn observes(resolved: &crate::Resolved) -> Observes<'static> {
+    if resolved.built_in == crate::BUILT_IN_MU_CLASS {
+        Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
+    } else {
+        Observes::Object { built_in: resolved.built_in }
+    }
+}
+
 /// The entry as the engine watches it, or why it doesn't fit what it observes.
 pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Observation, String> {
     let value = entry.value();
@@ -230,14 +240,24 @@ impl crate::Model {
         }
         for (index, class) in self.classes.iter().enumerate() {
             let Some(resolved) = self.resolve_class(&class.name) else { continue };
-            let observes = if resolved.built_in == crate::BUILT_IN_MU_CLASS {
-                Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
-            } else {
-                Observes::Object { built_in: resolved.built_in }
-            };
-            check(&resolved, format!("/classes/{index}"), observes, &class.name);
+            check(&resolved, format!("/classes/{index}"), observes(&resolved), &class.name);
         }
         problems
+    }
+
+    /// Why `entry`, one entry of a `when` as a file writes it, doesn't read or doesn't fit an
+    /// observer on an instance of `class` or on MU class `class`, none when it fits: what
+    /// `load` would say of it, for a form that checks each entry as it is typed. A class that
+    /// doesn't resolve has nothing to fit, so only the entry's form is checked.
+    pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
+        let entry = match Entry::parse(entry) {
+            Ok(entry) => entry,
+            Err(problem) => return Some(problem),
+        };
+        let resolved = self.resolve_class(class)?;
+        let observes = observes(&resolved);
+        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
+        observation(&entry, &observes, &self.mu_attribute_table(), &text_problem).err()
     }
 
     /// The entry of an observer's `when` that made a call, as the file writes it: of the MU

@@ -1158,6 +1158,56 @@ impl Workspace {
             .collect()
     }
 
+    /// What an observer on an instance of `class`, or on MU class `class`, can watch (ADR 0038):
+    /// an object's state, with the states it can be in, its MUs and a Station's process time; an
+    /// MU class's attributes, each with its type and, for text, the texts it can hold. None for a
+    /// class that doesn't resolve.
+    pub fn watchable(&self, class: &str) -> Vec<crate::observer::Watchable> {
+        use crate::observer::{Watch, Watchable};
+        let Some(resolved) = self.model.resolve_class(class) else { return Vec::new() };
+        if resolved.built_in == crabsim_model::BUILT_IN_MU_CLASS {
+            return resolved
+                .attributes
+                .mu_attributes
+                .iter()
+                .flatten()
+                .map(|attribute| {
+                    let texts = if attribute.kind == crabsim::AttributeType::Text { self.model.texts_of(&attribute.name) } else { Vec::new() };
+                    Watchable { name: attribute.name.clone(), kind: Watch::Attribute { kind: attribute.kind, texts } }
+                })
+                .collect();
+        }
+        let mut values = vec![
+            Watchable { name: "state".into(), kind: Watch::State(crabsim_model::State::of(resolved.built_in).to_vec()) },
+            Watchable { name: "mus".into(), kind: Watch::Mus },
+        ];
+        if crabsim_model::Attribute::ProcessTime.applies_to(resolved.built_in) {
+            values.push(Watchable { name: "process_time".into(), kind: Watch::ProcessTime });
+        }
+        values
+    }
+
+    /// Gives an observer's form among `forms` what it can watch and the classes its entries are
+    /// checked as: what an observer on each of `classes` can watch, those of the first that all
+    /// of them can.
+    pub fn observe(&self, forms: &mut std::collections::HashMap<String, crate::attributes::Form>, classes: &[&str]) {
+        let Some(observer) = forms.get_mut("on_change").and_then(|form| form.observer.as_mut()) else { return };
+        let each: Vec<Vec<crate::observer::Watchable>> = classes.iter().map(|class| self.watchable(class)).collect();
+        observer.watchable = each.first().map_or_else(Vec::new, |first| first.iter().filter(|value| each.iter().all(|other| other.contains(value))).cloned().collect());
+        observer.classes = classes.iter().map(|class| class.to_string()).collect();
+    }
+
+    /// The class instance `name` is of, if there is one so named.
+    pub fn class_of(&self, name: &str) -> Option<&str> {
+        self.model.instances.iter().find(|instance| instance.name == name).map(|instance| instance.class.as_str())
+    }
+
+    /// Why an entry of an observer's `when` on an instance of `class`, or on MU class `class`,
+    /// doesn't fit, as the model file's reading says, none when it fits.
+    pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
+        self.model.observer_entry_problem(class, entry)
+    }
+
     /// The built-in class at the root of `class`'s chain, if it has a sound one.
     pub fn built_in_of(&self, class: &str) -> Option<&'static str> {
         self.model.chain(class).map(|(_, built_in)| built_in)

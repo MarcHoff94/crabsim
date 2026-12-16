@@ -118,6 +118,8 @@ pub struct Inspector {
     pub maximized: bool,
     /// Its ? clicked: what the object is, under its title.
     pub explained: bool,
+    /// Which groups of its attributes are open: none when it opens.
+    pub folds: crate::groups::Folds,
 }
 
 impl Inspector {
@@ -134,6 +136,7 @@ impl Inspector {
             mu_shown: None,
             maximized: false,
             explained: false,
+            folds: crate::groups::Folds::default(),
         }
     }
 
@@ -183,6 +186,9 @@ impl Inspector {
                 .iter()
                 .map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names)))
                 .collect();
+            if let Some(class) = workspace.class_of(name) {
+                workspace.observe(&mut self.forms, &[class]);
+            }
         }
         self.attributes = Some(read);
         self.refused = None;

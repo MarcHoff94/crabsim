@@ -250,7 +250,7 @@ pub struct LineOutput {
 pub struct CallOutput {
     /// `<module>.<function>`.
     pub function: String,
-    /// `on_entry`, `on_exit`, `distribution` or `timer`.
+    /// `on_entry`, `on_exit`, `distribution`, `on_change` or `timer`.
     pub hook: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
@@ -265,6 +265,24 @@ pub struct CallOutput {
     /// For a timer: the number it was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<u32>,
+    /// For an observer: what changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<ChangedOutput>,
+}
+
+/// What an observer's call says changed, as the module reads it from `CallKind::Changed`.
+#[derive(Serialize, JsonSchema)]
+pub struct ChangedOutput {
+    /// The value: `state`, `mus`, `process_time` or an MU attribute's name.
+    pub value: String,
+    /// The `when` entry that called, as written, with its place from 0; none without `when`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<u16>,
+    /// For a condition: whether it turned true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -709,7 +727,7 @@ impl Shared {
     fn call(&self, run: &SimulationRun, call: &HookCall) -> CallOutput {
         let function = self.functions.iter().find(|(function, _)| *function == call.function).map(|(_, name)| name.clone()).unwrap_or_else(|| format!("function {}", call.function));
         let hook = HookPoint::of(&call.kind).map_or("lifecycle", hook_name).to_string();
-        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None };
+        let mut output = CallOutput { function, hook, object: None, at: None, to: None, mu: None, data: None, changed: None };
         match &call.kind {
             CallKind::Entry { object, mu, at } => {
                 output.object = Some(self.names.object(*object));
@@ -727,9 +745,18 @@ impl Shared {
                 output.mu = Some(self.mu(run, mu));
             }
             CallKind::Timer { data } => output.data = Some(*data),
-            CallKind::Changed { object, mu, .. } => {
+            CallKind::Changed { object, mu, entry, value, holds } => {
                 output.object = Some(self.names.object(*object));
                 output.mu = mu.as_ref().map(|mu| self.mu(run, mu));
+                let value = match value {
+                    crabsim::Observed::State => "state".to_string(),
+                    crabsim::Observed::Mus => "mus".to_string(),
+                    crabsim::Observed::ProcessTime => "process_time".to_string(),
+                    crabsim::Observed::Attribute(id) => self.names.attribute(*id),
+                };
+                let class = mu.as_ref().map(|mu| self.names.class(mu.kind()));
+                let text = (*entry).and_then(|entry| self.model.observer_entry(*object, class.as_deref(), entry));
+                output.changed = Some(ChangedOutput { value, entry: text, place: *entry, holds: *holds });
             }
             CallKind::Lifecycle(_) => {}
         }

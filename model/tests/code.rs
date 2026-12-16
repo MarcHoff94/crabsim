@@ -184,3 +184,97 @@ fn a_hook_calls_a_library_the_model_names_at_its_version() {
     let (_, problems) = load(&file.to_string()).unwrap().load_code(&folder, Some("line.json"));
     assert!(problems[0].message.contains("ambiguous"), "{problems:?}");
 }
+
+// Observers (ADR 0038).
+
+#[test]
+fn an_observer_is_read_and_written_back_canonical() {
+    let mut file = every_nth();
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["state  in failed,blocked", "mus>=3", "process_time > 90s", "state"] });
+    file["instances"][3]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" } });
+    let model = load(&file.to_string()).unwrap();
+    assert!(model.check().is_empty(), "{:?}", model.check());
+    let saved: Value = serde_json::from_str(&model.save()).unwrap();
+    assert_eq!(saved["instances"][2]["attributes"]["on_change"]["when"], json!(["state in failed, blocked", "mus >= 3", "process_time > 90s", "state"]));
+    assert_eq!(saved["instances"][3]["attributes"]["on_change"], json!({ "code": { "function": "routing.pass" } }), "without `when`, every value");
+}
+
+#[test]
+fn an_observers_entries_are_checked_against_what_it_observes() {
+    let mut file = every_nth();
+    file["classes"] = json!([
+        { "name": "Part", "parent": "MU", "attributes": {
+            "mu_attributes": { "quality": { "type": "text", "default": "good" }, "order": { "type": "int" } },
+            "on_change": { "code": { "function": "routing.pass" }, "when": ["quality = scarp", "order >= 2", "colour", "order"] }
+        } }
+    ]);
+    file["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
+    file["instances"][0]["attributes"]["mu_class"] = json!("Part");
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["state = holding", "mus >= 2.5", "process_time > 90", "queue", "state in failed, blocked"] });
+    file["instances"][4]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["process_time > 1s", "state ="] });
+    let model = load(&file.to_string());
+    let problems = match model {
+        Ok(model) => model.check(),
+        Err(problems) => problems,
+    };
+    let messages = messages(&problems);
+    for expected in [
+        "/instances/2/attributes/on_change/when/0 \"Left\": a Station is never holding",
+        "/instances/2/attributes/on_change/when/1 \"Left\": `mus` is compared with a whole number of MUs, such as `mus >= 3`, not `2.5`",
+        "/instances/2/attributes/on_change/when/2 \"Left\": `process_time` is compared with a time and its unit, such as `process_time > 90s` or `1:30`, not `90`",
+        "/instances/4/attributes/on_change/when/0 \"Drain\": a Drain has no process time",
+        "/instances/4/attributes/on_change/when/1 \"Drain\": `state =` names no state",
+    ] {
+        assert!(messages.iter().any(|message| message == expected), "{expected}\n{messages:#?}");
+    }
+    assert!(messages.iter().any(|message| message.starts_with("/instances/2/attributes/on_change/when/3 \"Left\": `queue` isn't a value of an object")), "{messages:#?}");
+    assert!(messages.iter().any(|message| message.starts_with("/classes/0/attributes/on_change/when/0 \"Part\":") && message.contains("scarp")), "{messages:#?}");
+    assert!(messages.iter().any(|message| message.starts_with("/classes/0/attributes/on_change/when/2 \"Part\": the MU class has no attribute `colour`")), "{messages:#?}");
+    assert!(!messages.iter().any(|message| message.contains("when/4") || message.contains("when/1 \"Part\"") || message.contains("when/3 \"Part\"")), "the rest fit: {messages:#?}");
+}
+
+#[test]
+fn an_observer_runs_with_its_code() {
+    let folder = folder("observer");
+    let mut file = every_nth();
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00:00" } }, "when": ["state = busy"] });
+    let model = load(&file.to_string()).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let options = Options { log: Some(std::sync::Arc::new(move |line: &crabsim_model::crabsim_code::LogLine| sink.lock().unwrap().push(line.to_string()))), ..Options::default() };
+    let mut run = model.to_description_in(&folder, None, options).unwrap().build(0);
+    run.init().unwrap();
+    run.advance_to(secs(600)).unwrap();
+    let lines = lines.lock().unwrap();
+    let observed: Vec<&String> = lines.iter().filter(|line| line.contains("Left")).collect();
+    assert!(observed.len() >= 2, "Left turns busy and back at least once in 10 minutes: {lines:?}");
+}
+
+#[test]
+fn a_module_built_before_observers_cant_be_an_observers() {
+    let folder = folder("old-module");
+    // The module as one built before observers declares its functions: `1|` rather than `1.1|`.
+    let bytes = std::fs::read(folder.join("code/routing.wasm")).unwrap();
+    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.1|").then(|| {
+        let mut bytes = bytes.clone();
+        let mut at = 0;
+        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.1|") {
+            bytes[at + found..at + found + 4].copy_from_slice(b"1  |");
+            at += found + 4;
+        }
+        bytes
+    }).expect("the module declares its functions with addition 1");
+    std::fs::write(folder.join("code/routing.wasm"), old).unwrap();
+    let mut file = every_nth();
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" } });
+    let model = load(&file.to_string()).unwrap();
+    let problems = model.to_description_in(&folder, None, Options::default()).err().expect("refused");
+    assert_eq!(
+        messages(&problems),
+        ["/instances/2/attributes/on_change/code/function \"Left\": code module `routing` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)"]
+    );
+    // Its other hooks run as ever.
+    let mut file = every_nth();
+    file["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.pass" } });
+    assert!(load(&file.to_string()).unwrap().to_description_in(&folder, None, Options::default()).is_ok());
+}

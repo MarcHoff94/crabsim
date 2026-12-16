@@ -169,6 +169,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 | `failures` | any | none | objects |
 | `on_entry` | any | none | code |
 | `on_exit` | any but Drain | none | code |
+| `on_change` | any, and MU classes | none | code |
 | `path`, `direction`, `min_radius`, `max_incline`, `width`, `speed`, `gap`, `accumulating` | Conveyor | see topic | conveyors |
 | `length`, `width`, `speed`, `switch_time`, `release_time`, `exits`, `turns`, `turn_time` | CrossConveyor | see topic | conveyors |
 | `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 0.5, none | mu_classes |
@@ -436,6 +437,15 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - `function` is `<module>.<function>`. `with` gives each parameter the function declares, by name: a whole number, a number, true or false, a time as text, an instance's name, or text.
 - `on_entry` runs as an MU comes in, on any object; `on_exit` as it leaves, after it has moved on, on any object but a Drain. Each is inherited as a whole.
 - `at` lists the trigger points it runs at, each once: `"front"`, `"booking_point"` (the default alone) and `"rear"`. They differ only where a conveyor is at either end of a move; between two objects without geometry all three are one instant.
+- **`on_change`** is an observer: it runs when a value it watches changes at an event, rather than code polling with a timer. On an object it watches `state`, `mus` (the MUs it holds) and `process_time`; on an MU class, each MU's attributes. Its optional `when` lists entries, each a bare value, called at every change of it, or a condition, called as it turns true or false:
+
+  ```json
+  "on_change": { "code": { "function": "lines.react", "with": {} }, "when": ["state in failed, blocked", "mus >= 3", "process_time > 90s"] }
+  ```
+
+  - On an object: `state = failed`, `state != busy`, `state in failed, blocked` or `state not in …` (states as rules' `state` reads them, a stop by hand being `failed`), `mus <cmp> n` and `process_time <cmp> <time>`, with `=`, `!=`, `<`, `<=`, `>`, `>=`. On an MU class: an attribute as rules read `mu.<attr>`, without `mu.`, such as `quality = scrap` or `weight > 12`.
+  - Without `when`, every change of every value it watches calls it. Nothing calls it at Init or as an MU is made, only later changes. It is inherited as a whole, and `syntax on_change` gives the form of an entry.
+  - Watch what you need: a bare `state` on a busy Station is about two calls per MU, a condition only its turns.
 - **A distribution by code** answers one successor, hold, or default, which hands the choice to `default`, round robin when left out. A held MU stays until code moves it, and the object offers nothing else on meanwhile; once code has moved it, the object offers its next MU on, asking the code again:
 
   ```json
@@ -477,7 +487,7 @@ codegen-units = 1
 ```
 
 - **`hook!`** wraps the module's functions. Each takes a `Call` first, then its parameters, each typed `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, which `with` gives by name. A distribution returns an `Answer`: `Answer::Successor(object)`, `Answer::Hold` or `Answer::Default`. Any other hook returns nothing, or `Result<(), Refusal>` so an action can use `?`, its error ending the run with its message.
-- **`Call`** says why it was called (`call.kind`: `CallKind::Entry { at }`, `Exit { at, to }`, `Distribution`, `Timer { data }`, `BeforeInit`, `AfterInit`, `BeforeReset`, `AfterReset`), on which object (`call.this()`) and which MU (`call.mu()`).
+- **`Call`** says why it was called (`call.kind`: `CallKind::Entry { at }`, `Exit { at, to }`, `Distribution`, `Timer { data }`, `Changed { entry, value, holds }`, `BeforeInit`, `AfterInit`, `BeforeReset`, `AfterReset`), on which object (`call.this()`) and which MU (`call.mu()`). An observer's `Changed` says which `when` entry (`entry`, its place, `None` without `when`), which value (`Changed::State`, `Mus`, `ProcessTime` or `Attribute(attribute)`, `attribute.is("quality")`) and, for a condition, whether it turned true (`holds`).
 - **`Object`** reads `name()`, `kind()`, `successors()`, `successor(exit)`, `predecessors()`, `process_time()`, `state()`, `mus_held()`, `contents()`, `mus_in()`, `mus_out()`, `busy_share()` and the other shares, `mus_per_hour()` and `random()`, its own random number for code, and acts with `set_process_time`, `set_work_time(mu, time)`, `pause(on)` and `stop(on)`. **`Mu`** reads `class()`, `location()` and `left_source()`, and acts with `move_to(object)` and `place_on(conveyor, metres, point)`. Actions give a `Refusal` saying why they couldn't.
 - **`find(name)`** finds an object by name, **`now()`** is the time, **`call_after(time, data)`** calls the function again later with `CallKind::Timer { data }`, **`with_state(|state: &mut T| …)`** keeps the module's own state for the run (any `Default + Clone` type, fresh at Reset), and **`log!`** writes a line to the code log.
 - **Build** it with `cargo build --release --target wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown` once), and copy `target/wasm32-unknown-unknown/release/<module>.wasm` into the models folder's `code/`. A hook names it as `<module>.<function>`. The same crate built natively runs its functions from your own tests.

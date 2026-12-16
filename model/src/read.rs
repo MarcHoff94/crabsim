@@ -46,7 +46,7 @@ const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 47] = [
+const ATTRIBUTES: [&str; 48] = [
     "interval",
     "process_time",
     "failures",
@@ -94,6 +94,7 @@ const ATTRIBUTES: [&str; 47] = [
     "exits",
     "on_entry",
     "on_exit",
+    "on_change",
 ];
 /// The kinds of segment a path has (ADR 0024).
 const SEGMENTS: [&str; 4] = ["straight", "arc", "transition", "helix"];
@@ -833,6 +834,7 @@ impl Reader {
                 "turn_time" => self.time(value, &at, name).map(|time| attributes.turn_time = Some(time)),
                 "on_entry" => self.code_hook(value, &at, name).map(|hook| attributes.on_entry = Some(hook)),
                 "on_exit" => self.code_hook(value, &at, name).map(|hook| attributes.on_exit = Some(hook)),
+                "on_change" => self.change_hook(value, &at, name).map(|hook| attributes.on_change = Some(hook)),
                 _ => unreachable!("every attribute is read"),
             };
             if read.is_none() {
@@ -1547,6 +1549,47 @@ impl Reader {
             }
         };
         Some(crate::CodeHook { code: code?, at: at? })
+    }
+
+    /// An observer, `{"code": {…}, "when": ["state in failed, blocked", "mus"]}`, `when` optional
+    /// (ADR 0038): each entry read here, and checked against what it observes with the model.
+    fn change_hook(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::ChangeHook> {
+        let fields = self.object(value, pointer, name, "an observer", &["code", "when"])?;
+        let code = match fields.get("code") {
+            None => {
+                self.problem(pointer.to_owned(), name, "`code` is missing: an observer is {\"code\": {\"function\": \"<module>.<function>\"}, \"when\": [\"state in failed, blocked\"]}");
+                None
+            }
+            Some(code) => self.code_call(code, &format!("{pointer}/code"), name),
+        };
+        let when = match fields.get("when") {
+            None => Some(None),
+            Some(Value::Array(entries)) if !entries.is_empty() => {
+                let mut read = Vec::new();
+                for (index, entry) in entries.iter().enumerate() {
+                    let at = format!("{pointer}/when/{index}");
+                    match entry.as_str().map(crate::observe::Entry::parse) {
+                        Some(Ok(entry)) => read.push(entry),
+                        // An entry that doesn't read keeps its place, empty, so the others are
+                        // still checked where they are; the model isn't loaded with it.
+                        Some(Err(message)) => {
+                            self.problem(at, name, message);
+                            read.push(crate::observe::Entry::Every(String::new()));
+                        }
+                        None => {
+                            self.problem(at, name, "an entry of `when` is a line of text, such as \"state in failed, blocked\" or \"mus\"");
+                            read.push(crate::observe::Entry::Every(String::new()));
+                        }
+                    }
+                }
+                Some(Some(read))
+            }
+            Some(_) => {
+                self.problem(format!("{pointer}/when"), name, "`when` is a list of what the observer watches, such as [\"state in failed, blocked\", \"mus >= 3\"]; leave it out to watch every value");
+                None
+            }
+        };
+        Some(crate::ChangeHook { code: code?, when: when? })
     }
 
     /// `{"code": {…}, "default": <strategy>, "asked_on_entry": "booking_point"}`, the last two

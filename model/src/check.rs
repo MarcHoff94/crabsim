@@ -34,6 +34,7 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     checker.problems.extend(model.rule_problems());
     checker.problems.extend(model.time_rule_problems());
     checker.problems.extend(model.carrying_problems());
+    checker.problems.extend(model.observer_problems());
     checker.problems
 }
 

@@ -30,6 +30,8 @@ pub enum SyntaxKind {
     WorkPlan,
     /// A length of time, in a model file's values and in lines.
     Time,
+    /// An observer's `when` entries, on an object or an MU class.
+    OnChange,
 }
 
 impl SyntaxKind {
@@ -42,6 +44,7 @@ impl SyntaxKind {
             SyntaxKind::Failures => "failures",
             SyntaxKind::WorkPlan => "work_plan",
             SyntaxKind::Time => "time",
+            SyntaxKind::OnChange => "on_change",
         }
     }
 
@@ -60,6 +63,8 @@ impl SyntaxKind {
             SyntaxKind::Failures
         } else if pointer.contains("/work_plan") {
             SyntaxKind::WorkPlan
+        } else if pointer.contains("/on_change/when") {
+            SyntaxKind::OnChange
         } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end))
             || (settings && ["/length", "/warm_up"].iter().any(|end| pointer.ends_with(end)))
         {
@@ -92,7 +97,7 @@ pub struct Syntax;
 #[serde(deny_unknown_fields)]
 pub struct SyntaxInput {
     /// The kind of line or value: `expectation`, `entering_mu` (a limit on each MU entering an
-    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan` or `time`.
+    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan`, `time` or `on_change` (an observer's `when`).
     pub kind: SyntaxKind,
 }
 
@@ -281,13 +286,30 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`last <time>` in a line takes one word: write `54h` rather than `2d 06:00:00`.",
             ]),
         ),
+        SyntaxKind::OnChange => (
+            "The entries of an observer's `when`: `on_change` on an object or an MU class, `{\"code\": {\"function\": …, \"with\": {…}}, \"when\": [<entry>, …]}`, calling its function when a value it watches changes at an event, inherited as a whole.",
+            "<value>, called at every change of it; or a condition on it, called as it turns true or false: state = <state> (or !=), state in <state>, <state>… (or not in), mus <comparison> <n>, process_time <comparison> <time>; on an MU class <attribute> <comparison> <value>",
+            vec![
+                example("state in failed, blocked", "as the object starts or stops being failed or blocked, a stop by hand reading as failed"),
+                example("state", "at every change of the object's state"),
+                example("mus >= 3", "as the object comes to hold three MUs or more, and as it drops below"),
+                example("process_time > 90s", "as a Station's process time is set above 90 seconds, and back"),
+                example("quality = scrap", "on an MU class: as an MU's `quality` becomes `scrap`, and as it stops being so"),
+            ],
+            notes(&[
+                "An object's values are `state`, `mus`, the MUs it holds, and `process_time`, a Station's; an MU class's are its attributes (topic `carriers`), compared as a rule's `mu.<attribute>` without `mu.`. A condition is about the thing it is on alone.",
+                "Without `when`, every change of every value it watches calls it. The call says which entry, by its place in the list, which value changed and, for a condition, whether it turned true.",
+                "Nothing calls it at Init or as an MU is made, only later changes. Watch only what you need: a bare `state` on a busy Station is about two calls per MU.",
+                "Set it with edit_model set_attribute, `attribute` on_change. Its module must have been built with this crabsim's crabsim-guest.",
+            ]),
+        ),
     };
     SyntaxOutput { kind, what: what.to_string(), form: form.to_string(), examples, notes }
 }
 
 impl Operation for Syntax {
     const NAME: &'static str = "syntax";
-    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan` or a `time`. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
+    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan`, a `time` or `on_change`, what an observer watches. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = SyntaxInput;
     type Output = SyntaxOutput;

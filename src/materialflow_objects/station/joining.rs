@@ -453,7 +453,9 @@ impl SingleStation {
         if let Some(assembling) = self.assembling_mut() {
             assembling.waiting_since_idle = Some(idle);
         }
-        crate::flows::retries_for_blocked(&mut self.blockedlist, self.base.object_id, context);
+        if !self.is_interrupted() {
+            crate::flows::retries_for_blocked(&mut self.blockedlist, self.base.object_id, context);
+        }
     }
 
     /// Stops waiting for parts: the wait counts.
@@ -571,7 +573,15 @@ impl SingleStation {
                 }
                 if done {
                     let work = assembling.main_work + assembling.parts_time;
-                    Some(self.start_work(carrier.id, work, context))
+                    let exit = self.start_work(carrier.id, work, context);
+                    // A part it was receiving arrives even while it is interrupted, and work waits
+                    // frozen until the interruption ends.
+                    if self.is_interrupted() {
+                        self.freeze_work(context);
+                        None
+                    } else {
+                        Some(exit)
+                    }
                 } else {
                     self.wait_for_parts(context);
                     None
@@ -581,23 +591,42 @@ impl SingleStation {
                 let time = entry
                     .and_then(|entry| entry.process_time)
                     .unwrap_or(proc_time);
-                let until = now + time;
-                let (end, queue) = match self.finish {
-                    Finish::At(end) if end >= until => (end, false),
-                    _ => (until, true),
-                };
-                self.finish = Finish::At(end);
-                self.state = ProcessState::Processing;
-                self.entrancelocked = done;
-                context.record(OccurrenceKind::WorkStarted {
-                    mu_id: carrier.id,
-                    at: station,
-                    duration: end.saturating_sub(now),
-                });
-                if !done {
-                    crate::flows::retries_for_blocked(&mut self.blockedlist, station, context);
+                if self.is_interrupted() {
+                    // A part it was receiving arrived while interrupted: keep the longer of any
+                    // frozen work already on the main MU and this part's own time, to resume when
+                    // back.
+                    let remain = match self.finish {
+                        Finish::Interrupted(left) => left.max(time),
+                        _ => time,
+                    };
+                    self.finish = Finish::Interrupted(remain);
+                    self.state = ProcessState::Processing;
+                    self.entrancelocked = done;
+                    context.record(OccurrenceKind::WorkStarted {
+                        mu_id: carrier.id,
+                        at: station,
+                        duration: remain,
+                    });
+                    None
+                } else {
+                    let until = now + time;
+                    let (end, queue) = match self.finish {
+                        Finish::At(end) if end >= until => (end, false),
+                        _ => (until, true),
+                    };
+                    self.finish = Finish::At(end);
+                    self.state = ProcessState::Processing;
+                    self.entrancelocked = done;
+                    context.record(OccurrenceKind::WorkStarted {
+                        mu_id: carrier.id,
+                        at: station,
+                        duration: end.saturating_sub(now),
+                    });
+                    if !done {
+                        crate::flows::retries_for_blocked(&mut self.blockedlist, station, context);
+                    }
+                    queue.then(|| self.exit_event(carrier.id, end.saturating_sub(now)))
                 }
-                queue.then(|| self.exit_event(carrier.id, end.saturating_sub(now)))
             }
         }
     }
@@ -673,13 +702,20 @@ impl SingleStation {
     ) -> Result<(), RunTimeError> {
         let assembling = self.assembling_mut().expect("an Assembly station");
         let each = assembling.config.start == Start::EachPart;
+        let was_parts_phase = assembling.parts_phase;
         assembling.parts_phase = true;
         let needed = assembling.needed.iter().any(|&needed| needed > 0);
         let loading = assembling.loading.is_some();
         if each && (needed || loading) {
             self.finish = Finish::Unknown;
             if !loading {
-                self.wait_for_parts(context);
+                if was_parts_phase && self.entrancelocked {
+                    // A part is already reserved and on its way in: keep the entrance locked until
+                    // it arrives rather than opening the entrance to another.
+                    self.set_state(ProcessState::Receiving, context);
+                } else {
+                    self.wait_for_parts(context);
+                }
             }
             return Ok(());
         }
@@ -762,7 +798,7 @@ impl SingleStation {
                 self.base.object_id,
                 context,
             ),
-            (ProcessState::Processing, _, _) if self.takes_parts() => {
+            (ProcessState::Processing, _, _) if !self.entrancelocked && self.takes_parts() => {
                 crate::flows::retries_for_blocked(
                     &mut self.blockedlist,
                     self.base.object_id,

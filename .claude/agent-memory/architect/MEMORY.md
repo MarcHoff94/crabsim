@@ -13,6 +13,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 ## Decisions
 
 - 2026-12-11, specialist agents: four borders (engine with user code, modelling language, agent interface, frontend) plus the architect. The agent interface stays one field until its memory nears 25 KB. Each crate describes itself in its own `CLAUDE.md` (PR #294). Agents and memory live in the repository (`.claude/agents/`, `.claude/agent-memory/`). The coordinator of Marcus's project works as the architect, and each thread it starts works as one specialist, named in its first line. A change crossing a border is reviewed by that border's agent as a subagent: one objection is answered, a second means a session with Marcus.
+- 2026-12-17, Studies: optional directory-per-study (`study.json`), user-declared baseline, automatic membership, two layers of expectations/premises, three stages (`verification` → `goal` → `validation`, empty stages skipped), and the Compare & Report OS window with store-rendered reports (ADR 0039, ADR 0030 amended, spec #329; encapsulated results module logged as #328; Libraries next).
 - The engine depends on nothing above it (ADR 0009). Models change only through operations (ADR 0011). One operation catalogue serves people and agents (ADR 0007).
 
 ## Lessons

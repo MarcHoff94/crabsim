@@ -220,3 +220,19 @@ The agent's code in Marcus's seat line checked every simulated second whether a 
 - **A timer is a second finding:** a function of user code called back by its timer more than once for every 200 of the model's other events, in an observation where it was called at least 1,000 times, likely code polling for a change. The seat line's 1 s poll fired once in 11 events and a 10 s poll once in 110; an hourly report fires once in about 40,000. Counts rather than wall time, so the note is the same on every machine.
 - **Read from the `performance` table** when a run's findings are read, so the store gains nothing and nothing runs per event: a function's calls at no object are its timer's, and its few calls as one of the model's hooks around Init and Reset count with them.
 - **It shows in `run_results`, a check's result, `get_performance` and the window,** but not in `get_status`'s next step, which stays about whether the model is right: a timer that polls is slow, not wrong.
+
+## Amended on 2026-12-17, in the Studies design round
+
+During the Studies design round (ADR 0039), distinguishing an as-is baseline validated against real data from greenfield or candidate models pursuing stochastic improvement targets exposed a gap in the two-stage model: targets (`>=`, `<=`) under failures triggered "target at validation" warnings (issue 229) and contradicted real-line `=` reference figures when placed in `validation`, while `stages.rs` unconditionally asked verified models to add real-line validation.
+
+- **Three stages, in order: `verification` → `goal` → `validation`.**
+  - `verification` (default when `stage` is omitted): deterministic logic and invariants (`deterministic: true`, 1 observation, no failures).
+  - `goal`: stochastic performance targets and limits under randomness and failures (10 observations by default, allowing `>=`, `<=`, `<`, `>`, limits and `needed` lines without triggering reference-figure warnings). Available in both model files and `study.json`.
+  - `validation`: stochastic comparison against real-world reference figures (`= <value> ± <tolerance>` with `source`, 10 observations by default). Used on a baseline or brownfield model when real data exists.
+- **Only stages with agreed lines are checked; empty stages are skipped.**
+  - Stage progression values become `draft`, `verified`, `goal_met` and `validated`, evaluated in order `verification` → `goal` → `validation` across whichever stages have agreed lines.
+  - A greenfield standalone model or study candidate with `verification` and `goal` lines (and no `validation` lines) finishes as **`goal_met`** (`done`), without demanding real-line validation data that does not exist yet. If real commissioning data arrives later, `validation` is checked third.
+  - An as-is baseline model with `verification` and `validation` lines skips the study's `goal` lines (which are shown on it as the reference to beat, not required to pass) and finishes as **`validated`** (`done`).
+  - A model with all three stages is checked in the order `verification` → `goal` → `validation` and finishes as `validated`.
+  - A model with only `verification` lines, once `verified`, has its next step prompt to add either stochastic `goal` targets or real-line `validation` reference figures (replacing the unconditional `add_validation` prompt).
+  - In the window's *What the model must do* tab (`t5`), stage rows and the top progression badge display only the stages that apply.

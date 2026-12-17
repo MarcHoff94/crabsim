@@ -194,6 +194,29 @@ impl Toolchain {
     fn cargo_home(&self) -> PathBuf {
         self.root.join("cargo-home")
     }
+
+    /// Refreshes this install's copy of `crabsim-guest` if it differs from the one this crabsim
+    /// carries, leaving unchanged files untouched.
+    pub fn sync_guest(&self) -> Result<(), String> {
+        self.hold_guest().map(|_| ())
+    }
+
+    /// Holds a lock on this install's `crabsim-guest` for the duration of a build, refreshing any
+    /// missing or stale files first under an exclusive lock.
+    fn hold_guest(&self) -> Result<std::fs::File, String> {
+        let io = |error: std::io::Error| format!("the guest lock in {} can't be held: {error}", self.root.display());
+        std::fs::create_dir_all(&self.root).map_err(io)?;
+        let lock = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(self.root.join(GUEST_LOCK)).map_err(io)?;
+        lock.lock_shared().map_err(io)?;
+        if guest_matches(&self.guest()) {
+            return Ok(lock);
+        }
+        // Release the shared lock before taking the exclusive lock so Windows does not deadlock.
+        lock.unlock().map_err(io)?;
+        lock.lock().map_err(io)?;
+        write_guest(&self.root)?;
+        Ok(lock)
+    }
 }
 
 /// `crabsim-guest` as crabsim builds modules against it: its sources, with a manifest for
@@ -202,16 +225,37 @@ const GUEST_LIB: &str = include_str!("../../guest/src/lib.rs");
 const GUEST_SYS: &str = include_str!("../../guest/src/sys.rs");
 const GUEST_MANIFEST: &str = "# crabsim-guest as crabsim builds code modules against it, for WebAssembly alone.\n\
      [package]\nname = \"crabsim-guest\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\nbuild = false\n";
+const GUEST_FILES: [(&str, &str); 3] = [("Cargo.toml", GUEST_MANIFEST), ("src/lib.rs", GUEST_LIB), ("src/sys.rs", GUEST_SYS)];
+const GUEST_LOCK: &str = "guest.lock";
+
+fn guest_matches(guest: &Path) -> bool {
+    GUEST_FILES.iter().all(|(relative, text)| std::fs::read(guest.join(relative)).ok().as_deref() == Some(text.as_bytes()))
+}
+
+fn write_guest(root: &Path) -> Result<(), String> {
+    let io = |error: std::io::Error| format!("the install in {} can't be finished: {error}", root.display());
+    let guest = root.join("guest");
+    std::fs::create_dir_all(guest.join("src")).map_err(io)?;
+    for (relative, text) in GUEST_FILES {
+        let path = guest.join(relative);
+        if std::fs::read(&path).ok().as_deref() == Some(text.as_bytes()) {
+            continue;
+        }
+        let name = path.file_name().expect("guest file has a name").to_string_lossy();
+        let temporary = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
+        if let Err(error) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(io(error));
+        }
+    }
+    Ok(())
+}
 
 /// Writes crabsim's `crabsim-guest` and the mark of a complete install into `root`, whose
 /// `sysroot/` is there. An install's last step, and how tests make an install of a Rust they have.
 pub fn finish(root: &Path) -> Result<Toolchain, String> {
     let io = |error: std::io::Error| format!("the install in {} can't be finished: {error}", root.display());
-    let guest = root.join("guest");
-    std::fs::create_dir_all(guest.join("src")).map_err(io)?;
-    std::fs::write(guest.join("Cargo.toml"), GUEST_MANIFEST).map_err(io)?;
-    std::fs::write(guest.join("src/lib.rs"), GUEST_LIB).map_err(io)?;
-    std::fs::write(guest.join("src/sys.rs"), GUEST_SYS).map_err(io)?;
+    write_guest(root)?;
     std::fs::create_dir_all(root.join("cargo-home")).map_err(io)?;
     std::fs::write(root.join(INSTALLED), format!("{{\"rust\": \"{RUST_VERSION}\", \"interface\": {INTERFACE_VERSION}}}\n")).map_err(io)?;
     Ok(Toolchain { root: root.to_path_buf() })
@@ -288,6 +332,7 @@ pub fn start_install(home: &Path, pins: Pins, fetch: Arc<dyn Fetch>) -> Arc<Inst
 /// it by answering false. Leaves nothing of a failed install.
 pub fn install_into(home: &Path, pins: &Pins, fetch: &dyn Fetch, report: &mut dyn FnMut(String) -> bool) -> Result<Toolchain, String> {
     if let Some(toolchain) = Toolchain::installed(home) {
+        toolchain.sync_guest()?;
         return Ok(toolchain);
     }
     let rust = home.join("rust");
@@ -545,6 +590,7 @@ pub fn build_for_debugging(toolchain: &Toolchain, crate_folder: &Path, module: &
 }
 
 fn build_as(toolchain: &Toolchain, crate_folder: &Path, module: &str, debug: bool) -> Result<Built, String> {
+    let _guest = toolchain.hold_guest()?;
     std::fs::write(crate_folder.join("Cargo.toml"), build_manifest(module, &toolchain.guest())).map_err(|error| format!("the module's Cargo.toml can't be written: {error}"))?;
     std::fs::write(crate_folder.join("Cargo.lock"), lock_file(module)).map_err(|error| format!("the module's Cargo.lock can't be written: {error}"))?;
     let bin = toolchain.root.join("sysroot").join("bin");

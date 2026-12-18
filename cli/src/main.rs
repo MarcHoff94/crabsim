@@ -958,7 +958,8 @@ fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, 
     };
     let whom = if for_good || models.is_none() { "every models folder" } else { "this models folder" };
     println!("Allowed Rust {} for {whom}.", rust::RUST_VERSION);
-    if rust::Toolchain::installed(&home).is_some() {
+    if let Some(toolchain) = rust::Toolchain::installed(&home) {
+        toolchain.sync_guest().map_err(OperationError::run_error)?;
         println!("It is installed in {}.", rust::Toolchain::folder(&home).display());
         return Ok(true);
     }

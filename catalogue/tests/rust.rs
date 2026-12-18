@@ -275,3 +275,61 @@ fn a_models_own_module_is_built_with_debug_information_to_stop_at_its_lines() {
     assert!(stop["line"]["source"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("let twice = every * 2;")), "{stop}");
     ok(&agent, "debug_stop", json!({}));
 }
+
+#[test]
+fn a_stale_guest_in_an_existing_install_is_refreshed_before_building() {
+    let home = TempFolder::new("stale-guest-home");
+    let (served, pins) = served(false);
+    let toolchain = rust::install_into(&home.path, &pins, &served, &mut |_| true).unwrap();
+
+    // Simulate an existing install from before observers were added.
+    let guest = toolchain.guest();
+    std::fs::write(guest.join("Cargo.toml"), "[package]\nname = \"crabsim-guest\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(guest.join("src/lib.rs"), "pub const INTERFACE_VERSION: u32 = 1;\n").unwrap();
+    std::fs::remove_file(guest.join("src/sys.rs")).unwrap();
+
+    // Calling build refreshes guest/ before running cargo (even when cargo itself fails).
+    let crate_folder = TempFolder::new("stale-guest-crate");
+    let _ = rust::build(&toolchain, &crate_folder.path, "m");
+    assert!(std::fs::read_to_string(guest.join("Cargo.toml")).unwrap().contains("build = false"));
+    let lib = std::fs::read_to_string(guest.join("src/lib.rs")).unwrap();
+    assert_eq!(lib, include_str!("../../guest/src/lib.rs"));
+    assert!(lib.contains("INTERFACE_ADDITION") && lib.contains("CallKind::Changed"));
+    assert_eq!(std::fs::read_to_string(guest.join("src/sys.rs")).unwrap(), include_str!("../../guest/src/sys.rs"));
+
+    // Unchanged guest files are not rewritten, keeping their modification times intact.
+    let older = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    std::fs::File::options().write(true).open(guest.join("src/lib.rs")).unwrap().set_modified(older).unwrap();
+    toolchain.sync_guest().unwrap();
+    assert_eq!(std::fs::metadata(guest.join("src/lib.rs")).unwrap().modified().unwrap(), older);
+
+    // install_into on an already-installed folder also refreshes a stale guest without downloading.
+    std::fs::write(guest.join("src/lib.rs"), "pub const INTERFACE_VERSION: u32 = 1;\n").unwrap();
+    rust::install_into(&home.path, &pins, &Served(Vec::new()), &mut |_| true).unwrap();
+    assert_eq!(std::fs::read_to_string(guest.join("src/lib.rs")).unwrap(), include_str!("../../guest/src/lib.rs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn build_code_refreshes_a_stale_guest_for_observers() {
+    let place = Place::new("stale-guest-observers");
+    if !install_this_rust(&place.home.path) {
+        eprintln!("skipped: this checkout's Rust has no cargo or WebAssembly standard library");
+        return;
+    }
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "observe state", "doing": "writing an observer" }));
+    let guest_lib = rust::Toolchain::folder(&place.home.path).join("guest/src/lib.rs");
+    std::fs::write(&guest_lib, "pub const INTERFACE_VERSION: u32 = 1;\n").unwrap();
+
+    let text = "use crabsim_guest::*;\n\nhook! {\n    fn watch(call: Call) {\n        let _ = matches!(call.kind, CallKind::Changed { .. });\n    }\n}\n";
+    ok(&agent, "write_code", json!({ "path": "line.json", "module": "obs", "file": "src/lib.rs", "text": text }));
+    let built = ok(&agent, "build_code", json!({ "path": "line.json" }));
+    assert_eq!(built["modules"][0]["built"], true, "{built}");
+
+    let with_observer = LINE.replace(r#""process_time":"5"}"#, r#""process_time":"5","on_change":{"code":{"function":"obs.watch","with":{}},"when":["state"]}}"#);
+    ok(&agent, "write_model", json!({ "path": "line.json", "text": with_observer, "overwrite": true }));
+    let run = ok(&agent, "start_run", json!({ "model": "line.json", "length": "1h" }));
+    assert!(run["run"].is_string(), "{run}");
+    agent.wait_for_runs();
+}

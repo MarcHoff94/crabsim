@@ -51,8 +51,16 @@ _Avoid_: Matched runs
 The number an instance gets when it's placed in a model, which together with the run's seed gives its random numbers. It stays whatever else changes in the model, so only changing the seed changes an instance's random numbers, unless the user changes its stream on purpose.
 _Avoid_: Object seed (the seed belongs to the run)
 
-**Simulation study**:
-Several experiments of one model, each changing different attribute values, each run as a defined number of observations. By default, observation *k* of every experiment uses the same seed, so the experiments differ by their values and not by chance.
+**Study**:
+An optional project folder holding `study.json` beside its candidate models: a brief, agreed premises, shared expectations, requests and stage settings, an optional baseline model and candidate models judged against those shared goals (ADR 0039). Parameter variations of a single model are experiments with variants instead.
+_Avoid_: Simulation study
+
+**Baseline**:
+The main model of a study, declared by the user as the as-is reference: validated against real-line reference figures when available and used as the reference column when comparing candidates.
+
+**Candidate**:
+A model file inside a study's folder, judged against the study's shared goals and its own expectations. Branching one from the baseline keeps random streams paired while leaving baseline-only validation lines behind.
+_Avoid_: Variant (an experiment's variant)
 
 **Distributed simulation**:
 Running many simulation runs, such as observations, at the same time across CPU cores. Each simulation run stays on one thread; a single run is never split up.
@@ -142,6 +150,9 @@ _Avoid_: dashboard
 A window of its own on the system, which can go on a second screen, saying where the open model stands: its stage and how each stage is checked, the next step and whose move it is, the requests waiting for the user's answer, what the model must do (the agreed lines by stage, with their verdicts), the user's own lines, and the requests that stand or were set aside.
 ADR 0037 moves it into the bottom dock as the What the model must do tab, and who holds the model into the chat's header.
 _Avoid_: dashboard
+
+**Compare & Report window**:
+A dedicated OS window for comparing stored runs, experiments of one model, or candidates in a study side by side against a reference run, and authoring a report whose figures and verdicts come directly from the results store (ADR 0039).
 
 **Layout image**:
 An image of the real site, placed under the model at a known scale, so objects can be positioned on it. It has no effect on results.
@@ -547,6 +558,10 @@ An accepted request all of whose lines later requests replaced or removed. It na
 A check of a model that crabsim judges on its own, agreed with the user: a figure at the end of a run, such as "Station A busy at least 70%", or a limit during it, such as "Buffer X never holds more than 20". It names an object, a class with `every` or `mean`, or the model, and belongs to a stage. The user's own are agreed as written; an agent's come as draft lines of a request. Only the user changes an agreed one, and an agent proposes a change through another request.
 _Avoid_: Requirement, test, assertion, constraint
 
+**Premise**:
+An agreed boundary assumption in a model file or study that is not a numeric figure check, such as "3 shifts; raw material never starves". Users write or edit premises directly, while agents propose, change or remove them only through user-accepted requests.
+_Avoid_: Un-agreed note, assumption (an expectation's own field)
+
 **Figure**:
 Something crabsim measures, with its unit, such as a Station's working share, a Drain's throughput or the MUs a Buffer holds: since start, now, over the last stretch of a length, or as a limit at every moment. One vocabulary of figures, named as the results store names them, serves expectations, the results store, rules and code (ADR 0030).
 _Avoid_: Metric, KPI
@@ -569,15 +584,19 @@ _Avoid_: Estimate, limit (a Limit is an expectation)
 What crabsim says of an expectation: **met**, **not met**, **undecided**, when an experiment's 95% interval straddles its limit and more observations would tell, or **error**, when it couldn't be judged. In a single run or a live session, met so far.
 
 **Stage**:
-How far a model is checked: **draft**; **verified**, when a deterministic run meets its own expectations; **validated**, when runs with randomness also meet its reference figures. crabsim sets it, and drops it back when a change breaks a check.
+How far a model is checked across the stages that have agreed lines, in order: **draft**; **verified**, when a deterministic run meets its verification expectations; **goal_met**, when stochastic runs meet its goal expectations; and **validated**, when stochastic runs also meet its validation reference figures. Empty stages are skipped without asking for them; crabsim sets it, and drops it back when a change breaks a check (ADR 0030, amended).
 _Avoid_: Phase, status
 
 **Check**:
-One run of a stage, verification or validation, for each set of settings its expectations are checked with, kept in the results store: what crabsim works out the stage from. A check never changes the model.
+One run of a stage — verification, goal or validation — for each set of settings its expectations are checked with, kept in the results store: what crabsim works out the stage from. A check never changes the model.
 _Avoid_: Test
 
 **Verification**:
 Checking that the model does what was specified, in a deterministic run: no failures, every random time at its mean.
+
+**Goal**:
+The stage checking that a model hits its target performance and limits in stochastic runs with failures and randomness, without triggering reference-figure warnings (ADR 0030, amended).
+_Avoid_: Target (an expectation syntax element)
 
 **Validation**:
 Checking that the model behaves like the real line, in runs with randomness, against reference figures.
@@ -636,6 +655,9 @@ _Avoid_: Task, batch
 
 **Results store**:
 The database in a models folder that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.
+
+**Report**:
+A saved comparison recipe in the results store (chosen runs, a reference run, figure columns and user- or agent-attributed narrative sections) whose figures, intervals, paired or Welch differences, verdicts, premises and reproducibility hashes crabsim renders directly into standalone HTML and Markdown under `reports/` (ADR 0039).
 
 **Skill**:
 Written instructions that teach an agent one kind of task with crabsim's operations, such as finding the bottleneck of a model. crabsim ships some as defaults the user can replace or turn off, in the open `SKILL.md` format, loaded by the agent only when needed (ADR 0035).

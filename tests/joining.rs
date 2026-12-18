@@ -955,3 +955,395 @@ fn a_carriers_places_are_arranged_as_given_or_near_square_for_a_capacity_alone()
     assert_eq!(model.carrier_places(crate_kind), Some([3, 2, 1]), "5 places: 3 along, 2 across");
     assert_eq!(model.carrier_places(0), None, "the built-in MU carries nothing");
 }
+
+#[test]
+fn an_assembly_station_interrupted_while_receiving_its_final_part_resumes_work_when_back() {
+    // Main MU arrives at 10 s; a part comes from a Station with a 5 s unload time, so the Assembly
+    // station is Receiving from 10 s to 15 s. Interrupted mid-transfer from 12 s to 120 s (past
+    // 15 s + 51 s = 66 s), work must wait frozen and finish at 120 s + 51 s = 171 s, never hang.
+    let mut model = ModelDescription::new();
+    let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(frame, 1);
+    let frames = model.add_source(secs(10));
+    model.set_mu_kind(frames, frame);
+    model.set_source_limit(frames, Some(1));
+    let parts = model.add_source(secs(1));
+    model.set_source_limit(parts, Some(1));
+    let feeder = model.add_station(secs(1), never_fails());
+    model.set_handling_times(feeder, SimTime::ZERO, secs(5));
+    let assembly = model.add_assembly_station(
+        secs(51),
+        never_fails(),
+        Assembly {
+            main: Select::Kinds(vec![frame]),
+            parts: vec![PartEntry {
+                select: Select::From(feeder),
+                count: PartCount::Fixed(1),
+                matching: None,
+                process_time: None,
+            }],
+            start: Start::AllParts,
+            time: PartsTime::Station,
+        },
+    );
+    let out = model.add_drain();
+    model.connect(frames, assembly);
+    model.connect(parts, feeder);
+    model.connect(feeder, assembly);
+    model.connect(assembly, out);
+
+    // Long stop (repair after 15 + 51 = 66 s): previously hung forever in Processing.
+    let mut run = model.build(0);
+    run.set_recording(Recording::ALL);
+    let init_occ = run.init().unwrap();
+    let mut picture = Picture::new();
+    picture.observe(&SessionOutput::Occurrences(init_occ));
+    picture.observe(&SessionOutput::State(run.state()));
+    run.schedule_event(secs(12), EventType::StopOn, assembly)
+        .unwrap();
+    run.schedule_event(secs(120), EventType::StopOff, assembly)
+        .unwrap();
+    let mut occurrences = Vec::new();
+    while run.time() < secs(200) && run.next_event_time().is_some_and(|t| t <= secs(200)) {
+        let step = run.step().unwrap();
+        let now = run.time();
+        picture.observe(&SessionOutput::Occurrences(step.clone()));
+        picture.observe(&SessionOutput::ShownTime(now));
+        occurrences.extend(step);
+        if run.next_event_time() != Some(now) {
+            let state = run.state();
+            let pictured = picture.object(assembly).unwrap();
+            assert_eq!(
+                pictured.process(),
+                object(&state, assembly).process,
+                "picture process at {now:?}"
+            );
+            assert_eq!(
+                pictured.contents(),
+                object(&state, assembly).contents.as_slice(),
+                "picture contents at {now:?}"
+            );
+        }
+    }
+    run.advance_to(secs(200)).unwrap();
+    let left = moves(&occurrences, assembly, out);
+    assert_eq!(left.len(), 1, "assembled MU must finish and leave: {left:?}");
+    assert_eq!(left[0].1, 171, "51 s of work resuming at 120 s");
+    let stats = object(&run.state(), assembly).statistics;
+    assert_eq!(stats.time_busy, secs(51));
+    assert_eq!(stats.mus_out, 1);
+
+    // Short stop (repair at 25 s, before 15 + 51 = 66 s): work must not tick while stopped.
+    let mut run = model.build(0);
+    run.set_recording(Recording::ALL);
+    let mut occurrences = run.init().unwrap();
+    run.schedule_event(secs(12), EventType::StopOn, assembly)
+        .unwrap();
+    run.schedule_event(secs(25), EventType::StopOff, assembly)
+        .unwrap();
+    occurrences.extend(run.advance_to(secs(100)).unwrap());
+    let left = moves(&occurrences, assembly, out);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1, 76, "51 s of work resuming at 25 s");
+    assert_eq!(object(&run.state(), assembly).statistics.time_busy, secs(51));
+}
+
+#[test]
+fn a_disassembly_station_unloading_into_a_failing_assembly_station_never_hangs() {
+    // Reproduces Trim unload (DisassemblyStation, unload_time = 5 s) feeding an AssemblyStation
+    // (start = AllParts, process_time = 51 s, availability = 97 %, repair = 10 min) over 20 days.
+    let mut model = ModelDescription::new();
+    let carrier = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(carrier, 1);
+    let trim = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(frame, 1);
+
+    let carriers = model.add_source(secs(10));
+    model.set_mu_kind(carriers, carrier);
+    let trims = model.add_source(secs(10));
+    model.set_mu_kind(trims, trim);
+    let frames = model.add_source(secs(10));
+    model.set_mu_kind(frames, frame);
+
+    let trim_load = model.add_assembly_station(
+        secs(10),
+        never_fails(),
+        Assembly {
+            main: Select::Kinds(vec![carrier]),
+            parts: vec![PartEntry {
+                select: Select::Kinds(vec![trim]),
+                count: PartCount::Fixed(1),
+                matching: None,
+                process_time: None,
+            }],
+            start: Start::AllParts,
+            time: PartsTime::Station,
+        },
+    );
+    let trim_unload = model.add_disassembly_station(
+        secs(10),
+        never_fails(),
+        Disassembly {
+            unload: vec![UnloadEntry {
+                select: UnloadSelect::Kinds(vec![trim]),
+                count: UnloadCount::UpTo(1),
+                exit: 1,
+            }],
+        },
+    );
+    model.set_handling_times(trim_unload, SimTime::ZERO, secs(5));
+
+    let m01_failure = FailureProfile::new(
+        0.97,
+        Distribution::ERLANG {
+            mean: 600_000.0,
+            k: 1,
+        },
+        42,
+    );
+    let m01 = model.add_assembly_station(
+        secs(51),
+        m01_failure,
+        Assembly {
+            main: Select::Kinds(vec![frame]),
+            parts: vec![PartEntry {
+                select: Select::Kinds(vec![trim]),
+                count: PartCount::Fixed(1),
+                matching: None,
+                process_time: None,
+            }],
+            start: Start::AllParts,
+            time: PartsTime::Station,
+        },
+    );
+    let carrier_out = model.add_drain();
+    let seat_out = model.add_drain();
+
+    model.connect(carriers, trim_load);
+    model.connect(trims, trim_load);
+    model.connect(trim_load, trim_unload);
+    model.connect(trim_unload, carrier_out); // exit 0: carrier
+    model.connect(trim_unload, m01); // exit 1: trim part
+    model.connect(frames, m01);
+    model.connect(m01, seat_out);
+
+    let mut run = model.build(7);
+    run.init().unwrap();
+    run.advance_to(secs(20 * 86_400)).unwrap();
+    let state = run.state();
+    let m01_state = object(&state, m01);
+    let stats = m01_state.statistics;
+    assert!(stats.failures > 50, "expected many failures over 20 days: {}", stats.failures);
+    // Every completed MU took exactly 51 s of busy time; an in-progress MU took 51 s - remaining.
+    let in_progress = match (m01_state.process.clone(), m01_state.remaining) {
+        (ProcessState::Processing, Some(left)) => secs(51).saturating_sub(left),
+        (ProcessState::Blocked, _) => secs(51),
+        _ => SimTime::ZERO,
+    };
+    let expected_busy = secs(stats.mus_out * 51) + in_progress;
+    assert_eq!(
+        stats.time_busy, expected_busy,
+        "M01 must have zero phantom working time (mus_out={}, time_busy={:?}, expected={:?})",
+        stats.mus_out, stats.time_busy, expected_busy
+    );
+}
+
+#[test]
+fn an_assembly_station_interrupted_while_receiving_a_non_final_part_waits_for_the_rest_when_back() {
+    let mut model = ModelDescription::new();
+    let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(frame, 2);
+    let frames = model.add_source(secs(10));
+    model.set_mu_kind(frames, frame);
+    model.set_source_limit(frames, Some(1));
+    let parts = model.add_source(secs(1));
+    model.set_source_limit(parts, Some(2));
+    let feeder = model.add_station(secs(1), never_fails());
+    model.set_handling_times(feeder, SimTime::ZERO, secs(5));
+    let assembly = model.add_assembly_station(
+        secs(10),
+        never_fails(),
+        Assembly {
+            main: Select::Kinds(vec![frame]),
+            parts: vec![PartEntry {
+                select: Select::From(feeder),
+                count: PartCount::Fixed(2),
+                matching: None,
+                process_time: None,
+            }],
+            start: Start::AllParts,
+            time: PartsTime::Station,
+        },
+    );
+    let out = model.add_drain();
+    model.connect(frames, assembly);
+    model.connect(parts, feeder);
+    model.connect(feeder, assembly);
+    model.connect(assembly, out);
+
+    let mut run = model.build(0);
+    run.set_recording(Recording::ALL);
+    let mut occurrences = run.init().unwrap();
+    // Part 1 is reserved at 10 s and arrives at 15 s while assembly is stopped (12..40 s).
+    // Part 2 finishes at feeder at 16 s and waits until assembly resumes at 40 s, then unloads
+    // 40..45 s, and assembly works 45..55 s.
+    run.schedule_event(secs(12), EventType::StopOn, assembly)
+        .unwrap();
+    run.schedule_event(secs(40), EventType::StopOff, assembly)
+        .unwrap();
+    occurrences.extend(run.advance_to(secs(80)).unwrap());
+    let left = moves(&occurrences, assembly, out);
+    assert_eq!(left.len(), 1, "assembled MU must finish: {left:?}");
+    assert_eq!(left[0].1, 55, "part 2 arrives at 45 s, 10 s work -> 55 s");
+    assert_eq!(object(&run.state(), assembly).statistics.time_busy, secs(10));
+}
+
+#[test]
+fn each_part_interrupted_while_receiving_preserves_frozen_work_and_resumes_when_back() {
+    // Part 1 starts 20 s of work at 15 s (finishing at 35 s). Part 2 comes from a feeder with
+    // 5 s unload time, reserved at 17 s (arriving at 22 s). Assembly stops at 19 s (16 s of part 1
+    // work left) until 100 s.
+    // Case A: part 2 has 5 s work (< 16 s frozen) -> must finish at 100 + 16 = 116 s.
+    // Case B: part 2 has 30 s work (> 16 s frozen) -> must finish at 100 + 30 = 130 s.
+    for (part2_work, expected_finish) in [(5u64, 116u64), (30u64, 130u64)] {
+        let mut model = ModelDescription::new();
+        let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+        model.set_capacity(frame, 2);
+        let frames = model.add_source(secs(10));
+        model.set_mu_kind(frames, frame);
+        model.set_source_limit(frames, Some(1));
+        let fast_parts = model.add_source(secs(15));
+        model.set_source_limit(fast_parts, Some(1));
+        let slow_parts = model.add_source(secs(16));
+        model.set_source_limit(slow_parts, Some(1));
+        let feeder = model.add_station(secs(1), never_fails());
+        model.set_handling_times(feeder, SimTime::ZERO, secs(5));
+        let assembly = model.add_assembly_station(
+            secs(5),
+            never_fails(),
+            Assembly {
+                main: Select::Kinds(vec![frame]),
+                parts: vec![
+                    PartEntry {
+                        select: Select::From(fast_parts),
+                        count: PartCount::Fixed(1),
+                        matching: None,
+                        process_time: Some(secs(20)),
+                    },
+                    PartEntry {
+                        select: Select::From(feeder),
+                        count: PartCount::Fixed(1),
+                        matching: None,
+                        process_time: Some(secs(part2_work)),
+                    },
+                ],
+                start: Start::EachPart,
+                time: PartsTime::Station,
+            },
+        );
+        let out = model.add_drain();
+        model.connect(frames, assembly);
+        model.connect(fast_parts, assembly);
+        model.connect(slow_parts, feeder);
+        model.connect(feeder, assembly);
+        model.connect(assembly, out);
+
+        let mut run = model.build(0);
+        run.set_recording(Recording::ALL);
+        let mut occurrences = run.init().unwrap();
+        // Main MU arrives at 10 s, finishes own work at 15 s. Part 1 arrives at 15 s (20 s work).
+        // Part 2 leaves slow_parts at 16 s, finishes feeder at 17 s, reserves assembly (17..22 s).
+        run.schedule_event(secs(19), EventType::StopOn, assembly)
+            .unwrap();
+        run.schedule_event(secs(100), EventType::StopOff, assembly)
+            .unwrap();
+        occurrences.extend(run.advance_to(secs(200)).unwrap());
+        let left = moves(&occurrences, assembly, out);
+        assert_eq!(
+            left.len(),
+            1,
+            "part2_work={part2_work}: assembled MU must finish: {left:?}"
+        );
+        assert_eq!(
+            left[0].1, expected_finish,
+            "part2_work={part2_work}: wrong finish time"
+        );
+    }
+}
+
+#[test]
+fn each_part_finishing_work_while_next_part_is_reserved_keeps_entrance_locked() {
+    // Main MU finishes own work at 15 s. Part 1 arrives at 15 s (3 s work -> finishes at 18 s).
+    // Part 2 is reserved from feeder at 17 s (5 s unload -> arrives at 22 s).
+    // Part 3 from another source becomes ready at 19 s (while part 2 is still in flight!).
+    // At 18 s when part 1's work finishes, assembly must stay locked (Receiving part 2) and NOT
+    // let part 3 slip in before part 2 arrives at 22 s.
+    let mut model = ModelDescription::new();
+    let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(frame, 3);
+    let frames = model.add_source(secs(10));
+    model.set_mu_kind(frames, frame);
+    model.set_source_limit(frames, Some(1));
+    let p1_src = model.add_source(secs(15));
+    model.set_source_limit(p1_src, Some(1));
+    let p2_src = model.add_source(secs(16));
+    model.set_source_limit(p2_src, Some(1));
+    let feeder = model.add_station(secs(1), never_fails());
+    model.set_handling_times(feeder, SimTime::ZERO, secs(5));
+    let p3_src = model.add_source(secs(19));
+    model.set_source_limit(p3_src, Some(1));
+    let assembly = model.add_assembly_station(
+        secs(5),
+        never_fails(),
+        Assembly {
+            main: Select::Kinds(vec![frame]),
+            parts: vec![
+                PartEntry {
+                    select: Select::From(p1_src),
+                    count: PartCount::Fixed(1),
+                    matching: None,
+                    process_time: Some(secs(3)),
+                },
+                PartEntry {
+                    select: Select::From(feeder),
+                    count: PartCount::Fixed(1),
+                    matching: None,
+                    process_time: Some(secs(4)),
+                },
+                PartEntry {
+                    select: Select::From(p3_src),
+                    count: PartCount::Fixed(1),
+                    matching: None,
+                    process_time: Some(secs(4)),
+                },
+            ],
+            start: Start::EachPart,
+            time: PartsTime::Station,
+        },
+    );
+    let out = model.add_drain();
+    model.connect(frames, assembly);
+    model.connect(p1_src, assembly);
+    model.connect(p2_src, feeder);
+    model.connect(feeder, assembly);
+    model.connect(p3_src, assembly);
+    model.connect(assembly, out);
+
+    let (mut run, _) = run_to(&model, 20);
+    assert_eq!(
+        object(&run.state(), assembly).process,
+        ProcessState::Receiving,
+        "at 20 s, part 2 is still in flight so assembly must stay Receiving"
+    );
+    assert_eq!(
+        object(&run.state(), p3_src).contents.len(),
+        1,
+        "part 3 must wait until part 2 has arrived"
+    );
+    let more = run.advance_to(secs(50)).unwrap();
+    let left = moves(&more, assembly, out);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1, 26, "part 2 and waiting part 3 both enter at 22 s, 4 s work -> 26 s");
+}
+

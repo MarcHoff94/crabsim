@@ -151,6 +151,14 @@ A window of its own on the system, which can go on a second screen, saying where
 ADR 0037 moves it into the bottom dock as the What the model must do tab, and who holds the model into the chat's header.
 _Avoid_: dashboard
 
+**Code window**:
+A window showing one source file of a code module, read-only: highlighted as an IDE would, with line numbers, folding and go to line, Open in my editor, Build, and build errors at their lines (ADR 0040). It floats, stacks and maximizes like an object window.
+_Avoid_: Code editor (editing stays with agents and the user's own editor)
+
+**Window bar**:
+The row along the canvas's bottom edge, shown while two or more windows are open, with a button for each open window in the order opened; a click brings that window to the front, also when it is hidden under others (ADR 0040, issue 336).
+_Avoid_: Taskbar (the operating system's)
+
 **Compare & Report window**:
 A dedicated OS window for comparing stored runs, experiments of one model, or candidates in a study side by side against a reference run, and authoring a report whose figures and verdicts come directly from the results store (ADR 0039).
 
@@ -340,7 +348,7 @@ Anything about a class or instance that a user can set, such as a process time, 
 _Avoid_: Parameter
 
 **Class**:
-What a material-flow object is. Source, Station, Buffer and Drain are built-in classes, and users make their own by deriving from them. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
+What a material-flow object is. Source, Station, Buffer and Drain are built-in classes, those of the default library, and users make their own by deriving from them, in a model or in a library, each named by its class path. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
 
 **Instance**:
 A material-flow object placed in a model, made from a class. Its name, position and connections are its own, and every other attribute, including its dimensions and look, it can inherit.
@@ -354,6 +362,43 @@ _Avoid_: Derived class (that stays linked)
 
 **Inheritance**:
 Taking a value from the parent class rather than setting it, decided separately for each attribute. Setting a value cuts the inheritance of that one value. A change to a class reaches every instance and derived class whose inheritance of that value isn't cut, during a simulation run too.
+
+### Libraries
+
+**Library**:
+A named tree of folders holding classes, MU classes and the code modules their hooks and observers call, which people and agents use to organise their classes and code and to share them between models and models folders (ADR 0040). A model uses a library at a pinned version and stays linked to it; a library may build on other libraries. Folders only organise, but they are part of a class's path. Macros are never in a library.
+_Avoid_: Package, crate, plugin
+
+**Default library**:
+crabsim's built-in classes, as the library called **crabsim**: read-only, shipped inside crabsim and versioned with it. Model files name its classes bare, `Station`, never `crabsim/Station`.
+_Avoid_: Standard library, core library
+
+**Class path**:
+A class's full name: its folders and its own name joined by `/`, starting with its library's name for a library class, such as `robots/Welding/Robot cell`, or with its folders alone for a model's own class, such as `Welding/Robot cell`. Moving a class to another folder changes its path, so it is a rename. The window shows a class's own name, with its path on hover, and as much of its path as tells two of the same name apart where both appear. No single name may hold `/`.
+_Avoid_: Path alone (the line a conveyor's MUs follow)
+
+**Library version**:
+A library frozen as it was published, numbered 1, 2 and so on, which models pin by number. It records the moves and renames since the version before, so upgrading a model to it rewrites the model's references. Each version a model uses is copied into its models folder.
+_Avoid_: Release, tag
+
+**Library draft**:
+The unpublished next version of a library that the user, or an agent for one model, is working on. A model using a draft runs normally, its results saying so; publishing it as a version is the user's step. An agent edits one only with the user's grant for its session, and a draft depends only on published versions.
+_Avoid_: Draft alone (the first stage), draft line (a request's proposed line), drafts folder (an agent's files to load, `.crabsim/drafts/`)
+
+**Library dependency**:
+Another library, at a version, that a library builds on: its classes derive from that library's and its code calls that library's functions. Adding or importing a library brings its dependencies. Where two versions of one library meet in a model, crabsim asks whether to keep both, which are then separate classes, or to use one.
+_Avoid_: Requirement (a request's lines are what a model must do)
+
+**Installed library**:
+A library in crabsim's home, usable from every models folder of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
+
+**crabsim's home**:
+crabsim's own folder for the user, outside every models folder (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files and the installed libraries.
+_Avoid_: Models folder (the one folder of model files crabsim's operations may touch)
+
+**Library file**:
+One file, such as `robots-v2.crablib`, holding an exported class, MU class, folder or library with every library it depends on, each kept as its own library, and the versions of crabsim, the formats and the code interface that made it.
+_Avoid_: Archive, bundle
 
 ### Starting work
 
@@ -510,8 +555,8 @@ Code a user, or an agent they ask, attaches to a model to decide and act where c
 _Avoid_: Script, plugin, macro (a list of commands that changes a model file)
 
 **Code module**:
-A compiled WebAssembly file in the models folder's `code/` folder, holding functions that hooks name. The user compiles it, from Rust with the `crabsim-guest` crate, or later any language that compiles to WebAssembly, and crabsim reads it and never writes it. It declares its functions and their parameters, and the version of crabsim's interface it was built against. Its sources may sit beside it, so people and agents can read what ran.
-_Avoid_: Library, plugin, DLL
+A compiled WebAssembly file in a model's own code folder or in a library, holding functions that hooks name. The user compiles it, from Rust with the `crabsim-guest` crate, or later any language that compiles to WebAssembly, and crabsim reads it and never writes it. It declares its functions and their parameters, and the version of crabsim's interface it was built against. Its sources may sit beside it, so people and agents can read what ran, in a code window.
+_Avoid_: Library (a tree of classes and code modules), plugin, DLL
 
 **Hook**:
 A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.

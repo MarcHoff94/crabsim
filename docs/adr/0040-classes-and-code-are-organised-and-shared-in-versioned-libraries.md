@@ -1,6 +1,6 @@
 # Classes and code are organised and shared in versioned libraries
 
-_Amended on 2026-12-21 (issue 334, ADR 0041): there is no `edit_library`. The class operations of ADR 0041 take a library draft as their place, and a draft's dependencies change by a request._
+_Amended on 2026-12-21 (issue 334, ADR 0041): there is no `edit_library`. The class operations of ADR 0041 work on a library draft too, and a draft's dependencies change by a request._
 
 A **library** is a named tree of folders holding classes, MU classes and the code modules their hooks and observers call. People and agents organise their classes and code in it, move it between models and models folders, and export or import a class, a folder or a whole library as one file. A model uses a library at a pinned version and stays linked to it, a library may build on other libraries, and crabsim's built-in classes are the default library, **crabsim**. The Classes panel of ADR 0037 becomes the Libraries panel, and code opens in a code window inside crabsim.
 
@@ -60,7 +60,7 @@ We decided it with the owner on 2026-12-21 in a grilling session of five rounds 
 
 ### For agents
 
-- **One purpose per operation.** An operation does one thing to one kind of thing; where the action is truly the same, the place may be a parameter, so `write_code`, `edit_code` and `build_code` take a model's own code or a library draft. New: `get_library` (one library the model uses: its folders, classes and code), `import_library` (proposing an import as a request, with its choices) and `export_library` (the user's alone at first, a deliberate exception to ADR 0007). A library draft is changed by the class operations of ADR 0041 with the draft as their place, as `write_code` takes one, so there is no `edit_library` (issue 334).
+- **One purpose per operation.** An operation does one thing to one kind of thing; where the action is truly the same, the place may be a parameter, so `write_code`, `edit_code` and `build_code` take a model's own code or a library draft. New: `get_library` (one library the model uses: its folders, classes and code), `import_library` (proposing an import as a request, with its choices) and `export_library` (the user's alone at first, a deliberate exception to ADR 0007). A library draft is changed by the class operations of ADR 0041, which work on a draft as `write_code` does, so there is no `edit_library` (issue 334).
 - **What an agent sees is the model's:** `get_code` gives a model's own code and the code of the libraries it uses, nothing more, and `undo_code`, `adopt_code` and debugging take a library draft as the place too.
 - **Listing installed libraries is the user's toggle:** `list_libraries`, names and one line each, exists only while the user has switched on "Agents may list installed libraries" in Settings, off by default. While off it isn't in the tool list at all, and a call is refused, over MCP and the CLI alike.
 - **The tool-list budget** (#284) rises by what the new tools measure with the toggle on, the worst case, and trimming stays tracked there.

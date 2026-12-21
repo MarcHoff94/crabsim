@@ -668,7 +668,7 @@ One exchange between the user and a hosted agent in the chat, from New conversat
 _Avoid_: Session (an agent's session with crabsim, which its claims belong to), thread (a request's comments)
 
 **Operation**:
-One thing crabsim can do for a person or an agent, such as validating a model or starting a simulation run. Anything a person can do is an operation an agent can use too. Each changes one kind of thing in one way, such as adding instances or connecting them, and takes a list of them; a model may have problems between two operations, until it passes `validate_model` (ADR 0041).
+One thing crabsim can do for a person or an agent, such as validating a model or starting a simulation run. Anything a person can do is an operation an agent can use too. Each operation that changes a model does one thing to one kind of thing, such as adding instances or connecting them, and takes a list of them. A model may have problems between two of them: `validate_model` lists them, and runs need it passed (ADR 0041).
 _Avoid_: Tool (the word one agent protocol uses for an operation), command (what a live session takes)
 
 **Editor**:

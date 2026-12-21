@@ -1,7 +1,7 @@
 //! The code window's logic (spec issue 339, F2): lines, folds, go to line, build problems at their
 //! lines, the editor command and the listing, without a window.
 
-use crabsim_ui::code_window::{editor_command, folds, line_ranges, parse_line, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
+use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
 use serde_json::json;
 use std::path::Path;
 
@@ -275,4 +275,21 @@ mod through_the_catalogue {
         std::fs::write(folder.0.join("code/models/line/marry/src/more.rs"), "pub fn more() {}\n").unwrap();
         assert_ne!(workspace.code_stamp(), before);
     }
+}
+
+#[test]
+fn pale_tokens_are_darkened_until_they_read() {
+    let white = [255, 255, 255];
+    let dark = [30, 30, 30];
+    assert!((contrast([0, 0, 0], white) - 21.0).abs() < 0.01);
+    // egui's light green for strings is too pale on white; it keeps its hue and gets darker.
+    let green = readable([37, 203, 105], white, code_contrast(false));
+    assert!(contrast(green, white) >= code_contrast(false));
+    assert!(green[1] > green[0] && green[1] > green[2]);
+    assert!(contrast(green, white) < code_contrast(false) + 1.0, "only as dark as it must be: {green:?}");
+    // A colour that reads already stays as it is.
+    assert_eq!(readable([0, 0, 200], white, code_contrast(false)), [0, 0, 200]);
+    // On a dark background a dim grey gets lighter.
+    let grey = readable([90, 90, 90], dark, code_contrast(true));
+    assert!(grey[0] > 90 && contrast(grey, dark) >= code_contrast(true));
 }

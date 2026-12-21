@@ -8396,7 +8396,6 @@ fn code_windows(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
         return;
     }
     let raise = ui.code.windows.take_raise();
-    let dark = ui.theme == Theme::Dark;
     let building = ui.code.building.as_ref().map(|(module, _)| module.clone());
     let mut asked: Vec<(CodeKey, CodeAsk)> = Vec::new();
     let first_place = egui::pos2(canvas.left() + 24.0, canvas.top() + 16.0);
@@ -8417,7 +8416,7 @@ fn code_windows(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
             if let Some(ask) = code_window_title(area, window, building.as_deref(), built) {
                 asked.push((window.key.clone(), ask));
             }
-            let lines = code_line_jobs(area, window, dark, jobs);
+            let lines = code_line_jobs(area, window, jobs);
             code_lines(area, window, built, &lines);
         });
         if raise.as_ref() == Some(&window.key)
@@ -8557,9 +8556,14 @@ fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Opt
 }
 
 /// A code window's lines highlighted, a job per line, highlighted again only when its text or
-/// the theme changes. The highlighter is egui's own, or syntect's with the `syntect` feature.
-fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, dark: bool, jobs: &mut HashMap<u64, (u64, bool, Vec<egui::text::LayoutJob>)>) -> Vec<egui::text::LayoutJob> {
+/// the theme changes. The highlighter is syntect's, through egui_extras. A
+/// token's colour is darkened (or lightened) until it reads against the window's fill, since both
+/// highlighters' light themes draw some tokens too pale.
+fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, jobs: &mut HashMap<u64, (u64, bool, Vec<egui::text::LayoutJob>)>) -> Vec<egui::text::LayoutJob> {
     use std::hash::{Hash, Hasher};
+    // The style's own theme, not the setting: a theme chosen this frame reaches the style only on
+    // the next, and lines highlighted in between would keep the old theme's colours.
+    let dark = area.style().visuals.dark_mode;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     window.text().hash(&mut hasher);
     let hash = hasher.finish();
@@ -8572,6 +8576,8 @@ fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, dark: bool, jobs: &mut H
     let style = area.style();
     let font = egui::TextStyle::Monospace.resolve(style);
     let theme = code_theme(style);
+    let fill = code_background(&style.visuals);
+    let background = [fill.r(), fill.g(), fill.b()];
     let whole = egui_extras::syntax_highlighting::highlight(area.ctx(), style, &theme, window.text(), window.key.language().extension());
     let ranges: Vec<std::ops::Range<usize>> = whole.sections.iter().map(|section| section.byte_range.start.0..section.byte_range.end.0).collect();
     let by_line = crabsim_ui::code_window::sections_by_line(&whole.text, &ranges);
@@ -8586,6 +8592,10 @@ fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, dark: bool, jobs: &mut H
             for (part, index) in sections {
                 let mut format = whole.sections[index].format.clone();
                 format.font_id = font.clone();
+                if format.color.a() == 255 {
+                    let [r, g, b] = crabsim_ui::code_window::readable([format.color.r(), format.color.g(), format.color.b()], background, crabsim_ui::code_window::code_contrast(dark));
+                    format.color = egui::Color32::from_rgb(r, g, b);
+                }
                 job.sections.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: egui::text::ByteIndex(part.start)..egui::text::ByteIndex(part.end), format });
             }
             if job.sections.is_empty() && !text.is_empty() {
@@ -8599,20 +8609,19 @@ fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, dark: bool, jobs: &mut H
     lines
 }
 
-/// The highlighter's colours for the window's theme. egui's own highlighter has one pair;
-/// syntect's are its Ocean (dark) and InspiredGitHub (light) themes, which egui_extras sets only
-/// through its serde form.
-#[cfg(feature = "syntect")]
+/// The ground code is drawn on: white on the light theme, where the window's grey cost the
+/// highlighter's colours their contrast, and the darkest ground on the dark one.
+fn code_background(visuals: &egui::Visuals) -> egui::Color32 {
+    if visuals.dark_mode { visuals.extreme_bg_color } else { egui::Color32::WHITE }
+}
+
+/// The highlighter's colours for the window's theme: syntect's Ocean (dark) and InspiredGitHub
+/// (light) themes, which egui_extras sets only through its serde form.
 fn code_theme(style: &egui::Style) -> egui_extras::syntax_highlighting::CodeTheme {
     let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(style);
     let Ok(mut value) = serde_json::to_value(&theme) else { return theme };
     value["syntect_theme"] = serde_json::json!(if style.visuals.dark_mode { "Base16OceanDark" } else { "InspiredGitHub" });
     serde_json::from_value(value).unwrap_or(theme)
-}
-
-#[cfg(not(feature = "syntect"))]
-fn code_theme(style: &egui::Style) -> egui_extras::syntax_highlighting::CodeTheme {
-    egui_extras::syntax_highlighting::CodeTheme::from_style(style)
 }
 
 /// A code window's lines under its tools: a gutter with each line's number, a mark at a line
@@ -8629,6 +8638,7 @@ fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built
     let rows = window.rows();
     let mut toggled = None;
     let mut scroll_to = window.scroll_to.take();
+    area.painter().rect_filled(area.available_rect_before_wrap(), 0.0, code_background(area.visuals()));
     egui::ScrollArea::both().id_salt(("code lines", window.id)).auto_shrink([false, false]).show(area, |body| {
         body.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         for &number in &rows {

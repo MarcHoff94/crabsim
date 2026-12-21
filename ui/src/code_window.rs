@@ -808,3 +808,37 @@ impl Listed {
 pub fn path_on_disk(root: &Path, key: &CodeKey, model: Option<&str>) -> Option<PathBuf> {
     key.relative_path(model).map(|relative| root.join(relative))
 }
+
+/// How bright a colour looks, from 0 (black) to 1 (white): the relative luminance of WCAG 2.
+pub fn luminance([r, g, b]: [u8; 3]) -> f32 {
+    let linear = |channel: u8| {
+        let c = channel as f32 / 255.0;
+        if c <= 0.039_28 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+/// The contrast ratio of two colours, from 1 (the same) to 21 (black on white).
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The contrast a highlighted token keeps against the code's background: WCAG's AAA (7:1) on the
+/// light theme, whose highlighter colours read too pale (Marcus, 2026-12-21), and AA (4.5:1) on
+/// the dark one, so comments there stay dimmer than code.
+pub fn code_contrast(dark: bool) -> f32 {
+    if dark { 4.5 } else { 7.0 }
+}
+
+/// `color`, darkened on a light background or lightened on a dark one just enough to stand
+/// `ratio` against `background`, keeping its hue; unchanged when it stands already. The
+/// highlighters' light themes draw some tokens too pale to read on the window's white.
+pub fn readable(color: [u8; 3], background: [u8; 3], ratio: f32) -> [u8; 3] {
+    if contrast(color, background) >= ratio {
+        return color;
+    }
+    let toward = if luminance(background) > 0.18 { 0.0 } else { 255.0 };
+    let mix = |t: f32| color.map(|channel| (channel as f32 + (toward - channel as f32) * t).round() as u8);
+    (1..=20).map(|step| mix(step as f32 / 20.0)).find(|mixed| contrast(*mixed, background) >= ratio).unwrap_or_else(|| mix(1.0))
+}

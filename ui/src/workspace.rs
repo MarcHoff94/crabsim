@@ -1219,9 +1219,11 @@ impl Workspace {
         self.model.chain(class).map(|(_, built_in)| built_in)
     }
 
-    /// The name an instance of `class` gets when placed: the class's name and one more than the
-    /// highest number any instance called that way has, such as "Station 6".
+    /// The name an instance of `class` gets when placed: the class's own name, without its
+    /// folders (ADR 0040), and one more than the highest number any instance called that way has,
+    /// such as "Station 6".
     pub fn next_name(&self, class: &str) -> String {
+        let class = crabsim_model::own_name(class);
         let prefix = format!("{class} ");
         let highest = self
             .model

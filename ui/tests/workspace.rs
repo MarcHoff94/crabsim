@@ -473,3 +473,25 @@ fn the_window_offers_to_attach_to_each_neighbour_and_attaching_is_one_line() {
     assert_eq!(saved["instances"][2]["position"], serde_json::json!({ "x": 2.0, "y": 11.5 }), "{saved}");
     assert_eq!(saved["instances"][2]["attributes"]["dimensions"]["rotation_degrees"], serde_json::json!(90.0), "{saved}");
 }
+
+/// In -> Lathe 1, of a class in a folder (ADR 0040), -> Out.
+const LATHE_IN_A_FOLDER: &str = r#"{"format_version":3,"classes":[
+  {"name":"Machining/Lathe","parent":"Station","attributes":{"process_time":"0:20"}}],"instances":[
+  {"name":"In","class":"Source","position":{"x":0,"y":0}},
+  {"name":"Lathe 1","class":"Machining/Lathe","position":{"x":4,"y":0}},
+  {"name":"Out","class":"Drain","position":{"x":8,"y":0}}],"connections":[
+  {"from":"In","to":"Lathe 1","exit":1,"entrance":1},
+  {"from":"Lathe 1","to":"Out","exit":1,"entrance":1}]}"#;
+
+#[test]
+fn an_instance_of_a_class_in_a_folder_is_named_by_the_class_s_own_name() {
+    let folder = folder("own-name");
+    folder.write("lathe.json", LATHE_IN_A_FOLDER);
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("lathe.json"));
+    workspace.adopt().unwrap();
+    assert_eq!(workspace.next_name("Machining/Lathe"), "Lathe 2", "an instance's name can't hold `/`, so it takes the class's own name");
+    let name = workspace.add_instance("Machining/Lathe", Position { x: 4.0, y: 4.0, z: 0.0 }, false).unwrap();
+    assert_eq!(name, "Lathe 2");
+    assert_eq!(workspace.next_name("Machining/Lathe"), "Lathe 3");
+}

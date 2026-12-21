@@ -20,10 +20,17 @@ use serde_json::Value;
 #[schemars(extend("pattern" = r"^\s*((\d+\.?\d*|\.\d+)\s*(s|min|h|d)|\d+\s*d(\s*((\d+:)?\d+:)?\d+(\.\d+)?)?|((\d+:)?\d+:)?\d+(\.\d+)?)\s*$"))]
 pub struct Time(pub String);
 
-/// A name: not empty, and with no spaces at either end.
+/// An instance's name: not empty, no spaces at either end, and holding neither `/`, which joins
+/// folders and names in a class's path, nor `@`, kept for a library's kept version (ADR 0040).
 #[derive(JsonSchema)]
-#[schemars(extend("pattern" = r"^\S(.*\S)?$"))]
-pub struct Name(pub String);
+#[schemars(extend("pattern" = r"^[^/@\s]([^/@]*[^/@\s])?$"))]
+pub struct PlacedName(pub String);
+
+/// A class's or folder's path (ADR 0040): its folders and its own name joined by `/`, such as
+/// `Welding/Robot cell`, each part a name with no spaces at either end, and none holding `@`.
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^[^/@\s]([^/@]*[^/@\s])?(/[^/@\s]([^/@]*[^/@\s])?)*$"))]
+pub struct Path(pub String);
 
 /// A crabsim model file. It holds the model only: a run's seed, length and warm-up are not part
 /// of it.
@@ -45,6 +52,9 @@ pub struct ModelFile {
     /// The model's own classes, in any order. Each derives from a built-in class (Source,
     /// Station, Buffer, Drain, Conveyor, or MU for an MU class) or from another class here.
     pub classes: Option<Vec<ClassFile>>,
+    /// Folders the model keeps that no class's path names, such as a new folder still empty, each
+    /// a path (ADR 0040). The folders classes' paths name need no entry.
+    pub folders: Option<Vec<Path>>,
     /// The material-flow objects, in the order a run initialises them.
     pub instances: Vec<InstanceFile>,
     /// The ways MUs pass from one instance to another, in any order: each says its own place in
@@ -421,9 +431,10 @@ pub struct ExitsFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassFile {
-    /// Unique among classes. Source, Station, Buffer, Drain, Conveyor or MU makes it this model's
-    /// own values for that built-in class.
-    pub name: Name,
+    /// Unique among classes, and its path (ADR 0040): its folders and its own name joined by `/`,
+    /// such as `Welding/Robot cell`. A built-in class's bare name at the root, such as `Station`,
+    /// makes it this model's own values for that built-in class.
+    pub name: Path,
     /// The class it derives from: Source, Station, Buffer, Drain, Conveyor, MU or another class in
     /// the file.
     /// Left out only on a class named like a built-in class, and required on every other.
@@ -436,8 +447,8 @@ pub struct ClassFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceFile {
-    /// Unique among instances.
-    pub name: Name,
+    /// Unique among instances, holding neither `/` nor `@`.
+    pub name: PlacedName,
     /// Source, Station, Buffer, Drain, Conveyor or a class in the file derived from one: not an MU
     /// class.
     pub class: String,

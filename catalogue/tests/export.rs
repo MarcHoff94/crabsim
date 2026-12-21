@@ -340,7 +340,7 @@ fn exports_of_6006_objects() {
     let demo = crabsim_model::load(&common::demo_text()).unwrap();
     let mut model = crabsim_model::Model { description: Some("429 copies of the demo model".into()), classes: demo.classes.clone(), ..Default::default() };
     for copy in 0..429 {
-        let rename = |name: &str| format!("Copy {copy} / {name}");
+        let rename = |name: &str| format!("Copy {copy}: {name}");
         for instance in &demo.instances {
             let mut instance = instance.clone();
             instance.name = rename(&instance.name);

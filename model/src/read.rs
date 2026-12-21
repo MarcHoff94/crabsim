@@ -32,9 +32,11 @@ pub(crate) struct Broken {
     pub class_parents: HashSet<usize>,
     /// Attributes of classes that were there but couldn't be read.
     pub class_attributes: HashSet<(usize, &'static str)>,
+    /// Folders, by index, that weren't text.
+    pub folders: HashSet<usize>,
 }
 
-const TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "description", "classes", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
+const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
 /// An agreed line's fields, and `state` and `question`, which files written before requests held
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
@@ -261,6 +263,23 @@ impl Reader {
                 Vec::new()
             }
         };
+        let folders = match fields.get("folders") {
+            None => Vec::new(),
+            Some(Value::Array(folders)) => folders
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    self.text(value, &format!("/folders/{index}"), None).unwrap_or_else(|| {
+                        self.broken.folders.insert(index);
+                        String::new()
+                    })
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/folders".into(), None, "`folders` should be a list of folders' paths, such as [\"Welding/Robots\"]");
+                Vec::new()
+            }
+        };
         let instances = match fields.get("instances") {
             None => {
                 self.problem(String::new(), None, "`instances` is missing");
@@ -317,7 +336,7 @@ impl Reader {
             None => Vec::new(),
             Some(value) => self.libraries(value),
         };
-        Model { schema, description, classes, instances, connections, hooks, libraries, expectations, requests, stages }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages }
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -764,6 +783,11 @@ impl Reader {
                 None if key == "parent" && BUILT_IN_CLASSES.contains(&class.name.as_str()) => {
                     class.parent = class.name.clone();
                     continue;
+                }
+                // `Welding/Station` is a class in a folder, never the model's values for Station.
+                None if key == "parent" && BUILT_IN_CLASSES.contains(&crate::own_name(&class.name)) && crate::folder_of(&class.name).is_some() => {
+                    let built_in = crate::own_name(&class.name);
+                    (pointer.clone(), format!("`parent` is missing: only `{built_in}` at the model's root, with no folder, is this model's own values for the built-in class, so `{}` needs a parent", class.name))
                 }
                 None => (pointer.clone(), format!("`{key}` is missing")),
             };

@@ -483,7 +483,7 @@ fn get_attributes_and_edit_model_on_6006_objects() {
     let demo = crabsim_model::load(&common::demo_text()).unwrap();
     let mut model = crabsim_model::Model { description: Some("429 copies of the demo model".into()), classes: demo.classes.clone(), ..Default::default() };
     for copy in 0..429 {
-        let rename = |name: &str| format!("Copy {copy} / {name}");
+        let rename = |name: &str| format!("Copy {copy}: {name}");
         for instance in &demo.instances {
             let mut instance = instance.clone();
             instance.name = rename(&instance.name);
@@ -514,10 +514,10 @@ fn get_attributes_and_edit_model_on_6006_objects() {
         times.sort();
         println!("{what}: median {:?} of 7, fastest {:?}", times[3], times[0]);
     };
-    time("get_attributes", json!({ "path": "large.json", "target": { "instance": "Copy 428 / Station 4" } }), "get_attributes");
+    time("get_attributes", json!({ "path": "large.json", "target": { "instance": "Copy 428: Station 4" } }), "get_attributes");
     time(
         "edit_model, one set_attribute",
-        json!({ "path": "large.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Copy 200 / Station 2" }, "attribute": "process_time", "value": "0:12" }] }),
+        json!({ "path": "large.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Copy 200: Station 2" }, "attribute": "process_time", "value": "0:12" }] }),
         "edit_model",
     );
     time("validate_model", json!({ "path": "large.json" }), "validate_model");
@@ -539,7 +539,7 @@ fn get_attributes_and_edit_model_on_6006_objects() {
     };
     let step = |_: usize| json!({ "path": "large.json" });
     let edits = timed("edit_model", &|n| {
-        json!({ "path": "large.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Copy 200 / Station 2" }, "attribute": "process_time", "value": format!("0:{}", 20 + n) }] })
+        json!({ "path": "large.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Copy 200: Station 2" }, "attribute": "process_time", "value": format!("0:{}", 20 + n) }] })
     });
     let edit = median("edit_model, one set_attribute kept in the history", edits);
     let undo = median("undo_model", timed("undo_model", &step));
@@ -684,4 +684,33 @@ fn a_change_is_worded_in_the_command_language_for_front_ends() {
     assert_eq!(word_change(&json!({ "change": "connect", "from": "Split", "to": "Mill 2" })).unwrap(), "connect Split > Mill 2");
     assert_eq!(word_change(&json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": "0:45" })).unwrap(), "set Mill.process_time 0:45");
     assert!(word_change(&json!({ "change": "paint", "name": "Mill" })).is_err(), "not a change");
+}
+
+#[test]
+fn moving_a_class_into_a_folder_is_renaming_it_and_reaches_every_line_naming_it() {
+    // ADR 0040: a class's name is its path, so `rename_class` to a path moves it.
+    let setup = setup("move-into-folder");
+    edit(&setup, json!([
+        { "change": "add_class", "name": "Tote", "parent": "MU", "attributes": { "work_plan": [{ "at": "Mill" }, { "at": "Out" }] } },
+        { "change": "set_attribute", "target": { "instance": "In" }, "attribute": "mu_class", "value": "Tote" },
+        { "change": "set_attribute", "target": { "instance": "Mill 1" }, "attribute": "process_time", "value": { "rules": ["when class = Tote and step = Mill then 0:40"], "default": "0:45" } },
+        { "change": "add_expectation", "id": "busy", "text": "every Mill.working_share since start <= 100%" },
+        { "change": "add_expectation", "id": "totes", "text": "Tote.mus always <= 50" },
+        { "change": "add_expectation", "id": "into", "text": "Mill 1.entering_mu.class = Tote" },
+    ]));
+
+    edit(&setup, json!([
+        { "change": "rename_class", "name": "Mill", "to": "Machining/Mill" },
+        { "change": "rename_class", "name": "Tote", "to": "Parts/Totes/Tote" },
+    ]));
+
+    let model = crabsim_model::load(&setup.folder.read("line.json")).unwrap();
+    assert_eq!(model.folders(), ["Machining", "Parts", "Parts/Totes"]);
+    assert_eq!(model.instances[1].class, "Machining/Mill");
+    assert_eq!(model.instances[0].attributes.mu_class.as_deref(), Some("Parts/Totes/Tote"));
+    let tote = model.class("Parts/Totes/Tote").unwrap();
+    assert_eq!(tote.attributes.work_plan.as_ref().unwrap()[0].at, "Machining/Mill");
+    assert_eq!(model.instances[1].attributes.process_time_rules, Some(vec!["when class = Parts/Totes/Tote and step = Machining/Mill then 00:00:40".to_string()]));
+    let lines: Vec<&str> = model.expectations.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(lines, ["every Machining/Mill.working_share since start <= 100%", "Parts/Totes/Tote.mus always <= 50", "Mill 1.entering_mu.class = Parts/Totes/Tote"]);
 }

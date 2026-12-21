@@ -188,9 +188,9 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
 
 /// Whether `before` and `after` are the same model but for their requests.
 fn same_but_for_requests(before: &Model, after: &Model) -> bool {
-    let Model { schema, description, classes, instances, connections, hooks, libraries, expectations, requests: _, stages } = before;
-    (schema, description, classes, instances, connections, hooks, libraries, expectations, stages)
-        == (&after.schema, &after.description, &after.classes, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.expectations, &after.stages)
+    let Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, stages } = before;
+    (schema, description, classes, folders, instances, connections, hooks, libraries, expectations, stages)
+        == (&after.schema, &after.description, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.expectations, &after.stages)
 }
 
 /// Whether two requests' drafts are the same but for names a rename changed in their lines.

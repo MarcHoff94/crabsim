@@ -15,6 +15,7 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new() };
     checker.class_names();
+    checker.folders();
     for index in 0..model.classes.len() {
         checker.class(index);
     }
@@ -117,7 +118,15 @@ impl<'m> Checker<'m> {
             if self.broken.class_names.contains(&index) {
                 continue;
             }
-            self.name_problems(Owner::Class(index), &class.name);
+            if class.name.is_empty() {
+                self.name_problems(Owner::Class(index), &class.name);
+            } else if let Some(message) = crate::path_problem(&class.name) {
+                self.problem(Owner::Class(index), "/name", message);
+            } else if let Some(library) = self.library_named_by(&class.name) {
+                self.problem(Owner::Class(index), "/name", format!("the model uses the library `{library}`, so none of its own folders at the root can be called that: put the class in a folder of another name"));
+            } else if model.classes.iter().any(|other| other.name.strip_prefix(class.name.as_str()).is_some_and(|rest| rest.starts_with(crate::PATH_SEPARATOR))) {
+                self.problem(Owner::Class(index), "/name", format!("`{}` is a folder too, holding classes: a class and a folder can't share a path", class.name));
+            }
             if let Some(&first) = seen.get(class.name.as_str()) {
                 self.problem(Owner::Class(index), "/name", format!("class {first} already has this name"));
             } else {
@@ -174,6 +183,40 @@ impl<'m> Checker<'m> {
         None
     }
 
+    /// The library the model uses that a path's first folder is named like, if any (ADR 0040): a
+    /// model's top-level folder can't share a used library's name, since paths are resolved
+    /// against libraries by their first part.
+    fn library_named_by(&self, path: &str) -> Option<&'m str> {
+        let (first, _) = path.split_once(crate::PATH_SEPARATOR)?;
+        self.model.libraries.iter().map(|(library, _)| library.as_str()).find(|library| *library == first)
+    }
+
+    /// The folders a model keeps (ADR 0040): each a sound path, not a class's, and not at a used
+    /// library's name.
+    fn folders(&mut self) {
+        let model = self.model;
+        for (index, folder) in model.folders.iter().enumerate() {
+            if self.broken.folders.contains(&index) {
+                continue;
+            }
+            let pointer = format!("/folders/{index}");
+            let message = if folder.is_empty() {
+                Some("a folder's name can't be empty".to_string())
+            } else if let Some(message) = crate::path_problem(folder) {
+                Some(message)
+            } else if let Some(library) = self.library_named_by(&format!("{folder}{}", crate::PATH_SEPARATOR)) {
+                Some(format!("the model uses the library `{library}`, so none of its own folders at the root can be called that"))
+            } else if model.class(folder).is_some() {
+                Some(format!("`{folder}` is a class: a class and a folder can't share a path"))
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                self.problems.push(Problem { pointer, name: None, message });
+            }
+        }
+    }
+
     // ---------- Instances ----------
 
     fn instance_names(&mut self) {
@@ -184,6 +227,11 @@ impl<'m> Checker<'m> {
             }
             let name = instance.name.as_str();
             self.name_problems(Owner::Instance(index), name);
+            if let Some(reserved) = name.chars().find(|&c| c == crate::PATH_SEPARATOR || c == crate::VERSION_MARK) {
+                let what = if reserved == crate::PATH_SEPARATOR { "joins folders and names in a class's path" } else { "is kept for naming a library's kept version" };
+                let offered: String = name.chars().map(|c| if c == crate::PATH_SEPARATOR || c == crate::VERSION_MARK { '-' } else { c }).collect();
+                self.problem(Owner::Instance(index), "/name", format!("`{reserved}` {what}, so an instance's name can't hold it: rename it, such as to `{offered}`"));
+            }
             match self.by_name.get(name) {
                 Some(&first) => self.problem(Owner::Instance(index), "/name", format!("instance {first} already has this name")),
                 None => {

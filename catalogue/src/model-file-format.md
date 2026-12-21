@@ -13,6 +13,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
   "format_version": 3,
   "description": "A line with two branches",
   "classes": [ ... ],
+  "folders": [ ... ],
   "instances": [ ... ],
   "connections": [ ... ],
   "hooks": { ... },
@@ -26,12 +27,12 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 - `format_version` is required, and is 3. Version 2 is read and saved as 3 on its next change; version 1, where each instance listed its `successors`, is refused.
 - `$schema` is optional: where the JSON Schema is, for an editor. crabsim keeps it and otherwise ignores it.
 - `description` is optional, for the model as a whole.
-- `instances` are the placed objects, in Init order (topic `classes`). `classes` are optional (topic `classes`).
+- `instances` are the placed objects, in Init order (topic `classes`). `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
 - `connections` are the edges MUs move along, a list of their own whose order means nothing (topic `objects`).
 - `hooks` are user code around Init and Reset, `libraries` the published code its hooks may call, each with its version (topic `code`).
 - `expectations`, `requests` and `stages` are what the model must achieve, what was proposed, and how it is checked (topic `expectations`).
 
-**Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included. Instances and classes are separate namespaces.
+**Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included, but `/` and `@`: an instance's name holds neither, and a class's name is its path, with `/` only between folders (topic `classes`). Instances and classes are separate namespaces.
 
 **Times** are strings, read the same wherever a time is entered: a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the window shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. A model file saves a time as the window shows it, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
 
@@ -140,6 +141,8 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 - The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `edit_model` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
+
+**Folders.** A class's name is its path: its folders and its own name joined by `/`, such as `"Welding/Robot cell"`, and every line names it so (`"parent": "Welding/Robot cell"`, `when class = Parts/Frame then 30s`, `every Welding/Robot cell.working_share since start >= 60%`). A class with no `/` is at the root. Each part is a name; `@` is never in one. A class and a folder can't share a path, and a folder at the root can't share a used library's name. Only `Station` at the root refines Station: `Welding/Station` needs a `parent`. An instance placed takes the class's own name, `Robot cell 1`. Top-level `"folders": ["Welding/Robots"]` keeps a folder no class is in yet. `rename_class` to another path moves a class, renaming it everywhere.
 
 **Where a value comes from:** an instance's value of an attribute is the first one set along its chain: on the instance, then its class, then that class's parent and so on, then the model's own values for the built-in class, ending at the built-in default. Setting a value cuts inheritance of that attribute only, and removing it restores it. `get_attributes` gives every value of an instance with where it comes from. A class's change reaches every instance that inherits that attribute.
 

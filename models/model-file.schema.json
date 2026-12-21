@@ -29,6 +29,13 @@
         "$ref": "#/$defs/ClassFile"
       }
     },
+    "folders": {
+      "description": "Folders the model keeps that no class's path names, such as a new folder still empty, each a path (ADR 0040). The folders classes' paths name need no entry.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Path"
+      }
+    },
     "instances": {
       "description": "The material-flow objects, in the order a run initialises them.",
       "type": "array",
@@ -84,8 +91,8 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Unique among classes. Source, Station, Buffer, Drain, Conveyor or MU makes it this model's own values for that built-in class.",
-          "$ref": "#/$defs/Name"
+          "description": "Unique among classes, and its path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`. A built-in class's bare name at the root, such as `Station`, makes it this model's own values for that built-in class.",
+          "$ref": "#/$defs/Path"
         },
         "parent": {
           "description": "The class it derives from: Source, Station, Buffer, Drain, Conveyor, MU or another class in the file. Left out only on a class named like a built-in class, and required on every other.",
@@ -101,10 +108,10 @@
         "name"
       ]
     },
-    "Name": {
-      "description": "A name: not empty, and with no spaces at either end.",
+    "Path": {
+      "description": "A class's or folder's path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`, each part a name with no spaces at either end, and none holding `@`.",
       "type": "string",
-      "pattern": "^\\S(.*\\S)?$"
+      "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?(/[^/@\\s]([^/@]*[^/@\\s])?)*$"
     },
     "AttributesFile": {
       "description": "The values a class or instance sets. Each applies to some built-in classes only, and anything left out is inherited.",
@@ -1642,8 +1649,8 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Unique among instances.",
-          "$ref": "#/$defs/Name"
+          "description": "Unique among instances, holding neither `/` nor `@`.",
+          "$ref": "#/$defs/PlacedName"
         },
         "class": {
           "description": "Source, Station, Buffer, Drain, Conveyor or a class in the file derived from one: not an MU class.",
@@ -1669,6 +1676,11 @@
         "name",
         "class"
       ]
+    },
+    "PlacedName": {
+      "description": "An instance's name: not empty, no spaces at either end, and holding neither `/`, which joins folders and names in a class's path, nor `@`, kept for a library's kept version (ADR 0040).",
+      "type": "string",
+      "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?$"
     },
     "PositionFile": {
       "description": "A position in metres.",

@@ -720,7 +720,7 @@ fn describe_and_query_on_6006_objects() {
     let demo = crabsim_model::load(&common::demo_text()).unwrap();
     let mut model = crabsim_model::Model { description: Some("429 copies of the demo model".into()), classes: demo.classes.clone(), ..Default::default() };
     for copy in 0..429 {
-        let rename = |name: &str| format!("Copy {copy} / {name}");
+        let rename = |name: &str| format!("Copy {copy}: {name}");
         for instance in &demo.instances {
             let mut instance = instance.clone();
             instance.name = rename(&instance.name);
@@ -739,13 +739,13 @@ fn describe_and_query_on_6006_objects() {
     let first = demo.instances.first().unwrap().name.clone();
     let last = demo.instances.last().unwrap().name.clone();
     let middle = demo.instances[demo.instances.len() / 2].name.clone();
-    let at = |copy: usize, name: &str| format!("Copy {copy} / {name}");
+    let at = |copy: usize, name: &str| format!("Copy {copy}: {name}");
 
     // Independent counts: everything in the last copy but its last object is upstream of it, and
     // nothing of any other copy.
     let up = setup.ok("query_model", json!({ "path": "large.json", "query": { "kind": "upstream", "name": at(428, &last) } }));
     assert_eq!(up["count"], demo.instances.len() - 1);
-    assert!(names(&up["instances"]).iter().all(|name| name.starts_with("Copy 428 / ")));
+    assert!(names(&up["instances"]).iter().all(|name| name.starts_with("Copy 428: ")));
     let summary = setup.ok("describe_model", json!({ "path": "large.json" }));
     assert_eq!(summary["instances"], 6006);
     println!("describe_model's summary: {} bytes", summary.to_string().len());

@@ -1063,8 +1063,10 @@ fn target_name(target: &Value) -> &str {
     target["instance"].as_str().or_else(|| target["class"].as_str()).unwrap_or_default()
 }
 
-/// "Mill 3", one more than the highest "Mill n" so far.
+/// "Mill 3", one more than the highest "Mill n" so far, by the class's own name: an instance of
+/// `Machining/Mill` is "Mill 3" too, since `/` can't be in an instance's name (ADR 0040).
 fn next_name(class: &str, names: &Names) -> String {
+    let class = crabsim_model::own_name(class);
     let prefix = format!("{class} ");
     let highest = names.instances.iter().filter_map(|placed| placed.name.strip_prefix(&prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
     format!("{class} {}", highest + 1)

@@ -19,6 +19,10 @@ pub(crate) fn write(model: &Model) -> String {
     if !model.classes.is_empty() {
         file.insert("classes".into(), Value::Array(model.classes.iter().map(class).collect()));
     }
+    let folders = model.kept_folders();
+    if !folders.is_empty() {
+        file.insert("folders".into(), json!(folders));
+    }
     file.insert("instances".into(), Value::Array(model.instances.iter().map(instance).collect()));
     if !model.connections.is_empty() {
         // The list's order means nothing, so it is saved in one: by the place of the instance each

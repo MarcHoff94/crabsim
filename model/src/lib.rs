@@ -111,6 +111,46 @@ pub type Exits = std::collections::BTreeMap<Side, Vec<String>>;
 /// unless given another.
 pub const BUILT_IN_MU_CLASS: &str = "MU";
 
+/// What joins a class's folders and its own name in its path (ADR 0040): `Welding/Robot cell`.
+/// No name of a class, MU class, folder, library or instance holds it otherwise.
+pub const PATH_SEPARATOR: char = '/';
+
+/// What names a version of a library kept beside another, as in `conveyors@3/Pallet` (ADR 0040,
+/// spec issue 339, question 1): reserved in every name together with `/`, so no file that uses it
+/// today breaks when kept versions come.
+pub const VERSION_MARK: char = '@';
+
+/// A class's own name, the last part of its path: `Robot cell` for `Welding/Robot cell`. The
+/// window shows it, and an instance placed takes it (`Robot cell 3`).
+pub fn own_name(path: &str) -> &str {
+    path.rsplit_once(PATH_SEPARATOR).map_or(path, |(_, name)| name)
+}
+
+/// The folder a class's path puts it in, `Welding` for `Welding/Robot cell`, or `None` at the root.
+pub fn folder_of(path: &str) -> Option<&str> {
+    path.rsplit_once(PATH_SEPARATOR).map(|(folder, _)| folder)
+}
+
+/// What is wrong with a path of folders and a name, each part as a name: none empty, none with
+/// spaces at either end, none holding the reserved `@`. `None` when it is sound.
+pub fn path_problem(path: &str) -> Option<String> {
+    if path.contains(VERSION_MARK) {
+        return Some(format!("`{VERSION_MARK}` is kept for naming a library's kept version, so no name can hold it"));
+    }
+    let parts: Vec<&str> = path.split(PATH_SEPARATOR).collect();
+    if parts.len() > 1 && parts.iter().any(|part| part.is_empty()) {
+        return Some(format!("`{path}` has an empty part: a path is folders and a name joined by single `/`s, such as `Welding/Robot cell`"));
+    }
+    if parts.iter().any(|part| part.trim() != *part) {
+        return Some(if parts.len() == 1 {
+            "a name can't start or end with spaces".to_string()
+        } else {
+            format!("`{path}` has a part starting or ending with spaces: each folder's name and the class's own name are trimmed names")
+        });
+    }
+    None
+}
+
 /// "a" or "an" before a built-in class's name, as in "an MU" or "a Station".
 pub fn article(built_in: &str) -> &'static str {
     if matches!(built_in, BUILT_IN_MU_CLASS | "IndexingTable" | "AssemblyStation") { "an" } else { "a" }
@@ -123,8 +163,13 @@ pub struct Model {
     pub schema: Option<String>,
     /// About the model as a whole.
     pub description: Option<String>,
-    /// The model's own classes, in any order.
+    /// The model's own classes, in any order. A class's name is its path (ADR 0040): its folders
+    /// and its own name joined by `/`, such as `Welding/Robot cell`.
     pub classes: Vec<Class>,
+    /// Folders the model keeps that no class's path names (ADR 0040), such as a new folder still
+    /// empty, so it survives saving. Each a path of folders, `Welding/Robots`. A folder a class's
+    /// path names may be listed too: saving leaves it out. [`Model::folders`] gives them all.
+    pub folders: Vec<String>,
     /// In Init order: an instance's id is its place here.
     pub instances: Vec<Instance>,
     /// The ways MUs pass from one instance to another, in any order: each carries its own place
@@ -1470,6 +1515,38 @@ impl Model {
 
     pub fn class(&self, name: &str) -> Option<&Class> {
         self.classes.iter().find(|class| class.name == name)
+    }
+
+    /// Every folder of the model's own (ADR 0040): those its classes' paths name, each folder
+    /// above them, and the ones it keeps while nothing is in them, sorted by path.
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders = std::collections::BTreeSet::new();
+        let mut add = |path: &str| {
+            for (at, _) in path.match_indices(PATH_SEPARATOR) {
+                folders.insert(path[..at].to_string());
+            }
+        };
+        for class in &self.classes {
+            add(&class.name);
+        }
+        for folder in &self.folders {
+            add(&format!("{folder}{PATH_SEPARATOR}"));
+        }
+        folders.into_iter().collect()
+    }
+
+    /// The folders saving keeps: those in `folders` that no class's path names, with no repeats,
+    /// sorted. A folder holding only a folder kept is named by that one's path, so it goes too.
+    pub(crate) fn kept_folders(&self) -> Vec<&str> {
+        let named = |folder: &str| {
+            let prefix = format!("{folder}{PATH_SEPARATOR}");
+            self.classes.iter().any(|class| class.name.starts_with(&prefix))
+                || self.folders.iter().any(|other| other.starts_with(&prefix))
+        };
+        let mut kept: Vec<&str> = self.folders.iter().map(String::as_str).filter(|folder| !named(folder)).collect();
+        kept.sort_unstable();
+        kept.dedup();
+        kept
     }
 
     /// Whether `name` is an MU class: the built-in MU or a class derived from it, whose chain is

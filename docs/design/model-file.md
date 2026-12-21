@@ -27,6 +27,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `format_version` is required, and is 3. Version 2 is read too, its requests and expectations converted (see "Requests, agreeing and stages"), and saved as version 3 on its next change. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
 - `description` is optional, for the model as a whole.
 - `classes` is optional.
+- `folders` is optional: folders the model keeps that no class's path names, such as a new folder still empty, each a path, `["Welding/Robots"]` (ADR 0040, see "Folders and paths" below). Saving lists only those, sorted.
 - `instances` is in Init order: ids follow it.
 - `connections` is optional, and its order means nothing.
 - `hooks` is optional: the model's hooks around crabsim's own Init and Reset, `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": "<module>.<function>", "with": {…}}}` (ADR 0029, see "User code" below).
@@ -79,6 +80,23 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - Classes can appear in any order. A cycle in the class tree is a validation error.
 - A class writes only the attributes it changes from its parent, the same way an instance does.
 - A class's attributes must suit the built-in class at the root of its chain, as an instance's must, and are checked the same way, with problems reported on the class.
+
+### Folders and paths
+
+A model's classes sit in folders that only organise them (ADR 0040, spec issue 339, PR M1). A class's name is its **path**: its folders and its own name joined by `/`.
+
+```json
+{ "name": "Welding/Robots/Robot cell", "parent": "Station" }
+```
+
+- Every place that names a class names it by its path: `parent`, an instance's `class`, `mu_class`, work plans' `at`, detours, exits, parts and unloading, rules (`when class = Parts/Frame then 30s`), expectations (`every Welding/Robots/Robot cell.working_share since start >= 60%`, `Parts/Frame.mus always <= 20`) and needed lines. A class at the root has no folder, so every file from before folders means what it did.
+- Each part of a path is a name: not empty and with no spaces at either end, so `Welding//Robot`, `/Robot` and `Welding /Robot` are problems. Two folders may each hold a class of the same own name, `Welding/Robot` and `Painting/Robot`.
+- A class and a folder can't share a path: with `Welding/Robot` a class, `Welding` can't be one.
+- A class refines a built-in only by the built-in's bare name at the root (`Station`, ADR 0015): `Welding/Station` with no parent is a problem saying it needs one, and with a parent it is a class like any other.
+- A folder at the root can't be named like a library the model uses (`libraries`), since paths are resolved against libraries by their first part once models use libraries' classes (spec issue 339, PR M3).
+- The folders a class names need no entry. `folders` keeps the ones nothing names, so a new folder survives saving: saving leaves out a folder a class or a kept folder below it names, and repeats. `Model::folders` gives every folder, named or kept, sorted.
+- `crabsim_model::own_name` gives a class's own name, the last part of its path, which the window shows and an instance placed takes (`Robot cell 3`); `folder_of` gives its folder.
+- **Moving is renaming.** `edit_model`'s `rename_class` to another path moves a class to another folder, renaming it wherever it is named, as any rename does.
 
 ## Where a value comes from
 
@@ -290,7 +308,7 @@ An MU class alike another in every value still gets an MU kind of its own once a
 ## Names
 
 - Instance names and class names are each unique, compared exactly (case-sensitive).
-- A name can't be empty or have spaces at either end, and may otherwise contain anything.
+- A name can't be empty or have spaces at either end, and may otherwise contain anything but two reserved characters (ADR 0040): `/`, which joins a class's folders and own name in its path, and `@`, kept for naming a library's kept version (`conveyors@3/Pallet`, spec issue 339, question 1). An instance's name holding either is a problem at its place, offering a name with `-` instead (`Weld/1` → `Weld-1`); a class's or folder's path holds `/` only between its parts, and never `@`. Library names were already lowercase letters, digits and underscores.
 - Instances and classes are separate namespaces. A class takes a built-in's name only as the model's own values for it, with no parent.
 
 ## Validation

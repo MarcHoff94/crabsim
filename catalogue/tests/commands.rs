@@ -563,3 +563,13 @@ fn completion_offers_the_words_of_process_time_lines() {
     offers("set Mill 1.process_time when class = Frame then 30s | ", "set Mill 1.process_time when class = Frame then 30s | default ");
     offers("set Mill 1.process_time when class = Frame then 30s | o", "set Mill 1.process_time when class = Frame then 30s | otherwise ");
 }
+
+#[test]
+fn an_instance_of_a_class_in_a_folder_takes_the_class_s_own_name() {
+    // ADR 0040: `/` can't be in an instance's name, so `Machining/Lathe` places "Lathe 1".
+    let line = changes("derive Mill as Machining/Lathe; add Machining/Lathe; add Machining/Lathe", &Context::default());
+    assert_eq!(line[1]["name"], json!("Lathe 1"));
+    assert_eq!(line[1]["class"], json!("Machining/Lathe"));
+    assert_eq!(line[2]["name"], json!("Lathe 2"));
+    assert_eq!(changes("class rename Mill to Machining/Mill", &Context::default()), vec![json!({ "change": "rename_class", "name": "Mill", "to": "Machining/Mill" })]);
+}

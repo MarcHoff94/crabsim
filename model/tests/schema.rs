@@ -122,7 +122,24 @@ fn valid_files() -> Vec<Value> {
     code["classes"] = json!([{ "name": "Press", "parent": "Station", "attributes": { "on_change": { "failed": { "function": "routing.watch", "with": {} }, "state": { "function": "lines.react" } } } }]);
     code["instances"][2]["class"] = json!("Press");
     code["instances"][2]["attributes"]["on_change"] = json!({ "failed": "off", "busy": { "function": "routing.watch" } });
-    vec![demo, everything, cross, code, older]
+    // Classes in folders, named by their paths, and a folder kept empty (ADR 0040).
+    let folders = json!({
+        "format_version": 3,
+        "classes": [
+            { "name": "Parts/Frames/Frame", "parent": "MU" },
+            { "name": "Welding/Spot welding", "parent": "Station", "attributes": { "process_time": { "rules": ["when class = Parts/Frames/Frame then 30s"], "default": "20" } } },
+            { "name": "Welding/Station", "parent": "Station" }
+        ],
+        "folders": ["Welding/Robots"],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "60", "mu_class": "Parts/Frames/Frame" } },
+            { "name": "Weld 1", "class": "Welding/Spot welding" },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Out", "exit": 1, "entrance": 1 }],
+        "expectations": [{ "id": "busy", "text": "every Welding/Spot welding.working_share since start <= 100%" }]
+    });
+    vec![demo, everything, cross, code, older, folders]
 }
 
 // ---------- The committed file ----------
@@ -184,6 +201,12 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a connection with a field it doesn't have", Box::new(|file| file["connections"][0]["share"] = json!(0.5))),
         ("a missing name", Box::new(|file| { file["instances"][1].as_object_mut().unwrap().remove("name"); })),
         ("a name with a space at the end", Box::new(|file| file["instances"][6]["name"] = json!("Out "))),
+        ("an instance's name holding `/`", Box::new(|file| file["instances"][6]["name"] = json!("Out/1"))),
+        ("an instance's name holding `@`", Box::new(|file| file["instances"][6]["name"] = json!("Out@1"))),
+        ("a class's path with an empty part", Box::new(|file| file["classes"][0]["name"] = json!("Mills//Mill"))),
+        ("a class's path with a space at the end of a part", Box::new(|file| file["classes"][0]["name"] = json!("Mills /Mill"))),
+        ("a class's path holding `@`", Box::new(|file| file["classes"][0]["name"] = json!("mills@2/Mill"))),
+        ("a folder that isn't a path", Box::new(|file| file["folders"] = json!(["Mills/"]))),
         ("a time that isn't one", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!("soon"))),
         ("a time as a number", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!(90))),
         ("an availability of 1", Box::new(|file| file["classes"][1]["attributes"]["failures"]["availability"] = json!(1))),

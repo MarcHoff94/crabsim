@@ -174,8 +174,10 @@ pub enum Change {
     /// Its derived classes and instances aren't copied.
     DuplicateClass { name: String, to: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
+    /// `on_change.<attribute>` sets one observer row alone: a call, or "off".
     SetAttribute { target: Target, attribute: String, value: Value },
-    /// Removes an attribute set on an instance or class, so it inherits it again.
+    /// Removes an attribute set on an instance or class, so it inherits it again;
+    /// `on_change.<attribute>` one observer row.
     RestoreInheritance { target: Target, attribute: String },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
@@ -378,7 +380,18 @@ impl Change {
             Change::SetParent { name, parent } => format!("set the parent of {name} to {parent}"),
             Change::DuplicateClass { name, to } => format!("class duplicate {name} as {to}"),
             Change::SetAttribute { target, attribute, value } => {
-                let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                // An observer's row as the command language writes it: its function, then its
+                // `with` as JSON.
+                let call = |value: &Value| {
+                    let function = value.get("function")?.as_str()?;
+                    let with = value.get("with").filter(|with| with.as_object().is_some_and(|with| !with.is_empty()));
+                    (value.as_object()?.len() <= 2).then(|| with.map_or_else(|| function.to_string(), |with| format!("{function} {with}")))
+                };
+                let value = match value.as_str() {
+                    Some(text) => text.to_string(),
+                    None if observer_row(attribute).ok().flatten().is_some() => call(value).unwrap_or_else(|| value.to_string()),
+                    None => value.to_string(),
+                };
                 format!("set {}.{attribute} {value}", name(target))
             }
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
@@ -1129,8 +1142,22 @@ impl Draft {
                 self.classes().push(copy);
             }
             Change::SetAttribute { target, attribute, value } => {
+                if let Some(problem) = crabsim_model::observe::read_only_problem(&attribute) {
+                    return Err(problem);
+                }
                 let (attributes, _) = self.attributes(&target)?;
-                attributes.insert(attribute, value);
+                match observer_row(&attribute)? {
+                    // One row of an observer (ADR 0038 amended), set in its place or added last,
+                    // the others as they are.
+                    Some(row) => {
+                        let table = attributes.entry(ON_CHANGE).or_insert_with(|| json!({}));
+                        let rows = table.as_object_mut().ok_or("its `on_change` isn't a table of rows: set `on_change` as a whole first")?;
+                        rows.insert(row.to_string(), value);
+                    }
+                    None => {
+                        attributes.insert(attribute, value);
+                    }
+                }
             }
             Change::RestoreInheritance { target, attribute } => {
                 if let Target::Class(name) = &target
@@ -1139,9 +1166,25 @@ impl Draft {
                 {
                     return Err(format!("`{attribute}` isn't set on this model's class `{name}`, so it has the built-in default"));
                 }
+                let row = observer_row(&attribute)?;
                 let (attributes, what) = self.attributes(&target)?;
-                if attributes.remove(&attribute).is_none() {
-                    return Err(format!("`{attribute}` isn't set on {what}, so it already inherits it"));
+                match row {
+                    // One row of an observer: its own row or `off` goes, so its classes' applies.
+                    Some(row) => {
+                        let rows = attributes.get_mut(ON_CHANGE).and_then(Value::as_object_mut);
+                        if rows.is_none_or(|rows| rows.shift_remove(row).is_none()) {
+                            return Err(format!("{what} has no row of its own on `{row}` in `on_change`, so its classes' rows apply already"));
+                        }
+                        // An empty table is no observer.
+                        if attributes.get(ON_CHANGE).and_then(Value::as_object).is_some_and(Map::is_empty) {
+                            attributes.remove(ON_CHANGE);
+                        }
+                    }
+                    None => {
+                        if attributes.remove(&attribute).is_none() {
+                            return Err(format!("`{attribute}` isn't set on {what}, so it already inherits it"));
+                        }
+                    }
                 }
                 let nothing_left = attributes.is_empty();
                 // With nothing left set, this model's values for a built-in class go.
@@ -1357,6 +1400,19 @@ impl Draft {
 /// Sets what is given of an expectation's or a draft's line, `""` removing any but the text,
 /// and `0` the observations.
 #[allow(clippy::too_many_arguments)]
+/// An observer's attributes, a table of rows.
+const ON_CHANGE: &str = "on_change";
+
+/// The attribute one row of an observer observes, from `on_change.<attribute>`, the path
+/// `set_attribute` and `restore_inheritance` address it by; `None` for any other attribute.
+fn observer_row(attribute: &str) -> Result<Option<&str>, String> {
+    match attribute.strip_prefix(ON_CHANGE).and_then(|rest| rest.strip_prefix('.')) {
+        Some("") => Err("`on_change.` names no row: write `on_change.failed` for the row on `failed`, or `on_change` for the whole table".to_string()),
+        Some(row) => Ok(Some(row)),
+        None => Ok(None),
+    }
+}
+
 fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage: Option<String>, assumptions: Option<String>, source: Option<String>, length: Option<String>, warm_up: Option<String>, observations: Option<u32>) {
     for (key, value) in [("text", text), ("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
         match value {

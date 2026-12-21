@@ -16,8 +16,9 @@ pub(crate) fn write(model: &Model) -> String {
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
     }
-    if !model.classes.is_empty() {
-        file.insert("classes".into(), Value::Array(model.classes.iter().map(class).collect()));
+    // A library's classes are the library's: the file names the library in `libraries`.
+    if model.own_classes().next().is_some() {
+        file.insert("classes".into(), Value::Array(model.own_classes().map(class).collect()));
     }
     let folders = model.kept_folders();
     if !folders.is_empty() {

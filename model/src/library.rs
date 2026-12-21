@@ -107,6 +107,17 @@ impl Library {
                 problem(format!("/libraries/{}", crate::escape(library)), None, format!("`{library}` is this library: a library can't build on itself"));
             }
         }
+        let own_folder = format!("{}{}", self.name, crate::PATH_SEPARATOR);
+        for (index, class) in self.classes.iter().enumerate() {
+            if !self.name.is_empty() && class.name.starts_with(&own_folder) {
+                problem(format!("/classes/{index}/name"), Some(&class.name), format!("a model names this class `{}{}`, so a folder at the library's root can't be called `{}` too", own_folder, class.name, self.name));
+            }
+        }
+        for (index, folder) in self.folders.iter().enumerate() {
+            if !self.name.is_empty() && (*folder == self.name || folder.starts_with(&own_folder)) {
+                problem(format!("/folders/{index}"), None, format!("a folder at the library's root can't be called `{}`, the library's own name", self.name));
+            }
+        }
         for (index, class) in self.classes.iter().enumerate() {
             if !broken.class_names.contains(&index) && class.refines_built_in() {
                 problem(

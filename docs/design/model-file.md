@@ -31,7 +31,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `instances` is in Init order: ids follow it.
 - `connections` is optional, and its order means nothing.
 - `hooks` is optional: the model's hooks around crabsim's own Init and Reset, `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": "<module>.<function>", "with": {…}}}` (ADR 0029, see "User code" below).
-- `libraries` is optional: each library the model's hooks may call, with the version it uses, such as `{"sorting": 2}`, which lets a hook call `sorting.<function>` from `code/lib/sorting/v2.wasm` (spec issue 156, PR 3b-3). A library can't share its name with a module of the model's own code. A request may carry `publish` (`module`, `library`, `version`): accepted, the module of the model's own code becomes that version of the library.
+- `libraries` is optional: each library the model uses, with the version it uses, such as `{"robots": 2}` (ADR 0040, see "Using libraries" below). Its classes are named with the library's name in front, `robots/Welding/Robot cell`, and its code module is called `robots.<function>`. A library holding only code is phase 4's code library (spec issue 156, PR 3b-3), whose hook calls `sorting.<function>` from `code/lib/sorting/v2.wasm`. A library can't share its name with a module of the model's own code. A request may carry `publish` (`module`, `library`, `version`): accepted, the module of the model's own code becomes that version of the library.
 - `expectations` is optional: what the model must achieve, checks crabsim judges on its own after a run (ADR 0030, see "Expectations" below).
 - `requests` and `stages` are optional: what the user or an agent proposed, with the draft lines and the user's answers, and how each stage's checks run (ADR 0030, see "Requests, agreeing and stages" below).
 
@@ -97,6 +97,18 @@ A model's classes sit in folders that only organise them (ADR 0040, spec issue 3
 - The folders a class names need no entry. `folders` keeps the ones nothing names, so a new folder survives saving: saving leaves out a folder a class or a kept folder below it names, and repeats. `Model::folders` gives every folder, named or kept, sorted.
 - `crabsim_model::own_name` gives a class's own name, the last part of its path, which the window shows and an instance placed takes (`Robot cell 3`); `folder_of` gives its folder.
 - **Moving is renaming.** `edit_model`'s `rename_class` to another path moves a class to another folder, renaming it wherever it is named, as any rename does.
+
+### Using libraries
+
+A model uses a library at a pinned version (ADR 0040, spec issue 339, PR M3); the library file's format is in `library-file.md`.
+
+- **Where versions are found.** `LibraryPlaces` says where to look, in order: the models folder's copies, `libraries/<name>/v<N>/library.json` (`LIBRARIES_FOLDER`, beside `code/`, so a folder zipped or kept in git carries them, #339 question 2), then each installed root given after it, such as crabsim's home (the catalogue's, PR A1), then phase 4's `code/lib/<name>/v<N>.wasm` or its sources, read as a library holding only its code module.
+- **Loading.** `load_with_libraries(text, places)` reads the model, then each version `libraries` names and, depth first, each version those build on, once each. It links their classes into the model's `classes` after its own, each named with its library's name in front and every name in it of its own library's classes too (`when class = robots/Welding/Fixture pallet then 50s`); names of a library it builds on are already written that way. A class's `library` says whose it is, and `Model::linked` holds the libraries with their folders. Everything else, the checks, the build and every analysis, then treats them as the model's own classes, so a run pays nothing for them. Saving writes only the model's own classes.
+- **Problems.** A version found nowhere, a `library.json` with problems, a cycle (`robots → conveyors → robots`) and two versions of one library meeting (until kept versions, PR M4) are each a problem at the model's `libraries` entry that brings it. A library class's problem in the model, such as a rule naming an MU class the model doesn't have, points there too, saying the library, version, class and where in its file.
+- **What a model may change.** A model derives its own classes from a library's and sets values on its instances; a library class changes only in its library (refused by the catalogue, PR A1). Observer rows add up along library classes as along the model's own.
+- **Upgrading.** `Model::upgrade(name, version, places)` applies the moves recorded by each version after the one used, and by each library it builds on whose version changes with it, renaming every name the model gives their classes (`Model::rename_class`), then names the new version and links again.
+- **Copy into this model.** `Model::copy_into_model(class)` copies a library class, named as the model names it, with the classes of its library it derives from, into the model's own classes at their paths in the library (`robots/Welding/Fast cell` becomes `Welding/Fast cell`), refused where a path is taken. The model's instances and classes keep naming the linked class until changed.
+- **Code.** `load_code` loads each linked library's module, named like the library, from `<name>.wasm` in its version's folder, or phase 4's `code/lib/<name>/v<N>.wasm`, a library it builds on's too.
 
 ## Where a value comes from
 

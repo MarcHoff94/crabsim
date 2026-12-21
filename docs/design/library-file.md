@@ -44,7 +44,12 @@ Saving writes one canonical form: the fields in the order above, empty lists lef
 - **A library never refines a built-in class.** A class named `Station` at its root is a problem: only a model gives its own values for a built-in (ADR 0015). `Welding/Station` needs a parent, as in a model.
 - **Parents** are its own classes, built-in classes, or classes of a library it builds on, named with that library's name in front. A cycle among its own classes is a problem.
 - **Its own classes' attributes** suit the built-in class at the root of their chain, and lines read as they do in a model file (rules, process-time lines, observers' tables, work plans). A class deriving from another library's class, and every line naming a class of one, is checked where a model uses both, which has them (PR M3). A destination in a work plan is one of its classes or another library's, never an instance: a library has none.
+- **Its own name** is never a folder at its root, since a model puts it in front of every class's path.
 - **Moves:** version 1 has none, since there is no version before it. Each move's `to` is a class of this version and its `from` is not, `from` and `to` differ, and no two moves start at the same path.
+
+## Used by a model
+
+A model names a library and its version in `libraries`; `load_with_libraries` links its classes into the model under its name (see "Using libraries" in `model-file.md`). Lines in a library's classes name its own classes by their paths in it; linking puts the library's name in front of each. A library can therefore have no folder at its root named like itself.
 
 ## The JSON Schema
 

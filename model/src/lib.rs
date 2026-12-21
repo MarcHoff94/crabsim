@@ -34,6 +34,9 @@ mod routes;
 pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod library;
+mod rename;
+pub mod using;
+pub use using::{load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LinkedLibrary, LIBRARIES_FOLDER};
 pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod schema;
@@ -192,6 +195,9 @@ pub struct Model {
     pub requests: Vec<Request>,
     /// How each stage's checks run, where it differs from the defaults.
     pub stages: Stages,
+    /// The libraries it uses as loaded with them (ADR 0040, spec issue 339, PR M3): those
+    /// `libraries` names and the ones they build on, their classes among `classes`. Never saved.
+    pub linked: Vec<crate::using::LinkedLibrary>,
 }
 
 /// The way from one instance to another along which MUs pass, with its place in the order its
@@ -231,11 +237,15 @@ pub struct Class {
     pub parent: String,
     /// Only the values this class changes from its parent.
     pub attributes: Attributes,
+    /// The library it comes from, when a model uses one (ADR 0040, spec issue 339, PR M3), its
+    /// path then that library's name and its path there, `robots/Welding/Robot cell`. Never
+    /// saved in the model file, and changed only in its library. `None` for the model's own.
+    pub library: Option<String>,
 }
 
 impl Class {
     pub fn new(name: impl Into<String>, parent: impl Into<String>) -> Class {
-        Class { name: name.into(), parent: parent.into(), attributes: Attributes::default() }
+        Class { name: name.into(), parent: parent.into(), attributes: Attributes::default(), library: None }
     }
 
     /// This model's own values for the built-in class `built_in`, with none set yet.
@@ -1528,7 +1538,7 @@ impl Model {
                 folders.insert(path[..at].to_string());
             }
         };
-        for class in &self.classes {
+        for class in self.own_classes() {
             add(&class.name);
         }
         for folder in &self.folders {
@@ -1542,7 +1552,7 @@ impl Model {
     pub(crate) fn kept_folders(&self) -> Vec<&str> {
         let named = |folder: &str| {
             let prefix = format!("{folder}{PATH_SEPARATOR}");
-            self.classes.iter().any(|class| class.name.starts_with(&prefix))
+            self.own_classes().any(|class| class.name.starts_with(&prefix))
                 || self.folders.iter().any(|other| other.starts_with(&prefix))
         };
         let mut kept: Vec<&str> = self.folders.iter().map(String::as_str).filter(|folder| !named(folder)).collect();

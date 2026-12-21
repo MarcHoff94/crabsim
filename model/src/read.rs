@@ -462,7 +462,7 @@ impl Reader {
             None => Vec::new(),
             Some(value) => self.libraries(value),
         };
-        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, linked: Vec::new() }
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.

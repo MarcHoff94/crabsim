@@ -133,14 +133,16 @@ impl<'m> Checker<'m> {
             if self.broken.class_names.contains(&index) {
                 continue;
             }
-            if class.name.is_empty() {
+            if class.library.is_some() {
+                // A library's class, named by the library: its path was checked in the library.
+            } else if class.name.is_empty() {
                 self.name_problems(Owner::Class(index), &class.name);
             } else if let Some(message) = crate::path_problem(&class.name) {
                 self.problem(Owner::Class(index), "/name", message);
             } else if let Some(library) = self.library_named_by(&class.name) {
                 let message = self.library_clash(library);
                 self.problem(Owner::Class(index), "/name", format!("{message}: put the class in a folder of another name"));
-            } else if model.classes.iter().any(|other| other.name.strip_prefix(class.name.as_str()).is_some_and(|rest| rest.starts_with(crate::PATH_SEPARATOR))) {
+            } else if model.own_classes().any(|other| other.name.strip_prefix(class.name.as_str()).is_some_and(|rest| rest.starts_with(crate::PATH_SEPARATOR))) {
                 self.problem(Owner::Class(index), "/name", format!("`{}` is a folder too, holding classes: a class and a folder can't share a path", class.name));
             }
             if let Some(&first) = seen.get(class.name.as_str()) {
@@ -206,7 +208,8 @@ impl<'m> Checker<'m> {
     /// against libraries by their first part.
     fn library_named_by(&self, path: &str) -> Option<&'m str> {
         let (first, _) = path.split_once(crate::PATH_SEPARATOR)?;
-        self.model.libraries.iter().map(|(library, _)| library.as_str()).find(|library| *library == first)
+        let linked = self.model.linked.iter().map(|linked| linked.library.name.as_str());
+        self.model.libraries.iter().map(|(library, _)| library.as_str()).chain(linked).find(|library| *library == first)
     }
 
     /// Why a folder at the root can't be named like `library`.

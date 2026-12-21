@@ -13,6 +13,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 - Agents model to expectations the user agrees on, proposing them as requests (ADR 0030 as amended).
 - Model files are their own crate, and the engine never reads a file (ADR 0009). Connections are a list of their own (ADR 0014). A model refines a built-in class under its name (ADR 0015).
+- Observers are a table, `on_change: {<attribute>: <code>}`: one row per attribute, called at every change with the old and new value typed, no conditions; states are read-only attributes (`state`, and each state as yes/no: `failed`, `blocked`, …), `mus` too, and any attribute can be observed. Rows add up along classes; an instance replaces a row by its attribute or writes `"off"`, and `restore` brings the class's back. Calls follow the order values changed, after the event. The first form (`code` + `when`) is refused (ADR 0038 amended, issue 327, 2026-12-17).
 
 ## Lessons
 

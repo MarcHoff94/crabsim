@@ -336,7 +336,7 @@ How an MU lies, **lengthwise** or **crosswise**: crosswise after a cross conveyo
 ### Classes
 
 **Attribute**:
-Anything about a class or instance that a user can set, such as a process time, a capacity or the choice of exit strategy. How an object works inside is hidden: users change attributes, and later add behaviour only at defined hooks.
+Anything about a class or instance that a user can set, such as a process time, a capacity or the choice of exit strategy, or read during a run. The ones only read are **read-only**: an object's `state`, each state as a yes/no attribute of its own (`failed`, `blocked`, …) and `mus`, the MUs it holds. Any attribute can be observed (ADR 0038). How an object works inside is hidden: users change attributes, and later add behaviour only at defined hooks.
 _Avoid_: Parameter
 
 **Class**:
@@ -514,11 +514,11 @@ A compiled WebAssembly file in the models folder's `code/` folder, holding funct
 _Avoid_: Library, plugin, DLL
 
 **Hook**:
-A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
+A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
 _Avoid_: Callback, event (an engine internal), trigger
 
 **Observer**:
-User code called when a value it watches changes, rather than asking on a timer: `on_change`, on an object, watching its state, the MUs it holds and its process time, or on an MU class, watching each of its MUs' attributes. Each entry of its optional `when` is a value written bare, which calls at every change, or a condition written as rules write them, such as `state in failed, blocked`, which calls as it turns true or false. Without `when` it watches every value. Nothing calls at Init (ADR 0038).
+User code called when an attribute it watches changes, rather than asking on a timer: a row of `on_change`, on an object or an MU class, naming one attribute and the function called at every change of it, given the old and new value. An object observes each attribute at most once; an instance adds its own rows to its class's, replaces one by writing a row on the same attribute, or switches one off with `off`. Calls follow the event, object by object in the order it changed them. Nothing calls at Init (ADR 0038, amended).
 _Avoid_: Listener, subscription, watch (an expectation's limit on entering MUs)
 
 **Trigger point**:

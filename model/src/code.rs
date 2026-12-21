@@ -146,7 +146,7 @@ impl Model {
         let ids = self.instance_ids();
         let mut problems = Vec::new();
         for named in self.code_calls() {
-            // A module built before observers would read an observer's call as another (ADR 0038).
+            // A module built before observers' rows would misread an observer's call (ADR 0038).
             if named.observes
                 && let Some(module) = named.call.function.split_once('.').and_then(|(module, _)| library.module(module))
                 && module.addition() < crabsim_code::OBSERVERS_ADDITION
@@ -154,7 +154,7 @@ impl Model {
                 problems.push(Problem {
                     pointer: format!("{}/function", named.pointer),
                     name: named.name.clone(),
-                    message: format!("code module `{}` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name()),
+                    message: format!("code module `{}` was built before crabsim's observers gave old and new values, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name()),
                 });
             }
             if let Err(found) = library.bind(&named.call.function, &named.call.with, &|name| ids.get(name).copied()) {
@@ -248,21 +248,23 @@ impl Model {
                 description.set_lifecycle_hook(moment, Some(function));
             }
         }
-        let options = Options { mu_classes, attributes: self.mu_attribute_table().names, ..options };
+        let table = self.mu_attribute_table();
+        let options = Options { mu_classes, attributes: table.names, texts: table.texts, ..options };
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)
     }
 
-    /// An observer as the engine runs it, its entries checked (`observer_problems`).
+    /// An observer as the engine runs it, its entries checked (`observer_problems`): a row with
+    /// its function for each attribute its entries observe (`observe::observation`).
     fn observer(&self, on_change: &crate::ChangeHook, observes: &crate::observe::Observes<'_>, function: u32) -> crabsim::Observer {
         let table = self.mu_attribute_table();
         let text_problem = |name: &str, text: &str| self.text_problem(name, text);
-        let entries = match &on_change.when {
-            Some(when) => when.iter().map(|entry| crate::observe::observation(entry, observes, &table, &text_problem).expect("checked: every entry fits")).collect(),
+        let attributes: Vec<crabsim::Observed> = match &on_change.when {
+            Some(when) => when.iter().flat_map(|entry| crate::observe::observation(entry, observes, &table, &text_problem).expect("checked: every entry fits")).collect(),
             None => crate::observe::every_value(observes, &table),
         };
-        crabsim::Observer { function, entries, listed: on_change.when.is_some() }
+        crabsim::Observer::new(attributes.into_iter().map(|attribute| crabsim::Row { attribute, function }))
     }
 
     /// The model built with its code, loaded as `load_code` does: every problem with the code, or

@@ -260,7 +260,7 @@ fn refusal_words(why: Refused) -> &'static str {
 }
 
 /// A state as lines write it.
-fn state_word(state: StateName) -> &'static str {
+pub fn state_word(state: StateName) -> &'static str {
     match state {
         StateName::Busy => "busy",
         StateName::Blocked => "blocked",

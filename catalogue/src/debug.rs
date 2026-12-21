@@ -700,7 +700,7 @@ impl Shared {
                 (None, Some(_)) => Some(1),
                 (None, None) => None,
             };
-            let base = Breakpoint { function: None, object, hook, from: from.unwrap_or(SimTime::ZERO), nth };
+            let base = Breakpoint { function: None, object, hook, attribute: None, from: from.unwrap_or(SimTime::ZERO), nth };
             match &input.function {
                 None => breakpoints.push(base),
                 Some(name) => {
@@ -745,18 +745,23 @@ impl Shared {
                 output.mu = Some(self.mu(run, mu));
             }
             CallKind::Timer { data } => output.data = Some(*data),
-            CallKind::Changed { object, mu, entry, value, holds } => {
+            CallKind::Changed { object, mu, attribute, new, .. } => {
                 output.object = Some(self.names.object(*object));
                 output.mu = mu.as_ref().map(|mu| self.mu(run, mu));
-                let value = match value {
+                // The readout of the old and new value is issue 338's PR 3: until then the row's
+                // attribute, and a yes/no state's new value.
+                let value = match attribute {
                     crabsim::Observed::State => "state".to_string(),
+                    crabsim::Observed::Is(state) => crabsim_model::decisions::state_word(*state).to_string(),
                     crabsim::Observed::Mus => "mus".to_string(),
                     crabsim::Observed::ProcessTime => "process_time".to_string(),
                     crabsim::Observed::Attribute(id) => self.names.attribute(*id),
                 };
-                let class = mu.as_ref().map(|mu| self.names.class(mu.kind()));
-                let text = (*entry).and_then(|entry| self.model.observer_entry(*object, class.as_deref(), entry));
-                output.changed = Some(ChangedOutput { value, entry: text, place: *entry, holds: *holds });
+                let holds = match new {
+                    crabsim::Value::Bool(holds) => Some(*holds),
+                    _ => None,
+                };
+                output.changed = Some(ChangedOutput { value, entry: None, place: None, holds });
             }
             CallKind::Lifecycle(_) => {}
         }

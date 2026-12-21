@@ -278,17 +278,18 @@ fn an_observer_runs_with_its_code() {
 #[test]
 fn a_module_built_before_observers_cant_be_an_observers() {
     let folder = folder("old-module");
-    // The module as one built before observers declares its functions: `1|` rather than `1.1|`.
+    // The module as one built before observers' rows declares its functions: `1.1|` rather than
+    // `1.2|`.
     let bytes = std::fs::read(folder.join("code/routing.wasm")).unwrap();
-    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.1|").then(|| {
+    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.2|").then(|| {
         let mut bytes = bytes.clone();
         let mut at = 0;
-        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.1|") {
-            bytes[at + found..at + found + 4].copy_from_slice(b"1  |");
+        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.2|") {
+            bytes[at + found..at + found + 4].copy_from_slice(b"1.1|");
             at += found + 4;
         }
         bytes
-    }).expect("the module declares its functions with addition 1");
+    }).expect("the module declares its functions with addition 2");
     std::fs::write(folder.join("code/routing.wasm"), old).unwrap();
     let mut file = every_nth();
     file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" } });
@@ -296,7 +297,7 @@ fn a_module_built_before_observers_cant_be_an_observers() {
     let problems = model.to_description_in(&folder, None, Options::default()).err().expect("refused");
     assert_eq!(
         messages(&problems),
-        ["/instances/2/attributes/on_change/code/function \"Left\": code module `routing` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)"]
+        ["/instances/2/attributes/on_change/code/function \"Left\": code module `routing` was built before crabsim's observers gave old and new values, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)"]
     );
     // Its other hooks run as ever.
     let mut file = every_nth();

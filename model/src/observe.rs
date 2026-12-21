@@ -10,7 +10,7 @@
 use crate::expect::Comparison;
 use crate::rules::{comparison, is_name, written};
 use crate::{AttributeTable, State};
-use crabsim::hooks::{Observation, Observed, Watching};
+use crabsim::hooks::Observed;
 
 /// An object's values, as an observer names them.
 pub const OBJECT_VALUES: [&str; 3] = ["state", "mus", "process_time"];
@@ -128,8 +128,13 @@ fn observes(resolved: &crate::Resolved) -> Observes<'static> {
     }
 }
 
-/// The entry as the engine watches it, or why it doesn't fit what it observes.
-pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Observation, String> {
+/// The attributes the engine observes for the entry, or why it doesn't fit what it observes.
+///
+/// Until the table form is read (issue 338, PR 2), an entry becomes the engine's rows this way: a
+/// value written bare is a row on it, `state = <state>` or `state in <states>` a row on each
+/// state's yes/no, which calls as it turns as the condition did, and any other condition a row on
+/// its value, which calls at every change of it.
+pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Vec<Observed>, String> {
     let value = entry.value();
     let observed = match observes {
         Observes::Object { built_in } => match value {
@@ -150,32 +155,30 @@ pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &Attrib
             Observed::Attribute(table.id(value).expect("a declared attribute has an id"))
         }
     };
-    let when = match entry {
-        Entry::Every(_) => Watching::Every,
+    let rows = match entry {
+        Entry::Every(_) => vec![observed],
         Entry::States { states, comparison } => {
             let Observes::Object { built_in } = observes else { unreachable!("an MU class has no state: `state` fails above") };
             let can_be = State::of(built_in);
-            let mut bits = 0;
+            let mut each = Vec::new();
             for state in states {
                 if !can_be.contains(state) {
                     return Err(format!("{} {built_in} is never {}", crate::article(built_in), state.never()));
                 }
-                bits |= crate::rules::state_name(*state).expect("every state has a name").bit();
+                each.push(Observed::Is(crate::rules::state_name(*state).expect("every state has a name")));
             }
-            Watching::States { states: bits, inside: matches!(comparison, Comparison::Equal | Comparison::In) }
+            if matches!(comparison, Comparison::Equal | Comparison::In) { each } else { vec![Observed::State] }
         }
         Entry::Compare { name, comparison, value: written_value } => {
-            let compare = crate::rules::compare(*comparison);
-            let number = match observed {
-                Observed::State => return Err("`state` is compared with =, !=, in or not in, such as `state = failed`".into()),
-                Observed::Mus => written_value
-                    .parse::<u32>()
-                    .map(f64::from)
-                    .map_err(|_| format!("`mus` is compared with a whole number of MUs, such as `mus >= 3`, not `{written_value}`"))?,
+            match observed {
+                Observed::State | Observed::Is(_) => return Err("`state` is compared with =, !=, in or not in, such as `state = failed`".into()),
+                Observed::Mus => {
+                    written_value.parse::<u32>().map_err(|_| format!("`mus` is compared with a whole number of MUs, such as `mus >= 3`, not `{written_value}`"))?;
+                }
                 Observed::ProcessTime => {
-                    let time = crabsim::time::parse_time(written_value).filter(|_| written_value.parse::<f64>().is_err());
-                    time.map(|time| time.as_millis() as f64)
-                        .ok_or_else(|| format!("`process_time` is compared with a time and its unit, such as `process_time > 90s` or `1:30`, not `{written_value}`"))?
+                    crabsim::time::parse_time(written_value)
+                        .filter(|_| written_value.parse::<f64>().is_err())
+                        .ok_or_else(|| format!("`process_time` is compared with a time and its unit, such as `process_time > 90s` or `1:30`, not `{written_value}`"))?;
                 }
                 Observed::Attribute(_) => {
                     let kind = table.kind(name).expect("a declared attribute has a type");
@@ -184,26 +187,20 @@ pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &Attrib
                     {
                         return Err(problem);
                     }
-                    crate::rules::attribute_value("", name, kind, *comparison, written_value, table)?
+                    crate::rules::attribute_value("", name, kind, *comparison, written_value, table)?;
                 }
-            };
-            Watching::Compare { compare, value: number }
+            }
+            vec![observed]
         }
     };
-    Ok(Observation { value: observed, when })
+    Ok(rows)
 }
 
 /// Every value of what an observer observes, for an observer without `when`.
-pub(crate) fn every_value(observes: &Observes<'_>, table: &AttributeTable) -> Vec<Observation> {
+pub(crate) fn every_value(observes: &Observes<'_>, table: &AttributeTable) -> Vec<Observed> {
     match observes {
-        Observes::Object { built_in } => [Observed::State, Observed::Mus]
-            .into_iter()
-            .chain(crate::Attribute::ProcessTime.applies_to(built_in).then_some(Observed::ProcessTime))
-            .map(|value| Observation { value, when: Watching::Every })
-            .collect(),
-        Observes::Mus { attributes } => {
-            attributes.iter().filter_map(|name| table.id(name)).map(|id| Observation { value: Observed::Attribute(id), when: Watching::Every }).collect()
-        }
+        Observes::Object { built_in } => [Observed::State, Observed::Mus].into_iter().chain(crate::Attribute::ProcessTime.applies_to(built_in).then_some(Observed::ProcessTime)).collect(),
+        Observes::Mus { attributes } => attributes.iter().filter_map(|name| table.id(name)).map(Observed::Attribute).collect(),
     }
 }
 

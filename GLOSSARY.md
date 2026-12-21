@@ -507,7 +507,7 @@ A point in a simulation run where a function of a code module runs, named on a c
 _Avoid_: Callback, event (an engine internal), trigger
 
 **Observer**:
-User code called when an attribute it watches changes, rather than asking on a timer: a row of `on_change`, on an object or an MU class, naming one attribute and the function called at every change of it, given the old and new value. An object observes each attribute at most once; an instance adds its own rows to its class's, replaces one by writing a row on the same attribute, or switches one off with `off`. Calls follow the order the values changed in, after the event. Nothing calls at Init (ADR 0038, amended).
+User code called when an attribute it watches changes, rather than asking on a timer: a row of `on_change`, on an object or an MU class, naming one attribute and the function called at every change of it, given the old and new value. An object observes each attribute at most once; an instance adds its own rows to its class's, replaces one by writing a row on the same attribute, or switches one off with `off`. Calls follow the event, object by object in the order it changed them. Nothing calls at Init (ADR 0038, amended).
 _Avoid_: Listener, subscription, watch (an expectation's limit on entering MUs)
 
 **Trigger point**:

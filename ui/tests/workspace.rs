@@ -493,5 +493,6 @@ fn an_instance_of_a_class_in_a_folder_is_named_by_the_class_s_own_name() {
     assert_eq!(workspace.next_name("Machining/Lathe"), "Lathe 2", "an instance's name can't hold `/`, so it takes the class's own name");
     let name = workspace.add_instance("Machining/Lathe", Position { x: 4.0, y: 4.0, z: 0.0 }, false).unwrap();
     assert_eq!(name, "Lathe 2");
-    assert_eq!(workspace.next_name("Machining/Lathe"), "Lathe 3");
+    let saved = std::fs::read_to_string(folder.0.join("lathe.json")).unwrap();
+    assert!(saved.contains("\"name\": \"Lathe 2\""), "{saved}");
 }

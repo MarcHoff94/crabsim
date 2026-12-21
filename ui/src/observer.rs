@@ -1,14 +1,14 @@
 //! An observer's fields (ADR 0038): `on_change` on an object or an MU class, the code it calls and
 //! the entries of its `when`, one row each: the value it watches, chosen from what the object or
 //! MU class has, how it is compared and what with. Each row's number is the `entry` the code is
-//! told, counted from 0. Plain Rust with no egui types, so it is tested without a window; the
-//! model file's own reading checks each entry (`Model::observer_entry_problem`), given in by the
-//! window as the rows change.
+//! told, counted from 0. Plain Rust with no egui types, so it is tested without a window; each
+//! entry is checked by `Workspace::observer_entry_problem`, given in by the window as the rows
+//! change. The model file reads only the table now (issue 338, PR 2): this form of the first form
+//! is the window's until it becomes the table (PR 4), and saving it is refused meanwhile.
 
 use crate::attributes::{CodeFunction, HookForm};
 use crabsim::AttributeType;
 use crabsim_model::expect::Comparison;
-use crabsim_model::observe::Entry;
 use crabsim_model::State;
 use serde_json::{json, Map, Value};
 
@@ -107,6 +107,60 @@ fn written(comparison: Comparison) -> &'static str {
         Comparison::NotEqual => "!=",
         Comparison::In => "in",
         Comparison::NotIn => "not in",
+    }
+}
+
+/// An entry of the first form's `when`, which the model file no longer reads (issue 338, PR 2):
+/// kept here only until the window's form becomes the table (PR 4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    Every(String),
+    States { states: Vec<State>, comparison: Comparison },
+    Compare { name: String, comparison: Comparison, value: String },
+}
+
+const SIGNS: [(&str, Comparison); 6] =
+    [(">=", Comparison::AtLeast), ("<=", Comparison::AtMost), ("!=", Comparison::NotEqual), (">", Comparison::Above), ("<", Comparison::Below), ("=", Comparison::Equal)];
+
+impl Entry {
+    /// Reads an entry as the first form wrote it, or says why it doesn't read.
+    pub fn parse(text: &str) -> Result<Entry, String> {
+        let text = text.trim();
+        if crabsim_model::rules::is_name(text) {
+            return Ok(Entry::Every(text.to_string()));
+        }
+        let sign = |rest: &str| SIGNS.iter().find(|(sign, _)| rest.starts_with(sign)).map(|(sign, comparison)| (*comparison, rest[sign.len()..].trim().to_string()));
+        if let Some(rest) = text.strip_prefix("state").map(str::trim_start) {
+            let (comparison, names) = if let Some(names) = rest.strip_prefix("not in ") {
+                (Comparison::NotIn, names.to_string())
+            } else if let Some(names) = rest.strip_prefix("in ") {
+                (Comparison::In, names.to_string())
+            } else {
+                match sign(rest) {
+                    Some((found @ (Comparison::Equal | Comparison::NotEqual), names)) => (found, names),
+                    _ => return Err("`state` is compared with =, !=, in or not in".into()),
+                }
+            };
+            let states = names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(|name| State::from_name(name).ok_or_else(|| format!("`{name}` isn't a state"))).collect::<Result<Vec<State>, String>>()?;
+            if states.is_empty() {
+                return Err("it names no state".into());
+            }
+            return Ok(Entry::States { states, comparison });
+        }
+        let at = text.find(['<', '>', '=', '!']).ok_or_else(|| format!("`{text}` doesn't read"))?;
+        let name = text[..at].trim();
+        match sign(&text[at..]) {
+            Some((comparison, value)) if crabsim_model::rules::is_name(name) && !value.is_empty() => Ok(Entry::Compare { name: name.to_string(), comparison, value }),
+            _ => Err(format!("`{text}` doesn't read")),
+        }
+    }
+
+    /// The value it watches.
+    pub fn value(&self) -> &str {
+        match self {
+            Entry::Every(name) | Entry::Compare { name, .. } => name,
+            Entry::States { .. } => "state",
+        }
     }
 }
 

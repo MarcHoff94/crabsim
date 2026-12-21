@@ -59,12 +59,13 @@ impl SyntaxKind {
             SyntaxKind::DistributionRules
         } else if pointer.contains("/process_time/rules") {
             SyntaxKind::ProcessTimeRules
+        } else if pointer.contains("/on_change") {
+            // Before the others: a row's key is an attribute's name, which may hold their words.
+            SyntaxKind::OnChange
         } else if pointer.contains("/failures") {
             SyntaxKind::Failures
         } else if pointer.contains("/work_plan") {
             SyntaxKind::WorkPlan
-        } else if pointer.contains("/on_change/when") {
-            SyntaxKind::OnChange
         } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end))
             || (settings && ["/length", "/warm_up"].iter().any(|end| pointer.ends_with(end)))
         {
@@ -287,20 +288,23 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ]),
         ),
         SyntaxKind::OnChange => (
-            "The entries of an observer's `when`: `on_change` on an object or an MU class, `{\"code\": {\"function\": …, \"with\": {…}}, \"when\": [<entry>, …]}`, calling its function when a value it watches changes at an event, inherited as a whole.",
-            "<value>, called at every change of it; or a condition on it, called as it turns true or false: state = <state> (or !=), state in <state>, <state>… (or not in), mus <comparison> <n>, process_time <comparison> <time>; on an MU class <attribute> <comparison> <value>",
+            "An observer: `on_change` on an object or an MU class, a table from each attribute it observes to the function called at every change of it, with the old and new value. Rows add up along the classes.",
+            "{\"<attribute>\": {\"function\": \"<module>.<function>\", \"with\": {…}}, …}, or \"<attribute>\": \"off\" to switch off a class's row",
             vec![
-                example("state in failed, blocked", "as the object starts or stops being failed or blocked, a stop by hand reading as failed"),
-                example("state", "at every change of the object's state"),
-                example("mus >= 3", "as the object comes to hold three MUs or more, and as it drops below"),
-                example("process_time > 90s", "as a Station's process time is set above 90 seconds, and back"),
-                example("quality = scrap", "on an MU class: as an MU's `quality` becomes `scrap`, and as it stops being so"),
+                example(r#"{"failed": {"function": "lines.down_or_up", "with": {"group": "F03"}}}"#, "at each failure of the object and its repair, a stop by hand reading as failed: the function takes a `Change<Bool>`"),
+                example(r#"{"failed": {"function": "lines.down_or_up"}, "blocked": {"function": "lines.down_or_up"}}"#, "two rows, one function: it is called as the object starts or stops being failed, and as it starts or stops being blocked"),
+                example(r#"{"mus": {"function": "lines.count"}}"#, "as the number of MUs the object holds changes: a `Change<Int>`"),
+                example(r#"{"state": {"function": "lines.log_state"}}"#, "at every change of the object's state, a `Change<State>`: about two calls per MU on a busy Station"),
+                example(r#"{"process_time": {"function": "lines.retime"}}"#, "as a Station's process time is set by an intervention or code: a `Change<Time>`"),
+                example(r#"{"blocked": "off"}"#, "on an instance whose class observes `blocked`: switches that row off for this instance alone"),
+                example(r#"{"quality": {"function": "lines.sort"}}"#, "on an MU class: as an MU's `quality`, an attribute it declares, changes: a `Change<Text>`"),
             ],
             notes(&[
-                "An object's values are `state`, `mus`, the MUs it holds, and `process_time`, a Station's; an MU class's are its attributes (topic `carriers`), compared as a rule's `mu.<attribute>` without `mu.`. A condition is about the thing it is on alone.",
-                "Without `when`, every change of every value it watches calls it. The call says which entry, by its place in the list, which value changed and, for a condition, whether it turned true.",
-                "Nothing calls it at Init or as an MU is made, only later changes. Watch only what you need: a bare `state` on a busy Station is about two calls per MU.",
-                "Set it with edit_model set_attribute, `attribute` on_change. Its module must have been built with this crabsim's crabsim-guest.",
+                "An object observes `state`, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`), `mus` and a Station's `process_time`; an MU class each attribute it declares (topic `carriers`). Other attributes can't change during a run yet, so they can't be observed. An object or MU class observes each attribute once.",
+                "The function declares one parameter for the change, of the attribute's type (`change: Change<Bool>`, `Change<Int>`, `Change<Time>`, `Change<State>`, or an MU attribute's type), read as `change.old` and `change.new`; its other parameters go in `with`, as for any hook. A function may be on many rows of attributes of its type. Its module must be built with this crabsim's crabsim-guest.",
+                "Prefer a yes/no state to `state`: `failed` calls at failures and repairs only. There are no conditions: compare the new value in the function. `state`, the states and `mus` are read-only: observe them, never set them.",
+                "An instance gets every row of its classes and adds its own; its row on an attribute replaces the class's, and `\"off\"` switches it off. Calls come after the event, object by object in the order they changed; a value that changes and changes back within one event calls nothing, and nothing calls at Init.",
+                "Set it with edit_model set_attribute, `attribute` on_change, the instance's or class's own rows as a whole.",
             ]),
         ),
     };

@@ -1203,9 +1203,15 @@ impl Workspace {
     }
 
     /// Why an entry of an observer's `when` on an instance of `class`, or on MU class `class`,
-    /// doesn't fit, as the model file's reading says, none when it fits.
+    /// doesn't fit, none when it fits: whether it reads, and whether its value can be observed
+    /// there. The model file reads only the table now (issue 338, PR 2); until the form becomes
+    /// the table (PR 4) this is the window's own check.
     pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
-        self.model.observer_entry_problem(class, entry)
+        let entry = match crate::observer::Entry::parse(entry) {
+            Ok(entry) => entry,
+            Err(problem) => return Some(problem),
+        };
+        self.model.observer_row_problem(class, entry.value())
     }
 
     /// The built-in class at the root of `class`'s chain, if it has a sound one.

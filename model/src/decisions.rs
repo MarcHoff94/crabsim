@@ -6,6 +6,7 @@ use crate::rules::{Line, TimeLine};
 use crate::{DistributionStrategy, Model};
 use crabsim::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Readout, Refused};
 use crabsim::rules::{RuleScope, StateName};
+use crabsim::hooks::{Observed, Value};
 use crabsim::{NO_DESTINATION, SimTime};
 
 /// One decision in words.
@@ -35,11 +36,22 @@ pub struct DecisionWords {
     pub went_to: Option<String>,
 }
 
+/// An observer's call in words: which attribute changed, from what to what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeWords {
+    /// The row's attribute as the file names it, such as `failed`, `mus` or `quality`.
+    pub attribute: String,
+    pub old: String,
+    pub new: String,
+}
+
 /// What words a model's decisions take: the names of its instances, MU classes and destinations,
 /// and the lines each object decides by. Worked out once per model.
 #[derive(Debug, Clone)]
 pub struct DecisionNames {
     instances: Vec<String>,
+    /// Each instance's built-in class, for a state's word (a Buffer is holding, not busy).
+    built_ins: Vec<&'static str>,
     mu_classes: Vec<String>,
     destinations: Vec<String>,
     /// Each instance's distribution rules, canonical, if it has any.
@@ -73,6 +85,7 @@ impl Model {
         }
         DecisionNames {
             instances: self.instances.iter().map(|instance| instance.name.clone()).collect(),
+            built_ins: self.instances.iter().map(|instance| self.chain(&instance.class).map_or("", |(_, built_in)| built_in)).collect(),
             mu_classes: ids.mu_classes.clone(),
             destinations: ids.destination_names(),
             rules,
@@ -113,6 +126,31 @@ impl DecisionNames {
     /// A value of an MU attribute in words by its type, such as `true`, `0:01:30` or `red`.
     pub fn attribute_value(&self, id: crabsim::AttributeId, value: f64) -> String {
         self.attributes.word(id, value)
+    }
+
+    /// An observer's call in words (ADR 0038 amended): the row's attribute as the file names it,
+    /// and its old and new value as the attribute is written, a state by its name, `mus` as a
+    /// count, a time as times are written and an MU attribute by its type. `object` is the call's
+    /// object, the one observed or the one holding the MU.
+    pub fn change(&self, object: u32, attribute: Observed, old: &Value, new: &Value) -> ChangeWords {
+        let built_in = self.built_ins.get(object as usize).copied().unwrap_or_default();
+        let state = |state: StateName| if state == StateName::Busy && built_in == "Buffer" { "holding" } else { state_word(state) };
+        let value = |value: &Value| match (attribute, value) {
+            (_, Value::State(name)) => state(*name).to_string(),
+            (_, Value::Bool(holds)) => holds.to_string(),
+            (_, Value::Int(count)) => count.to_string(),
+            (_, Value::Time(time)) => crabsim::time::format_time_exact(*time),
+            (Observed::Attribute(id), Value::Number(number)) => self.attribute_value(id, *number),
+            (_, Value::Number(number)) => number.to_string(),
+        };
+        let attribute_name = match attribute {
+            Observed::State => crate::observe::STATE.to_string(),
+            Observed::Is(name) => state(name).to_string(),
+            Observed::Mus => crate::observe::MUS.to_string(),
+            Observed::ProcessTime => "process_time".to_string(),
+            Observed::Attribute(id) => self.attribute(id),
+        };
+        ChangeWords { attribute: attribute_name, old: value(old), new: value(new) }
     }
 
     /// The MU class a rule named for these kinds, `mu.load.<class>`, if one stands for exactly

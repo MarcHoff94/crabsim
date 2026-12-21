@@ -88,7 +88,7 @@ fn an_observer_stops_saying_what_changed() {
     let setup = with_routing(Setup::new("debug-observer"));
     let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
     let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
-    left["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch", "with": {} }, "when": ["state in idle, busy"] });
+    left["attributes"]["on_change"] = json!({ "idle": { "function": "routing.watch", "with": {} }, "busy": { "function": "routing.watch", "with": {} } });
     setup.folder.write("every-nth.json", &model.to_string());
     // The first MU into Left turns idle off, then busy on: the state it left, then the one it
     // entered. The readout of the old and new value is issue 338's PR 3.

@@ -152,11 +152,11 @@ ADR 0037 moves it into the bottom dock as the What the model must do tab, and wh
 _Avoid_: dashboard
 
 **Code window**:
-A window showing one source file of a code module, highlighted as an IDE would, with line numbers, folding and go to line, read-only, with Open in my editor, Build and build errors at their lines (ADR 0040). It floats, stacks and maximizes like an object window.
+A window showing one source file of a code module, read-only: highlighted as an IDE would, with line numbers, folding and go to line, Open in my editor, Build, and build errors at their lines (ADR 0040). It floats, stacks and maximizes like an object window.
 _Avoid_: Code editor (editing stays with agents and the user's own editor)
 
 **Window bar**:
-The row along the canvas's bottom edge with a button for each open window, in the order opened, that brings a window hidden under others to the front (ADR 0040).
+The row along the canvas's bottom edge, shown while two or more windows are open, with a button for each open window in the order opened; a click brings that window to the front, also when it is hidden under others (ADR 0040, issue 336).
 _Avoid_: Taskbar (the operating system's)
 
 **Compare & Report window**:
@@ -348,7 +348,7 @@ Anything about a class or instance that a user can set, such as a process time, 
 _Avoid_: Parameter
 
 **Class**:
-What a material-flow object is. Source, Station, Buffer and Drain are built-in classes, the default library's, and users make their own by deriving from them, in a model or in a library, each named by its class path. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
+What a material-flow object is. Source, Station, Buffer and Drain are built-in classes, those of the default library, and users make their own by deriving from them, in a model or in a library, each named by its class path. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
 
 **Instance**:
 A material-flow object placed in a model, made from a class. Its name, position and connections are its own, and every other attribute, including its dimensions and look, it can inherit.
@@ -374,7 +374,7 @@ crabsim's built-in classes, as the library called **crabsim**: read-only, shippe
 _Avoid_: Standard library, core library
 
 **Class path**:
-A class's full name: its folders and its own name joined by `/`, starting with its library's name for a library class, such as `robots/Welding/Robot cell`, or with its folders alone for a model's own class, such as `Welding/Robot cell`. Moving a class to another folder changes its path, so it is a rename. The window shows a class's own name, with its path on hover.
+A class's full name: its folders and its own name joined by `/`, starting with its library's name for a library class, such as `robots/Welding/Robot cell`, or with its folders alone for a model's own class, such as `Welding/Robot cell`. Moving a class to another folder changes its path, so it is a rename. The window shows a class's own name, with its path on hover, and as much of its path as tells two of the same name apart where both appear. No single name may hold `/`.
 _Avoid_: Path alone (the line a conveyor's MUs follow)
 
 **Library version**:
@@ -383,14 +383,18 @@ _Avoid_: Release, tag
 
 **Library draft**:
 The unpublished next version of a library that the user, or an agent for one model, is working on. A model using a draft runs normally, its results saying so; publishing it as a version is the user's step. An agent edits one only with the user's grant for its session, and a draft depends only on published versions.
-_Avoid_: Draft alone (the first stage), draft line (a request's proposed line)
+_Avoid_: Draft alone (the first stage), draft line (a request's proposed line), drafts folder (an agent's files to load, `.crabsim/drafts/`)
 
 **Library dependency**:
 Another library, at a version, that a library builds on: its classes derive from that library's and its code calls that library's functions. Adding or importing a library brings its dependencies. Where two versions of one library meet in a model, crabsim asks whether to keep both, which are then separate classes, or to use one.
 _Avoid_: Requirement (a request's lines are what a model must do)
 
 **Installed library**:
-A library in crabsim's home, usable from every models folder of the user's, though a model, a person and an agent see only the libraries the model uses. An agent can list the installed libraries only while the user allows it in Settings.
+A library in crabsim's home, usable from every models folder of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
+
+**crabsim's home**:
+crabsim's own folder for the user, outside every models folder (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files and the installed libraries.
+_Avoid_: Models folder (the one folder of model files crabsim's operations may touch)
 
 **Library file**:
 One file, such as `robots-v2.crablib`, holding an exported class, MU class, folder or library with every library it depends on, each kept as its own library, and the versions of crabsim, the formats and the code interface that made it.

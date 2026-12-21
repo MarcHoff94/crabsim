@@ -17,6 +17,7 @@ pub enum Kind {
     Command,
     Object,
     Class,
+    Code,
 }
 
 impl Kind {
@@ -26,6 +27,7 @@ impl Kind {
             Kind::Command => "command",
             Kind::Object => "object",
             Kind::Class => "class",
+            Kind::Code => "code",
         }
     }
 }
@@ -47,6 +49,8 @@ pub enum Action {
     Results(u32),
     /// Opens a panel or window no key opens.
     Open(Opening),
+    /// Opens a source file's code window (spec issue 339, F2).
+    OpenCode(crate::code_window::CodeKey),
 }
 
 /// What the palette opens that no key does.
@@ -166,6 +170,12 @@ pub fn entries(objects: &[Placed], classes: &[&str], results: Option<&Results>) 
         entries.push(Entry { kind: Kind::Class, title: class.to_string(), detail: String::new(), key: None, action: Action::OpenClass(class.to_string()) });
     }
     entries
+}
+
+/// The source files of the user code, each opening its code window: found by module and path,
+/// such as `seat_marriage/src/lib.rs`.
+pub fn code_entries(files: &[crate::code_window::CodeKey]) -> Vec<Entry> {
+    files.iter().map(|key| Entry { kind: Kind::Code, title: key.place(), detail: key.whose().to_string(), key: None, action: Action::OpenCode(key.clone()) }).collect()
 }
 
 fn percent(share: f64) -> String {

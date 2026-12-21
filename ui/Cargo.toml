@@ -28,6 +28,12 @@ ureq = "3"
 # which Bevy can't do itself. Both are in the tree through Bevy already, at these versions.
 image = { version = "0.25", default-features = false, features = ["png"] }
 winit = { version = "0.30", default-features = false }
+# The code window's highlighting (spec issue 339, F2): egui's own simple highlighter, or syntect's
+# editor-grade one with the `syntect` feature, the owner's choice from screenshots of both.
+egui_extras = { version = "=0.36.2", default-features = false }
+
+[features]
+syntect = ["egui_extras/syntect", "egui_extras/serde"]
 
 [dev-dependencies]
 # Builds the example code module for the hook fields' tests.

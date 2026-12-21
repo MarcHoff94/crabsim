@@ -20,6 +20,8 @@ pub enum BarWindow {
     Keys,
     /// The model's problems and warnings, from Validate.
     Validation,
+    /// A code window, by the number `CodeWindows` gave it (spec issue 339, F2).
+    Code(u64),
 }
 
 /// An open window as the bar shows it.

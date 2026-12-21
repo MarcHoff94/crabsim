@@ -5,7 +5,7 @@
 //! copying a class into the model, and phase 4's code libraries read in.
 
 use crabsim::{ModelDescription, Recording, SimTime, SimulationRun};
-use crabsim_model::{load, load_with_libraries, LibraryPlaces, Model, Problem};
+use crabsim_model::{load, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, MeetingAnswer, MeetingChoice, MeetingVersion, Model, Problem, VersionsMeeting};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -197,14 +197,6 @@ fn libraries_building_on_each_other_in_a_circle_are_refused() {
     has_problem(&problems(&line(), &folder.places()), "/libraries/robots", "the libraries build on each other in a circle: robots → conveyors → robots");
 }
 
-#[test]
-fn two_versions_of_one_library_meeting_are_a_problem_until_kept_versions_come() {
-    let folder = installed("meeting");
-    folder.library("libraries", conveyors(4));
-    let mut file = line();
-    file["libraries"] = json!({ "conveyors": 4, "robots": 2 });
-    has_problem(&problems(&file, &folder.places()), "/libraries/robots", "two versions of library `conveyors` meet: the model uses version 4 and library `robots` uses version 3");
-}
 
 #[test]
 fn a_library_class_s_problem_in_the_model_points_at_the_entry_that_brings_it() {
@@ -262,7 +254,7 @@ fn upgrading_rewrites_the_model_s_names_by_the_moves_its_versions_and_their_depe
     let mut file = line();
     file["classes"].as_array_mut().unwrap().push(json!({ "name": "Heavy pallet", "parent": "conveyors/Pallet" }));
     let mut model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
-    model.upgrade("robots", 3, &folder.places()).expect("an upgrade to robots 3");
+    model.upgrade("robots", 3, &[], &folder.places()).expect("an upgrade to robots 3");
     assert_eq!(model.libraries, [("robots".to_string(), 3)]);
     assert_eq!(model.class("Cells/My cell").unwrap().parent, "robots/Welding/Robots/Robot cell");
     assert_eq!(model.class("Heavy pallet").unwrap().parent, "conveyors/Pallets/Pallet", "conveyors' moves too, as robots 3 builds on conveyors 4");
@@ -271,9 +263,10 @@ fn upgrading_rewrites_the_model_s_names_by_the_moves_its_versions_and_their_depe
     let saved = model.save();
     assert!(load_with_libraries(&saved, &folder.places()).is_ok(), "{saved}");
 
-    assert!(model.upgrade("robots", 3, &folder.places()).unwrap_err().contains("an upgrade goes to a later version"));
-    assert!(model.upgrade("robots", 4, &folder.places()).unwrap_err().contains("library `robots` version 4 isn't installed"));
-    assert!(model.upgrade("paint", 2, &folder.places()).unwrap_err().contains("doesn't use the library `paint`"));
+    let refused = |model: &mut Model, version: u32, library: &str| model.upgrade(library, version, &[], &folder.places()).unwrap_err().to_string();
+    assert!(refused(&mut model, 3, "robots").contains("an upgrade goes to a later version"));
+    assert!(refused(&mut model, 4, "robots").contains("library `robots` version 4 isn't installed"));
+    assert!(refused(&mut model, 2, "paint").contains("doesn't use the library `paint`"));
 }
 
 #[test]
@@ -304,4 +297,187 @@ fn a_model_using_no_library_loads_as_before() {
     file.as_object_mut().unwrap().remove("expectations");
     let text = file.to_string();
     assert_eq!(load_with_libraries(&text, &folder.places()).unwrap(), load(&text).unwrap());
+}
+
+// ---------- Versions meeting and kept versions (PR M4) ----------
+
+/// The line using conveyors 4 itself, a heavy pallet of its own on it, beside robots 2 on
+/// conveyors 3.
+fn meeting_line() -> Value {
+    let mut file = line();
+    file["libraries"] = json!({ "conveyors": 4, "robots": 2 });
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Heavy pallet", "parent": "conveyors/Pallet" }));
+    file
+}
+
+fn meeting_folder(name: &str) -> Folder {
+    let folder = installed(name);
+    folder.library("libraries", conveyors(4));
+    folder
+}
+
+fn conveyors_meeting() -> VersionsMeeting {
+    VersionsMeeting {
+        library: "conveyors".into(),
+        versions: vec![
+            MeetingVersion { version: 3, used_by: vec![(Some("robots".into()), "robots".into())] },
+            MeetingVersion { version: 4, used_by: vec![(None, "conveyors".into())] },
+        ],
+    }
+}
+
+#[test]
+fn versions_of_a_library_meeting_unanswered_are_a_problem_with_the_choices_as_data() {
+    let folder = meeting_folder("meeting");
+    let (model, found) = load_with_libraries_what_can_be_read(&meeting_line().to_string(), &folder.places());
+    assert_eq!(model.meetings, [conveyors_meeting()]);
+    has_problem(&found, "/libraries/robots", "versions of library `conveyors` meet: the model uses version 4, library `robots` uses version 3");
+    has_problem(&found, "/libraries/robots", "Keep both, `\"conveyors\": {\"version\": 4, \"kept\": [3]}`, a kept version's classes then named `conveyors@3/<path>`");
+    has_problem(&found, "/libraries/robots", "or use one, such as `\"robots\": {\"version\": <its version>, \"uses\": {\"conveyors\": 4}}`");
+}
+
+#[test]
+fn a_kept_version_is_a_separate_set_of_classes_named_with_its_version() {
+    let folder = meeting_folder("kept");
+    let mut file = meeting_line();
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [3] });
+    let model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    assert!(model.meetings.is_empty());
+    assert!(names(&model).contains(&"conveyors/Pallet") && names(&model).contains(&"conveyors@3/Pallet"), "{:?}", names(&model));
+    assert_eq!(model.class("robots/Welding/Fixture pallet").unwrap().parent, "conveyors@3/Pallet", "robots builds on the kept version 3");
+    assert_eq!(model.class("Heavy pallet").unwrap().parent, "conveyors/Pallet", "the model's own name is version 4");
+    assert_eq!(model.class("conveyors@3/Pallet").unwrap().library.as_deref(), Some("conveyors@3"));
+    assert_eq!(model.library_of("conveyors@3/Pallet").unwrap().library.version, 3);
+    let robots = model.linked.iter().find(|linked| linked.name_in_model == "robots").unwrap();
+    assert_eq!(robots.builds_on, [("conveyors".to_string(), "conveyors@3".to_string())]);
+    // The model may name the kept version's classes itself.
+    let mut own = file.clone();
+    own["classes"].as_array_mut().unwrap().push(json!({ "name": "Old pallet", "parent": "conveyors@3/Pallet" }));
+    assert!(load_with_libraries(&own.to_string(), &folder.places()).is_ok());
+    let saved: Value = serde_json::from_str(&model.save()).unwrap();
+    assert_eq!(saved["libraries"], json!({ "conveyors": { "version": 4, "kept": [3] }, "robots": 2 }));
+    let events = run_for(&model.to_description(), SimTime::from_secs(3600));
+    assert!(!events.is_empty(), "it runs");
+}
+
+#[test]
+fn a_library_and_what_it_brings_can_use_another_version_in_place_of_the_one_pinned() {
+    let folder = meeting_folder("uses");
+    let mut file = meeting_line();
+    file["libraries"]["robots"] = json!({ "version": 2, "uses": { "conveyors": 4 } });
+    let model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    assert_eq!(model.class("robots/Welding/Fixture pallet").unwrap().parent, "conveyors/Pallet");
+    assert!(!names(&model).iter().any(|name| name.contains('@')), "only version 4 is linked: {:?}", names(&model));
+    let saved: Value = serde_json::from_str(&model.save()).unwrap();
+    assert_eq!(saved["libraries"]["robots"], json!({ "version": 2, "uses": { "conveyors": 4 } }));
+}
+
+#[test]
+fn using_a_library_whose_versions_meet_is_refused_with_the_meetings_until_answered() {
+    let folder = meeting_folder("use");
+    let mut file = meeting_line();
+    file["libraries"] = json!({ "conveyors": 4 });
+    file["classes"] = json!([{ "name": "Heavy pallet", "parent": "conveyors/Pallet" }]);
+    file["instances"] = json!([]);
+    file["connections"] = json!([]);
+    file["expectations"] = json!([]);
+    let mut model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    let before = model.clone();
+    assert_eq!(model.use_library("robots", 2, &[], &folder.places()), Err(LibraryRefused::Meetings(vec![conveyors_meeting()])));
+    assert_eq!(model, before, "refused, the model unchanged");
+    assert!(model.use_library("conveyors", 3, &[], &folder.places()).unwrap_err().to_string().contains("uses `conveyors` version 4 already"));
+
+    let mut kept = model.clone();
+    kept.use_library("robots", 2, &[MeetingAnswer { library: "conveyors".into(), choice: MeetingChoice::KeepAll }], &folder.places()).unwrap();
+    assert_eq!(kept.version_choices.kept, [("conveyors".to_string(), vec![3])]);
+    assert_eq!(kept.class("robots/Welding/Fixture pallet").unwrap().parent, "conveyors@3/Pallet");
+
+    let mut one = model.clone();
+    one.use_library("robots", 2, &[MeetingAnswer { library: "conveyors".into(), choice: MeetingChoice::Use(4) }], &folder.places()).unwrap();
+    assert_eq!(one.version_choices.uses, [("robots".to_string(), vec![("conveyors".to_string(), 4)])]);
+    assert_eq!(one.class("robots/Welding/Fixture pallet").unwrap().parent, "conveyors/Pallet");
+
+    let wrong = model.clone().use_library("robots", 2, &[MeetingAnswer { library: "conveyors".into(), choice: MeetingChoice::Use(5) }], &folder.places());
+    assert!(wrong.unwrap_err().to_string().contains("version 5 of `conveyors` doesn't meet here: choose one of 3, 4"));
+}
+
+#[test]
+fn a_loaded_model_s_meeting_is_answered_in_its_libraries() {
+    let folder = meeting_folder("answer");
+    let (mut model, _) = load_with_libraries_what_can_be_read(&meeting_line().to_string(), &folder.places());
+    model.answer_meetings(&[MeetingAnswer { library: "conveyors".into(), choice: MeetingChoice::Use(3) }], &folder.places()).unwrap();
+    assert_eq!(model.libraries, [("conveyors".to_string(), 3), ("robots".to_string(), 2)], "the model's own entry uses version 3");
+    assert!(model.meetings.is_empty());
+    assert!(load_with_libraries(&model.save(), &folder.places()).is_ok());
+}
+
+#[test]
+fn a_kept_version_s_code_module_is_called_by_its_own_name() {
+    let folder = Folder::new("kept-code");
+    let mut conveyors_3 = conveyors(3);
+    conveyors_3["code"] = json!(["conveyors"]);
+    conveyors_3["classes"].as_array_mut().unwrap().push(json!({ "name": "Belt", "parent": "Conveyor", "attributes": { "on_entry": { "code": { "function": "conveyors.count" } } } }));
+    folder.library("libraries", conveyors_3);
+    let mut conveyors_4 = conveyors(4);
+    conveyors_4["code"] = json!(["conveyors"]);
+    folder.library("libraries", conveyors_4);
+    let mut robots = robots();
+    robots["code"] = json!(["robots"]);
+    robots["classes"][1]["attributes"]["on_exit"] = json!({ "code": { "function": "conveyors.route" } });
+    folder.library("libraries", robots);
+    let mut file = meeting_line();
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [3] });
+    let model = load_with_libraries_what_can_be_read(&file.to_string(), &folder.places()).0;
+    let call = |class: &str, hook: fn(&crabsim_model::Attributes) -> Option<&crabsim_model::CodeHook>| hook(&model.class(class).unwrap().attributes).unwrap().code.function.clone();
+    assert_eq!(call("conveyors@3/Belt", |attributes| attributes.on_entry.as_ref()), "conveyors@3.count", "the kept version's own calls");
+    assert_eq!(call("robots/Welding/Fast cell", |attributes| attributes.on_exit.as_ref()), "conveyors@3.route", "robots calls the version it builds on");
+    assert!(crabsim_model::is_function_name("conveyors@3.route") && !crabsim_model::is_function_name("conveyors@.route") && !crabsim_model::is_function_name("conveyors@x.route"));
+}
+
+#[test]
+fn mus_of_one_kept_version_reaching_a_line_naming_the_other_are_warned_of() {
+    let folder = meeting_folder("warning");
+    let mut file = meeting_line();
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [3] });
+    // Version 4's pallets into a sorter timing version 3's, then into Weld 1 and Shipping.
+    file["instances"] = json!([
+        { "name": "Pallets", "class": "Source", "stream": 0, "attributes": { "interval": "60", "mu_class": "conveyors/Pallet" } },
+        { "name": "Sorter", "class": "Station", "stream": 1, "attributes": { "process_time": { "rules": ["when class = conveyors@3/Pallet then 30s"], "default": "20" } } },
+        { "name": "Weld 1", "class": "Cells/My cell", "stream": 2 },
+        { "name": "Shipping", "class": "Drain", "stream": 3 }
+    ]);
+    file["connections"] = json!([
+        { "from": "Pallets", "to": "Sorter", "exit": 1, "entrance": 1 },
+        { "from": "Sorter", "to": "Weld 1", "exit": 1, "entrance": 1 },
+        { "from": "Weld 1", "to": "Shipping", "exit": 1, "entrance": 1 }
+    ]);
+    file["expectations"] = json!([{ "id": "old", "text": "Shipping.entering_mu.class = conveyors@3/Pallet" }, { "id": "both", "text": "Shipping.entering_mu.class = conveyors/Pallet" }]);
+    let model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    let warnings = model.warnings();
+    has_problem(&warnings, "/instances/1", "MUs of `conveyors/Pallet`, built on `conveyors` version 4, come here from `Pallets`, but it names `conveyors@3/Pallet` of version 3 and no class of version 4");
+    has_problem(&warnings, "/expectations/0", "it names `conveyors@3/Pallet` of `conveyors` version 3 and no class of version 4, but `Pallets` makes MUs of `conveyors/Pallet`");
+    assert!(!warnings.iter().any(|warning| warning.pointer == "/expectations/1" || warning.pointer == "/instances/3"), "{warnings:#?}");
+
+    // Naming version 4's pallet too answers it.
+    file["instances"][1]["attributes"]["process_time"]["rules"] = json!(["when class = conveyors@3/Pallet then 30s", "when class = conveyors/Pallet then 25s"]);
+    let model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    assert!(!model.warnings().iter().any(|warning| warning.pointer == "/instances/1"));
+}
+
+#[test]
+fn choices_that_don_t_read_are_problems_at_their_place() {
+    let folder = meeting_folder("choices");
+    let mut file = meeting_line();
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [4] });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors/kept", "version 4 is the one the model uses, so it can't be kept beside itself");
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [3, 3] });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors/kept", "`kept` lists a version twice");
+    file["libraries"]["conveyors"] = json!({ "version": 4, "uses": { "paint": 1 } });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors/uses/paint", "`conveyors` brings no library `paint`");
+    file["libraries"]["conveyors"] = json!({ "kept": [3] });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors", "`version` is missing");
+    file["libraries"]["conveyors"] = json!({ "version": 4, "keep": [3] });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors/keep", "");
+    file["libraries"]["conveyors"] = json!({ "version": 4, "kept": [5] });
+    has_problem(&problems(&file, &folder.places()), "/libraries/conveyors/kept", "library `conveyors` version 5 isn't installed");
 }

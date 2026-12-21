@@ -62,11 +62,14 @@ pub struct ModelFile {
     pub connections: Option<Vec<ConnectionFile>>,
     /// The model's hooks around crabsim's own Init and Reset, each running user code (ADR 0029).
     pub hooks: Option<ModelHooksFile>,
-    /// The libraries the model's hooks may call, each with the version it uses, such as
-    /// `{"sorting": 2}`, which lets a hook call `sorting.<function>` from
-    /// `code/lib/sorting/v2.wasm`. A library and a module of the model's own code can't share a
+    /// The libraries the model uses, each with the version it uses, such as `{"robots": 2}`
+    /// (ADR 0040): their classes are named `robots/<path>`, and hooks call `robots.<function>`.
+    /// Where two versions of a library meet, an entry says which: `{"version": 4, "kept": [3]}`
+    /// keeps version 3 beside 4, its classes named `conveyors@3/<path>`, and `{"version": 2,
+    /// "uses": {"conveyors": 4}}` has the library, and every library it brings, use version 4 in
+    /// place of the one they pin. A library and a module of the model's own code can't share a
     /// name.
-    pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+    pub libraries: Option<std::collections::BTreeMap<String, LibraryUse>>,
     /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
     /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
     pub stages: Option<StagesFile>,
@@ -118,6 +121,32 @@ pub struct PublishFile {
 #[derive(JsonSchema)]
 #[schemars(transparent)]
 pub struct LibraryVersion(#[schemars(range(min = 1))] pub u32);
+
+/// How a model uses a library: the version alone, or with the choices made where two versions
+/// of a library meet (ADR 0040).
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum LibraryUse {
+    /// The version the model uses.
+    Version(LibraryVersion),
+    /// The version with the choices made where versions meet.
+    Choices(LibraryChoices),
+}
+
+/// A library's version the model uses with the choices made where two versions of a library
+/// meet.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryChoices {
+    /// The version the model uses, whose classes are named `<library>/<path>`.
+    pub version: LibraryVersion,
+    /// Versions kept beside it, each a separate set of classes named `<library>@<version>/<path>`
+    /// and a code module `<library>@<version>`.
+    pub kept: Option<Vec<LibraryVersion>>,
+    /// The versions this library, and every library it brings, uses in place of those they pin,
+    /// such as `{"conveyors": 4}`.
+    pub uses: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+}
 
 /// A library's or code module's name: lowercase letters, digits and `_`, starting with a letter,
 /// at most 64 characters.

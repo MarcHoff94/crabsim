@@ -106,6 +106,9 @@ fn the_library_s_own_fields_are_checked() {
     file["libraries"]["robots"] = json!(1);
     has_problem(&file, "/libraries/robots", "a library can't build on itself");
     let mut file = robots();
+    file["libraries"]["conveyors"] = json!({ "version": 3, "kept": [2] });
+    has_problem(&file, "/libraries/conveyors", "a library pins one version of each library it builds on, such as {\"conveyors\": 3}: keeping or using other versions is a model's choice");
+    let mut file = robots();
     file["seed"] = json!(1);
     has_problem(&file, "/seed", "unknown field `seed` in a library file");
 }

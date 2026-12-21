@@ -137,7 +137,9 @@ fn valid_files() -> Vec<Value> {
             { "name": "Out", "class": "Drain" }
         ],
         "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Out", "exit": 1, "entrance": 1 }],
-        "expectations": [{ "id": "busy", "text": "every Welding/Spot welding.working_share since start <= 100%" }]
+        "expectations": [{ "id": "busy", "text": "every Welding/Spot welding.working_share since start <= 100%" }],
+        // Where versions of a library meet, the choices (ADR 0040, PR M4).
+        "libraries": { "conveyors": { "version": 4, "kept": [3] }, "robots": { "version": 2, "uses": { "conveyors": 4 } }, "paint": 1 }
     });
     vec![demo, everything, cross, code, older, folders]
 }
@@ -207,6 +209,9 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a class's path with a space at the end of a part", Box::new(|file| file["classes"][0]["name"] = json!("Mills /Mill"))),
         ("a class's path holding `@`", Box::new(|file| file["classes"][0]["name"] = json!("mills@2/Mill"))),
         ("a folder that isn't a path", Box::new(|file| file["folders"] = json!(["Mills/"]))),
+        ("a library's entry without its version", Box::new(|file| file["libraries"] = json!({ "conveyors": { "kept": [3] } }))),
+        ("a library's entry with a field it doesn't have", Box::new(|file| file["libraries"] = json!({ "conveyors": { "version": 4, "keep": [3] } }))),
+        ("a kept version of 0", Box::new(|file| file["libraries"] = json!({ "conveyors": { "version": 4, "kept": [0] } }))),
         ("a time that isn't one", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!("soon"))),
         ("a time as a number", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!(90))),
         ("an availability of 1", Box::new(|file| file["classes"][1]["attributes"]["failures"]["availability"] = json!(1))),

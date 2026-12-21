@@ -51,6 +51,8 @@ Saving writes one canonical form: the fields in the order above, empty lists lef
 
 A model names a library and its version in `libraries`; `load_with_libraries` links its classes into the model under its name (see "Using libraries" in `model-file.md`). Lines in a library's classes name its own classes by their paths in it; linking puts the library's name in front of each. A library can therefore have no folder at its root named like itself.
 
+A library pins one version of each library it builds on: its `libraries` entries are numbers, never the model's `{"version", "kept", "uses"}` object, as keeping or swapping versions where they meet is the model's choice (PR M4). Linked at a kept version, its classes are `conveyors@3/<path>` and its module `conveyors@3`; a library building on a kept version has its names and calls of it given that name.
+
 ## The JSON Schema
 
 `models/library-file.schema.json` is generated from mirror types in `model/src/schema.rs` (`LibraryFile`), and `model/tests/library_file.rs` keeps it from drifting from the reader: every file the reader accepts passes it, and shape mistakes fail both. After changing the format, write it again with:

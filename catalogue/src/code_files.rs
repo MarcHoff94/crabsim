@@ -720,14 +720,15 @@ pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), Oper
     Ok(())
 }
 
-/// Builds each version of a library `model` names whose sources are there but not its `.wasm`,
-/// such as one published while Rust wasn't installed.
+/// Builds each version of a library `model` names, kept versions and those used in place of
+/// others too, whose sources are there but not its `.wasm`, such as one published while Rust
+/// wasn't installed.
 fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
     let root = catalogue.folder().root();
     let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
     let Ok(read) = crabsim_model::load(&text) else { return Ok(()) };
-    let unbuilt: Vec<&(String, u32)> = read
-        .libraries
+    let named = read.named_library_versions();
+    let unbuilt: Vec<&(String, u32)> = named
         .iter()
         .filter(|(library, version)| !root.join(crabsim_model::library_wasm(library, *version)).is_file() && root.join(crabsim_model::library_folder(library)).join(format!("v{version}")).is_dir())
         .collect();
@@ -790,7 +791,9 @@ impl Operation for RemoveLibrary {
             .filter(|model| {
                 let Ok(path) = catalogue.folder().model_file(model) else { return false };
                 let Ok(text) = std::fs::read_to_string(path) else { return false };
-                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|value| value["libraries"][library.as_str()].as_u64() == Some(u64::from(version)))
+                // Read through the model crate, so a version kept or used in place of another
+                // (ADR 0040) counts, and a model with problems still names what it names.
+                crabsim_model::load_what_can_be_read(&text).0.named_library_versions().contains(&(library.clone(), version))
             })
             .collect();
         if !naming.is_empty() {

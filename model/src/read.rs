@@ -300,7 +300,7 @@ impl Reader {
         library.description = fields.get("description").and_then(|value| self.text(value, "/description", None));
         library.crabsim = fields.get("crabsim").and_then(|value| self.text(value, "/crabsim", None));
         if let Some(value) = fields.get("libraries") {
-            library.libraries = self.libraries(value);
+            library.libraries = self.libraries(value, false).0;
         }
         library.folders = self.folders(fields.get("folders"));
         library.classes = match fields.get("classes") {
@@ -458,11 +458,11 @@ impl Reader {
                     }
                 }
             }
-        let libraries = match fields.get("libraries") {
-            None => Vec::new(),
-            Some(value) => self.libraries(value),
+        let (libraries, version_choices) = match fields.get("libraries") {
+            None => Default::default(),
+            Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, linked: Vec::new() }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, linked: Vec::new(), version_choices, meetings: Vec::new() }
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -571,25 +571,77 @@ impl Reader {
         (request, older)
     }
 
-    /// The libraries a model names, each with the version it uses (spec issue 156, PR 3b-3).
-    fn libraries(&mut self, value: &Value) -> Vec<(String, u32)> {
+    /// The libraries a model or library names, each with the version it uses (spec issue 156, PR
+    /// 3b-3). A model's entry may be an object instead (ADR 0040, spec issue 339, PR M4): its
+    /// `version`, the versions it keeps beside it in `kept`, and in `uses` the versions it, and
+    /// every library it brings, uses in place of those they pin. A library pins one version of
+    /// each library it builds on, so its entries are numbers.
+    fn libraries(&mut self, value: &Value, in_model: bool) -> (Vec<(String, u32)>, crate::using::VersionChoices) {
+        let mut choices = crate::using::VersionChoices::default();
         let Some(fields) = value.as_object() else {
-            self.problem("/libraries".into(), None, "`libraries` names each library the model's hooks use with its version, such as {\"sorting\": 2}");
-            return Vec::new();
+            let what = if in_model { "the model's hooks and classes use" } else { "this library builds on" };
+            self.problem("/libraries".into(), None, format!("`libraries` names each library {what} with its version, such as {{\"sorting\": 2}}"));
+            return (Vec::new(), choices);
         };
         let mut libraries = Vec::new();
-        for (library, version) in fields {
+        for (library, entry) in fields {
             let pointer = format!("/libraries/{}", escape(library));
             if !crate::is_library_name(library) {
                 self.problem(pointer.clone(), None, format!("`{library}` isn't a library's name: lowercase letters, digits and underscores, starting with a letter"));
                 continue;
             }
-            match version.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)) {
-                Some(version) => libraries.push((library.clone(), version as u32)),
-                None => self.problem(pointer, None, format!("library `{library}` needs the version the model uses, a whole number from 1")),
+            let version_of = |value: &Value| value.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)).map(|version| version as u32);
+            let (version, at) = match entry {
+                Value::Object(_) if in_model => {
+                    let Some(choice) = self.object(entry, &pointer, None, "a library's entry", &["version", "kept", "uses"]) else { continue };
+                    (choice.get("version").and_then(version_of), format!("{pointer}/version"))
+                }
+                Value::Object(_) => {
+                    self.problem(pointer, None, format!("a library pins one version of each library it builds on, such as {{\"{library}\": 3}}: keeping or using other versions is a model's choice"));
+                    continue;
+                }
+                _ => (version_of(entry), pointer.clone()),
+            };
+            let Some(version) = version else {
+                let message = if entry.is_object() { format!("`version` is missing or isn't a whole number from 1: the version of `{library}` the model uses") } else { format!("library `{library}` needs the version {} uses, a whole number from 1", if in_model { "the model" } else { "this library" }) };
+                self.problem(if entry.get("version").is_some() { at } else { pointer }, None, message);
+                continue;
+            };
+            libraries.push((library.clone(), version));
+            let Some(choice) = entry.as_object() else { continue };
+            if let Some(kept) = choice.get("kept") {
+                let at = format!("{pointer}/kept");
+                let listed: Option<Vec<u32>> = kept.as_array().and_then(|kept| kept.iter().map(version_of).collect());
+                match listed {
+                    None => self.problem(at, None, format!("`kept` lists the versions of `{library}` kept beside version {version}, each a whole number from 1, such as [3]")),
+                    Some(listed) if listed.contains(&version) => self.problem(at, None, format!("version {version} is the one the model uses, so it can't be kept beside itself")),
+                    Some(listed) if (1..listed.len()).any(|i| listed[..i].contains(&listed[i])) => self.problem(at, None, "`kept` lists a version twice"),
+                    Some(listed) if listed.is_empty() => self.problem(at, None, format!("`kept` is empty: leave it out, or write `\"{library}\": {version}`")),
+                    Some(listed) => choices.kept.push((library.clone(), listed)),
+                }
+            }
+            if let Some(uses) = choice.get("uses") {
+                let at = format!("{pointer}/uses");
+                let Some(uses) = uses.as_object().filter(|uses| !uses.is_empty()) else {
+                    self.problem(at, None, format!("`uses` names each library `{library}` brings with the version it uses in place of the one pinned, such as {{\"conveyors\": 4}}"));
+                    continue;
+                };
+                let mut used = Vec::new();
+                for (other, other_version) in uses {
+                    let at = format!("{at}/{}", escape(other));
+                    match version_of(other_version) {
+                        _ if !crate::is_library_name(other) => self.problem(at, None, format!("`{other}` isn't a library's name")),
+                        _ if other == library => self.problem(at, None, format!("`{library}` is the library this entry names: its version is `version`")),
+                        Some(other_version) => used.push((other.clone(), other_version)),
+                        None => self.problem(at, None, format!("the version of `{other}` that `{library}` uses is a whole number from 1")),
+                    }
+                }
+                if !used.is_empty() {
+                    choices.uses.push((library.clone(), used));
+                }
             }
         }
-        libraries
+        (libraries, choices)
     }
 
     /// What a request asks to publish: a module of its model's own code as a library's version.

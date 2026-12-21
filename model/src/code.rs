@@ -110,12 +110,13 @@ impl Model {
         let mut library = Library::new();
         let mut problems = Vec::new();
         // The libraries the model names at their versions, and with libraries linked (ADR 0040)
-        // the ones they build on, each the module named like it.
+        // the ones they build on and kept versions, each the module named like it in the model,
+        // `conveyors@3` for a kept version.
         let mut wanted: Vec<(String, u32, Option<std::path::PathBuf>, String)> =
             self.libraries.iter().map(|(name, version)| (name.clone(), *version, None, name.clone())).collect();
         for linked in &self.linked {
-            let name = &linked.library.name;
-            let brought_by = self.libraries.iter().find(|(library, _)| library == name).map_or_else(|| self.brought_by(name), |(library, _)| library.clone());
+            let name = &linked.name_in_model;
+            let brought_by = self.brought_by(name);
             match wanted.iter_mut().find(|(library, ..)| library == name) {
                 Some(entry) => entry.2 = Some(linked.wasm()),
                 None => wanted.push((name.clone(), linked.library.version, Some(linked.wasm()), brought_by)),
@@ -153,7 +154,7 @@ impl Model {
         }
         let calls = self.code_calls();
         for module in self.code_modules() {
-            if self.library_version(&module).is_some() || self.linked.iter().any(|linked| linked.library.name == module) {
+            if self.library_version(&module).is_some() || self.linked.iter().any(|linked| linked.name_in_model == module) {
                 continue;
             }
             let folder = match &own {

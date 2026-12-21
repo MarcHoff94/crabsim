@@ -49,7 +49,24 @@ pub(crate) fn write(model: &Model) -> String {
         file.insert("hooks".into(), Value::Object(hooks));
     }
     if !model.libraries.is_empty() {
-        file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
+        let choices = &model.version_choices;
+        let entry = |name: &String, version: &u32| {
+            let kept = choices.kept.iter().find(|(library, _)| library == name).map(|(_, kept)| kept);
+            let uses = choices.uses.iter().find(|(library, _)| library == name).map(|(_, uses)| uses);
+            if kept.is_none() && uses.is_none() {
+                return json!(version);
+            }
+            let mut fields = Map::new();
+            fields.insert("version".into(), json!(version));
+            if let Some(kept) = kept {
+                fields.insert("kept".into(), json!(kept));
+            }
+            if let Some(uses) = uses {
+                fields.insert("uses".into(), Value::Object(uses.iter().map(|(library, version)| (library.clone(), json!(version))).collect()));
+            }
+            Value::Object(fields)
+        };
+        file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), entry(name, version))).collect()));
     }
     if !model.stages.is_empty() {
         let mut stages = Map::new();

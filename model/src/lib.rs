@@ -36,7 +36,7 @@ pub use read::CONVERTED_REASON;
 pub mod library;
 mod rename;
 pub mod using;
-pub use using::{load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LinkedLibrary, LIBRARIES_FOLDER};
+pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, VersionsMeeting, LIBRARIES_FOLDER};
 pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod schema;
@@ -198,6 +198,12 @@ pub struct Model {
     /// The libraries it uses as loaded with them (ADR 0040, spec issue 339, PR M3): those
     /// `libraries` names and the ones they build on, their classes among `classes`. Never saved.
     pub linked: Vec<crate::using::LinkedLibrary>,
+    /// What the model chose where two versions of a library meet (ADR 0040, spec issue 339, PR
+    /// M4), as its `libraries` entries hold it beside their versions.
+    pub version_choices: crate::using::VersionChoices,
+    /// Where two versions of a library meet with nothing in `version_choices` saying which to
+    /// use, as loaded with its libraries, each with its choices. Never saved.
+    pub meetings: Vec<crate::using::VersionsMeeting>,
 }
 
 /// The way from one instance to another along which MUs pass, with its place in the order its
@@ -237,9 +243,10 @@ pub struct Class {
     pub parent: String,
     /// Only the values this class changes from its parent.
     pub attributes: Attributes,
-    /// The library it comes from, when a model uses one (ADR 0040, spec issue 339, PR M3), its
-    /// path then that library's name and its path there, `robots/Welding/Robot cell`. Never
-    /// saved in the model file, and changed only in its library. `None` for the model's own.
+    /// The library it comes from by its name in the model, when a model uses one (ADR 0040, spec
+    /// issue 339, PR M3), its path then that name and its path there, `robots/Welding/Robot
+    /// cell`; for a kept version the name holds the version, `conveyors@3` (PR M4). Never saved
+    /// in the model file, and changed only in its library. `None` for the model's own.
     pub library: Option<String>,
 }
 
@@ -773,9 +780,15 @@ impl ModelHooks {
 }
 
 /// Whether `text` names a function as `<module>.<function>`, each a name of letters, digits,
-/// `_` and `-` for the module.
+/// `_` and `-` for the module, which may be a library's kept version, `conveyors@3`.
 pub fn is_function_name(text: &str) -> bool {
     let Some((module, function)) = text.split_once('.') else { return false };
+    // A kept version's module (ADR 0040): `conveyors@3`.
+    let module = match module.split_once(VERSION_MARK) {
+        Some((library, version)) if is_library_name(library) && !version.is_empty() && version.chars().all(|c| c.is_ascii_digit()) => library,
+        Some(_) => return false,
+        None => module,
+    };
     !module.is_empty()
         && !function.is_empty()
         && module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')

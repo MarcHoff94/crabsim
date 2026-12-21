@@ -118,3 +118,58 @@ impl Model {
         }
     }
 }
+
+/// Gives a call of the code module `from` the module `to`: `from.<function>` becomes
+/// `to.<function>`.
+fn rename_call(call: &mut crate::CodeCall, from: &str, to: &str) {
+    if let Some((module, function)) = call.function.split_once('.')
+        && module == from
+    {
+        call.function = format!("{to}.{function}");
+    }
+}
+
+fn rename_module_in(strategy: &mut DistributionStrategy, from: &str, to: &str) {
+    match strategy {
+        DistributionStrategy::Rules(rules) => rename_module_in(&mut rules.default, from, to),
+        DistributionStrategy::Code(code) => {
+            rename_call(&mut code.code, from, to);
+            rename_module_in(&mut code.default, from, to);
+        }
+        _ => {}
+    }
+}
+
+impl Attributes {
+    /// Renames the code module `from` to `to` in every call these attributes make: hooks on entry
+    /// and exit, distribution by code and observers' rows (ADR 0040, PR M4: a kept version's
+    /// module is `conveyors@3`).
+    pub fn rename_module(&mut self, from: &str, to: &str) {
+        for hook in [&mut self.on_entry, &mut self.on_exit].into_iter().flatten() {
+            rename_call(&mut hook.code, from, to);
+        }
+        if let Some(strategy) = &mut self.distribution {
+            rename_module_in(strategy, from, to);
+        }
+        for row in self.on_change.iter_mut().flat_map(|hook| hook.rows.iter_mut()) {
+            if let crate::RowCall::Code(call) = &mut row.call {
+                rename_call(call, from, to);
+            }
+        }
+    }
+}
+
+impl Model {
+    /// Renames the code module `from` to `to` in every call the classes and instances make.
+    pub(crate) fn rename_module(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for class in &mut self.classes {
+            class.attributes.rename_module(from, to);
+        }
+        for instance in &mut self.instances {
+            instance.attributes.rename_module(from, to);
+        }
+    }
+}

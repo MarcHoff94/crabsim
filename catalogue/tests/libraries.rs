@@ -119,6 +119,13 @@ fn accepting_a_request_to_publish_freezes_the_module_as_the_next_version() {
     assert!(by_agent["message"].as_str().unwrap().contains("only for the user"), "{by_agent}");
     let named = refused(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
     assert!(named["message"].as_str().unwrap().contains("`other.json` names `sorting` version 1"), "{named}");
+    // A version kept beside another, or used in place of one, is named too (ADR 0040, PR M4).
+    for libraries in ["{\"sorting\":{\"version\":2,\"kept\":[1]}}", "{\"sorting\":2,\"tools\":{\"version\":1,\"uses\":{\"sorting\":1}}}"] {
+        let naming = LINE.replacen("{\"format_version\":3,", &format!("{{\"format_version\":3,\"libraries\":{libraries},"), 1);
+        ok(&user, "write_model", json!({ "path": "other.json", "text": naming, "overwrite": true }));
+        let named = refused(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
+        assert!(named["message"].as_str().unwrap().contains("`other.json` names `sorting` version 1"), "{libraries}: {named}");
+    }
     ok(&user, "write_model", json!({ "path": "other.json", "text": LINE, "overwrite": true }));
     let removed = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
     assert_eq!(removed["left"], json!([2]));

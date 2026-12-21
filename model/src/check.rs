@@ -208,7 +208,7 @@ impl<'m> Checker<'m> {
     /// against libraries by their first part.
     fn library_named_by(&self, path: &str) -> Option<&'m str> {
         let (first, _) = path.split_once(crate::PATH_SEPARATOR)?;
-        let linked = self.model.linked.iter().map(|linked| linked.library.name.as_str());
+        let linked = self.model.linked.iter().map(|linked| linked.name_in_model.as_str());
         self.model.libraries.iter().map(|(library, _)| library.as_str()).chain(linked).find(|library| *library == first)
     }
 

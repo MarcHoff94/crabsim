@@ -84,20 +84,21 @@ fn a_timer_shows_its_log_and_actions() {
 }
 
 #[test]
-fn an_observer_stops_saying_what_changed_and_by_which_entry() {
+fn an_observer_stops_saying_what_changed() {
     let setup = with_routing(Setup::new("debug-observer"));
     let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
     let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
-    left["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch", "with": {} }, "when": ["state", "mus >= 1"] });
+    left["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch", "with": {} }, "when": ["state in idle, busy"] });
     setup.folder.write("every-nth.json", &model.to_string());
-    // The first MU into Left changes its state, then turns `mus >= 1` true, entries in order.
+    // The first MU into Left turns idle off, then busy on: the state it left, then the one it
+    // entered. The readout of the old and new value is issue 338's PR 3.
     let stop = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "hook": "on_change", "object": "Left" }] }));
     let call = &stop["call"];
     assert_eq!((call["function"].clone(), call["hook"].clone(), call["object"].clone()), (json!("routing.watch"), json!("on_change"), json!("Left")), "{stop}");
-    assert_eq!(call["changed"], json!({ "value": "state", "entry": "state", "place": 0 }), "{stop}");
-    assert!(stop["outcome"]["log"][0].as_str().unwrap().starts_with("Left State changed (entry Some(0)"), "{stop}");
+    assert_eq!(call["changed"], json!({ "value": "idle", "holds": false }), "{stop}");
+    assert_eq!(stop["outcome"]["log"][0], "Left Is(Idle) turned from true to false", "{stop}");
     let next = setup.ok("debug_continue", json!({}));
-    assert_eq!(next["call"]["changed"], json!({ "value": "mus", "entry": "mus >= 1", "place": 1, "holds": true }), "{next}");
+    assert_eq!(next["call"]["changed"], json!({ "value": "busy", "holds": true }), "{next}");
     assert_eq!(next["time"], stop["time"]);
 }
 

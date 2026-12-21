@@ -130,10 +130,11 @@ fn observes(resolved: &crate::Resolved) -> Observes<'static> {
 
 /// The attributes the engine observes for the entry, or why it doesn't fit what it observes.
 ///
-/// Until the table form is read (issue 338, PR 2), an entry becomes the engine's rows this way: a
-/// value written bare is a row on it, `state = <state>` or `state in <states>` a row on each
-/// state's yes/no, which calls as it turns as the condition did, and any other condition a row on
-/// its value, which calls at every change of it.
+/// Until the table form is read (issue 338, PR 2), an entry becomes the engine's rows this way,
+/// the nearest the table can say it: a value written bare is a row on it, `state = <state>` or
+/// `state in <states>` a row on each state's yes/no, so a move between two listed states calls
+/// twice where the condition called nothing, and any other condition a row on its value, which
+/// calls at every change of it.
 pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Vec<Observed>, String> {
     let value = entry.value();
     let observed = match observes {

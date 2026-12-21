@@ -150,7 +150,7 @@ fn a_class_and_a_folder_can_t_share_a_path() {
 fn only_a_built_in_s_bare_name_at_the_root_refines_it() {
     let mut file = line("Frame", "Tote", "Welding");
     file["classes"].as_array_mut().unwrap().push(json!({ "name": "Cells/Station", "attributes": { "process_time": "5" } }));
-    has_problem(file.clone(), "/classes/3", "only `Station` at the model's root, with no folder, is this model's own values for the built-in class, so `Cells/Station` needs a parent");
+    has_problem(file.clone(), "/classes/3", "a class in a folder never refines the built-in class `Station`, which only `Station` at a model's root does, so `Cells/Station` needs a parent");
     // With a parent it is a class like any other.
     file["classes"][3]["parent"] = json!("Station");
     file["instances"][4]["class"] = json!("Cells/Station");

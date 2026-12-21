@@ -119,6 +119,59 @@ pub struct PublishFile {
 #[schemars(transparent)]
 pub struct LibraryVersion(#[schemars(range(min = 1))] pub u32);
 
+/// A library's or code module's name: lowercase letters, digits and `_`, starting with a letter,
+/// at most 64 characters.
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^[a-z][a-z0-9_]{0,63}$"))]
+pub struct LibraryName(pub String);
+
+/// A crabsim library file, `library.json` (ADR 0040): a named, versioned tree of folders holding
+/// classes, MU classes and code modules, which models use at a pinned version.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "crabsim library file")]
+pub struct LibraryFile {
+    /// Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.
+    #[serde(rename = "$schema")]
+    pub schema: Option<String>,
+    /// The library file format's version, 1.
+    #[schemars(extend("enum" = [1]))]
+    pub format_version: u64,
+    /// The library's name, which a model names it by and puts before its classes' paths, such as
+    /// `conveyors/Pallet`.
+    pub name: LibraryName,
+    /// Its version, a whole number from 1, frozen once published.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+    /// What the library is for.
+    pub description: Option<String>,
+    /// The crabsim version that published it.
+    pub crabsim: Option<String>,
+    /// The libraries it builds on, each with the version it uses, such as `{"conveyors": 3}`. Its
+    /// classes derive from theirs by path, `conveyors/Pallet`.
+    pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+    /// Folders it keeps that no class's path names, each a path.
+    pub folders: Option<Vec<Path>>,
+    /// Its classes and MU classes, in exactly the form of a model file's, each named by its path
+    /// in the library. A library never refines a built-in class.
+    pub classes: Option<Vec<ClassFile>>,
+    /// Its code modules, whose sources and built modules sit beside the file.
+    pub code: Option<Vec<LibraryName>>,
+    /// The classes moved or renamed since the version before, so upgrading a model rewrites the
+    /// lines naming them.
+    pub moves: Option<Vec<MoveFile>>,
+}
+
+/// A class moved to another folder or renamed since a library's version before.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveFile {
+    /// Its path in the version before.
+    pub from: Path,
+    /// Its path in this version.
+    pub to: Path,
+}
+
 /// A request (ADR 0030): what the user or an agent wants from the model, with the draft lines
 /// that would check it, which become agreed expectations only once the user accepts it.
 #[derive(JsonSchema)]
@@ -1316,6 +1369,22 @@ fn tidy(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(tidy),
         _ => {}
     }
+}
+
+/// The JSON Schema of a library file (ADR 0040).
+pub fn library_schema() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<LibraryFile>()).expect("a schema always serialises");
+    tidy(&mut schema);
+    schema
+}
+
+/// The library file's JSON Schema as the committed file `models/library-file.schema.json` holds
+/// it.
+pub fn library_schema_text() -> String {
+    let mut text = serde_json::to_string_pretty(&library_schema()).expect("a schema always serialises");
+    text.push('\n');
+    text
 }
 
 /// The JSON Schema as the committed file `models/model-file.schema.json` holds it.

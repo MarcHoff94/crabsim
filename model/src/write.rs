@@ -73,6 +73,43 @@ pub(crate) fn write(model: &Model) -> String {
     text
 }
 
+/// A library file in its one canonical form (ADR 0040, spec issue 339, PR M2): its fields in the
+/// order the format lists them, empty lists left out, classes as a model file writes them.
+pub(crate) fn write_library(library: &crate::Library) -> String {
+    let mut file = Map::new();
+    if let Some(schema) = &library.schema {
+        file.insert("$schema".into(), json!(schema));
+    }
+    file.insert("format_version".into(), json!(crate::LIBRARY_FORMAT_VERSION));
+    file.insert("name".into(), json!(library.name));
+    file.insert("version".into(), json!(library.version));
+    if let Some(description) = &library.description {
+        file.insert("description".into(), json!(description));
+    }
+    if let Some(crabsim) = &library.crabsim {
+        file.insert("crabsim".into(), json!(crabsim));
+    }
+    if !library.libraries.is_empty() {
+        file.insert("libraries".into(), Value::Object(library.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
+    }
+    let folders = library.kept_folders();
+    if !folders.is_empty() {
+        file.insert("folders".into(), json!(folders));
+    }
+    if !library.classes.is_empty() {
+        file.insert("classes".into(), Value::Array(library.classes.iter().map(class).collect()));
+    }
+    if !library.code.is_empty() {
+        file.insert("code".into(), json!(library.code));
+    }
+    if !library.moves.is_empty() {
+        file.insert("moves".into(), Value::Array(library.moves.iter().map(|step| json!({ "from": step.from, "to": step.to })).collect()));
+    }
+    let mut text = serde_json::to_string_pretty(&Value::Object(file)).expect("a library always serialises");
+    text.push('\n');
+    text
+}
+
 /// An expectation, its stage left out while it is verification, the default.
 fn expectation(expectation: &crate::Expectation) -> Value {
     let mut fields = line(expectation);

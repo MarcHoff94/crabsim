@@ -33,6 +33,8 @@ mod read;
 mod routes;
 pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
+pub mod library;
+pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod schema;
 mod overlap;
@@ -1462,7 +1464,7 @@ pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
 
 /// Orders pointers as they come in the file: by each part, numbers as numbers. Classes come
 /// before instances, and instances before connections, as a saved file writes them.
-fn order(pointer: &str) -> Vec<(u64, String)> {
+pub(crate) fn order(pointer: &str) -> Vec<(u64, String)> {
     pointer
         .split('/')
         .map(|part| match part {

@@ -34,6 +34,9 @@ pub(crate) struct Broken {
     pub class_attributes: HashSet<(usize, &'static str)>,
     /// Folders, by index, that weren't text.
     pub folders: HashSet<usize>,
+    /// A library's code modules and moves, by index, that couldn't be read.
+    pub code: HashSet<usize>,
+    pub moves: HashSet<usize>,
 }
 
 const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
@@ -113,6 +116,22 @@ fn first_form_message(fields: &Map<String, Value>) -> String {
 const SEGMENTS: [&str; 4] = ["straight", "arc", "transition", "helix"];
 /// The values a Source can change for the MUs it makes.
 const MU_VALUES: [&str; 4] = ["length", "width", "booking_point", "work_plan"];
+
+/// A library file's fields (ADR 0040, spec issue 339, PR M2).
+const LIBRARY_TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "folders", "classes", "code", "moves"];
+
+/// Reads a library file as far as it can, with every problem in its shape.
+pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>, Broken) {
+    let mut reader = Reader::default();
+    let library = match serde_json::from_str::<Value>(text) {
+        Ok(value) => reader.library(&value),
+        Err(error) => {
+            reader.problem(String::new(), None, format!("this isn't JSON: {error}"));
+            crate::library::Library::default()
+        }
+    };
+    (library, reader.problems, reader.broken)
+}
 
 pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
     let mut reader = Reader::default();
@@ -228,6 +247,129 @@ impl Reader {
         Some(fields)
     }
 
+    /// The folders a file keeps (ADR 0040), each a path; one that isn't text left empty and noted.
+    fn folders(&mut self, value: Option<&Value>) -> Vec<String> {
+        match value {
+            None => Vec::new(),
+            Some(Value::Array(folders)) => folders
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    self.text(value, &format!("/folders/{index}"), None).unwrap_or_else(|| {
+                        self.broken.folders.insert(index);
+                        String::new()
+                    })
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/folders".into(), None, "`folders` should be a list of folders' paths, such as [\"Welding/Robots\"]");
+                Vec::new()
+            }
+        }
+    }
+
+    /// A library file (ADR 0040, spec issue 339, PR M2): its classes read as a model file's are.
+    fn library(&mut self, value: &Value) -> crate::library::Library {
+        use crate::library::{Library, Move, LIBRARY_FORMAT_VERSION};
+        let mut library = Library::default();
+        let Some(fields) = self.object(value, "", None, "a library file", &LIBRARY_TOP_LEVEL) else {
+            return library;
+        };
+        match fields.get("format_version") {
+            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads library files of version {LIBRARY_FORMAT_VERSION}")),
+            Some(version) if version.as_u64() == Some(LIBRARY_FORMAT_VERSION) => {}
+            Some(version) => self.problem(
+                "/format_version".into(),
+                None,
+                format!("library file format version {version} isn't supported: this crabsim reads version {LIBRARY_FORMAT_VERSION}"),
+            ),
+        }
+        library.schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
+        match fields.get("name").map(Value::as_str) {
+            None => self.problem(String::new(), None, "`name` is missing: the library's name, such as \"conveyors\""),
+            Some(Some(name)) if crate::is_library_name(name) => library.name = name.to_owned(),
+            Some(_) => self.problem("/name".into(), None, "a library's name is lowercase letters, digits and underscores, starting with a letter, such as \"conveyors\""),
+        }
+        match fields.get("version") {
+            None => self.problem(String::new(), None, "`version` is missing: the library's version, a whole number from 1"),
+            Some(version) => match version.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)) {
+                Some(version) => library.version = version as u32,
+                None => self.problem("/version".into(), None, "a library's version is a whole number from 1"),
+            },
+        }
+        library.description = fields.get("description").and_then(|value| self.text(value, "/description", None));
+        library.crabsim = fields.get("crabsim").and_then(|value| self.text(value, "/crabsim", None));
+        if let Some(value) = fields.get("libraries") {
+            library.libraries = self.libraries(value);
+        }
+        library.folders = self.folders(fields.get("folders"));
+        library.classes = match fields.get("classes") {
+            None => Vec::new(),
+            Some(Value::Array(classes)) => classes.iter().enumerate().map(|(index, value)| self.class(index, value)).collect(),
+            Some(_) => {
+                self.problem("/classes".into(), None, "`classes` should be a list");
+                Vec::new()
+            }
+        };
+        library.code = match fields.get("code") {
+            None => Vec::new(),
+            Some(Value::Array(modules)) => modules
+                .iter()
+                .enumerate()
+                .map(|(index, value)| match value.as_str() {
+                    Some(module) if crate::is_library_name(module) => module.to_owned(),
+                    _ => {
+                        self.problem(format!("/code/{index}"), None, "a code module's name is lowercase letters, digits and `_`, starting with a letter, such as \"routing\"");
+                        self.broken.code.insert(index);
+                        String::new()
+                    }
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/code".into(), None, "`code` should be a list of the library's code modules, such as [\"routing\"]");
+                Vec::new()
+            }
+        };
+        library.moves = match fields.get("moves") {
+            None => Vec::new(),
+            Some(Value::Array(moves)) => moves
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let pointer = format!("/moves/{index}");
+                    let Some(fields) = self.object(value, &pointer, None, "a move", &["from", "to"]) else {
+                        self.broken.moves.insert(index);
+                        return Move::default();
+                    };
+                    let mut end = |key: &str| match fields.get(key).map(Value::as_str) {
+                        Some(Some(path)) => Some(path.to_owned()),
+                        Some(None) => {
+                            self.problem(format!("{pointer}/{key}"), None, "this should be a class's path");
+                            None
+                        }
+                        None => {
+                            self.problem(pointer.clone(), None, format!("`{key}` is missing: a move says the class's path `from` the version before and `to` in this one"));
+                            None
+                        }
+                    };
+                    let (from, to) = (end("from"), end("to"));
+                    match (from, to) {
+                        (Some(from), Some(to)) => Move { from, to },
+                        _ => {
+                            self.broken.moves.insert(index);
+                            Move::default()
+                        }
+                    }
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/moves".into(), None, "`moves` should be a list of the classes moved or renamed since the version before, such as [{\"from\": \"Arm\", \"to\": \"Robots/Arm\"}]");
+                Vec::new()
+            }
+        };
+        library
+    }
+
     fn model(&mut self, value: &Value) -> Model {
         let Some(fields) = self.object(value, "", None, "a model file", &TOP_LEVEL) else {
             return Model::default();
@@ -263,23 +405,7 @@ impl Reader {
                 Vec::new()
             }
         };
-        let folders = match fields.get("folders") {
-            None => Vec::new(),
-            Some(Value::Array(folders)) => folders
-                .iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    self.text(value, &format!("/folders/{index}"), None).unwrap_or_else(|| {
-                        self.broken.folders.insert(index);
-                        String::new()
-                    })
-                })
-                .collect(),
-            Some(_) => {
-                self.problem("/folders".into(), None, "`folders` should be a list of folders' paths, such as [\"Welding/Robots\"]");
-                Vec::new()
-            }
-        };
+        let folders = self.folders(fields.get("folders"));
         let instances = match fields.get("instances") {
             None => {
                 self.problem(String::new(), None, "`instances` is missing");
@@ -787,7 +913,7 @@ impl Reader {
                 // `Welding/Station` is a class in a folder, never the model's values for Station.
                 None if key == "parent" && BUILT_IN_CLASSES.contains(&crate::own_name(&class.name)) && crate::folder_of(&class.name).is_some() => {
                     let built_in = crate::own_name(&class.name);
-                    (pointer.clone(), format!("`parent` is missing: only `{built_in}` at the model's root, with no folder, is this model's own values for the built-in class, so `{}` needs a parent", class.name))
+                    (pointer.clone(), format!("`parent` is missing: a class in a folder never refines the built-in class `{built_in}`, which only `{built_in}` at a model's root does, so `{}` needs a parent", class.name))
                 }
                 None => (pointer.clone(), format!("`{key}` is missing")),
             };

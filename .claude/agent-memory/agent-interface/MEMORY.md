@@ -13,7 +13,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 ## Decisions
 
 - One operation catalogue for people and agents (ADR 0007). One editor at a time with claims the user controls (ADR 0011, ADR 0013). An agent is one editor whether it calls over MCP or through the CLI (ADR 0033). The chat hosts existing agents over ACP (ADR 0031).
-- 2026-12-21, issue 334 (ADR 0041): `edit_model` goes for one operation per action, each taking a list (layout, classes with a place of model or library draft, requests), flat schemas explaining their own fields; no `edit_library`. A model may be invalid between calls; edits answer `valid` and a count, `validate_model` gives problems, and an agent's experiment, check or study needs it passed since the last change, except `start_run` `quick: true`. Agreed-line operations are an opt-in group the user gives an agent through its profile; `set_stream` is the user's alone. Variants take commands only.
+- 2026-12-21, issue 334 (ADR 0041): `edit_model` goes for one operation per action, each taking a list (layout, classes working on the model or a library draft, requests), flat schemas explaining their own fields; no `edit_library`. A model may be invalid between calls; edits answer `valid` and a count, `validate_model` gives problems, and an agent's experiment, check or study needs it passed since the last change to the model or what it runs, except `start_run` `quick: true`. Agreed-line operations are an opt-in group the user gives an agent through its profile; `set_stream` is the user's alone. Variants take commands only.
 
 ## Lessons
 

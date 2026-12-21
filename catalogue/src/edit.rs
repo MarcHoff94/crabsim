@@ -174,10 +174,9 @@ pub enum Change {
     /// Its derived classes and instances aren't copied.
     DuplicateClass { name: String, to: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
-    /// `on_change.<attribute>` sets one observer row alone: a call, or "off".
+    /// `on_change.failed`: one row.
     SetAttribute { target: Target, attribute: String, value: Value },
-    /// Removes an attribute set on an instance or class, so it inherits it again;
-    /// `on_change.<attribute>` one observer row.
+    /// Removes an attribute set on an instance or class, so it inherits it again.
     RestoreInheritance { target: Target, attribute: String },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
@@ -1397,9 +1396,6 @@ impl Draft {
     }
 }
 
-/// Sets what is given of an expectation's or a draft's line, `""` removing any but the text,
-/// and `0` the observations.
-#[allow(clippy::too_many_arguments)]
 /// An observer's attributes, a table of rows.
 const ON_CHANGE: &str = "on_change";
 
@@ -1413,6 +1409,9 @@ fn observer_row(attribute: &str) -> Result<Option<&str>, String> {
     }
 }
 
+/// Sets what is given of an expectation's or a draft's line, `""` removing any but the text,
+/// and `0` the observations.
+#[allow(clippy::too_many_arguments)]
 fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage: Option<String>, assumptions: Option<String>, source: Option<String>, length: Option<String>, warm_up: Option<String>, observations: Option<u32>) {
     for (key, value) in [("text", text), ("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
         match value {
@@ -1782,6 +1781,43 @@ pub struct GetAttributesOutput {
     /// cycle, the dwell time and the index time, in which a full table passes on one MU.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableCycle>,
+    /// Its observer's rows (ADR 0038 amended), every row that applies, its classes' and its own,
+    /// each with where it comes from: what the window's On change table shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_change: Vec<ObserverRowOutput>,
+}
+
+/// One row of an observer as it applies to an instance or class.
+#[derive(Serialize, JsonSchema)]
+pub struct ObserverRowOutput {
+    /// The attribute it observes, such as `failed`, `mus` or an MU class's `quality`.
+    pub attribute: String,
+    /// The row as a model file writes it: `{"function": …, "with": …}`, or "off".
+    pub value: Value,
+    /// `own` (its own row, on an attribute no class above observes), `inherited` (a class's, as
+    /// it is), `replaces` (its own in place of a class's) or `off` (its own, switching a class's
+    /// off). `restore_inheritance` on `on_change.<attribute>` takes back a replaced or off row.
+    pub applies: String,
+    /// The class whose row it inherits, replaces or switches off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+}
+
+/// Every row that applies, as `get_attributes` gives them.
+fn observer_rows(rows: Vec<crabsim_model::AppliedRow>) -> Vec<ObserverRowOutput> {
+    use crabsim_model::Applies;
+    rows.into_iter()
+        .map(|row| {
+            let value = row.call.map_or_else(|| json!("off"), |call| if call.with.is_empty() { json!({ "function": call.function }) } else { json!({ "function": call.function, "with": call.with }) });
+            let (applies, class) = match row.applies {
+                Applies::Own => ("own", None),
+                Applies::Inherited(class) => ("inherited", Some(class)),
+                Applies::Replaces(class) => ("replaces", Some(class)),
+                Applies::Off(class) => ("off", Some(class)),
+            };
+            ObserverRowOutput { attribute: row.attribute, value, applies: applies.to_string(), class }
+        })
+        .collect()
 }
 
 /// An Indexing table's dwell time and cycle (ADR 0034), written as times are.
@@ -1881,7 +1917,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named) or built_in (the built-in default); `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record when it differs (a file not in crabsim's canonical form). Use it to see why an object behaves as it does before changing it with edit_model.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs. Use it to see why an object behaves as it does.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -1926,6 +1962,9 @@ impl Operation for GetAttributes {
                 AttributeValue { attribute: attribute.name().to_string(), value, from, class }
             })
             .filter(|value: &AttributeValue| input.all || value.from != ComesFrom::NotSet)
+            // An observer's rows come in `on_change`, each with where it comes from, rather than
+            // as the rows that call, all said to come from where the nearest was written.
+            .filter(|value: &AttributeValue| input.all || value.attribute != Attribute::OnChange.name())
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         let (file_hash, model_hash) = (hash(&text), hash(&model.save()));
@@ -1946,6 +1985,10 @@ impl Operation for GetAttributes {
             table: (built_in == "IndexingTable").then(|| {
                 let (dwell, cycle) = crabsim_model::table_cycle(&resolved.attributes);
                 TableCycle { dwell_time: crabsim::time::format_time_exact(dwell), cycle_time: crabsim::time::format_time_exact(cycle) }
+            }),
+            on_change: observer_rows(match &input.target {
+                Target::Instance(name) => model.instances.iter().position(|instance| &instance.name == name).map(|index| model.observer_rows(index)).unwrap_or_default(),
+                Target::Class(name) => model.class_observer_rows(name),
             }),
             geometry: (built_in == "Conveyor").then(|| path_geometry(&resolved, instance.and_then(|instance| instance.position))).flatten(),
             sides: instance.filter(|_| built_in == "CrossConveyor").map(|instance| {

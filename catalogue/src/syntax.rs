@@ -304,7 +304,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "The function declares one parameter for the change, of the attribute's type (`change: Change<Bool>`, `Change<Int>`, `Change<Time>`, `Change<State>`, or an MU attribute's type), read as `change.old` and `change.new`; its other parameters go in `with`, as for any hook. A function may be on many rows of attributes of its type. Its module must be built with this crabsim's crabsim-guest.",
                 "Prefer a yes/no state to `state`: `failed` calls at failures and repairs only. There are no conditions: compare the new value in the function. `state`, the states and `mus` are read-only: observe them, never set them.",
                 "An instance gets every row of its classes and adds its own; its row on an attribute replaces the class's, and `\"off\"` switches it off. Calls come after the event, object by object in the order they changed; a value that changes and changes back within one event calls nothing, and nothing calls at Init.",
-                "Set it with edit_model set_attribute, `attribute` on_change, the instance's or class's own rows as a whole.",
+                "Change one row with edit_model set_attribute, `attribute` `on_change.failed` and `value` the row or \"off\", and take it back with restore_inheritance on `on_change.failed` (on `on_change`, every row of its own); on the : line, `set F03.on_change.failed lines.down_or_up {\"group\": \"F03\"}` and `restore F03.on_change.failed`. get_attributes gives every row that applies, with the class it comes from.",
             ]),
         ),
     };

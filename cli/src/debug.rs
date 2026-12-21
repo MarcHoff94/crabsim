@@ -11,7 +11,8 @@ pub const HELP: &str = "\
              next call when its module has no debug information
   i          step into: as s, and into the functions a line calls
   b SPEC ... set breakpoints and run on: each `key=value,...` with function, object, hook (on_entry,
-             on_exit, distribution, on_change, timer), call (the nth) and after (a time), or a line
+             on_exit, distribution, on_change, timer), on_change (an observer's row by its
+             attribute, `object=F03,on_change=failed`), call (the nth) and after (a time), or a line
              of code: `line=12`, `file=src/lib.rs,line=12`, `module=routing,line=12`, or `lib.rs:12`;
              `b` alone is every call, `b none` runs to the end
   o NAME ... show these instances at every stop too (`o` alone: none)
@@ -38,8 +39,14 @@ pub fn breakpoint(typed: &str) -> Result<Value, OperationError> {
         };
         let value = match key {
             "call" | "line" => json!(value.parse::<u64>().map_err(|_| OperationError::invalid_input(format!("`{key}` is a number, not `{value}`")))?),
-            "function" | "object" | "hook" | "after" | "file" | "module" => json!(value),
-            other => return Err(OperationError::invalid_input(format!("a breakpoint has function, object, hook, call and after, or line, file and module, not `{other}`"))),
+            "function" | "object" | "hook" | "attribute" | "after" | "file" | "module" => json!(value),
+            // `on_change=failed`, an observer's row on `failed`.
+            "on_change" => {
+                breakpoint["hook"] = json!("on_change");
+                breakpoint["attribute"] = json!(value);
+                continue;
+            }
+            other => return Err(OperationError::invalid_input(format!("a breakpoint has function, object, hook, on_change (a row's attribute), call and after, or line, file and module, not `{other}`"))),
         };
         breakpoint[key] = value;
     }
@@ -158,6 +165,10 @@ pub fn show(out: &mut impl Write, stop: &Value) {
         }
         if let Some(data) = call["data"].as_u64() {
             let _ = writeln!(out, "  timer data {data}");
+        }
+        let changed = &call["changed"];
+        if changed.is_object() {
+            let _ = writeln!(out, "  {} changed from {} to {}", text(&changed["attribute"]), text(&changed["old"]), text(&changed["new"]));
         }
     }
     if at_line.is_object() {

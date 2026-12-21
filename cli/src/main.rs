@@ -156,7 +156,8 @@ enum Command {
         /// Where the run ends: a day for a model file, its own end for a run.
         #[arg(long)]
         to: Option<String>,
-        /// Where to stop, as `key=value,...` with function, object, hook, call and after, or a
+        /// Where to stop, as `key=value,...` with function, object, hook, on_change (an
+        /// observer's row by its attribute, `object=F03,on_change=failed`), call and after, or a
         /// bare function (with a dot) or instance, or a line of code as `lib.rs:12` or
         /// `module=routing,line=12`; again for more. Every call if left out.
         #[arg(long = "break")]

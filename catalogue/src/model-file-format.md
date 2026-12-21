@@ -446,7 +446,7 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 
   - On an object it observes `state` as a whole, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`, a stop by hand reading as `failed`), `mus`, the MUs it holds, and a Station's `process_time`. On an MU class, each attribute it declares, for each of its MUs. Other attributes can't change during a run yet, so they can't be observed. These states and `mus` are read-only: a file never sets them.
   - The function declares one parameter for the change, of the attribute's type: `Change<Bool>` for a state, `Change<State>` for `state`, `Change<Int>` for `mus`, `Change<Time>` for `process_time`, an MU attribute's own type. It reads `change.old` and `change.new`; `with` gives its other parameters. There are no conditions: compare the new value in the function. One function may sit on many rows whose attributes have its type.
-  - Rows add up along the classes: an instance gets every row of its classes and adds its own. Its row on an attribute a class observes replaces the class's, and `"failed": "off"` switches the class's row off. `off` on an attribute no class observes is a problem. Each attribute is observed at most once.
+  - Rows add up along the classes: an instance gets every row of its classes and adds its own. Its row on an attribute a class observes replaces the class's, and `"failed": "off"` switches the class's row off. `off` on an attribute no class observes is a problem. Each attribute is observed at most once. edit_model changes one row as `on_change.failed` (topic `changes`), and get_attributes gives every row that applies with the class it comes from.
   - Calls come after the event's own hooks, object by object in the order they changed, each object's rows together: the state it left, the state it entered, `state`, then `mus`. A value that changes and changes back within one event calls nothing. Nothing calls at Init or as an MU is made, only later changes. `syntax on_change` gives the form.
   - Observe what you need: `failed` calls at failures and repairs only, `state` at every change, about two calls per MU on a busy Station.
 - **A distribution by code** answers one successor, hold, or default, which hands the choice to `default`, round robin when left out. A held MU stays until code moves it, and the object offers nothing else on meanwhile; once code has moved it, the object offers its next MU on, asking the code again:
@@ -543,8 +543,8 @@ Exits and entrances are numbered again at both ends by `connect`, `disconnect`, 
 - `rename_class {name, to}`: renames it everywhere it is named.
 - `set_parent {name, parent}`: makes it derive from another class.
 - `duplicate_class {name, to}`: a copy with its parent and values under a new name, not linked to it; its derived classes and instances aren't copied.
-- `set_attribute {target, attribute, value}`: sets an attribute on an instance or class, which cuts its inheritance of it.
-- `restore_inheritance {target, attribute}`: removes an attribute set there, so it inherits it again.
+- `set_attribute {target, attribute, value}`: sets an attribute on an instance or class, which cuts its inheritance of it. `on_change.<attribute>`, such as `on_change.failed`, sets one row of its observer alone, the call or `"off"`, the other rows as they are.
+- `restore_inheritance {target, attribute}`: removes an attribute set there, so it inherits it again; `on_change.<attribute>` removes its own row or `off` on that attribute, so its classes' row applies again.
 - `set_model_description {description?}`: the model's own description, removed if left out.
 - `set_stream {name, stream}`: for the user only: another stream for an instance, which ends its pairing with every earlier run. Not advised.
 

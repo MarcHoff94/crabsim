@@ -1,392 +1,241 @@
-//! An observer's fields (ADR 0038): `on_change` on an object or an MU class, the code it calls and
-//! the entries of its `when`, one row each: the value it watches, chosen from what the object or
-//! MU class has, how it is compared and what with. Each row's number is the `entry` the code is
-//! told, counted from 0. Plain Rust with no egui types, so it is tested without a window; each
-//! entry is checked by `Workspace::observer_entry_problem`, given in by the window as the rows
-//! change. The model file reads only the table now (issue 338, PR 2): this form of the first form
-//! is the window's until it becomes the table (PR 4), and saving it is refused meanwhile.
+//! An observer's table (ADR 0038, amended by issue 327): `on_change` on an object, a class or an
+//! MU class, one row per observed attribute with the function it calls and that function's `with`.
+//! Every row that applies shows, its classes' too, each saying where it comes from: its own, a
+//! class's as it is, its own in place of a class's, or a class's switched off. Each row changes on
+//! its own, through `edit_model` on `on_change.<attribute>`, so a change to one never rewrites the
+//! others. Plain Rust with no egui types, so it is tested without a window.
 
 use crate::attributes::{CodeFunction, HookForm};
-use crabsim::AttributeType;
-use crabsim_model::expect::Comparison;
-use crabsim_model::State;
-use serde_json::{json, Map, Value};
+use crate::inspector::AttributeChange;
+use crabsim_model::Applies;
+use serde_json::{json, Value};
 
-/// A value an observer can watch, by its name as `when` writes it.
+/// An attribute a row can observe on what the table is on, with the `Change<T>` it gives, such as
+/// `failed` with `Change<Bool>`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Watchable {
-    pub name: String,
-    pub kind: Watch,
+pub struct Observable {
+    pub attribute: String,
+    pub change: String,
 }
 
-/// What kind of value it is, which says how it is compared.
+/// One row as it applies: the attribute, where the row comes from, what the file has there and
+/// the fields of its call.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Watch {
-    /// An object's state, with the states it can be in.
-    State(Vec<State>),
-    /// The MUs an object holds, a whole number.
-    Mus,
-    /// A Station's process time.
-    ProcessTime,
-    /// An MU class's attribute, of its type, with the texts it can hold if it is text.
-    Attribute { kind: AttributeType, texts: Vec<String> },
-}
-
-impl Watch {
-    /// The ways a value of this kind is compared, in a menu's order.
-    pub fn hows(&self) -> Vec<How> {
-        let comparisons: &[Comparison] = match self {
-            Watch::State(_) => return vec![How::Every, How::OneOf, How::NoneOf],
-            Watch::Attribute { kind: AttributeType::Bool | AttributeType::Text, .. } => &COMPARISONS[..2],
-            _ => &COMPARISONS,
-        };
-        std::iter::once(How::Every).chain(comparisons.iter().map(|&comparison| How::Compare(comparison))).collect()
-    }
-
-    /// The hint in an empty field for what a value is compared with.
-    pub fn hint(&self) -> &'static str {
-        match self {
-            Watch::State(_) => "",
-            Watch::Mus => "whole number",
-            Watch::ProcessTime => "time, such as 90s",
-            Watch::Attribute { kind, .. } => match kind {
-                AttributeType::Int => "whole number",
-                AttributeType::Float => "number",
-                AttributeType::Time => "time, such as 90s",
-                AttributeType::Bool => "true or false",
-                AttributeType::Text => "text",
-            },
-        }
-    }
-
-    /// The values to choose from rather than type, for true or false and for texts.
-    pub fn choices(&self) -> Vec<String> {
-        match self {
-            Watch::Attribute { kind: AttributeType::Bool, .. } => vec!["true".into(), "false".into()],
-            Watch::Attribute { kind: AttributeType::Text, texts } => texts.clone(),
-            _ => Vec::new(),
-        }
-    }
-}
-
-/// The comparisons of a number, a count or a time, in a menu's order.
-pub const COMPARISONS: [Comparison; 6] = [Comparison::Equal, Comparison::NotEqual, Comparison::Below, Comparison::AtMost, Comparison::Above, Comparison::AtLeast];
-
-/// How a row compares its value.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum How {
-    /// Every change of it calls, the value written bare.
-    Every,
-    /// A state among those ticked: `state = <state>`, or `state in` a list.
-    OneOf,
-    /// A state among none of those ticked: `state != <state>`, or `state not in` a list.
-    NoneOf,
-    /// Compared with what is typed.
-    Compare(Comparison),
-}
-
-impl How {
-    /// Its words in the row's menu.
-    pub fn label(self) -> &'static str {
-        match self {
-            How::Every => "every change",
-            How::OneOf => "is one of",
-            How::NoneOf => "is none of",
-            How::Compare(comparison) => written(comparison),
-        }
-    }
-}
-
-fn written(comparison: Comparison) -> &'static str {
-    match comparison {
-        Comparison::AtLeast => ">=",
-        Comparison::AtMost => "<=",
-        Comparison::Above => ">",
-        Comparison::Below => "<",
-        Comparison::Equal => "=",
-        Comparison::NotEqual => "!=",
-        Comparison::In => "in",
-        Comparison::NotIn => "not in",
-    }
-}
-
-/// An entry of the first form's `when`, which the model file no longer reads (issue 338, PR 2):
-/// kept here only until the window's form becomes the table (PR 4).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Entry {
-    Every(String),
-    States { states: Vec<State>, comparison: Comparison },
-    Compare { name: String, comparison: Comparison, value: String },
-}
-
-const SIGNS: [(&str, Comparison); 6] =
-    [(">=", Comparison::AtLeast), ("<=", Comparison::AtMost), ("!=", Comparison::NotEqual), (">", Comparison::Above), ("<", Comparison::Below), ("=", Comparison::Equal)];
-
-impl Entry {
-    /// Reads an entry as the first form wrote it, or says why it doesn't read.
-    pub fn parse(text: &str) -> Result<Entry, String> {
-        let text = text.trim();
-        if crabsim_model::rules::is_name(text) {
-            return Ok(Entry::Every(text.to_string()));
-        }
-        let sign = |rest: &str| SIGNS.iter().find(|(sign, _)| rest.starts_with(sign)).map(|(sign, comparison)| (*comparison, rest[sign.len()..].trim().to_string()));
-        if let Some(rest) = text.strip_prefix("state").map(str::trim_start) {
-            let (comparison, names) = if let Some(names) = rest.strip_prefix("not in ") {
-                (Comparison::NotIn, names.to_string())
-            } else if let Some(names) = rest.strip_prefix("in ") {
-                (Comparison::In, names.to_string())
-            } else {
-                match sign(rest) {
-                    Some((found @ (Comparison::Equal | Comparison::NotEqual), names)) => (found, names),
-                    _ => return Err("`state` is compared with =, !=, in or not in".into()),
-                }
-            };
-            let states = names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(|name| State::from_name(name).ok_or_else(|| format!("`{name}` isn't a state"))).collect::<Result<Vec<State>, String>>()?;
-            if states.is_empty() {
-                return Err("it names no state".into());
-            }
-            return Ok(Entry::States { states, comparison });
-        }
-        let at = text.find(['<', '>', '=', '!']).ok_or_else(|| format!("`{text}` doesn't read"))?;
-        let name = text[..at].trim();
-        match sign(&text[at..]) {
-            Some((comparison, value)) if crabsim_model::rules::is_name(name) && !value.is_empty() => Ok(Entry::Compare { name: name.to_string(), comparison, value }),
-            _ => Err(format!("`{text}` doesn't read")),
-        }
-    }
-
-    /// The value it watches.
-    pub fn value(&self) -> &str {
-        match self {
-            Entry::Every(name) | Entry::Compare { name, .. } => name,
-            Entry::States { .. } => "state",
-        }
-    }
-}
-
-/// One entry of `when` as a row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EntryRow {
-    /// The value it watches, by name.
-    pub value: String,
-    pub how: How,
-    /// With `OneOf` or `NoneOf`, the states ticked.
-    pub states: Vec<State>,
-    /// With `Compare`, what it is compared with, as typed.
-    pub text: String,
-    /// An entry the file has that doesn't read as a row, kept as written to be typed over.
-    pub written: Option<String>,
-    /// What the model file's reading said of the entry last checked, and that entry.
-    pub problem: Option<String>,
-    pub checked: Option<String>,
-}
-
-impl EntryRow {
-    /// A row calling at every change of `value`.
-    pub fn every(value: &str) -> EntryRow {
-        EntryRow { value: value.to_string(), how: How::Every, states: Vec::new(), text: String::new(), written: None, problem: None, checked: None }
-    }
-
-    /// The row of an entry as a file writes it.
-    pub fn read(text: &str) -> EntryRow {
-        let mut row = EntryRow::every("");
-        match Entry::parse(text) {
-            Ok(Entry::Every(name)) => row.value = name,
-            Ok(Entry::States { states, comparison }) => {
-                row.value = "state".into();
-                row.how = if matches!(comparison, Comparison::Equal | Comparison::In) { How::OneOf } else { How::NoneOf };
-                row.states = states;
-            }
-            Ok(Entry::Compare { name, comparison, value }) => {
-                row.value = name;
-                row.how = How::Compare(comparison);
-                row.text = value;
-            }
-            Err(_) => row.written = Some(text.to_string()),
-        }
-        row
-    }
-
-    /// The entry as a file writes it.
-    pub fn entry(&self) -> String {
-        if let Some(written) = &self.written {
-            return written.trim().to_string();
-        }
-        let states = || self.states.iter().map(|state| state.name()).collect::<Vec<_>>().join(", ");
-        match self.how {
-            How::Every => self.value.clone(),
-            How::OneOf if self.states.len() == 1 => format!("state = {}", states()),
-            How::OneOf => format!("state in {}", states()),
-            How::NoneOf if self.states.len() == 1 => format!("state != {}", states()),
-            How::NoneOf => format!("state not in {}", states()),
-            How::Compare(comparison) => format!("{} {} {}", self.value, written(comparison), self.text.trim()),
-        }
-    }
-
-    /// What is wrong with the row before the model file reads it: no state ticked, or nothing
-    /// to compare with.
-    pub fn own_problem(&self) -> Option<String> {
-        match self.how {
-            _ if self.written.is_some() => None,
-            How::OneOf | How::NoneOf if self.states.is_empty() => Some("Tick at least one state.".into()),
-            How::Compare(_) if self.text.trim().is_empty() => Some(format!("Give what `{}` is compared with.", self.value)),
-            _ => None,
-        }
-    }
-
-    /// Watches `value` instead, keeping how it compares where that fits the new value's kind.
-    pub fn watch(&mut self, value: &Watchable) {
-        if self.value == value.name && self.written.is_none() {
-            return;
-        }
-        self.value = value.name.clone();
-        self.written = None;
-        if !value.kind.hows().contains(&self.how) {
-            self.how = How::Every;
-        }
-        self.states.retain(|state| matches!(&value.kind, Watch::State(can_be) if can_be.contains(state)));
-        if !value.kind.choices().is_empty() && !value.kind.choices().contains(&self.text) {
-            self.text.clear();
-        }
-    }
-}
-
-/// An observer's fields: the code it calls, and either every change of every value or the rows
-/// of its `when`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ObserverForm {
+pub struct TableRow {
+    pub attribute: String,
+    pub applies: Applies,
+    /// The row as the file has it where it applies: `{"function": …, "with": {…}}`, or "off".
+    pub given: Value,
+    /// The function and its `with`, as typed: for a class's row, what replacing it would save.
     pub code: HookForm,
-    /// `None` for an observer of every change of every value, which a file says by leaving `when`
-    /// out.
-    pub when: Option<Vec<EntryRow>>,
-    /// What it can watch, given by the window from the model (`Workspace::watchable`): with
-    /// several objects selected, what all of them can.
-    pub watchable: Vec<Watchable>,
-    /// The classes whose observers the entries are checked as: the instance's class, the class
-    /// of the class window, or each selected object's.
-    pub classes: Vec<String>,
-    /// The row whose removal waits for a yes, as rows after it would take other numbers.
-    pub removing: Option<usize>,
+    /// Why its attribute doesn't fit what the table is on, as the model file's reading says.
+    pub problem: Option<String>,
 }
 
-impl ObserverForm {
-    /// The fields of an observer as a file writes it, `{"code": {…}, "when": [...]}`, or of none.
-    pub fn from_value(value: Option<&Value>) -> ObserverForm {
-        let code = HookForm::observer(value.and_then(|value| value.get("code")));
-        let when = value.and_then(|value| value.get("when")).and_then(Value::as_array).map(|entries| entries.iter().map(|entry| EntryRow::read(entry.as_str().unwrap_or_default())).collect());
-        ObserverForm { code, when, watchable: Vec::new(), classes: Vec::new(), removing: None }
+impl TableRow {
+    /// A row as `get_attributes` gives it: `{attribute, value, applies, class}`.
+    pub fn read(row: &Value) -> TableRow {
+        let attribute = row["attribute"].as_str().unwrap_or_default().to_string();
+        let class = row["class"].as_str().unwrap_or_default().to_string();
+        let applies = match row["applies"].as_str() {
+            Some("inherited") => Applies::Inherited(class),
+            Some("replaces") => Applies::Replaces(class),
+            Some("off") => Applies::Off(class),
+            _ => Applies::Own,
+        };
+        let given = row.get("value").cloned().unwrap_or(Value::Null);
+        let mut code = HookForm::observer(given.as_object().map(|_| &given));
+        code.optional = false;
+        TableRow { attribute, applies, given, code, problem: None }
     }
 
-    /// Gives the functions to choose from, as a hook's fields have.
+    /// The path `edit_model` changes this row by, `on_change.failed`.
+    pub fn path(&self) -> String {
+        format!("on_change.{}", self.attribute)
+    }
+
+    /// Whether it calls code: not a class's row switched off.
+    pub fn calls(&self) -> bool {
+        !matches!(self.applies, Applies::Off(_))
+    }
+
+    /// The class it comes from, inherits, replaces or switches off: none for its own.
+    pub fn class(&self) -> Option<&str> {
+        match &self.applies {
+            Applies::Own => None,
+            Applies::Inherited(class) | Applies::Replaces(class) | Applies::Off(class) => Some(class),
+        }
+    }
+
+    /// Where it comes from in a few words, for beside the row.
+    pub fn source(&self) -> String {
+        match &self.applies {
+            Applies::Own => "set here".to_string(),
+            Applies::Inherited(class) => format!("from class {class}"),
+            Applies::Replaces(class) => format!("replaces class {class}'s"),
+            Applies::Off(class) => format!("class {class}'s, switched off"),
+        }
+    }
+
+    /// Whether the fields hold something other than what the file has, which Apply would save.
+    pub fn waiting(&self) -> bool {
+        if !self.calls() {
+            return false;
+        }
+        let given = self.given.as_object().map(|_| crate::attributes::loosely(self.given.clone()));
+        self.code.call().ok().map(crate::attributes::loosely) != given
+    }
+
+    /// Saves what the fields hold as its own row: on a class's row, in place of it. Refused with
+    /// what is wrong with a parameter, or with no function chosen.
+    pub fn apply(&self) -> Result<AttributeChange, String> {
+        if !self.code.is_set() {
+            return Err("Choose the function it calls.".into());
+        }
+        Ok(AttributeChange::Set(self.path(), self.code.call()?))
+    }
+
+    /// Switches a class's row off for this one, which still gets the rows its classes add later.
+    /// None for a row that isn't a class's as it is.
+    pub fn switch_off(&self) -> Option<AttributeChange> {
+        matches!(self.applies, Applies::Inherited(_)).then(|| AttributeChange::Set(self.path(), json!("off")))
+    }
+
+    /// Takes its own row away: a replaced or switched-off class's row comes back, and a row on an
+    /// attribute no class observes goes. None for a class's row as it is, which isn't its to take.
+    pub fn restore(&self) -> Option<AttributeChange> {
+        (!matches!(self.applies, Applies::Inherited(_))).then(|| AttributeChange::Restore(self.path()))
+    }
+
+    /// The fields back to what the file has, such as after a change was refused.
+    pub fn reset(&mut self) {
+        let functions = std::mem::take(&mut self.code.functions);
+        let objects = std::mem::take(&mut self.code.objects);
+        self.code = HookForm::observer(self.given.as_object().map(|_| &self.given));
+        self.code.optional = false;
+        self.code.declare(&functions, &objects);
+    }
+}
+
+/// A row being added: the attribute chosen, then its function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRow {
+    pub attribute: String,
+    pub code: HookForm,
+}
+
+impl NewRow {
+    /// Saves it as a row, once a function is chosen and its parameters read.
+    pub fn apply(&self) -> Result<AttributeChange, String> {
+        if !self.code.is_set() {
+            return Err("Choose the function it calls.".into());
+        }
+        Ok(AttributeChange::Set(format!("on_change.{}", self.attribute), self.code.call()?))
+    }
+}
+
+/// An observer's table: every row that applies, and what a new row can observe and call.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ObserverTable {
+    pub rows: Vec<TableRow>,
+    /// What a row can observe on what the table is on, in the format table's order, given by the
+    /// window from the model (`Workspace::observe`).
+    pub observable: Vec<Observable>,
+    /// The functions the models folder's modules declare, each row offered those that observe
+    /// its attribute's type.
+    pub functions: Vec<CodeFunction>,
+    /// The model's instances, which a parameter of type object names.
+    pub objects: Vec<String>,
+    /// A row being added, until it is saved or given up.
+    pub adding: Option<NewRow>,
+}
+
+impl ObserverTable {
+    /// The table of rows as `get_attributes` gives them in `on_change`.
+    pub fn from_rows(rows: &[Value]) -> ObserverTable {
+        let mut table = ObserverTable::default();
+        table.set_rows(rows.iter().map(TableRow::read).collect());
+        table
+    }
+
+    /// Gives the functions to choose from and the instances a parameter names.
     pub fn declare(&mut self, functions: &[CodeFunction], objects: &[String]) {
-        self.code.declare(functions, objects);
+        self.functions = functions.to_vec();
+        self.objects = objects.to_vec();
+        let rows = std::mem::take(&mut self.rows);
+        self.set_rows(rows);
     }
 
-    /// What it watches by name.
-    pub fn watchable(&self, name: &str) -> Option<&Watchable> {
-        self.watchable.iter().find(|value| value.name == name)
-    }
-
-    /// A new observer, its function just chosen, watches only every change of its first value,
-    /// `state` on an object, rather than every change of every value, which on a busy object is
-    /// several calls an MU. Switching to every change stays the user's choice.
-    pub fn start(&mut self) {
-        if self.when.is_none()
-            && let Some(first) = self.watchable.first()
-        {
-            self.when = Some(vec![EntryRow::every(&first.name)]);
+    /// Sets the rows, each offered the functions that fit its attribute.
+    pub fn set_rows(&mut self, rows: Vec<TableRow>) {
+        self.rows = rows;
+        for place in 0..self.rows.len() {
+            let fitting = self.fitting(&self.rows[place].attribute);
+            self.rows[place].code.declare(&fitting, &self.objects);
         }
     }
 
-    /// Adds a row at the end, every change of the first value no row watches yet, else of the
-    /// first.
-    pub fn add_row(&mut self) {
-        let rows = self.when.get_or_insert_with(Vec::new);
-        let value = self.watchable.iter().find(|value| !rows.iter().any(|row| row.value == value.name)).or(self.watchable.first());
-        rows.push(EntryRow::every(value.map_or("state", |value| value.name.as_str())));
+    /// The `Change<T>` a row on `attribute` gives its function, if it can be observed here.
+    pub fn change_of(&self, attribute: &str) -> Option<&str> {
+        self.observable.iter().find(|observable| observable.attribute == attribute).map(|observable| observable.change.as_str())
     }
 
-    /// Asks to take row `place` out: done at once when it is the last, since no other row moves,
-    /// and otherwise waiting for `confirm_removal`. Returns whether it was taken out.
-    pub fn remove_row(&mut self, place: usize) -> bool {
-        let Some(rows) = self.when.as_mut() else { return false };
-        if place + 1 >= rows.len() {
-            rows.truncate(place);
-            self.removing = None;
-            return true;
-        }
-        self.removing = Some(place);
-        false
+    /// The functions a row on `attribute` can call: those taking its `Change<T>`. Without what
+    /// can be observed known, every function that observes something.
+    pub fn fitting(&self, attribute: &str) -> Vec<CodeFunction> {
+        let change = self.change_of(attribute);
+        self.functions.iter().filter(|function| function.observes.is_some() && (change.is_none() || function.observes.as_deref() == change)).cloned().collect()
     }
 
-    /// Takes out the row waiting for a yes, the rows after it moving up a number.
-    pub fn confirm_removal(&mut self) {
-        if let (Some(place), Some(rows)) = (self.removing.take(), self.when.as_mut())
-            && place < rows.len()
-        {
-            rows.remove(place);
-        }
+    /// The attributes a new row can observe: those no row is on yet, a class's included, since
+    /// an object or class observes each attribute once and a class's row is changed in its place.
+    pub fn addable(&self) -> Vec<&Observable> {
+        self.observable.iter().filter(|observable| !self.rows.iter().any(|row| row.attribute == observable.attribute)).collect()
     }
 
-    /// Has each row's entry checked by `problem`, the model file's reading, when it changed since
-    /// it was last checked.
-    pub fn check(&mut self, problem: impl Fn(&str) -> Option<String>) {
-        for row in self.when.iter_mut().flatten() {
-            let entry = row.entry();
-            if row.checked.as_deref() != Some(entry.as_str()) {
-                row.problem = if row.own_problem().is_some() { None } else { problem(&entry) };
-                row.checked = Some(entry);
-            }
+    /// Begins a row on `attribute`, offered the functions that fit it, the only one chosen at
+    /// once.
+    pub fn add(&mut self, attribute: &str) {
+        let fitting = self.fitting(attribute);
+        let mut code = HookForm::observer(None);
+        code.optional = false;
+        code.declare(&fitting, &self.objects);
+        if let [only] = fitting.as_slice() {
+            code.choose(&only.function);
         }
+        self.adding = Some(NewRow { attribute: attribute.to_string(), code });
     }
 
-    /// The observer as a model file writes it, `null` for none, or what is wrong.
-    pub fn value(&self) -> Result<Value, String> {
-        if !self.code.is_set() {
-            return Ok(Value::Null);
-        }
-        let mut observer = Map::new();
-        observer.insert("code".into(), self.code.call()?);
-        if let Some(rows) = &self.when {
-            if rows.is_empty() {
-                return Err("Add an entry, or call it at every change.".into());
-            }
-            // Each row says its own problem; this only holds the value back.
-            if rows.iter().any(|row| row.own_problem().is_some() || row.problem.is_some()) {
-                return Err("Change the entries marked first.".into());
-            }
-            observer.insert("when".into(), json!(rows.iter().map(EntryRow::entry).collect::<Vec<_>>()));
-        }
-        Ok(Value::Object(observer))
-    }
-
-    /// Whether the fields hold what `value`, an observer as the file has it, would give.
-    pub fn matches(&self, value: Option<&Value>) -> bool {
-        let given = value.filter(|value| !value.is_null());
-        let given = ObserverForm::from_value(given).value_unchecked();
-        self.value_unchecked() == given
-    }
-
-    /// The value without the model's checks, for comparing.
-    fn value_unchecked(&self) -> Value {
-        if !self.code.is_set() {
-            return Value::Null;
-        }
-        let mut observer = Map::new();
-        observer.insert("code".into(), self.code.call().map(crate::attributes::loosely).unwrap_or_else(|problem| json!(problem)));
-        if let Some(rows) = &self.when {
-            observer.insert("when".into(), json!(rows.iter().map(EntryRow::entry).collect::<Vec<_>>()));
-        }
-        Value::Object(observer)
+    /// Whether any row calls code, which a breakpoint can stop at.
+    pub fn calls(&self) -> bool {
+        self.rows.iter().any(TableRow::calls)
     }
 }
 
-/// An observer in a few words, for a folded header and the read-only line during a run: its
-/// function, then what it watches, such as "lines.react when state in failed, blocked; mus >= 3".
+/// An observer in a few words, for a folded header and the read-only line during a run: each row
+/// that calls, its attribute and function, from the table as a model file writes it, such as
+/// "failed: lines.down_or_up; mus: lines.count".
 pub fn summary(value: &Value) -> String {
-    let function = value.pointer("/code/function").and_then(Value::as_str).unwrap_or("no function");
-    match value.get("when").and_then(Value::as_array) {
-        Some(entries) => format!("{function} when {}", entries.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")),
-        None => format!("{function} at every change"),
-    }
+    let Some(rows) = value.as_object() else { return String::new() };
+    rows.iter()
+        .map(|(attribute, row)| match row {
+            Value::String(off) => format!("{attribute}: {off}"),
+            _ => format!("{attribute}: {}", row.get("function").and_then(Value::as_str).unwrap_or("no function")),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// A row's call in words, as the file has it: its function, then its `with`, such as
+/// "lines.down_or_up, group F03", or "off".
+pub fn row_words(given: &Value) -> String {
+    let Some(function) = given.get("function").and_then(Value::as_str) else { return given.as_str().unwrap_or("off").to_string() };
+    let with: Vec<String> = given
+        .get("with")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| format!("{name} {}", value.as_str().map_or_else(|| value.to_string(), str::to_string)))
+        .collect();
+    if with.is_empty() { function.to_string() } else { format!("{function}, {}", with.join(", ")) }
 }

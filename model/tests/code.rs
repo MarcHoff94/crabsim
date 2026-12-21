@@ -344,6 +344,13 @@ fn a_form_learns_what_a_row_can_observe() {
     assert_eq!(model.observer_row_problem("Buffer", "busy").as_deref(), Some("a Buffer is never busy: a Buffer with MUs in it is holding, so it has no `busy` to observe"));
     assert!(model.observer_row_problem("Part", "colour").is_some());
     assert_eq!(model.observer_row_problem("Nowhere", "mus"), None, "a class that isn't there has nothing to fit");
+    // A breakpoint on one row names its attribute as the engine observes it.
+    use crabsim::{rules::StateName, Observed};
+    assert_eq!(model.observed("Station", "failed"), Some(Observed::Is(StateName::Failed)));
+    assert_eq!(model.observed("Buffer", "holding"), Some(Observed::Is(StateName::Busy)), "a Buffer's holding is the engine's busy");
+    assert_eq!(model.observed("Station", "process_time"), Some(Observed::ProcessTime));
+    assert!(matches!(model.observed("Part", "order"), Some(Observed::Attribute(_))));
+    assert_eq!(model.observed("Drain", "process_time"), None, "a Drain has none to observe");
 }
 
 #[test]

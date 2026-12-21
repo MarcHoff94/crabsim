@@ -1153,65 +1153,45 @@ impl Workspace {
             .flat_map(|module| module["functions"].as_array().cloned().unwrap_or_default())
             .map(|function| {
                 let parameters: Vec<String> = function["parameters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters)
+                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters).observing(function["observes"].as_str())
             })
             .collect()
     }
 
-    /// What an observer on an instance of `class`, or on MU class `class`, can watch (ADR 0038):
-    /// an object's state, with the states it can be in, its MUs and a Station's process time; an
-    /// MU class's attributes, each with its type and, for text, the texts it can hold. None for a
-    /// class that doesn't resolve.
-    pub fn watchable(&self, class: &str) -> Vec<crate::observer::Watchable> {
-        use crate::observer::{Watch, Watchable};
-        let Some(resolved) = self.model.resolve_class(class) else { return Vec::new() };
-        if resolved.built_in == crabsim_model::BUILT_IN_MU_CLASS {
-            return resolved
-                .attributes
-                .mu_attributes
-                .iter()
-                .flatten()
-                .map(|attribute| {
-                    let texts = if attribute.kind == crabsim::AttributeType::Text { self.model.texts_of(&attribute.name) } else { Vec::new() };
-                    Watchable { name: attribute.name.clone(), kind: Watch::Attribute { kind: attribute.kind, texts } }
+    /// Gives an observer's table among `forms` its rows and what a row can observe (ADR 0038
+    /// amended): every row that applies to the instance or class `target` names (`{"instance":
+    /// …}` or `{"class": …}`), as `get_attributes` gives them with where each comes from, each
+    /// checked against `class` as the model file reads it, and the attributes an instance of
+    /// `class`, or MU class `class`, can observe, with the `Change<T>` each gives.
+    pub fn observe(&self, forms: &mut std::collections::HashMap<String, crate::attributes::Form>, target: Value, class: &str) {
+        let Some(table) = forms.get_mut("on_change").and_then(|form| form.observer.as_mut()) else { return };
+        table.observable = self
+            .model
+            .observable_attributes(class)
+            .into_iter()
+            .map(|(attribute, change)| crate::observer::Observable { attribute, change: crabsim_model::observe::change_type_written(change).to_string() })
+            .collect();
+        let rows = self.observer_rows(target);
+        table.set_rows(
+            rows.iter()
+                .map(|row| {
+                    let mut row = crate::observer::TableRow::read(row);
+                    row.problem = self.model.observer_row_problem(class, &row.attribute);
+                    row
                 })
-                .collect();
-        }
-        let mut values = vec![
-            Watchable { name: "state".into(), kind: Watch::State(crabsim_model::State::of(resolved.built_in).to_vec()) },
-            Watchable { name: "mus".into(), kind: Watch::Mus },
-        ];
-        if crabsim_model::Attribute::ProcessTime.applies_to(resolved.built_in) {
-            values.push(Watchable { name: "process_time".into(), kind: Watch::ProcessTime });
-        }
-        values
+                .collect(),
+        );
     }
 
-    /// Gives an observer's form among `forms` what it can watch and the classes its entries are
-    /// checked as: what an observer on each of `classes` can watch, those of the first that all
-    /// of them can.
-    pub fn observe(&self, forms: &mut std::collections::HashMap<String, crate::attributes::Form>, classes: &[&str]) {
-        let Some(observer) = forms.get_mut("on_change").and_then(|form| form.observer.as_mut()) else { return };
-        let each: Vec<Vec<crate::observer::Watchable>> = classes.iter().map(|class| self.watchable(class)).collect();
-        observer.watchable = each.first().map_or_else(Vec::new, |first| first.iter().filter(|value| each.iter().all(|other| other.contains(value))).cloned().collect());
-        observer.classes = classes.iter().map(|class| class.to_string()).collect();
+    /// The rows of the observer on `target`, as `get_attributes` gives them in `on_change`.
+    fn observer_rows(&self, target: Value) -> Vec<Value> {
+        let (Some(path), Some(catalogue)) = (self.opened.as_deref(), self.catalogue.as_ref()) else { return Vec::new() };
+        catalogue.call("get_attributes", json!({ "path": path, "target": target })).ok().and_then(|got| got["on_change"].as_array().cloned()).unwrap_or_default()
     }
 
     /// The class instance `name` is of, if there is one so named.
     pub fn class_of(&self, name: &str) -> Option<&str> {
         self.model.instances.iter().find(|instance| instance.name == name).map(|instance| instance.class.as_str())
-    }
-
-    /// Why an entry of an observer's `when` on an instance of `class`, or on MU class `class`,
-    /// doesn't fit, none when it fits: whether it reads, and whether its value can be observed
-    /// there. The model file reads only the table now (issue 338, PR 2); until the form becomes
-    /// the table (PR 4) this is the window's own check.
-    pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
-        let entry = match crate::observer::Entry::parse(entry) {
-            Ok(entry) => entry,
-            Err(problem) => return Some(problem),
-        };
-        self.model.observer_row_problem(class, entry.value())
     }
 
     /// The built-in class at the root of `class`'s chain, if it has a sound one.

@@ -317,6 +317,13 @@ impl Model {
         observable(&Observes::of(&resolved), attribute).err()
     }
 
+    /// The attribute `attribute` as the engine observes it on an instance of `class` or on MU
+    /// class `class`, for a breakpoint at one row's calls; none when it can't be observed there.
+    pub fn observed(&self, class: &str, attribute: &str) -> Option<Observed> {
+        let resolved = self.resolve_class(class)?;
+        observable(&Observes::of(&resolved), attribute).ok().map(|found| found.observed(&self.mu_attribute_table()))
+    }
+
     /// What an instance or class at `owner` (`/instances/<i>` or `/classes/<i>`) observes, its
     /// rows as written, the rows of the classes above it, and its name.
     fn observers_written(&self) -> Vec<(String, &str, Observes<'static>, &ChangeHook, Vec<AppliedRow>)> {

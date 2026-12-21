@@ -1,129 +1,119 @@
-//! An observer's fields (ADR 0038): `on_change` read into rows, one per entry of its `when`, each
-//! row written back as the file writes it, checked as the model file reads it, and saved. No
-//! window, as in the other UI tests.
+//! An observer's table (ADR 0038 amended): `on_change` as one row per observed attribute, each
+//! with where it comes from, offered only the functions taking its attribute's `Change<T>`, and
+//! each row set, switched off or restored on its own through the workspace. No window, as in the
+//! other UI tests.
 
-use crabsim::AttributeType;
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_model::expect::Comparison;
+use crabsim_model::Applies;
 use crabsim_model::State;
-use crabsim_ui::attributes::Form;
-use crabsim_ui::observer::{EntryRow, How, ObserverForm, Watch, Watchable};
+use crabsim_ui::attributes::{CodeFunction, Form};
+use crabsim_ui::inspector::AttributeChange;
+use crabsim_ui::observer::{row_words, summary, Observable, ObserverTable};
 use crabsim_ui::workspace::Workspace;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// What a Station can watch, as `Workspace::watchable` gives it.
-fn station() -> Vec<Watchable> {
+fn functions() -> Vec<CodeFunction> {
     vec![
-        Watchable { name: "state".into(), kind: Watch::State(State::of("Station").to_vec()) },
-        Watchable { name: "mus".into(), kind: Watch::Mus },
-        Watchable { name: "process_time".into(), kind: Watch::ProcessTime },
+        CodeFunction::from_listed("lines.down_or_up", &["group: text".into(), "change: Change<Bool>".into()]).observing(Some("Change<Bool>")),
+        CodeFunction::from_listed("lines.count", &["change: Change<Int>".into()]).observing(Some("Change<Int>")),
+        CodeFunction::from_listed("lines.route", &["n: int".into()]),
     ]
 }
 
-#[test]
-fn each_entry_reads_as_a_row_and_is_written_back_as_the_file_writes_it() {
-    let given = json!({ "code": { "function": "lines.react" }, "when": ["state in failed, blocked", "state != busy", "mus >= 3", "process_time > 90s", "state", "mus >"] });
-    let form = ObserverForm::from_value(Some(&given));
-    let rows = form.when.as_ref().unwrap();
-    assert_eq!(rows[0].how, How::OneOf);
-    assert_eq!(rows[0].states, [State::Failed, State::Blocked]);
-    assert_eq!(rows[1].how, How::NoneOf);
-    assert_eq!((rows[2].value.as_str(), rows[2].how, rows[2].text.as_str()), ("mus", How::Compare(Comparison::AtLeast), "3"));
-    assert_eq!(rows[4].how, How::Every);
-    assert_eq!(rows[5].written.as_deref(), Some("mus >"), "an entry that doesn't read is kept as written");
-    let entries: Vec<String> = rows.iter().map(EntryRow::entry).collect();
-    assert_eq!(entries, ["state in failed, blocked", "state != busy", "mus >= 3", "process_time > 90s", "state", "mus >"]);
-    assert!(form.matches(Some(&given)), "as read, nothing waits to be applied");
+fn station() -> Vec<Observable> {
+    [("state", "Change<State>"), ("failed", "Change<Bool>"), ("blocked", "Change<Bool>"), ("mus", "Change<Int>")]
+        .map(|(attribute, change)| Observable { attribute: attribute.into(), change: change.into() })
+        .to_vec()
 }
 
 #[test]
-fn ticking_states_writes_one_with_equals_and_several_as_a_list() {
-    let mut row = EntryRow::every("state");
-    row.how = How::OneOf;
-    assert_eq!(row.own_problem().as_deref(), Some("Tick at least one state."));
-    row.states = vec![State::Failed];
-    assert_eq!(row.entry(), "state = failed");
-    row.states.push(State::Blocked);
-    assert_eq!(row.entry(), "state in failed, blocked");
-    row.how = How::NoneOf;
-    assert_eq!(row.entry(), "state not in failed, blocked");
-    row.states.truncate(1);
-    assert_eq!(row.entry(), "state != failed");
+fn each_row_reads_with_where_it_comes_from_and_changes_only_itself() {
+    let rows = [
+        json!({ "attribute": "failed", "value": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "applies": "inherited", "class": "Seat station" }),
+        json!({ "attribute": "blocked", "value": "off", "applies": "off", "class": "Seat station" }),
+        json!({ "attribute": "mus", "value": { "function": "lines.count" }, "applies": "own" }),
+        json!({ "attribute": "idle", "value": { "function": "lines.down_or_up", "with": { "group": "F04" } }, "applies": "replaces", "class": "Seat station" }),
+    ];
+    let table = ObserverTable::from_rows(&rows);
+    let applies: Vec<&Applies> = table.rows.iter().map(|row| &row.applies).collect();
+    assert_eq!(applies, [&Applies::Inherited("Seat station".into()), &Applies::Off("Seat station".into()), &Applies::Own, &Applies::Replaces("Seat station".into())]);
+    let [failed, blocked, mus, idle] = &table.rows[..] else { panic!() };
+    assert_eq!(failed.code.function, "lines.down_or_up");
+    assert_eq!(failed.code.parameters[0].text, "F03");
+    assert!(!failed.waiting(), "as read, nothing waits to be applied");
+
+    assert_eq!(failed.switch_off(), Some(AttributeChange::Set("on_change.failed".into(), json!("off"))));
+    assert_eq!(failed.restore(), None, "a class's row as it is isn't the instance's to take away");
+    assert_eq!(blocked.restore(), Some(AttributeChange::Restore("on_change.blocked".into())), "a switched-off row comes back");
+    assert_eq!(idle.restore(), Some(AttributeChange::Restore("on_change.idle".into())), "a replaced row comes back");
+    assert_eq!(mus.restore(), Some(AttributeChange::Restore("on_change.mus".into())), "its own row goes");
+    assert_eq!(mus.switch_off(), None);
+    assert!(!blocked.calls() && failed.calls());
+    assert_eq!((failed.source().as_str(), blocked.source().as_str(), mus.source().as_str()), ("from class Seat station", "class Seat station's, switched off", "set here"));
+    assert_eq!(row_words(&failed.given), "lines.down_or_up, group F03");
+    assert_eq!(row_words(&blocked.given), "off");
 }
 
 #[test]
-fn a_row_offers_the_comparisons_its_value_takes_and_keeps_what_still_fits() {
-    let values = station();
-    assert_eq!(values[0].kind.hows(), [How::Every, How::OneOf, How::NoneOf]);
-    assert_eq!(values[1].kind.hows().len(), 7, "every change and six comparisons");
-    let text = Watch::Attribute { kind: AttributeType::Text, texts: vec!["good".into(), "scrap".into()] };
-    assert_eq!(text.hows(), [How::Every, How::Compare(Comparison::Equal), How::Compare(Comparison::NotEqual)]);
-    assert_eq!(text.choices(), ["good", "scrap"]);
-
-    let mut row = EntryRow::every("mus");
-    row.how = How::Compare(Comparison::Above);
-    row.text = "3".into();
-    row.watch(&values[2]);
-    assert_eq!(row.how, How::Compare(Comparison::Above), "a process time compares as a count does");
-    row.watch(&values[0]);
-    assert_eq!(row.how, How::Every, "a state isn't compared with >");
-    assert_eq!(row.entry(), "state");
+fn changing_a_class_row_saves_it_as_the_objects_own_in_its_place() {
+    let rows = [json!({ "attribute": "failed", "value": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "applies": "inherited", "class": "Seat station" })];
+    let mut table = ObserverTable::from_rows(&rows);
+    table.observable = station();
+    table.declare(&functions(), &[]);
+    let row = &mut table.rows[0];
+    row.code.parameters[0].text = "F07".into();
+    assert!(row.waiting());
+    assert_eq!(row.apply().unwrap(), AttributeChange::Set("on_change.failed".into(), json!({ "function": "lines.down_or_up", "with": { "group": "F07" } })));
+    row.code.parameters[0].text.clear();
+    assert_eq!(row.apply().unwrap_err(), "give `group` a value");
+    row.reset();
+    assert!(!row.waiting(), "reset to what the file has");
 }
 
 #[test]
-fn a_new_observer_watches_its_first_value_and_rows_are_added_at_the_end() {
-    let mut form = ObserverForm::from_value(None);
-    form.watchable = station();
-    assert_eq!(form.value().unwrap(), json!(null), "no function, no observer");
-    form.code.choose("lines.react");
-    form.start();
-    assert_eq!(form.value().unwrap(), json!({ "code": { "function": "lines.react" }, "when": ["state"] }), "every change of state, not of everything");
-    form.add_row();
-    form.add_row();
-    let values: Vec<&str> = form.when.as_ref().unwrap().iter().map(|row| row.value.as_str()).collect();
-    assert_eq!(values, ["state", "mus", "process_time"], "each new row watches a value no row watches yet");
+fn a_row_is_offered_only_the_functions_its_attribute_fits_and_adds_only_what_no_row_observes() {
+    let rows = [json!({ "attribute": "failed", "value": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "applies": "inherited", "class": "Seat station" })];
+    let mut table = ObserverTable::from_rows(&rows);
+    table.observable = station();
+    table.declare(&functions(), &[]);
+    let offered: Vec<&str> = table.rows[0].code.functions.iter().map(|function| function.function.as_str()).collect();
+    assert_eq!(offered, ["lines.down_or_up"], "a row on `failed` takes a Change<Bool>");
+    assert_eq!(table.rows[0].code.parameters.len(), 1, "the change isn't a field: the call gives it, not `with`");
+    assert!(table.fitting("state").is_empty(), "no function takes a Change<State>");
 
-    form.when = None;
-    assert_eq!(form.value().unwrap(), json!({ "code": { "function": "lines.react" } }), "every change of every value leaves `when` out");
-    form.when = Some(Vec::new());
-    assert!(form.value().is_err(), "only these with none is no observer at all");
+    let addable: Vec<&str> = table.addable().into_iter().map(|observable| observable.attribute.as_str()).collect();
+    assert_eq!(addable, ["state", "blocked", "mus"], "`failed` has its class's row, changed in its place");
+    table.add("mus");
+    let new = table.adding.as_ref().unwrap();
+    assert_eq!(new.code.function, "lines.count", "the only function that fits is chosen at once");
+    assert_eq!(new.apply().unwrap(), AttributeChange::Set("on_change.mus".into(), json!({ "function": "lines.count" })));
+    table.add("blocked");
+    assert_eq!(table.adding.as_ref().unwrap().code.function, "lines.down_or_up");
+    assert!(table.adding.as_ref().unwrap().apply().is_err(), "its `group` waits for a value");
 }
 
 #[test]
-fn taking_out_a_row_others_follow_asks_first() {
-    let given = json!({ "code": { "function": "lines.react" }, "when": ["state", "mus >= 3", "process_time > 90s"] });
-    let mut form = ObserverForm::from_value(Some(&given));
-    assert!(!form.remove_row(0), "entries 1 and 2 would take other numbers");
-    assert_eq!(form.removing, Some(0));
-    assert_eq!(form.when.as_ref().unwrap().len(), 3, "nothing is taken out yet");
-    form.confirm_removal();
-    let entries: Vec<String> = form.when.as_ref().unwrap().iter().map(EntryRow::entry).collect();
-    assert_eq!(entries, ["mus >= 3", "process_time > 90s"]);
-    assert!(form.remove_row(1), "the last row moves no other");
-    assert_eq!(form.when.as_ref().unwrap().len(), 1);
+fn a_hook_is_never_offered_a_function_taking_a_change() {
+    let hooks: Vec<String> = crabsim_ui::attributes::hook_functions(&functions()).into_iter().map(|function| function.function).collect();
+    assert_eq!(hooks, ["lines.route"]);
 }
 
 #[test]
-fn a_row_the_model_file_wouldnt_read_holds_the_value_back() {
-    let given = json!({ "code": { "function": "lines.react" }, "when": ["mus >= 3"] });
-    let mut form = ObserverForm::from_value(Some(&given));
-    form.when.as_mut().unwrap()[0].text = "2.5".into();
-    form.check(|entry| (entry == "mus >= 2.5").then(|| "`mus` is compared with a whole number".to_string()));
-    assert_eq!(form.when.as_ref().unwrap()[0].problem.as_deref(), Some("`mus` is compared with a whole number"));
-    assert_eq!(form.value().unwrap_err(), "Change the entries marked first.");
-    form.when.as_mut().unwrap()[0].text = "2".into();
-    form.check(|_| None);
-    assert_eq!(form.value().unwrap(), json!({ "code": { "function": "lines.react" }, "when": ["mus >= 2"] }));
+fn the_folded_header_names_each_row_and_its_function() {
+    assert_eq!(summary(&json!({ "failed": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "mus": { "function": "lines.count" } })), "failed: lines.down_or_up; mus: lines.count");
+    assert_eq!(summary(&json!({ "blocked": "off" })), "blocked: off");
 }
 
 // ---------- Through the workspace ----------
 
 const LINE: &str = r#"{"format_version":3,"classes":[
+  {"name":"Seat station","parent":"Station","attributes":{"process_time":"5","on_change":{"failed":{"function":"routing.watch"},"blocked":{"function":"routing.watch"}}}},
   {"name":"Part","parent":"MU","attributes":{"mu_attributes":{"quality":{"type":"text","default":"good"},"order":{"type":"int"}}}}],"instances":[
-  {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10","mu_class":"Part","mu_values":{"quality":"scrap"}}},
-  {"name":"Press","class":"Station","position":{"x":5,"y":0},"attributes":{"process_time":"5"}},
+  {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10","mu_class":"Part"}},
+  {"name":"Press","class":"Seat station","position":{"x":5,"y":0},"attributes":{"on_change":{"blocked":"off"}}},
   {"name":"Out","class":"Drain","position":{"x":10,"y":0}}],"connections":[
   {"from":"In","to":"Press","exit":1,"entrance":1},
   {"from":"Press","to":"Out","exit":1,"entrance":1}]}"#;
@@ -150,46 +140,76 @@ impl Drop for Folder {
     }
 }
 
-#[test]
-fn what_an_observer_can_watch_comes_from_what_it_is_on() {
-    let folder = Folder::new("watchable");
-    let mut workspace = Workspace::open(&folder.0);
-    assert!(workspace.open_model("line.json"));
-    assert_eq!(workspace.watchable("Station"), station());
-    let drain: Vec<String> = workspace.watchable("Drain").into_iter().map(|value| value.name).collect();
-    assert_eq!(drain, ["state", "mus"], "a Drain has no process time");
-    let part = workspace.watchable("Part");
-    assert_eq!(part.iter().map(|value| value.name.as_str()).collect::<Vec<_>>(), ["quality", "order"]);
-    assert_eq!(part[0].kind, Watch::Attribute { kind: AttributeType::Text, texts: vec!["good".into(), "scrap".into()] });
-    assert_eq!(part[1].kind, Watch::Attribute { kind: AttributeType::Int, texts: Vec::new() });
-    assert!(workspace.watchable("Nowhere").is_empty());
+/// The table of `target`'s window, as an object or class window makes it.
+fn table_of(workspace: &Workspace, target: Value, class: &str) -> ObserverTable {
+    let names = workspace.names();
+    let mut forms = HashMap::new();
+    forms.insert("on_change".to_string(), Form::for_attribute("on_change", None, State::of("Station"), &names));
+    workspace.observe(&mut forms, target, class);
+    forms.remove("on_change").unwrap().observer.unwrap()
+}
+
+fn rows(table: &ObserverTable) -> Vec<(&str, &Applies)> {
+    table.rows.iter().map(|row| (row.attribute.as_str(), &row.applies)).collect()
 }
 
 #[test]
-fn an_observer_made_in_an_object_window_is_checked_and_saved() {
+fn an_object_windows_table_shows_its_classes_rows_and_its_own() {
+    let folder = Folder::new("rows");
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    let class = || "Seat station".to_string();
+    assert_eq!(rows(&table), [("failed", &Applies::Inherited(class())), ("blocked", &Applies::Off(class()))]);
+    let observable: Vec<&str> = table.observable.iter().map(|observable| observable.attribute.as_str()).collect();
+    assert_eq!(observable[..3], ["state", "busy", "loading"]);
+    assert!(observable.contains(&"failed") && observable.contains(&"mus") && observable.contains(&"process_time"));
+    assert_eq!(table.change_of("failed"), Some("Change<Bool>"));
+    assert_eq!(table.change_of("mus"), Some("Change<Int>"));
+    let offered: Vec<&str> = table.rows[0].code.functions.iter().map(|function| function.function.as_str()).collect();
+    assert_eq!(offered, ["routing.watch"], "only the example's function taking a Change<Bool>");
+    assert!(table.fitting("mus").is_empty());
+
+    // The class window shows the class's own rows.
+    let class_table = table_of(&workspace, json!({ "class": "Seat station" }), "Seat station");
+    assert_eq!(rows(&class_table), [("failed", &Applies::Own), ("blocked", &Applies::Own)]);
+    // An MU class observes its declared attributes.
+    let part = table_of(&workspace, json!({ "class": "Part" }), "Part");
+    let observable: Vec<(&str, &str)> = part.observable.iter().map(|observable| (observable.attribute.as_str(), observable.change.as_str())).collect();
+    assert_eq!(observable, [("quality", "Change<Text>"), ("order", "Change<Int>")], "in the order it declares them");
+}
+
+#[test]
+fn each_row_is_switched_off_added_and_restored_on_its_own() {
     let folder = Folder::new("save");
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
-    let mut forms = std::collections::HashMap::new();
-    forms.insert("on_change".to_string(), Form::for_attribute("on_change", None, State::of("Station"), &workspace.names()));
-    workspace.observe(&mut forms, &["Station"]);
-    let observer = forms.get_mut("on_change").unwrap().observer.as_mut().unwrap();
-    assert!(observer.code.functions.iter().any(|function| function.function == "routing.pass"), "the code folder's functions are offered");
-    assert_eq!(observer.classes, ["Station"]);
-    observer.code.choose("routing.pass");
-    observer.start();
-    observer.add_row();
-    let row = &mut observer.when.as_mut().unwrap()[1];
-    row.how = How::Compare(Comparison::AtLeast);
-    row.text = "2.5".into();
-    observer.check(|entry| workspace.observer_entry_problem("Station", entry));
-    assert!(observer.when.as_ref().unwrap()[1].problem.as_deref().is_some_and(|problem| problem.contains("whole number")), "{:?}", observer.when);
-    observer.when.as_mut().unwrap()[1].text = "3".into();
-    observer.check(|entry| workspace.observer_entry_problem("Station", entry));
-    let value = forms["on_change"].value().unwrap();
-    assert_eq!(value, json!({ "code": { "function": "routing.pass" }, "when": ["state", "mus >= 3"] }));
-    workspace.set_attribute("Press", "on_change", value.clone(), false).unwrap();
+    let apply = |workspace: &mut Workspace, change: AttributeChange| match change {
+        AttributeChange::Set(attribute, value) => workspace.set_attribute("Press", &attribute, value, false),
+        AttributeChange::Restore(attribute) => workspace.restore("Press", &attribute, false),
+    };
+    let class = || "Seat station".to_string();
+
+    let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    apply(&mut workspace, table.rows[0].switch_off().unwrap()).unwrap();
+    let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    assert_eq!(rows(&table), [("failed", &Applies::Off(class())), ("blocked", &Applies::Off(class()))]);
+
+    apply(&mut workspace, table.rows[1].restore().unwrap()).unwrap();
+    let mut table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    assert_eq!(rows(&table), [("failed", &Applies::Off(class())), ("blocked", &Applies::Inherited(class()))], "the class's row on `blocked` is back");
+
+    table.add("idle");
+    let new = table.adding.as_ref().unwrap();
+    assert_eq!(new.code.function, "routing.watch");
+    apply(&mut workspace, new.apply().unwrap()).unwrap();
+    let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    assert_eq!(rows(&table)[2], ("idle", &Applies::Own));
     let saved = workspace.attributes("Press").unwrap().into_iter().find(|view| view.attribute == "on_change").unwrap();
-    assert_eq!(saved.value, Some(value));
-    assert!(forms["on_change"].matches(saved.value.as_ref()));
+    assert_eq!(saved.value, Some(json!({ "blocked": { "function": "routing.watch" }, "idle": { "function": "routing.watch" } })), "the rows that call");
+    assert!(workspace.validate().is_ok_and(|found| found.iter().all(|issue| issue.warning)), "the model file reads the table");
+
+    apply(&mut workspace, table.rows[2].restore().unwrap()).unwrap();
+    let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
+    assert_eq!(table.rows.len(), 2, "its own row is gone");
 }

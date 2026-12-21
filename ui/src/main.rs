@@ -51,6 +51,7 @@ use crabsim_ui::history::{Entry, History, Jump};
 use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
+use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -418,6 +419,7 @@ fn main() {
             several_forms: HashMap::new(),
             several_folds: Folds::default(),
             validation: None,
+            window_bar: WindowBar::default(),
             paths: Paths::default(),
             model_generation: 0,
             overlay: None,
@@ -1125,6 +1127,8 @@ struct Ui {
     several_folds: Folds,
     /// What Validate found in the open model, shown until closed.
     validation: Option<Result<Vec<crabsim_ui::workspace::Issue>, String>>,
+    /// The windows open on the canvas in the order opened, for the window bar (issue 336).
+    window_bar: WindowBar,
     /// The Paths tab's views and routes.
     paths: Paths,
     /// Counts the models the window has used, so what was worked out for an earlier one is
@@ -2884,7 +2888,13 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.view.commanded(wall);
     }
     hover_tooltip(&ctx, ui, canvas);
-    object_windows(&ctx, ui, &session, canvas, wall);
+    // The window bar along the canvas's foot, while two or more windows are open (issue 336): a
+    // window maximized to the canvas stops at its top, so it never hides the bar that reaches the
+    // windows under it.
+    ui.window_bar.follow(open_windows(ui));
+    let bar_shows = ui.window_bar.shows() && !ui.bottom.maximized();
+    let windows_room = if bar_shows { canvas.with_max_y(canvas.max.y - crabsim_ui::window_bar::HEIGHT) } else { canvas };
+    object_windows(&ctx, ui, &session, windows_room, wall);
     canvas_menu(&ctx, ui);
     if let Some((line, unseen)) = ui.confirm_macro.clone()
         && let Some(run) = confirm_macro(&ctx, &unseen)
@@ -2918,7 +2928,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         ui.view.commanded(wall);
     }
-    key_line(&ctx, ui, canvas);
+    if bar_shows {
+        window_bar(&ctx, ui, canvas);
+    }
+    key_line(&ctx, ui, windows_room);
     keys_help(&ctx, ui);
     palette_window(&ctx, ui);
     ui.over_egui = ctx.is_pointer_over_egui();
@@ -7621,6 +7634,14 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::CloseAllWindows => ui.windows.close_all(),
+        Command::NextWindow(count) => {
+            let front = front_window(ctx, ui);
+            match ui.window_bar.next(front, count) {
+                Some(window) => ctx.move_to_top(bar_layer(ui, window)),
+                None if count.is_some() => ui.key_note = Some(format!("No window {} open: the window bar holds {}", count.unwrap_or(0), ui.window_bar.windows().len())),
+                None => ui.key_note = Some("No window is open".to_string()),
+            }
+        }
         Command::ToggleChat => {
             if ui.chat.toggle() {
                 open_the_chat(ui);
@@ -7988,8 +8009,119 @@ fn pending_step(ui: &mut Ui) -> Option<Request> {
     None
 }
 
+/// The windows open on the canvas this frame, each with its title, for the window bar.
+fn open_windows(ui: &Ui) -> Vec<BarOpen> {
+    let mut open = Vec::new();
+    for stream in ui.windows.streams() {
+        if let Some(id) = ui.view.id_of_stream(stream) {
+            open.push(BarOpen::new(BarWindow::Object(stream), ui.view.objects()[id as usize].name.clone()));
+        }
+    }
+    if let Some(window) = &ui.class_window {
+        open.push(BarOpen::new(BarWindow::Class, format!("Class {}", window.class)));
+    }
+    if ui.view.selected().is_none() && ui.view.selected_connection().is_some() {
+        open.push(BarOpen::new(BarWindow::Connection, "Selected connection"));
+    }
+    if ui.view.selection().len() > 1 {
+        open.push(BarOpen::new(BarWindow::Selection, "Selected objects"));
+    }
+    if ui.paths_open && !ui.bottom.maximized() {
+        open.push(BarOpen::new(BarWindow::Paths, "Paths"));
+    }
+    if ui.keys_help {
+        open.push(BarOpen::new(BarWindow::Keys, "Keys"));
+    }
+    if ui.validation.is_some() {
+        open.push(BarOpen::new(BarWindow::Validation, format!("Validate {}", ui.workspace.opened().unwrap_or("the model"))));
+    }
+    open
+}
+
+/// The egui layer a window on the bar is drawn in, as its `egui::Window`'s id makes it: a
+/// maximized object window is a window of its own.
+fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
+    let id = match window {
+        BarWindow::Object(stream) if ui.windows.get(stream).is_some_and(|inspector| inspector.maximized) => egui::Id::new(("object window maximized", stream)),
+        BarWindow::Object(stream) => egui::Id::new(("object window", stream)),
+        BarWindow::Class => egui::Id::new("class window"),
+        BarWindow::Connection => egui::Id::new("connection window"),
+        BarWindow::Selection => egui::Id::new("selection window"),
+        BarWindow::Paths => egui::Id::new("paths window"),
+        BarWindow::Keys => egui::Id::new("Keys"),
+        BarWindow::Validation => egui::Id::new("validation"),
+    };
+    egui::LayerId::new(egui::Order::Middle, id)
+}
+
+/// The open window in front, by the order egui draws its layers in.
+fn front_window(ctx: &egui::Context, ui: &Ui) -> Option<BarWindow> {
+    let layers: Vec<(BarWindow, egui::LayerId)> = ui.window_bar.windows().iter().map(|open| (open.window, bar_layer(ui, open.window))).collect();
+    let back_to_front: Vec<BarWindow> =
+        ctx.memory(|memory| memory.layer_ids().filter_map(|layer| layers.iter().find(|(_, other)| *other == layer).map(|(window, _)| *window)).collect());
+    ui.window_bar.front(&back_to_front)
+}
+
+/// Closes a window on the bar, as its own close would: closing a Selected window unselects.
+fn close_bar_window(ui: &mut Ui, window: BarWindow) {
+    match window {
+        BarWindow::Object(stream) => ui.windows.close(stream),
+        BarWindow::Class => ui.class_window = None,
+        BarWindow::Connection => ui.view.select_connection(None),
+        BarWindow::Selection => ui.view.select(None),
+        BarWindow::Paths => ui.paths_open = false,
+        BarWindow::Keys => ui.keys_help = false,
+        BarWindow::Validation => ui.validation = None,
+    }
+}
+
+/// The window bar (issue 336, ADR 0040): along the canvas's foot, a button for each open window in
+/// the order opened, the one in front marked. A click brings a window to the front, a
+/// middle-click closes it, and a right-click offers Close and Close the others.
+fn window_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
+    let front = front_window(ctx, ui);
+    let height = crabsim_ui::window_bar::HEIGHT;
+    let room = egui::Rect::from_min_max(egui::pos2(canvas.min.x, canvas.max.y - height), canvas.max);
+    let mut raise = None;
+    let mut close = Vec::new();
+    egui::Area::new(egui::Id::new("window bar")).fixed_pos(room.min).order(egui::Order::Foreground).show(ctx, |area| {
+        let (rect, _) = area.allocate_exact_size(room.size(), egui::Sense::hover());
+        area.painter().rect_filled(rect, 0.0, c32(pal().panel));
+        area.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, c32(pal().line)));
+        let mut inside = area.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(6.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        egui::ScrollArea::horizontal().id_salt("window bar buttons").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut inside, |row| {
+            row.horizontal(|row| {
+                for open in ui.window_bar.windows() {
+                    let button = row.selectable_label(front == Some(open.window), open.label()).on_hover_text(crabsim_ui::window_bar::hover(&open.title));
+                    if button.clicked() {
+                        raise = Some(open.window);
+                    }
+                    if button.middle_clicked() {
+                        close.push(open.window);
+                    }
+                    button.context_menu(|menu| {
+                        if menu.button("Close").clicked() {
+                            close.push(open.window);
+                        }
+                        if menu.add_enabled(ui.window_bar.windows().len() > 1, egui::Button::new("Close the others")).clicked() {
+                            close.extend(ui.window_bar.others(open.window));
+                        }
+                    });
+                }
+            });
+        });
+    });
+    if let Some(window) = raise {
+        ctx.move_to_top(bar_layer(ui, window));
+    }
+    for window in close {
+        close_bar_window(ui, window);
+    }
+}
+
 /// The line at the foot of the canvas: an open prompt with what it could become, the visual
-/// selection, a count being typed, or what the last key did.
+/// selection, a count being typed, or what the last key did. It sits above the window bar while
+/// that shows, as `canvas` is then the room above the bar.
 fn key_line(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
     let recording = ui.recording.as_ref().map_or(String::new(), |(name, lines)| format!("recording @{name} ({} line{})   ", lines.len(), plural(lines.len())));
     let line = if let Some((kind, text)) = ui.keys.prompt() {
@@ -8197,6 +8329,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
                 ("d", "delete what is selected, asking first"),
                 ("Esc", "unselect, or leave a field and give the keyboard back to the canvas"),
                 ("w  W  gW", "open the selection's window, close it, close every object window"),
+                ("gw  3gw", "bring the next open window to the front, or the third in the window bar"),
             ],
         ),
         ("View", &[("arrows", "pan"), ("Ctrl + / -", "zoom"), ("0", "fit the model"), ("zz", "centre on the selection")]),

@@ -37,15 +37,22 @@ pub fn kind_code(kind: ObjectKind) -> i32 {
 
 /// What an object is doing, as the interface numbers it.
 pub fn state_code(state: MachineState) -> i32 {
+    state_name_code(StateName::of(state))
+}
+
+/// A state as the interface numbers it: waiting for parts is 8 from addition 2 on, which a module
+/// built before reads as idle, as it did.
+pub fn state_name_code(state: StateName) -> i32 {
     match state {
-        MachineState::Idle | MachineState::WaitingForParts => 0,
-        MachineState::Busy | MachineState::BusyNotFull | MachineState::BusyPartlyBlocked => 1,
-        MachineState::Blocked => 2,
-        MachineState::Receiving => 3,
-        MachineState::Failed => 4,
-        MachineState::Paused => 5,
-        MachineState::Loading => 6,
-        MachineState::Unloading => 7,
+        StateName::Idle => 0,
+        StateName::Busy => 1,
+        StateName::Blocked => 2,
+        StateName::Receiving => 3,
+        StateName::Failed => 4,
+        StateName::Paused => 5,
+        StateName::Loading => 6,
+        StateName::Unloading => 7,
+        StateName::WaitingForParts => 8,
     }
 }
 
@@ -257,6 +264,46 @@ impl<'h, 'r> Host<'h, 'r> {
             Some(Value::Float(value)) => *value,
             Some(Value::Int(value)) => *value as f64,
             _ => f64::NAN,
+        }
+    }
+
+    /// The old value of the attribute an observer's call is about, or with `new` its new value,
+    /// as a whole number: a bool 1 or 0, a time in milliseconds, a state its code (`state_code`),
+    /// an MU attribute's value as the run holds it. 0 for any other call.
+    pub fn change_int(&self, new: bool) -> i64 {
+        use crabsim::Value;
+        match self.change(new) {
+            Some(Value::Bool(value)) => i64::from(value),
+            Some(Value::Int(value)) => value,
+            Some(Value::Time(time)) => time.as_millis() as i64,
+            Some(Value::State(state)) => i64::from(state_name_code(state)),
+            Some(Value::Number(value)) => value as i64,
+            None => 0,
+        }
+    }
+
+    /// As `change_int`, as a number: NaN for any other call.
+    pub fn change_float(&self, new: bool) -> f64 {
+        match self.change(new) {
+            Some(crabsim::Value::Number(value)) => value,
+            Some(_) => self.change_int(new) as f64,
+            None => f64::NAN,
+        }
+    }
+
+    /// As `change_int`, for a text attribute: the text its value is the place of. Empty for any
+    /// other call.
+    pub fn change_text(&self, new: bool) -> &str {
+        match self.change(new) {
+            Some(crabsim::Value::Number(value)) if value >= 0.0 => self.shared.options.texts.get(value as usize).map_or("", String::as_str),
+            _ => "",
+        }
+    }
+
+    fn change(&self, new: bool) -> Option<crabsim::Value> {
+        match &self.call.kind {
+            CallKind::Changed { old, new: now, .. } => Some(if new { *now } else { *old }),
+            _ => None,
         }
     }
 

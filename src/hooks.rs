@@ -110,60 +110,87 @@ pub struct ObjectHooks {
 /// An observer's place in a `HookTable`'s observers.
 pub type ObserverId = u32;
 
-/// A value an observer watches (ADR 0038): an object's state, the MUs it holds or its process
-/// time, or an MU's attribute. Each changes only at events, or by an action of code.
+/// An attribute an observer's row watches (ADR 0038 as amended on 2026-12-17): an object's state
+/// as a whole, one of its states as yes/no, the MUs it holds or its process time, or an MU's
+/// attribute. Each changes only at events, or by an action of code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observed {
+    /// The object's state, a stop by hand reading as failed.
     State,
+    /// Whether the object is in this state, yes or no: it calls only as the state is entered or
+    /// left.
+    Is(crate::rules::StateName),
+    /// How many MUs the object holds.
     Mus,
+    /// A Station's process time.
     ProcessTime,
+    /// An MU's value of an attribute its class declares.
     Attribute(crate::attributes::AttributeId),
 }
 
-/// When an entry of an observer calls its code.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Watching {
-    /// At every change of its value.
-    Every,
-    /// When the object's state being (or, with `inside` false, not being) one of `states`, a
-    /// `StateName::bit` each, turns true or false.
-    States { states: u16, inside: bool },
-    /// When the value against a number turns true or false: MUs held, a process time in
-    /// milliseconds, or an attribute's value as the run holds it.
-    Compare { compare: crate::rules::Compare, value: f64 },
+/// An observed attribute's value, before or after a change, as its type has it.
+#[derive(Debug, Clone, Copy)]
+pub enum Value {
+    State(crate::rules::StateName),
+    Bool(bool),
+    Int(i64),
+    Time(SimTime),
+    /// An MU attribute's value as the run holds it (ADR 0036): its type, and how to read it, is
+    /// the model's.
+    Number(f64),
 }
 
-impl Watching {
-    /// Whether it holds for a value, a state given by its bit. `Every` always does.
-    pub fn holds(&self, value: f64) -> bool {
-        match self {
-            Watching::Every => true,
-            Watching::States { states, inside } => (states & value as u16 != 0) == *inside,
-            Watching::Compare { compare, value: against } => compare.holds(value, *against),
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::State(a), Value::State(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Time(a), Value::Time(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
         }
     }
 }
 
-/// One thing an observer watches, and when it calls.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Observation {
-    pub value: Observed,
-    pub when: Watching,
+// A number is compared by its bits, so a value always equals itself.
+impl Eq for Value {}
+
+/// One row of an observer: an attribute, and the function called at each of its changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub attribute: Observed,
+    pub function: HookFunction,
 }
 
-/// User code called when values of an object, or of each MU of some classes, change (ADR 0038).
-#[derive(Debug, Clone, PartialEq)]
+/// User code called when attributes of an object, or of each MU of some classes, change (ADR
+/// 0038): a row for each attribute it observes, at most one each.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Observer {
-    pub function: HookFunction,
-    /// What it watches, in the order the model file lists them.
-    pub entries: Vec<Observation>,
-    /// Whether the model file lists them: without its own list, an observer watches every value
-    /// and its calls name no entry.
-    pub listed: bool,
+    pub rows: Vec<Row>,
+}
+
+impl Observer {
+    /// Its rows, the first kept where two observe one attribute.
+    pub fn new(rows: impl IntoIterator<Item = Row>) -> Observer {
+        let mut kept: Vec<Row> = Vec::new();
+        for row in rows {
+            if kept.iter().all(|other| other.attribute != row.attribute) {
+                kept.push(row);
+            }
+        }
+        Observer { rows: kept }
+    }
+
+    /// The function of its row on this attribute, if it has one.
+    #[inline]
+    pub fn function(&self, attribute: Observed) -> Option<HookFunction> {
+        self.rows.iter().find(|row| row.attribute == attribute).map(|row| row.function)
+    }
 }
 
 impl crate::rules::StateName {
-    /// Its bit in an observer's set of states.
+    /// Its bit in a set of states.
     pub fn bit(self) -> u16 {
         use crate::rules::StateName::*;
         1 << match self {
@@ -213,10 +240,9 @@ pub enum CallKind {
     Lifecycle(Lifecycle),
     /// A timer the code started with `HookRun::call_at`, with the number it gave.
     Timer { data: u32 },
-    /// An observed value changed (ADR 0038): of `object`, or of `mu`, which `object` holds or
-    /// carries. `entry` is the entry of the observer's list that called, none for an observer
-    /// without a list, and `holds` what a condition turned to, none for a value watched bare.
-    Changed { object: u32, mu: Option<MoveableUnit>, entry: Option<u16>, value: Observed, holds: Option<bool> },
+    /// An observed attribute changed from `old` to `new` (ADR 0038): of `object`, or of `mu`, which
+    /// `object` holds or carries. The observer's row on `attribute` is called.
+    Changed { object: u32, mu: Option<MoveableUnit>, attribute: Observed, old: Value, new: Value },
 }
 
 /// One call of user code. The MU it is about is a copy, so code can read it even where the MU is
@@ -255,8 +281,8 @@ pub struct HookFigures {
 }
 
 /// Where a run stops when user code is called (spec issue 156, PRs 4 and 3c): on calls of one
-/// hook function, at one object, of one kind of hook, from a time on, or any of them together;
-/// none is every call. With `nth`, only at the nth call that matches. Never the model's hooks
+/// hook function, at one object, of one kind of hook, of one observer row, from a time on, or any
+/// of them together; none is every call. With `nth`, only at the nth call that matches. Never the model's hooks
 /// around Init and Reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Breakpoint {
@@ -264,6 +290,8 @@ pub struct Breakpoint {
     pub object: Option<u32>,
     /// Only calls of this kind of hook.
     pub hook: Option<HookPoint>,
+    /// Only observers' calls of their row on this attribute (ADR 0038): with `object`, one row.
+    pub attribute: Option<Observed>,
     /// Only calls at this time or later.
     pub from: SimTime,
     /// Only the nth matching call, counted from 1.
@@ -340,6 +368,7 @@ impl Breakpoint {
         self.function.is_none_or(|function| function == call.function)
             && self.object.is_none_or(|wanted| object == Some(wanted))
             && self.hook.is_none_or(|hook| hook == point)
+            && self.attribute.is_none_or(|wanted| matches!(call.kind, CallKind::Changed { attribute, .. } if attribute == wanted))
             && time >= self.from
     }
 }

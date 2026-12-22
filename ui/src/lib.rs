@@ -29,4 +29,5 @@ pub mod status;
 pub mod stored;
 pub mod theme;
 pub mod view;
+pub mod window_bar;
 pub mod workspace;

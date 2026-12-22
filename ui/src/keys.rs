@@ -130,6 +130,9 @@ pub enum Command {
     CloseWindow,
     /// `gW`: closes every object window.
     CloseAllWindows,
+    /// `gw`: brings the next open window in the window bar to the front, or with a count, `3gw`,
+    /// the third (issue 336).
+    NextWindow(Option<u32>),
     /// A prompt's text changed, or it opened.
     Prompted(PromptKind, String),
     /// Tab in a prompt: complete, or go to the next candidate.
@@ -238,6 +241,7 @@ impl Keys {
                 ('g', Key::Char('g')) => vec![Command::First],
                 ('g', Key::Char('t')) => vec![Command::GoTo],
                 ('g', Key::Char('W')) => vec![Command::CloseAllWindows],
+                ('g', Key::Char('w')) => vec![Command::NextWindow(count)],
                 ('z', Key::Char('z')) => vec![Command::Centre],
                 // A digit alone begins a count, so a tab is `t` and its place.
                 ('t', Key::Char(tab @ '1'..='9')) => vec![Command::Tab(tab.to_digit(10).expect("a digit") as usize)],

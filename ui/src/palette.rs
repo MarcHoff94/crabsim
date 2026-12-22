@@ -106,6 +106,7 @@ pub fn commands() -> Vec<Entry> {
         Entry::command("Show or hide the chat", "C", Command::ToggleChat),
         Entry::command("Open the selection's window", "w", Command::OpenWindow),
         Entry::command("Close every object window", "gW", Command::CloseAllWindows),
+        Entry::command("Next open window", "gw", Command::NextWindow(None)),
         Entry::command("Add an object", "p", Command::Prefill(Prefill::Add)),
         Entry::command("Connect from the selection", "c", Command::Prefill(Prefill::Connect)),
         Entry::command("Rename the selection", "r", Command::Prefill(Prefill::Rename)),

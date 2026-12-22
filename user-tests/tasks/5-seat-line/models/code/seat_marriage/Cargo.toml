@@ -1,0 +1,19 @@
+# The seat line's own code module, from the trial of 2026-12-07. round.sh prepare builds it.
+[package]
+name = "seat_marriage"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crabsim-guest = { path = "../../../../../../guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]

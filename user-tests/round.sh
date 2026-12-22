@@ -19,12 +19,12 @@ shared=/mnt/attach/project-files
 say() { echo "round.sh: $*"; }
 fail() { say "$*" >&2; exit 1; }
 
-# Files that hold crabsim's source or its design. Text only, and never the kit or the desk themselves.
+# Files that hold crabsim's source or its design. A task's models may hold user code, which its user may see.
 leftovers() {
     grep -rlIE 'use crabsim(_[a-z]+)?::|crabsim-(catalogue|guest|code)|docs/adr/00' \
         --exclude-dir=proc --exclude-dir=sys --exclude-dir=.crabsim \
         /home /root /tmp /opt /mnt /srv /var/tmp /usr/local 2>/dev/null \
-        | grep -v -e '^/opt/user-test/round.sh$' || true
+        | grep -v -e "^$kit/round.sh$" -e "^$kit/tasks/.*/models/" || true
 }
 
 prepare() {
@@ -37,6 +37,14 @@ prepare() {
     python3 -c 'import PIL' 2>/dev/null || pip install -q pillow
     say "building the window (about 11 minutes on a fresh machine)"
     (cd "$here" && CARGO_INCREMENTAL=0 cargo build -q -p crabsim-ui --profile ui)
+    local module name
+    for module in "$here"/user-tests/tasks/*/models/code/*/Cargo.toml; do
+        [ -f "$module" ] || continue
+        module=$(dirname "$module"); name=$(basename "$module")
+        say "building the code module $name"
+        (cd "$module" && cargo build -q --release --target wasm32-unknown-unknown)
+        cp "$module/target/wasm32-unknown-unknown/release/$name.wasm" "$module/../$name.wasm"
+    done
     rm -rf "$kit"
     mkdir -p "$kit/tasks" "$kit/records"
     cp "$here/target/ui/crabsim-ui" "$here/user-tests/window.py" "$here/user-tests/round.sh" "$kit/"
@@ -46,6 +54,9 @@ prepare() {
         [ -d "$task" ] || continue
         cp -r "$task" "$kit/tasks/"
         rm -f "$kit/tasks/$(basename "$task")/answer.md"
+        # A built module older than its source would make crabsim ask to build it again.
+        rm -rf "$kit/tasks/$(basename "$task")"/models/code/*/target
+        find "$kit/tasks/$(basename "$task")" -name '*.wasm' -exec touch {} +
     done
     echo "$here" > "$kit/checkout"
     git -C "$here" remote get-url origin > "$kit/origin"
@@ -59,7 +70,7 @@ lock() {
     cd /
     if [ -d "$here/.git" ]; then
         [ -z "$(git -C "$here" status --porcelain)" ] || fail "$here has changes that aren't committed"
-        local ignored; ignored=$(git -C "$here" status --porcelain --ignored | grep -v -e 'target/$' -e '__pycache__/$' || true)
+        local ignored; ignored=$(git -C "$here" status --porcelain --ignored | grep -v -e 'target/$' -e '__pycache__/$' -e 'user-tests/tasks/.*wasm$' || true)
         [ -z "$ignored" ] || fail "$here has files git ignores, move away what you need first: $ignored"
         git -C "$here" fetch -q origin
         [ -n "$(git -C "$here" branch -r --contains HEAD)" ] || fail "$here has commits that aren't pushed"
@@ -83,16 +94,33 @@ lock() {
     say "locked: no crabsim source is left on this machine"
 }
 
+# Notes the models as saved by crabsim itself, as a colleague's would be: a copied file otherwise opens
+# with a warning that it was changed outside crabsim. It writes crabsim's own edit state, so when that
+# format changes the warning is back, and this has to follow.
+saved_by_crabsim() {
+    python3 - "$1" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+records = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in folder.glob("*.json")}
+if records:
+    (folder / ".crabsim").mkdir(exist_ok=True)
+    state = {"version": 2, "next_agent": 0, "agents": {}, "files": {}, "records": records}
+    (folder / ".crabsim" / "editing.json").write_text(json.dumps(state, indent=2))
+PY
+}
+
 start() {
     local task=${1:-}; [ -n "$task" ] || fail "start which task? $(ls "$kit/tasks")"
     [ -f "$kit/locked" ] || fail "lock first: the simulated user mustn't be able to reach the source"
     [ -d "$kit/tasks/$task" ] || fail "no task $task, only: $(ls "$kit/tasks")"
     [ ! -e "$kit/records/$task" ] || fail "$kit/records/$task is there already: move it away first"
     stop
-    rm -rf "$desk"; mkdir -p "$desk" "$kit/records/$task"
+    rm -rf "$desk"; mkdir -p "$desk/do" "$desk/seen" "$kit/records/$task"
     # A home and models of its own, so the window opens as it does for someone new.
     mkdir -p "$desk.home" "$desk.models"
     [ -d "$kit/tasks/$task/models" ] && cp -a "$kit/tasks/$task/models/." "$desk.models/"
+    saved_by_crabsim "$desk.models"
     [ -d "$kit/tasks/$task/papers" ] && cp -r "$kit/tasks/$task/papers" "$desk/papers"
     Xvfb "$screen" -screen 0 1600x1000x24 >/dev/null 2>&1 &
     echo $! > "$kit/pids"

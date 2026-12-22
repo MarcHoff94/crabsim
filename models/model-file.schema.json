@@ -354,8 +354,12 @@
           "$ref": "#/$defs/CodeHookFile"
         },
         "on_change": {
-          "description": "Any type and MU classes: an observer, user code called when a value it watches changes (ADR 0038). None by default. Inherited as a whole.",
-          "$ref": "#/$defs/ChangeHookFile"
+          "description": "Any type and MU classes: an observer (ADR 0038 amended), a table from each attribute it observes to the function called at every change of it with the old and new value, such as {\"failed\": {\"function\": \"lines.down_or_up\", \"with\": {}}}. An object observes `state`, each state as yes/no (`failed`, `blocked`, ...), `mus` and a Station's `process_time`; an MU class its declared attributes. Rows add up along the classes: a row replaces a class's on the same attribute, and \"off\" switches it off.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ObserverRowFile"
+          },
+          "minProperties": 1
         }
       },
       "additionalProperties": false
@@ -1615,25 +1619,22 @@
         "code"
       ]
     },
-    "ChangeHookFile": {
-      "description": "An observer (ADR 0038): user code called when a value it watches changes, an object's state, MUs held or process time, or an MU class's attributes.",
-      "type": "object",
-      "properties": {
-        "code": {
+    "ObserverRowFile": {
+      "description": "One row of an observer (ADR 0038 amended): the function called at every change of its attribute, given the old and new value, or \"off\" to switch off a class's row on it.",
+      "anyOf": [
+        {
           "$ref": "#/$defs/CodeCallFile"
         },
-        "when": {
-          "description": "What it watches, each a value written bare, called at every change of it, such as \"state\" or \"mus\", or a condition, called as it turns true or false, such as \"state in failed, blocked\", \"mus >= 3\", \"process_time > 90s\" or, for an MU class, \"quality = scrap\". Every value when left out.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1
+        {
+          "$ref": "#/$defs/OffFile"
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "code"
+      ]
+    },
+    "OffFile": {
+      "description": "Switches off the row a class above has on this attribute.",
+      "type": "string",
+      "enum": [
+        "off"
       ]
     },
     "InstanceFile": {

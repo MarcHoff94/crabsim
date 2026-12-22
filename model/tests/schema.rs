@@ -119,6 +119,9 @@ fn valid_files() -> Vec<Value> {
     code["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "routing.shortest_queue" } });
     code["instances"][3]["attributes"]["distribution"] = json!({ "code": { "function": "routing.shortest_queue" }, "default": { "weighted": { "by": "process_time" } }, "asked_on_entry": "booking_point" });
     code["hooks"]["before_reset"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00" } } });
+    code["classes"] = json!([{ "name": "Press", "parent": "Station", "attributes": { "on_change": { "failed": { "function": "routing.watch", "with": {} }, "state": { "function": "lines.react" } } } }]);
+    code["instances"][2]["class"] = json!("Press");
+    code["instances"][2]["attributes"]["on_change"] = json!({ "failed": "off", "busy": { "function": "routing.watch" } });
     vec![demo, everything, cross, code, older]
 }
 
@@ -229,6 +232,19 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("exits at a side there is none of", Box::new(|file| file["instances"][4]["attributes"]["exits"] = json!({ "up": ["Mill"] }))),
         ("a switch time as a number", Box::new(|file| file["instances"][4]["attributes"]["switch_time"] = json!(2))),
     ];
+    let code = || valid_files().remove(3);
+    let code_mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        ("an observer in its first form", Box::new(|file| file["classes"][0]["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch" }, "when": ["state = failed"] }))),
+        ("a row as a word other than off", Box::new(|file| file["instances"][2]["attributes"]["on_change"]["failed"] = json!("on"))),
+        ("a row as a number", Box::new(|file| file["instances"][2]["attributes"]["on_change"]["busy"] = json!(1))),
+        ("an observer of nothing", Box::new(|file| file["instances"][2]["attributes"]["on_change"] = json!({}))),
+    ];
+    for (what, change) in code_mistakes {
+        let mut file = code();
+        change(&mut file);
+        assert!(load(&file.to_string()).is_err(), "the reader refuses {what}");
+        assert!(!passes_schema(&file), "the schema refuses {what}");
+    }
     for (what, change) in cross_mistakes {
         let mut file = cross();
         change(&mut file);

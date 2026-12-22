@@ -19,7 +19,7 @@ pub mod ends;
 pub use ends::EndFit;
 pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIBRARIES, MODELS_CODE};
 pub mod decisions;
-pub use decisions::{DecisionNames, DecisionWords};
+pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
 pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
 pub mod expect;
@@ -27,6 +27,7 @@ pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
 pub mod needed;
 pub mod observe;
+pub use observe::{AppliedRow, Applies, ChangeHook, ObserverRow, RowCall};
 pub mod path;
 mod read;
 mod routes;
@@ -362,8 +363,9 @@ pub struct Attributes {
     /// User code run as an MU leaves, after it has moved on. None by default, and a Drain has
     /// none. Inherited as a whole.
     pub on_exit: Option<CodeHook>,
-    /// An object's or MU class's observer: user code called when a value it watches changes
-    /// (ADR 0038). None by default. Inherited as a whole.
+    /// An object's or MU class's observer: a table from each attribute it observes to the
+    /// function called at every change of it (ADR 0038 amended). None by default. Rows add up
+    /// along the classes (`observe`); resolved, only the rows that call.
     pub on_change: Option<ChangeHook>,
 }
 
@@ -673,14 +675,6 @@ pub struct CodeHook {
     pub code: CodeCall,
     /// The trigger points it runs at, each once, front first. The booking point by default.
     pub at: Vec<crabsim::TriggerPoint>,
-}
-
-/// An observer (ADR 0038): the code it calls and what it watches.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChangeHook {
-    pub code: CodeCall,
-    /// The entries of its `when`, as read: none for an observer of every value.
-    pub when: Option<Vec<observe::Entry>>,
 }
 
 /// A distribution user code chooses.
@@ -1666,6 +1660,8 @@ impl Model {
             };
             origins.push((attribute, origin));
         }
+        // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
+        attributes.on_change = observe::resolved_rows(&chain, own);
         // Built-in defaults, where there are any.
         if built_in == "Source" {
             attributes.interval.get_or_insert(SimTime::ZERO);

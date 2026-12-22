@@ -47,8 +47,14 @@ pub struct GetCodeInput {
 pub struct CodeFunction {
     /// `<module>.<function>`, as a hook names it.
     pub function: String,
-    /// Its parameters, each `name: type`, as `with` gives them.
+    /// Its parameters, each `name: type` as declared: `with` gives them, but for a `Change<T>`,
+    /// which an observer's call gives.
     pub parameters: Vec<String>,
+    /// For a function an observer's row can call: the `Change<T>` it takes, such as
+    /// `Change<Bool>`, which fits rows on attributes of that type (`failed` and the other states
+    /// for `Change<Bool>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observes: Option<String>,
 }
 
 /// A code module in the models folder.
@@ -216,6 +222,15 @@ fn describe_library(root: &Path, library: &str, version: u32) -> CodeModule {
     described
 }
 
+/// A parameter's type as `get_code` gives it: `int`, `object` and the like, and a change as the
+/// function declares it, `Change<Bool>`.
+fn type_written(ty: crabsim_model::crabsim_code::ParamType) -> &'static str {
+    match ty {
+        crabsim_model::crabsim_code::ParamType::Change(change) => crabsim_model::observe::change_type_written(change),
+        other => other.name(),
+    }
+}
+
 fn describe_module(folder: &Path, name: &str) -> CodeModule {
     let mut library = Library::new();
     let (hash, functions, problem) = match library.load_from(folder, name) {
@@ -226,7 +241,9 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
                 .iter()
                 .map(|signature| CodeFunction {
                     function: format!("{name}.{}", signature.name),
-                    parameters: signature.parameters.iter().map(|parameter| format!("{}: {}", parameter.name, parameter.ty.name())).collect(),
+                    parameters: signature.parameters.iter().map(|parameter| format!("{}: {}", parameter.name, type_written(parameter.ty))).collect(),
+                    // A module built before observers gave old and new values can't be one's.
+                    observes: signature.observes().filter(|_| module.addition() >= crabsim_model::crabsim_code::OBSERVERS_ADDITION).map(|change| crabsim_model::observe::change_type_written(change).to_string()),
                 })
                 .collect();
             (Some(module.hash().to_string()), functions, None)

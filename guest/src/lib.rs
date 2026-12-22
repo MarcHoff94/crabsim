@@ -32,8 +32,9 @@ use std::any::Any;
 pub const INTERFACE_VERSION: u32 = 1;
 
 /// The additions to the interface since its version began that this crate speaks, declared with
-/// the version as `1.<addition>`: 1, observers' calls (ADR 0038).
-pub const INTERFACE_ADDITION: u32 = 1;
+/// the version as `1.<addition>`: 1, observers' calls (ADR 0038); 2, observers' rows, each call
+/// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended).
+pub const INTERFACE_ADDITION: u32 = 2;
 
 /// A whole-number parameter.
 pub type Int = i64;
@@ -178,23 +179,24 @@ pub enum CallKind {
     AfterInit,
     BeforeReset,
     AfterReset,
-    /// A value an observer (`on_change`) watches changed: of the call's object, or of the call's
-    /// MU, which the call's object holds or carries. `entry` is the entry of the observer's `when`
-    /// that called, counted from 0, none without a `when`; `holds` what its condition turned to,
-    /// none for a value watched bare.
-    Changed { entry: Option<usize>, value: Changed, holds: Option<bool> },
+    /// An attribute an observer's row (`on_change`) observes changed: of the call's object, or
+    /// of the call's MU, which the call's object holds or carries. The function's `Change<T>`
+    /// parameter gives its old and new value.
+    Changed { attribute: Observed },
 }
 
-/// Which value an observer saw change.
+/// Which attribute an observer's row observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Changed {
-    /// The object's state, which `Object::state` reads.
+pub enum Observed {
+    /// The object's state, which `Object::state` reads: a `Change<State>`.
     State,
-    /// How many MUs the object holds.
+    /// Whether the object is in this state, yes or no: a `Change<Bool>`.
+    Is(State),
+    /// How many MUs the object holds: a `Change<Int>`.
     Mus,
-    /// A Station's process time.
+    /// A Station's process time: a `Change<Time>`.
     ProcessTime,
-    /// The MU's value of an attribute.
+    /// The MU's value of an attribute, of its declared type.
     Attribute(Attribute),
 }
 
@@ -234,19 +236,14 @@ impl Call {
             5 => CallKind::AfterInit,
             6 => CallKind::BeforeReset,
             8 => {
-                let value = match (kind >> 8) & 0xff {
-                    0 => Changed::State,
-                    1 => Changed::Mus,
-                    2 => Changed::ProcessTime,
-                    _ => Changed::Attribute(Attribute((kind as u32) >> 16)),
+                let attribute = match (kind >> 8) & 0xff {
+                    0 => Observed::State,
+                    1 => Observed::Mus,
+                    2 => Observed::ProcessTime,
+                    4 => Observed::Is(State::of(kind >> 16)),
+                    _ => Observed::Attribute(Attribute((kind as u32) >> 16)),
                 };
-                let entry = extra & 0xffff;
-                let holds = match extra >> 16 {
-                    1 => Some(false),
-                    2 => Some(true),
-                    _ => None,
-                };
-                CallKind::Changed { entry: (entry != 0xffff).then_some(entry as usize), value, holds }
+                CallKind::Changed { attribute }
             }
             _ => CallKind::AfterReset,
         };
@@ -298,6 +295,25 @@ pub enum State {
     Loading,
     /// A Station handing a finished MU over, for its unload time.
     Unloading,
+    /// An Assembly station holding its main MU while parts are missing.
+    WaitingForParts,
+}
+
+impl State {
+    /// A state as crabsim numbers it.
+    fn of(code: i32) -> State {
+        match code {
+            1 => State::Busy,
+            2 => State::Blocked,
+            3 => State::Receiving,
+            4 => State::Failed,
+            5 => State::Paused,
+            6 => State::Loading,
+            7 => State::Unloading,
+            8 => State::WaitingForParts,
+            _ => State::Idle,
+        }
+    }
 }
 
 impl Object {
@@ -346,16 +362,7 @@ impl Object {
     }
 
     pub fn state(self) -> State {
-        match sys::object_state(self.n()) {
-            1 => State::Busy,
-            2 => State::Blocked,
-            3 => State::Receiving,
-            4 => State::Failed,
-            5 => State::Paused,
-            6 => State::Loading,
-            7 => State::Unloading,
-            _ => State::Idle,
-        }
+        State::of(sys::object_state(self.n()))
     }
 
     /// How many MUs it holds.
@@ -575,6 +582,59 @@ pub trait Param: Sized {
     fn read(index: i32) -> Self;
 }
 
+/// The old and new value of the attribute an observer's row observes, which the call gives: a
+/// function taking one can be an observer's, on any row whose attribute has the type `T`
+/// (`Change<Bool>` for a yes/no state such as `failed`, `Change<State>` for `state`,
+/// `Change<Int>` for `mus`, `Change<Time>` for `process_time`, an MU attribute's declared type).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Default)]
+pub struct Change<T> {
+    pub old: T,
+    pub new: T,
+}
+
+/// A type an observed attribute's value can have, in a `Change<T>`.
+pub trait Changes: Sized {
+    #[doc(hidden)]
+    fn read(new: bool) -> Self;
+}
+
+impl Changes for i64 {
+    fn read(new: bool) -> i64 {
+        sys::change_int(new as i32)
+    }
+}
+impl Changes for f64 {
+    fn read(new: bool) -> f64 {
+        sys::change_float(new as i32)
+    }
+}
+impl Changes for bool {
+    fn read(new: bool) -> bool {
+        sys::change_int(new as i32) != 0
+    }
+}
+impl Changes for Time {
+    fn read(new: bool) -> Time {
+        Time(sys::change_int(new as i32))
+    }
+}
+impl Changes for String {
+    fn read(new: bool) -> String {
+        sys::change_text(new as i32)
+    }
+}
+impl Changes for State {
+    fn read(new: bool) -> State {
+        State::of(sys::change_int(new as i32) as i32)
+    }
+}
+
+impl<T: Changes> Param for Change<T> {
+    fn read(_index: i32) -> Change<T> {
+        Change { old: T::read(false), new: T::read(true) }
+    }
+}
+
 impl Param for i64 {
     fn read(index: i32) -> i64 {
         sys::param_int(index)
@@ -641,33 +701,35 @@ pub const fn __bytes<const N: usize>(text: &str) -> [u8; N] {
 /// Writes hook functions. Each is `fn name(call: Call, param: Type, …) -> R`, its parameters of
 /// the types `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, written by those names, and `R`
 /// an [`Answer`], `()` or a `Result` of either. A model's hook names it with values for its
-/// parameters by name, which crabsim checks before the run.
+/// parameters by name, which crabsim checks before the run. An observer's function also takes
+/// one [`Change`] of the observed attribute's type, `Change<Bool>`, `Change<Int>`, `Change<Float>`,
+/// `Change<Time>`, `Change<Text>` or `Change<State>`, which the call gives rather than the model.
 ///
 /// Each function is exported for crabsim, declared with its parameters in the module, and also a
 /// module of the same name holding its `SIGNATURE`, to register it natively:
 /// `NativeModule::new("routing").function(every_nth::SIGNATURE, every_nth)`.
 #[macro_export]
 macro_rules! hook {
-    (@call $kind:ident, $object:ident, $mu:ident, $extra:ident, $call:ident $(, $param:ident : $ty:ident)* $(-> $ret:ty)? $body:block) => {{
+    (@call $kind:ident, $object:ident, $mu:ident, $extra:ident, $call:ident $(, $param:ident : $ty:ident $(<$arg:ident>)?)* $(-> $ret:ty)? $body:block) => {{
         #[allow(unused_variables)]
-        fn body($call: $crate::Call $(, $param: $ty)*) $(-> $ret)? $body
+        fn body($call: $crate::Call $(, $param: $ty $(<$arg>)?)*) $(-> $ret)? $body
         $crate::__run($kind, $object, $mu, $extra, |call| {
             let mut _index = 0;
-            $(let $param = <$ty as $crate::Param>::read({ _index += 1; _index - 1 });)*
+            $(let $param = <$ty $(<$arg>)? as $crate::Param>::read({ _index += 1; _index - 1 });)*
             $crate::IntoAnswer::into_answer(body(call $(, $param)*))
         })
     }};
-    ($( $(#[$meta:meta])* fn $name:ident($call:ident : Call $(, $param:ident : $ty:ident)* $(,)?) $(-> $ret:ty)? $body:block )*) => {
+    ($( $(#[$meta:meta])* fn $name:ident($call:ident : Call $(, $param:ident : $ty:ident $(<$arg:ident>)?)* $(,)?) $(-> $ret:ty)? $body:block )*) => {
         $(
             #[allow(non_snake_case, dead_code)]
             pub mod $name {
                 /// What crabsim reads of the function: its name and parameters.
-                pub const SIGNATURE: &str = concat!(stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), ",",)* ")");
+                pub const SIGNATURE: &str = concat!(stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), $("<", stringify!($arg), ">",)? ",",)* ")");
             }
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LINE: &str = concat!("1.1|", stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), ",",)* ")\n");
+                const LINE: &str = concat!("1.2|", stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), $("<", stringify!($arg), ">",)? ",",)* ")\n");
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
                 static DECLARED: [u8; LINE.len()] = $crate::__bytes::<{ LINE.len() }>(LINE);
@@ -677,14 +739,14 @@ macro_rules! hook {
             #[cfg(target_arch = "wasm32")]
             #[unsafe(export_name = concat!("crabsim:", stringify!($name)))]
             pub extern "C" fn $name(kind: i32, object: i32, mu: i32, extra: i32) -> i32 {
-                $crate::hook!(@call kind, object, mu, extra, $call $(, $param: $ty)* $(-> $ret)? $body)
+                $crate::hook!(@call kind, object, mu, extra, $call $(, $param: $ty $(<$arg>)?)* $(-> $ret)? $body)
             }
 
             // Natively a Rust function, so a panic unwinds to crabsim, which reports it.
             $(#[$meta])*
             #[cfg(not(target_arch = "wasm32"))]
             pub fn $name(kind: i32, object: i32, mu: i32, extra: i32) -> i32 {
-                $crate::hook!(@call kind, object, mu, extra, $call $(, $param: $ty)* $(-> $ret)? $body)
+                $crate::hook!(@call kind, object, mu, extra, $call $(, $param: $ty $(<$arg>)?)* $(-> $ret)? $body)
             }
         )*
     };

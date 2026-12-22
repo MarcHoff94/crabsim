@@ -614,6 +614,17 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
             names.instances.retain(|placed| placed.name != name);
             Ok(Planned { removes: true, ..planned(vec![json!({ "change": "remove_instance", "name": name })]) })
         }
+        "set" | "restore" if rest.contains(".on_change.") => {
+            let (target, row, typed) = observer_address(rest, names, model)?;
+            let attribute = format!("on_change.{row}");
+            let change = if verb == "set" {
+                json!({ "change": "set_attribute", "target": target, "attribute": attribute, "value": observer_call(&typed, &target, &row)? })
+            } else {
+                json!({ "change": "restore_inheritance", "target": target, "attribute": attribute })
+            };
+            Ok(planned(vec![change]))
+        }
+        "set" if let Some(problem) = read_only_address(rest, names) => Err(problem),
         "set" | "restore" if exits_address(rest, names).is_some() => {
             let (target, side, typed) = exits_address(rest, names).expect("checked")?;
             // Exits are inherited as a whole, so the list the target has now is copied, with this
@@ -1025,6 +1036,73 @@ fn end(text: &str, names: &Names) -> Result<(String, Option<crabsim_model::Side>
         return Ok((names.instance(name.trim())?, Some(side)));
     }
     Ok((names.instance(text)?, None))
+}
+
+/// The instance, or else class, `name` names, as a change's target.
+fn target_of(name: &str, names: &Names) -> Result<Value, String> {
+    match names.instance(name) {
+        Ok(instance) => Ok(json!({ "instance": instance })),
+        Err(why) => names.class(name).map(|class| json!({ "class": class })).map_err(|_| why),
+    }
+}
+
+/// `F03.on_change.failed lines.down_or_up` as the instance (or else class) it names, the
+/// attribute its row observes and what follows. The attribute is matched as attributes are, among
+/// those it can observe, exactly for an instance placed in the same line.
+fn observer_address(text: &str, names: &Names, model: &Model) -> Result<(Value, String, String), String> {
+    let (name, rest) = text.split_once(".on_change.").expect("checked");
+    let (wanted, typed) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let target = target_of(name.trim(), names)?;
+    let class = match (target["instance"].as_str(), target["class"].as_str()) {
+        (Some(instance), _) => model.instances.iter().find(|placed| placed.name == instance).map(|placed| placed.class.clone()),
+        (None, class) => class.map(str::to_string),
+    };
+    let observable: Vec<String> = class.map(|class| model.observable_attributes(&class).into_iter().map(|(attribute, _)| attribute).collect()).unwrap_or_default();
+    let row = if observable.is_empty() || observable.iter().any(|attribute| attribute == wanted) {
+        wanted.to_string()
+    } else {
+        let listed: Vec<&str> = observable.iter().map(String::as_str).collect();
+        find(&listed, wanted, "attribute it observes").map_err(|why| format!("{why}: {} observes {}", target_name(&target), listed.join(", ")))?
+    };
+    Ok((target, row, typed.trim().to_string()))
+}
+
+/// An observer's row as typed after `set …on_change.<attribute>`: `off`, the function as
+/// `<module>.<function>` with its `with` as JSON after it if it takes any, or the row as JSON.
+fn observer_call(typed: &str, target: &Value, row: &str) -> Result<Value, String> {
+    let example = format!("set {}.on_change.{row} lines.down_or_up {{\"group\": \"F03\"}}, or off", target_name(target));
+    if typed.is_empty() {
+        return Err(format!("set it to what? Write it as {example}"));
+    }
+    if typed.eq_ignore_ascii_case("off") {
+        return Ok(json!("off"));
+    }
+    if let Ok(json) = serde_json::from_str::<Value>(typed)
+        && json.is_object()
+    {
+        return Ok(json);
+    }
+    let (function, with) = typed.split_once(char::is_whitespace).map_or((typed, ""), |(function, with)| (function, with.trim()));
+    if !function.contains('.') {
+        return Err(format!("`{function}` isn't a function: name it as <module>.<function>, such as {example}"));
+    }
+    if with.is_empty() {
+        return Ok(json!({ "function": function }));
+    }
+    match serde_json::from_str::<Value>(with) {
+        Ok(with) if with.is_object() => Ok(json!({ "function": function, "with": with })),
+        _ => Err(format!("`{with}` isn't the function's `with`: give it as JSON, such as {example}")),
+    }
+}
+
+/// Why `set` refuses `F03.failed …`: a read-only attribute, `state`, a state or `mus`, which a run
+/// changes and an observer observes. `None` for anything else.
+fn read_only_address(text: &str, names: &Names) -> Option<String> {
+    text.match_indices('.').find_map(|(at, _)| {
+        let wanted = text[at + 1..].split_whitespace().next().unwrap_or_default();
+        let problem = crabsim_model::observe::read_only_problem(wanted)?;
+        target_of(text[..at].trim(), names).ok().map(|_| problem)
+    })
 }
 
 /// `Cross.exits.left Mill, Rework` as the instance (or else class) it names, the side, and what

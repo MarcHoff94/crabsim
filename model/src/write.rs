@@ -555,14 +555,20 @@ pub(crate) fn code_hook(hook: &crate::CodeHook) -> Value {
     Value::Object(fields)
 }
 
-/// An observer (ADR 0038), its entries canonical.
+/// An observer (ADR 0038 amended): its rows in their order, each a call or `"off"`.
 pub(crate) fn change_hook(hook: &crate::ChangeHook) -> Value {
-    let mut fields = Map::new();
-    fields.insert("code".into(), code_call(&hook.code));
-    if let Some(when) = &hook.when {
-        fields.insert("when".into(), json!(when.iter().map(crate::observe::Entry::text).collect::<Vec<_>>()));
-    }
-    Value::Object(fields)
+    Value::Object(
+        hook.rows
+            .iter()
+            .map(|row| {
+                let value = match &row.call {
+                    crate::RowCall::Code(call) => code_call(call),
+                    crate::RowCall::Off => Value::String("off".into()),
+                };
+                (row.attribute.clone(), value)
+            })
+            .collect(),
+    )
 }
 
 fn time_distribution(distribution: &TimeDistribution) -> Value {

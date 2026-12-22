@@ -5,7 +5,8 @@
 use crate::{CodeCall, DistributionStrategy, Model, Problem, escape};
 use crabsim::hooks::{Hook, ObjectHooks, Triggers};
 use crabsim::{ModelDescription, TriggerPoint};
-use crabsim_code::{Binding, Code, Library, Options};
+use crabsim_code::{Binding, ChangeType, Code, Library, Options};
+use crate::observe::{self, Observes};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,8 +47,9 @@ struct Named<'m> {
     /// Its pointer, up to and including `code`.
     pointer: String,
     name: Option<String>,
-    /// An observer's: its module must have been built with observers' calls (ADR 0038).
-    observes: bool,
+    /// An observer's row's (ADR 0038): its module must have been built with observers' calls,
+    /// and the function must take the `Change<T>` its attribute gives, if the attribute fits.
+    observes: Option<Option<ChangeType>>,
 }
 
 impl Model {
@@ -73,14 +75,24 @@ impl Model {
     fn code_calls(&self) -> Vec<Named<'_>> {
         let mut calls = Vec::new();
         for (index, class) in self.classes.iter().enumerate() {
-            push_calls(&mut calls, &class.attributes, format!("/classes/{index}"), &class.name);
+            let owner = format!("/classes/{index}");
+            push_calls(&mut calls, &class.attributes, &owner, &class.name);
+            if let Some(hook) = &class.attributes.on_change {
+                let observes = self.resolve_class(&class.name).map(|resolved| Observes::of(&resolved));
+                push_rows(&mut calls, &owner, &class.name, hook, observes.as_ref());
+            }
         }
         for (index, instance) in self.instances.iter().enumerate() {
-            push_calls(&mut calls, &instance.attributes, format!("/instances/{index}"), &instance.name);
+            let owner = format!("/instances/{index}");
+            push_calls(&mut calls, &instance.attributes, &owner, &instance.name);
+            if let Some(hook) = &instance.attributes.on_change {
+                let observes = self.chain(&instance.class).map(|(_, built_in)| Observes::Object { built_in });
+                push_rows(&mut calls, &owner, &instance.name, hook, observes.as_ref());
+            }
         }
         for (key, _, call) in self.hooks.each() {
             if let Some(call) = call {
-                calls.push(Named { call, pointer: format!("/hooks/{key}/code"), name: None, observes: false });
+                calls.push(Named { call, pointer: format!("/hooks/{key}/code"), name: None, observes: None });
             }
         }
         calls
@@ -146,16 +158,34 @@ impl Model {
         let ids = self.instance_ids();
         let mut problems = Vec::new();
         for named in self.code_calls() {
-            // A module built before observers would read an observer's call as another (ADR 0038).
-            if named.observes
-                && let Some(module) = named.call.function.split_once('.').and_then(|(module, _)| library.module(module))
-                && module.addition() < crabsim_code::OBSERVERS_ADDITION
-            {
-                problems.push(Problem {
-                    pointer: format!("{}/function", named.pointer),
-                    name: named.name.clone(),
-                    message: format!("code module `{}` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name()),
-                });
+            let module = named.call.function.split_once('.').and_then(|(module, function)| Some((library.module(module)?, function)));
+            let at_function = |message: String| Problem { pointer: format!("{}/function", named.pointer), name: named.name.clone(), message };
+            match (named.observes, module) {
+                // A module built before observers' rows would misread an observer's call (ADR 0038).
+                (Some(_), Some((module, _))) if module.addition() < crabsim_code::OBSERVERS_ADDITION => {
+                    problems.push(at_function(format!("code module `{}` was built before crabsim's observers gave old and new values, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name())));
+                }
+                (Some(Some(change)), Some((module, function))) => match module.function(function).map(|signature| signature.observes()) {
+                    Some(None) => problems.push(at_function(format!(
+                        "`{}` takes no change, so it can't be an observer's: the row's attribute gives a {}, which the function declares as a parameter, such as `change: {}`",
+                        named.call.function,
+                        observe::change_type_written(change),
+                        observe::change_type_written(change)
+                    ))),
+                    Some(Some(takes)) if takes != change => problems.push(at_function(format!(
+                        "`{}` takes a {}, but the row's attribute gives a {}: a row's function observes a value of its attribute's type",
+                        named.call.function,
+                        observe::change_type_written(takes),
+                        observe::change_type_written(change)
+                    ))),
+                    _ => {}
+                },
+                (None, Some((module, function))) => {
+                    if let Some(takes) = module.function(function).and_then(|signature| signature.observes()) {
+                        problems.push(at_function(format!("`{}` takes a {}, which only an observer's row gives: call it from a row of `on_change`", named.call.function, observe::change_type_written(takes))));
+                    }
+                }
+                _ => {}
             }
             if let Err(found) = library.bind(&named.call.function, &named.call.with, &|name| ids.get(name).copied()) {
                 for problem in found {
@@ -220,8 +250,7 @@ impl Model {
                 hooks.distribution_on_entry = code.asked_on_entry;
             }
             if let Some(on_change) = &attributes.on_change {
-                let observes = crate::observe::Observes::Object { built_in: resolved.built_in };
-                let observer = self.observer(on_change, &observes, bind(&on_change.code));
+                let observer = self.engine_observer(on_change, &Observes::Object { built_in: resolved.built_in }, &mut bind);
                 hooks.on_change = Some(description.add_observer(observer));
             }
             if hooks != ObjectHooks::default() {
@@ -234,8 +263,7 @@ impl Model {
             let observer = *observers.entry(class.as_str()).or_insert_with(|| {
                 let resolved = self.resolve_class(class)?;
                 let on_change = resolved.attributes.on_change.as_ref()?;
-                let attributes = resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect();
-                let observer = self.observer(on_change, &crate::observe::Observes::Mus { attributes }, bind(&on_change.code));
+                let observer = self.engine_observer(on_change, &Observes::of(&resolved), &mut bind);
                 Some(description.add_observer(observer))
             });
             if observer.is_some() {
@@ -248,21 +276,11 @@ impl Model {
                 description.set_lifecycle_hook(moment, Some(function));
             }
         }
-        let options = Options { mu_classes, attributes: self.mu_attribute_table().names, ..options };
+        let table = self.mu_attribute_table();
+        let options = Options { mu_classes, attributes: table.names, texts: table.texts, ..options };
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)
-    }
-
-    /// An observer as the engine runs it, its entries checked (`observer_problems`).
-    fn observer(&self, on_change: &crate::ChangeHook, observes: &crate::observe::Observes<'_>, function: u32) -> crabsim::Observer {
-        let table = self.mu_attribute_table();
-        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
-        let entries = match &on_change.when {
-            Some(when) => when.iter().map(|entry| crate::observe::observation(entry, observes, &table, &text_problem).expect("checked: every entry fits")).collect(),
-            None => crate::observe::every_value(observes, &table),
-        };
-        crabsim::Observer { function, entries, listed: on_change.when.is_some() }
     }
 
     /// The model built with its code, loaded as `load_code` does: every problem with the code, or
@@ -276,18 +294,22 @@ impl Model {
     }
 }
 
-/// The calls of code an owner's own attributes make.
-fn push_calls<'m>(calls: &mut Vec<Named<'m>>, attributes: &'m crate::Attributes, owner: String, name: &str) {
+/// The calls of code an owner's own hooks make, its observer aside.
+fn push_calls<'m>(calls: &mut Vec<Named<'m>>, attributes: &'m crate::Attributes, owner: &str, name: &str) {
     for (key, hook) in [("on_entry", &attributes.on_entry), ("on_exit", &attributes.on_exit)] {
         if let Some(hook) = hook {
-            calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()), observes: false });
+            calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()), observes: None });
         }
     }
     if let Some(DistributionStrategy::Code(code)) = &attributes.distribution {
-        calls.push(Named { call: &code.code, pointer: format!("{owner}/attributes/distribution/code"), name: Some(name.to_string()), observes: false });
-    }
-    if let Some(hook) = &attributes.on_change {
-        calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/on_change/code"), name: Some(name.to_string()), observes: true });
+        calls.push(Named { call: &code.code, pointer: format!("{owner}/attributes/distribution/code"), name: Some(name.to_string()), observes: None });
     }
 }
 
+/// The calls an owner's observer's rows make, on what it observes when its chain is sound.
+fn push_rows<'m>(calls: &mut Vec<Named<'m>>, owner: &str, name: &str, hook: &'m crate::ChangeHook, observes: Option<&Observes<'_>>) {
+    let Some(observes) = observes else { return };
+    for (pointer, call, change) in Model::observer_calls(owner, hook, observes) {
+        calls.push(Named { call, pointer, name: Some(name.to_string()), observes: Some(change) });
+    }
+}

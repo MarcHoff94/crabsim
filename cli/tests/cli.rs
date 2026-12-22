@@ -990,6 +990,21 @@ fn debug_stops_before_a_hook_and_takes_one_letter_commands() {
 }
 
 #[test]
+fn debug_stops_at_one_observer_row_and_says_what_changed() {
+    let folder = folder_with_code("debug-row");
+    let file = folder.join("every-nth.json");
+    let mut model: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
+    left["attributes"]["on_change"] = serde_json::json!({ "idle": { "function": "routing.watch" }, "busy": { "function": "routing.watch" } });
+    std::fs::write(&file, model.to_string()).unwrap();
+    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", "object=Left,on_change=busy"], "q\n");
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(printed.contains("stopped before routing.watch (on_change) at Left"), "{printed}");
+    assert!(printed.contains("busy changed from false to true"), "{printed}");
+}
+
+#[test]
 fn debug_stops_at_a_line_and_shows_the_source_stack_and_variables() {
     let folder = folder_with_code("debug-lines");
     let repository = crabsim_code::testing::repository();

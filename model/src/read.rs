@@ -96,6 +96,17 @@ const ATTRIBUTES: [&str; 48] = [
     "on_exit",
     "on_change",
 ];
+/// Why an observer in the first form, `{"code": …, "when": […]}`, isn't read: the table it would
+/// be, with its own function on the attributes it watched.
+fn first_form_message(fields: &Map<String, Value>) -> String {
+    let call = fields.get("code").cloned().unwrap_or_else(|| serde_json::json!({ "function": "<module>.<function>", "with": {} }));
+    let rows: Map<String, Value> = crate::observe::first_form_attributes(fields.get("when")).into_iter().map(|attribute| (attribute, call.clone())).collect();
+    format!(
+        "this observer is in its first form, `code` with `when`, which crabsim no longer reads: `on_change` is a table from each attribute it observes to the function it calls, such as {}. Each row calls at every change of its attribute, giving the function the old and new value as a `Change<T>` parameter; a state is an attribute of its own, yes or no (`failed`, `blocked`), and conditions such as `mus >= 3` are compared in the function. syntax on_change shows the form",
+        Value::Object(rows)
+    )
+}
+
 /// The kinds of segment a path has (ADR 0024).
 const SEGMENTS: [&str; 4] = ["straight", "arc", "transition", "helix"];
 /// The values a Source can change for the MUs it makes.
@@ -207,7 +218,7 @@ impl Reader {
         for key in fields.keys().filter(|key| !known.contains(&key.as_str())) {
             let guess = crate::suggest::did_you_mean(key, known.iter().copied());
             let message = match what {
-                "attributes" => format!("unknown attribute `{key}`{guess}"),
+                "attributes" => crate::observe::read_only_problem(key).unwrap_or_else(|| format!("unknown attribute `{key}`{guess}")),
                 _ => format!("unknown field `{key}` in {what}{guess}"),
             };
             self.problem(format!("{pointer}/{}", escape(key)), name, message);
@@ -1551,45 +1562,37 @@ impl Reader {
         Some(crate::CodeHook { code: code?, at: at? })
     }
 
-    /// An observer, `{"code": {…}, "when": ["state in failed, blocked", "mus"]}`, `when` optional
-    /// (ADR 0038): each entry read here, and checked against what it observes with the model.
+    /// An observer (ADR 0038 amended): a table from each attribute it observes to the function it
+    /// calls, `{"failed": {"function": …, "with": {…}}, "mus": "off"}`, each row read here and
+    /// checked against what it is on with the model. The first form, `code` with a `when` list,
+    /// is refused, its message showing the table.
     fn change_hook(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::ChangeHook> {
-        let fields = self.object(value, pointer, name, "an observer", &["code", "when"])?;
-        let code = match fields.get("code") {
-            None => {
-                self.problem(pointer.to_owned(), name, "`code` is missing: an observer is {\"code\": {\"function\": \"<module>.<function>\"}, \"when\": [\"state in failed, blocked\"]}");
-                None
-            }
-            Some(code) => self.code_call(code, &format!("{pointer}/code"), name),
+        let Some(fields) = value.as_object() else {
+            self.problem(pointer.to_owned(), name, "`on_change` is a table from each attribute it observes to the function it calls, such as {\"failed\": {\"function\": \"<module>.<function>\", \"with\": {}}}");
+            return None;
         };
-        let when = match fields.get("when") {
-            None => Some(None),
-            Some(Value::Array(entries)) if !entries.is_empty() => {
-                let mut read = Vec::new();
-                for (index, entry) in entries.iter().enumerate() {
-                    let at = format!("{pointer}/when/{index}");
-                    match entry.as_str().map(crate::observe::Entry::parse) {
-                        Some(Ok(entry)) => read.push(entry),
-                        // An entry that doesn't read keeps its place, empty, so the others are
-                        // still checked where they are; the model isn't loaded with it.
-                        Some(Err(message)) => {
-                            self.problem(at, name, message);
-                            read.push(crate::observe::Entry::Every(String::new()));
-                        }
-                        None => {
-                            self.problem(at, name, "an entry of `when` is a line of text, such as \"state in failed, blocked\" or \"mus\"");
-                            read.push(crate::observe::Entry::Every(String::new()));
-                        }
-                    }
+        if fields.get("code").is_some_and(|code| code.get("function").is_some()) || fields.contains_key("when") {
+            self.problem(pointer.to_owned(), name, first_form_message(fields));
+            return None;
+        }
+        let mut hook = crate::ChangeHook::default();
+        let mut sound = true;
+        for (attribute, row) in fields {
+            let at = format!("{pointer}/{}", escape(attribute));
+            let call = match row {
+                Value::String(off) if off == "off" => Some(crate::RowCall::Off),
+                Value::Object(_) => self.code_call(row, &at, name).map(crate::RowCall::Code),
+                _ => {
+                    self.problem(at, name, format!("a row is the function `{attribute}` calls, such as {{\"function\": \"<module>.<function>\", \"with\": {{}}}}, or \"off\" to switch off a class's row on it"));
+                    None
                 }
-                Some(Some(read))
+            };
+            match call {
+                Some(call) => hook.rows.push(crate::ObserverRow { attribute: attribute.clone(), call }),
+                None => sound = false,
             }
-            Some(_) => {
-                self.problem(format!("{pointer}/when"), name, "`when` is a list of what the observer watches, such as [\"state in failed, blocked\", \"mus >= 3\"]; leave it out to watch every value");
-                None
-            }
-        };
-        Some(crate::ChangeHook { code: code?, when: when? })
+        }
+        sound.then_some(hook)
     }
 
     /// `{"code": {…}, "default": <strategy>, "asked_on_entry": "booking_point"}`, the last two

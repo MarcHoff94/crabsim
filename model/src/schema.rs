@@ -323,18 +323,20 @@ pub struct CodeHookFile {
     pub at: Option<Vec<TriggerPointFile>>,
 }
 
-/// An observer (ADR 0038): user code called when a value it watches changes, an object's state,
-/// MUs held or process time, or an MU class's attributes.
+/// One row of an observer (ADR 0038 amended): the function called at every change of its
+/// attribute, given the old and new value, or "off" to switch off a class's row on it.
 #[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChangeHookFile {
-    pub code: CodeCallFile,
-    /// What it watches, each a value written bare, called at every change of it, such as "state"
-    /// or "mus", or a condition, called as it turns true or false, such as "state in failed,
-    /// blocked", "mus >= 3", "process_time > 90s" or, for an MU class, "quality = scrap". Every
-    /// value when left out.
-    #[schemars(length(min = 1))]
-    pub when: Option<Vec<String>>,
+#[serde(untagged)]
+pub enum ObserverRowFile {
+    Call(CodeCallFile),
+    Off(OffFile),
+}
+
+/// Switches off the row a class above has on this attribute.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OffFile {
+    Off,
 }
 
 #[derive(JsonSchema)]
@@ -625,9 +627,14 @@ pub struct AttributesFile {
     /// Any type but Drain: user code run as an MU leaves, after it has moved on. None by
     /// default. Inherited as a whole.
     pub on_exit: Option<CodeHookFile>,
-    /// Any type and MU classes: an observer, user code called when a value it watches changes
-    /// (ADR 0038). None by default. Inherited as a whole.
-    pub on_change: Option<ChangeHookFile>,
+    /// Any type and MU classes: an observer (ADR 0038 amended), a table from each attribute it
+    /// observes to the function called at every change of it with the old and new value, such as
+    /// {"failed": {"function": "lines.down_or_up", "with": {}}}. An object observes `state`, each
+    /// state as yes/no (`failed`, `blocked`, ...), `mus` and a Station's `process_time`; an MU
+    /// class its declared attributes. Rows add up along the classes: a row replaces a class's on
+    /// the same attribute, and "off" switches it off.
+    #[schemars(extend("minProperties" = 1))]
+    pub on_change: Option<std::collections::BTreeMap<String, ObserverRowFile>>,
 }
 
 /// One of an Indexing table's places.

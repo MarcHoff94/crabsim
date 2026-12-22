@@ -45,10 +45,30 @@ hook! {
         log!("call {n}");
     }
 
-    /// Logs an observer's call as the module reads it.
-    fn observed(call: Call) {
-        if let CallKind::Changed { entry, value, holds } = call.kind {
-            log!("{} {entry:?} {value:?} {holds:?} {:?}", call.this().name(), call.mu().map(|mu| mu.id()));
-        }
+    /// Logs an observer's call of a yes/no attribute as the module reads it.
+    fn seen_bool(call: Call, change: Change<Bool>) {
+        seen(call, change);
+    }
+
+    /// The same for a count, such as `mus`.
+    fn seen_int(call: Call, change: Change<Int>) {
+        seen(call, change);
+    }
+
+    /// The same for a time, such as `process_time`.
+    fn seen_time(call: Call, change: Change<Time>) {
+        seen(call, change);
+    }
+
+    /// The same for `state`, with a parameter of its own after the change.
+    fn seen_state(call: Call, change: Change<State>, tag: Text) {
+        log!("{tag}");
+        seen(call, change);
+    }
+}
+
+fn seen<T: std::fmt::Debug>(call: Call, change: Change<T>) {
+    if let CallKind::Changed { attribute } = call.kind {
+        log!("{} {attribute:?} {:?} {:?} {:?}", call.this().name(), change.old, change.new, call.mu().map(|mu| mu.id()));
     }
 }

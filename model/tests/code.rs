@@ -185,84 +185,179 @@ fn a_hook_calls_a_library_the_model_names_at_its_version() {
     assert!(problems[0].message.contains("ambiguous"), "{problems:?}");
 }
 
-// Observers (ADR 0038).
+// Observers (ADR 0038, amended by issue 327): a table from attribute to function.
+
+/// Every problem a file has, from reading or checking it.
+fn problems_of(file: &Value) -> Vec<String> {
+    match load(&file.to_string()) {
+        Ok(model) => messages(&model.check()),
+        Err(problems) => messages(&problems),
+    }
+}
+
+/// A class of Stations, `Press`, observing `failed` and `mus`, with `Left` and `Right` made from it.
+fn with_press_class() -> Value {
+    let mut file = every_nth();
+    file["classes"] = json!([
+        { "name": "Press", "parent": "Station", "attributes": { "on_change": {
+            "failed": { "function": "routing.watch", "with": {} },
+            "blocked": { "function": "routing.watch" }
+        } } }
+    ]);
+    file["instances"][2]["class"] = json!("Press");
+    file["instances"][3]["class"] = json!("Press");
+    file
+}
 
 #[test]
-fn an_observer_is_read_and_written_back_canonical() {
-    let mut file = every_nth();
-    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["state  in failed,blocked", "mus>=3", "process_time > 90s", "state"] });
-    file["instances"][3]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" } });
+fn an_observer_is_a_table_read_and_written_back_the_same() {
+    let mut file = with_press_class();
+    file["instances"][2]["attributes"]["on_change"] = json!({ "blocked": "off", "state": { "function": "routing.pass" }, "mus": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00:00" } } });
     let model = load(&file.to_string()).unwrap();
     assert!(model.check().is_empty(), "{:?}", model.check());
     let saved: Value = serde_json::from_str(&model.save()).unwrap();
-    assert_eq!(saved["instances"][2]["attributes"]["on_change"]["when"], json!(["state in failed, blocked", "mus >= 3", "process_time > 90s", "state"]));
-    assert_eq!(saved["instances"][3]["attributes"]["on_change"], json!({ "code": { "function": "routing.pass" } }), "without `when`, every value");
+    assert_eq!(
+        saved["instances"][2]["attributes"]["on_change"],
+        json!({ "blocked": "off", "state": { "function": "routing.pass" }, "mus": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00:00" } } }),
+        "rows keep their order, a call without `with` written without it"
+    );
+    assert_eq!(saved["classes"][0]["attributes"]["on_change"]["failed"], json!({ "function": "routing.watch" }));
 }
 
 #[test]
-fn an_observers_entries_are_checked_against_what_it_observes() {
-    let mut file = every_nth();
-    file["classes"] = json!([
-        { "name": "Part", "parent": "MU", "attributes": {
-            "mu_attributes": { "quality": { "type": "text", "default": "good" }, "order": { "type": "int" } },
-            "on_change": { "code": { "function": "routing.pass" }, "when": ["quality = scarp", "order >= 2", "colour", "order"] }
-        } }
-    ]);
-    file["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
-    file["instances"][0]["attributes"]["mu_class"] = json!("Part");
-    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["state = holding", "mus >= 2.5", "process_time > 90", "queue", "state in failed, blocked"] });
-    file["instances"][4]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" }, "when": ["process_time > 1s", "state ="] });
-    let model = load(&file.to_string());
-    let problems = match model {
-        Ok(model) => model.check(),
-        Err(problems) => problems,
-    };
-    let messages = messages(&problems);
+fn rows_add_up_along_the_classes_replaced_or_switched_off_by_attribute() {
+    let mut file = with_press_class();
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Big press", "parent": "Press", "attributes": { "on_change": { "idle": { "function": "routing.watch" } } } }));
+    file["instances"][2]["class"] = json!("Big press");
+    file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch", "with": {} }, "blocked": "off", "mus": { "function": "routing.pass" } });
+    let model = load(&file.to_string()).unwrap();
+    let rows = model.observer_rows(2);
+    let seen: Vec<(&str, crabsim_model::Applies, bool)> = rows.iter().map(|row| (row.attribute.as_str(), row.applies.clone(), row.call.is_some())).collect();
+    use crabsim_model::Applies::{Inherited, Off, Own, Replaces};
+    assert_eq!(
+        seen,
+        [("failed", Replaces("Press".into()), true), ("blocked", Off("Press".into()), false), ("idle", Inherited("Big press".into()), true), ("mus", Own, true)],
+        "the farthest class's rows first, then the nearer's, then the instance's own"
+    );
+    let resolved = model.resolve(2).unwrap().attributes.on_change.unwrap();
+    assert_eq!(resolved.rows.iter().map(|row| row.attribute.as_str()).collect::<Vec<_>>(), ["failed", "idle", "mus"], "what calls: `blocked` is switched off");
+    // Right gets Press's rows as they are, and a row Press gains later reaches it.
+    assert_eq!(model.observer_rows(3).iter().map(|row| row.attribute.as_str()).collect::<Vec<_>>(), ["failed", "blocked"]);
+    let mut later = file.clone();
+    later["classes"][0]["attributes"]["on_change"]["idle"] = json!({ "function": "routing.watch" });
+    let later = load(&later.to_string()).unwrap();
+    assert_eq!(later.observer_rows(3).iter().map(|row| row.attribute.as_str()).collect::<Vec<_>>(), ["failed", "blocked", "idle"]);
+    // A class's rows against the classes above it.
+    let big: Vec<(String, crabsim_model::Applies)> = model.class_observer_rows("Big press").into_iter().map(|row| (row.attribute, row.applies)).collect();
+    assert_eq!(big, [("failed".to_string(), Inherited("Press".into())), ("blocked".to_string(), Inherited("Press".into())), ("idle".to_string(), Own)]);
+}
+
+#[test]
+fn each_row_is_checked_where_it_is_written() {
+    let mut file = with_press_class();
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Part", "parent": "MU", "attributes": {
+        "mu_attributes": { "quality": { "type": "text", "default": "good" } },
+        "on_change": { "quality": { "function": "routing.watch" }, "colour": { "function": "routing.watch" }, "failed": { "function": "routing.watch" } }
+    } }));
+    file["instances"][1]["attributes"]["on_change"] = json!({ "holding": { "function": "routing.watch" }, "stopped": { "function": "routing.watch" }, "capacity": { "function": "routing.watch" }, "queue": { "function": "routing.watch" }, "failed": "off" });
+    file["instances"][2]["attributes"]["on_change"] = json!({ "blocked": "off", "mus": "on" });
+    file["instances"][4]["attributes"]["on_change"] = json!({ "process_time": { "function": "routing.watch" }, "idle": { "function": "routing.watch" } });
+    file["instances"][3]["attributes"]["on_change"] = json!({});
+    let messages = problems_of(&file);
     for expected in [
-        "/instances/2/attributes/on_change/when/0 \"Left\": a Station is never holding",
-        "/instances/2/attributes/on_change/when/1 \"Left\": `mus` is compared with a whole number of MUs, such as `mus >= 3`, not `2.5`",
-        "/instances/2/attributes/on_change/when/2 \"Left\": `process_time` is compared with a time and its unit, such as `process_time > 90s` or `1:30`, not `90`",
-        "/instances/4/attributes/on_change/when/0 \"Drain\": a Drain has no process time",
-        "/instances/4/attributes/on_change/when/1 \"Drain\": `state =` names no state",
+        "/instances/1/attributes/on_change/holding \"Fork\": a Station is never holding, so it has no `holding` to observe",
+        "/instances/1/attributes/on_change/stopped \"Fork\": a stop by hand reads as failed: observe `failed`, which turns at a failure, its repair and a stop by hand alike",
+        "/instances/1/attributes/on_change/failed \"Fork\": none of its classes observes `failed`, so `off` has no row to switch off: leave it out",
+        "/instances/2/attributes/on_change/mus \"Left\": a row is the function `mus` calls, such as {\"function\": \"<module>.<function>\", \"with\": {}}, or \"off\" to switch off a class's row on it",
+        "/instances/4/attributes/on_change/process_time \"Drain\": a Drain has no attribute `process_time` to observe: it observes state, idle, receiving, failed, paused, mus",
     ] {
         assert!(messages.iter().any(|message| message == expected), "{expected}\n{messages:#?}");
     }
-    assert!(messages.iter().any(|message| message.starts_with("/instances/2/attributes/on_change/when/3 \"Left\": `queue` isn't a value of an object")), "{messages:#?}");
-    assert!(messages.iter().any(|message| message.starts_with("/classes/0/attributes/on_change/when/0 \"Part\":") && message.contains("scarp")), "{messages:#?}");
-    assert!(messages.iter().any(|message| message.starts_with("/classes/0/attributes/on_change/when/2 \"Part\": the MU class has no attribute `colour`")), "{messages:#?}");
-    assert!(!messages.iter().any(|message| message.contains("when/4") || message.contains("when/1 \"Part\"") || message.contains("when/3 \"Part\"")), "the rest fit: {messages:#?}");
+    let starts = |start: &str| messages.iter().any(|message| message.starts_with(start));
+    assert!(starts("/instances/1/attributes/on_change/capacity \"Fork\": `capacity` can't change during a run yet, so it can't be observed"), "{messages:#?}");
+    assert!(starts("/instances/1/attributes/on_change/queue \"Fork\": a Station has no attribute `queue` to observe"), "{messages:#?}");
+    assert!(starts("/classes/1/attributes/on_change/colour \"Part\": the MU class has no attribute `colour`"), "{messages:#?}");
+    assert!(starts("/classes/1/attributes/on_change/failed \"Part\": the MU class has no attribute `failed`: `failed` is an object's"), "{messages:#?}");
+    assert!(starts("/instances/3/attributes/on_change \"Right\": `on_change` has no rows"), "{messages:#?}");
+    assert!(!messages.iter().any(|message| message.contains("/on_change/quality") || message.contains("/instances/4/attributes/on_change/idle") || message.contains("/instances/2/attributes/on_change/blocked")), "the rest fit: {messages:#?}");
 }
 
 #[test]
-fn one_entry_is_checked_as_a_form_types_it() {
+fn the_first_form_is_refused_with_the_table_it_would_be() {
     let mut file = every_nth();
-    file["classes"] = json!([
-        { "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "quality": { "type": "text", "default": "good" }, "order": { "type": "int" } } } }
-    ]);
-    file["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
-    file["instances"][0]["attributes"]["mu_class"] = json!("Part");
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "lines.react", "with": { "group": "F03" } }, "when": ["state in failed, blocked", "mus >= 3"] });
+    let messages = problems_of(&file);
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].starts_with("/instances/2/attributes/on_change \"Left\": this observer is in its first form, `code` with `when`, which crabsim no longer reads"), "{}", messages[0]);
+    let table = r#"{"failed":{"function":"lines.react","with":{"group":"F03"}},"blocked":{"function":"lines.react","with":{"group":"F03"}},"mus":{"function":"lines.react","with":{"group":"F03"}}}"#;
+    assert!(messages[0].contains(table), "the attributes it watched, each a row: {}", messages[0]);
+    // Without `when` it watched every value.
+    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "lines.react" } });
+    assert!(problems_of(&file)[0].contains(r#"{"state":{"function":"lines.react"},"mus":{"function":"lines.react"}}"#));
+}
+
+#[test]
+fn a_read_only_attribute_is_never_set() {
+    let mut file = every_nth();
+    file["instances"][2]["attributes"]["failed"] = json!(true);
+    file["instances"][3]["attributes"]["mus"] = json!(3);
+    let messages = problems_of(&file);
+    assert!(messages.iter().any(|message| message.starts_with("/instances/2/attributes/failed \"Left\": `failed` is read-only: whether an object is failed changes as the run goes") && message.contains("\"on_change\": {\"failed\"")), "{messages:#?}");
+    assert!(messages.iter().any(|message| message.starts_with("/instances/3/attributes/mus \"Right\": `mus` is read-only: the MUs an object holds")), "{messages:#?}");
+}
+
+#[test]
+fn a_rows_function_takes_the_change_its_attribute_gives() {
+    let folder = folder("observer-types");
+    let mut file = with_press_class();
+    file["instances"][2]["attributes"]["on_change"] = json!({ "mus": { "function": "routing.watch" }, "state": { "function": "routing.pass" } });
+    file["instances"][1]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.watch" } });
     let model = load(&file.to_string()).unwrap();
-    let problem = |class: &str, entry: &str| model.observer_entry_problem(class, entry);
-    for fits in ["state in failed, blocked", "mus >= 3", "process_time > 90s", "state"] {
-        assert_eq!(problem("Station", fits), None, "{fits}");
-    }
-    assert_eq!(problem("Station", "state = holding").as_deref(), Some("a Station is never holding"));
-    assert_eq!(problem("Drain", "process_time > 1s").as_deref(), Some("a Drain has no process time"));
-    assert_eq!(problem("Station", "state =").as_deref(), Some("`state =` names no state"));
-    assert_eq!(problem("Part", "quality = scrap"), None);
-    assert_eq!(problem("Part", "order >= 2"), None);
-    assert!(problem("Part", "quality = scarp").is_some_and(|problem| problem.contains("scarp")));
-    assert!(problem("Part", "colour").is_some_and(|problem| problem.starts_with("the MU class has no attribute `colour`")));
-    // A class that isn't there has nothing to fit: only the entry's form is checked.
-    assert_eq!(problem("Nowhere", "mus >= 3"), None);
-    assert!(problem("Nowhere", "mus >=").is_some());
+    assert!(model.check().is_empty(), "{:?}", model.check());
+    let (library, problems) = model.load_code(&folder, None);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        messages(&model.code_problems(&library)),
+        [
+            "/instances/1/attributes/on_entry/code/function \"Fork\": `routing.watch` takes a Change<Bool>, which only an observer's row gives: call it from a row of `on_change`",
+            "/instances/2/attributes/on_change/mus/function \"Left\": `routing.watch` takes a Change<Bool>, but the row's attribute gives a Change<Int>: a row's function observes a value of its attribute's type",
+            "/instances/2/attributes/on_change/state/function \"Left\": `routing.pass` takes no change, so it can't be an observer's: the row's attribute gives a Change<State>, which the function declares as a parameter, such as `change: Change<State>`",
+        ]
+    );
+}
+
+#[test]
+fn a_form_learns_what_a_row_can_observe() {
+    let mut file = every_nth();
+    file["classes"] = json!([{ "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "quality": { "type": "text", "default": "good" }, "order": { "type": "int" } } } }]);
+    let model = load(&file.to_string()).unwrap();
+    use crabsim_model::crabsim_code::ChangeType;
+    let station: Vec<(String, ChangeType)> = model.observable_attributes("Station");
+    let names: Vec<&str> = station.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["state", "busy", "loading", "unloading", "blocked", "idle", "receiving", "failed", "paused", "mus", "process_time"]);
+    assert_eq!(station.iter().map(|(_, change)| *change).collect::<Vec<_>>()[..2], [ChangeType::State, ChangeType::Bool]);
+    assert_eq!(station.last().map(|(_, change)| *change), Some(ChangeType::Time));
+    assert_eq!(model.observable_attributes("Buffer")[1].0, "holding");
+    assert_eq!(model.observable_attributes("Part"), [("quality".to_string(), ChangeType::Text), ("order".to_string(), ChangeType::Int)], "in declaring order");
+    assert_eq!(model.observer_row_problem("Station", "failed"), None);
+    assert_eq!(model.observer_row_problem("Drain", "busy").as_deref(), Some("a Drain is never busy, so it has no `busy` to observe"));
+    assert_eq!(model.observer_row_problem("Buffer", "busy").as_deref(), Some("a Buffer is never busy: a Buffer with MUs in it is holding, so it has no `busy` to observe"));
+    assert!(model.observer_row_problem("Part", "colour").is_some());
+    assert_eq!(model.observer_row_problem("Nowhere", "mus"), None, "a class that isn't there has nothing to fit");
+    // A breakpoint on one row names its attribute as the engine observes it.
+    use crabsim::{rules::StateName, Observed};
+    assert_eq!(model.observed("Station", "failed"), Some(Observed::Is(StateName::Failed)));
+    assert_eq!(model.observed("Buffer", "holding"), Some(Observed::Is(StateName::Busy)), "a Buffer's holding is the engine's busy");
+    assert_eq!(model.observed("Station", "process_time"), Some(Observed::ProcessTime));
+    assert!(matches!(model.observed("Part", "order"), Some(Observed::Attribute(_))));
+    assert_eq!(model.observed("Drain", "process_time"), None, "a Drain has none to observe");
 }
 
 #[test]
 fn an_observer_runs_with_its_code() {
     let folder = folder("observer");
     let mut file = every_nth();
-    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00:00" } }, "when": ["state = busy"] });
+    file["instances"][2]["attributes"]["on_change"] = json!({ "busy": { "function": "routing.watch" } });
     let model = load(&file.to_string()).unwrap();
     let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = lines.clone();
@@ -272,31 +367,51 @@ fn an_observer_runs_with_its_code() {
     run.advance_to(secs(600)).unwrap();
     let lines = lines.lock().unwrap();
     let observed: Vec<&String> = lines.iter().filter(|line| line.contains("Left")).collect();
-    assert!(observed.len() >= 2, "Left turns busy and back at least once in 10 minutes: {lines:?}");
+    assert!(observed.iter().any(|line| line.contains("turned from false to true")) && observed.iter().any(|line| line.contains("turned from true to false")), "Left turns busy and back at least once in 10 minutes: {lines:?}");
+}
+
+#[test]
+fn an_observers_call_is_worded_as_its_attribute_is_written() {
+    use crabsim::{Observed, Value};
+    use crabsim::rules::StateName;
+    let mut file = every_nth();
+    file["instances"].as_array_mut().unwrap().push(json!({ "name": "Store", "class": "Buffer" }));
+    let names = load(&file.to_string()).unwrap().decision_names();
+    let words = |object: u32, attribute: Observed, old: Value, new: Value| {
+        let words = names.change(object, attribute, &old, &new);
+        (words.attribute, words.old, words.new)
+    };
+    let owned = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(words(2, Observed::State, Value::State(StateName::Busy), Value::State(StateName::Failed)), owned("state", "busy", "failed"));
+    assert_eq!(words(2, Observed::Is(StateName::Failed), Value::Bool(false), Value::Bool(true)), owned("failed", "false", "true"));
+    assert_eq!(words(5, Observed::Is(StateName::Busy), Value::Bool(true), Value::Bool(false)), owned("holding", "true", "false"), "a Buffer is holding");
+    assert_eq!(words(2, Observed::Mus, Value::Int(0), Value::Int(1)), owned("mus", "0", "1"));
+    assert_eq!(words(2, Observed::ProcessTime, Value::Time(secs(90)), Value::Time(secs(30))), owned("process_time", "00:01:30", "00:00:30"));
 }
 
 #[test]
 fn a_module_built_before_observers_cant_be_an_observers() {
     let folder = folder("old-module");
-    // The module as one built before observers declares its functions: `1|` rather than `1.1|`.
+    // The module as one built before observers' rows declares its functions: `1.1|` rather than
+    // `1.2|`.
     let bytes = std::fs::read(folder.join("code/routing.wasm")).unwrap();
-    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.1|").then(|| {
+    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.2|").then(|| {
         let mut bytes = bytes.clone();
         let mut at = 0;
-        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.1|") {
-            bytes[at + found..at + found + 4].copy_from_slice(b"1  |");
+        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.2|") {
+            bytes[at + found..at + found + 4].copy_from_slice(b"1.1|");
             at += found + 4;
         }
         bytes
-    }).expect("the module declares its functions with addition 1");
+    }).expect("the module declares its functions with addition 2");
     std::fs::write(folder.join("code/routing.wasm"), old).unwrap();
     let mut file = every_nth();
-    file["instances"][2]["attributes"]["on_change"] = json!({ "code": { "function": "routing.pass" } });
+    file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch" } });
     let model = load(&file.to_string()).unwrap();
     let problems = model.to_description_in(&folder, None, Options::default()).err().expect("refused");
     assert_eq!(
         messages(&problems),
-        ["/instances/2/attributes/on_change/code/function \"Left\": code module `routing` was built before crabsim's observers, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)"]
+        ["/instances/2/attributes/on_change/failed/function \"Left\": code module `routing` was built before crabsim's observers gave old and new values, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)"]
     );
     // Its other hooks run as ever.
     let mut file = every_nth();

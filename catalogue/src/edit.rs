@@ -174,6 +174,7 @@ pub enum Change {
     /// Its derived classes and instances aren't copied.
     DuplicateClass { name: String, to: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
+    /// `on_change.failed`: one row.
     SetAttribute { target: Target, attribute: String, value: Value },
     /// Removes an attribute set on an instance or class, so it inherits it again.
     RestoreInheritance { target: Target, attribute: String },
@@ -378,7 +379,18 @@ impl Change {
             Change::SetParent { name, parent } => format!("set the parent of {name} to {parent}"),
             Change::DuplicateClass { name, to } => format!("class duplicate {name} as {to}"),
             Change::SetAttribute { target, attribute, value } => {
-                let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                // An observer's row as the command language writes it: its function, then its
+                // `with` as JSON.
+                let call = |value: &Value| {
+                    let function = value.get("function")?.as_str()?;
+                    let with = value.get("with").filter(|with| with.as_object().is_some_and(|with| !with.is_empty()));
+                    (value.as_object()?.len() <= 2).then(|| with.map_or_else(|| function.to_string(), |with| format!("{function} {with}")))
+                };
+                let value = match value.as_str() {
+                    Some(text) => text.to_string(),
+                    None if observer_row(attribute).ok().flatten().is_some() => call(value).unwrap_or_else(|| value.to_string()),
+                    None => value.to_string(),
+                };
                 format!("set {}.{attribute} {value}", name(target))
             }
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
@@ -1129,8 +1141,22 @@ impl Draft {
                 self.classes().push(copy);
             }
             Change::SetAttribute { target, attribute, value } => {
+                if let Some(problem) = crabsim_model::observe::read_only_problem(&attribute) {
+                    return Err(problem);
+                }
                 let (attributes, _) = self.attributes(&target)?;
-                attributes.insert(attribute, value);
+                match observer_row(&attribute)? {
+                    // One row of an observer (ADR 0038 amended), set in its place or added last,
+                    // the others as they are.
+                    Some(row) => {
+                        let table = attributes.entry(ON_CHANGE).or_insert_with(|| json!({}));
+                        let rows = table.as_object_mut().ok_or("its `on_change` isn't a table of rows: set `on_change` as a whole first")?;
+                        rows.insert(row.to_string(), value);
+                    }
+                    None => {
+                        attributes.insert(attribute, value);
+                    }
+                }
             }
             Change::RestoreInheritance { target, attribute } => {
                 if let Target::Class(name) = &target
@@ -1139,9 +1165,25 @@ impl Draft {
                 {
                     return Err(format!("`{attribute}` isn't set on this model's class `{name}`, so it has the built-in default"));
                 }
+                let row = observer_row(&attribute)?;
                 let (attributes, what) = self.attributes(&target)?;
-                if attributes.remove(&attribute).is_none() {
-                    return Err(format!("`{attribute}` isn't set on {what}, so it already inherits it"));
+                match row {
+                    // One row of an observer: its own row or `off` goes, so its classes' applies.
+                    Some(row) => {
+                        let rows = attributes.get_mut(ON_CHANGE).and_then(Value::as_object_mut);
+                        if rows.is_none_or(|rows| rows.shift_remove(row).is_none()) {
+                            return Err(format!("{what} has no row of its own on `{row}` in `on_change`, so its classes' rows apply already"));
+                        }
+                        // An empty table is no observer.
+                        if attributes.get(ON_CHANGE).and_then(Value::as_object).is_some_and(Map::is_empty) {
+                            attributes.remove(ON_CHANGE);
+                        }
+                    }
+                    None => {
+                        if attributes.remove(&attribute).is_none() {
+                            return Err(format!("`{attribute}` isn't set on {what}, so it already inherits it"));
+                        }
+                    }
                 }
                 let nothing_left = attributes.is_empty();
                 // With nothing left set, this model's values for a built-in class go.
@@ -1351,6 +1393,19 @@ impl Draft {
             }
         }
         Ok(())
+    }
+}
+
+/// An observer's attributes, a table of rows.
+const ON_CHANGE: &str = "on_change";
+
+/// The attribute one row of an observer observes, from `on_change.<attribute>`, the path
+/// `set_attribute` and `restore_inheritance` address it by; `None` for any other attribute.
+fn observer_row(attribute: &str) -> Result<Option<&str>, String> {
+    match attribute.strip_prefix(ON_CHANGE).and_then(|rest| rest.strip_prefix('.')) {
+        Some("") => Err("`on_change.` names no row: write `on_change.failed` for the row on `failed`, or `on_change` for the whole table".to_string()),
+        Some(row) => Ok(Some(row)),
+        None => Ok(None),
     }
 }
 
@@ -1726,6 +1781,43 @@ pub struct GetAttributesOutput {
     /// cycle, the dwell time and the index time, in which a full table passes on one MU.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableCycle>,
+    /// Its observer's rows (ADR 0038 amended), every row that applies, its classes' and its own,
+    /// each with where it comes from: what the window's On change table shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_change: Vec<ObserverRowOutput>,
+}
+
+/// One row of an observer as it applies to an instance or class.
+#[derive(Serialize, JsonSchema)]
+pub struct ObserverRowOutput {
+    /// The attribute it observes, such as `failed`, `mus` or an MU class's `quality`.
+    pub attribute: String,
+    /// The row as a model file writes it: `{"function": …, "with": …}`, or "off".
+    pub value: Value,
+    /// `own` (its own row, on an attribute no class above observes), `inherited` (a class's, as
+    /// it is), `replaces` (its own in place of a class's) or `off` (its own, switching a class's
+    /// off). `restore_inheritance` on `on_change.<attribute>` takes back a replaced or off row.
+    pub applies: String,
+    /// The class whose row it inherits, replaces or switches off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+}
+
+/// Every row that applies, as `get_attributes` gives them.
+fn observer_rows(rows: Vec<crabsim_model::AppliedRow>) -> Vec<ObserverRowOutput> {
+    use crabsim_model::Applies;
+    rows.into_iter()
+        .map(|row| {
+            let value = row.call.map_or_else(|| json!("off"), |call| if call.with.is_empty() { json!({ "function": call.function }) } else { json!({ "function": call.function, "with": call.with }) });
+            let (applies, class) = match row.applies {
+                Applies::Own => ("own", None),
+                Applies::Inherited(class) => ("inherited", Some(class)),
+                Applies::Replaces(class) => ("replaces", Some(class)),
+                Applies::Off(class) => ("off", Some(class)),
+            };
+            ObserverRowOutput { attribute: row.attribute, value, applies: applies.to_string(), class }
+        })
+        .collect()
 }
 
 /// An Indexing table's dwell time and cycle (ADR 0034), written as times are.
@@ -1825,7 +1917,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class in a model file, that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, with the class named) or built_in (the built-in default); `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (where its MUs enter and leave, its length in 3D, bounds, tightest bend and steepest incline), for a CrossConveyor its sides with what each connects and lists, the file's file_hash, and the model_hash runs of it record when it differs (a file not in crabsim's canonical form). Use it to see why an object behaves as it does before changing it with edit_model.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs. Use it to see why an object behaves as it does.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -1870,6 +1962,9 @@ impl Operation for GetAttributes {
                 AttributeValue { attribute: attribute.name().to_string(), value, from, class }
             })
             .filter(|value: &AttributeValue| input.all || value.from != ComesFrom::NotSet)
+            // An observer's rows come in `on_change`, each with where it comes from, rather than
+            // as the rows that call, all said to come from where the nearest was written.
+            .filter(|value: &AttributeValue| input.all || value.attribute != Attribute::OnChange.name())
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         let (file_hash, model_hash) = (hash(&text), hash(&model.save()));
@@ -1890,6 +1985,10 @@ impl Operation for GetAttributes {
             table: (built_in == "IndexingTable").then(|| {
                 let (dwell, cycle) = crabsim_model::table_cycle(&resolved.attributes);
                 TableCycle { dwell_time: crabsim::time::format_time_exact(dwell), cycle_time: crabsim::time::format_time_exact(cycle) }
+            }),
+            on_change: observer_rows(match &input.target {
+                Target::Instance(name) => model.instances.iter().position(|instance| &instance.name == name).map(|index| model.observer_rows(index)).unwrap_or_default(),
+                Target::Class(name) => model.class_observer_rows(name),
             }),
             geometry: (built_in == "Conveyor").then(|| path_geometry(&resolved, instance.and_then(|instance| instance.position))).flatten(),
             sides: instance.filter(|_| built_in == "CrossConveyor").map(|instance| {

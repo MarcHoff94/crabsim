@@ -327,6 +327,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("wait_for_answer", json!({ "path": "line.json" })),
         ("take_answers", json!({ "path": "line.json", "agent": "claude-code" })),
         ("get_library", json!({ "path": "line.json", "library": "crabsim" })),
+        ("use_library", json!({ "path": "line.json", "library": "robots", "version": 1 })),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);

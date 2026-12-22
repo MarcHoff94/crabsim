@@ -421,6 +421,13 @@ impl Catalogue {
         &self.home
     }
 
+    /// Where the model at `path` finds the libraries it uses (ADR 0040): its library drafts, the
+    /// folder's own copies, then those installed in crabsim's home, for a front-end that reads a
+    /// model itself. Without a path, the copies and the installed ones.
+    pub fn library_places(&self, path: Option<&str>) -> crabsim_model::LibraryPlaces {
+        libraries::places_for(self, path)
+    }
+
     /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
     /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {

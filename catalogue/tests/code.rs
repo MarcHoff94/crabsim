@@ -76,10 +76,14 @@ fn validate_model_finds_problems_in_the_code_as_a_run_would() {
     let missing = setup.ok("validate_model", json!({ "path": "every-nth.json" }));
     assert_eq!(missing["valid"], false, "the module isn't in code/ yet: {missing}");
     assert_eq!(missing["problems"][0]["pointer"], "/instances/1/attributes/distribution/code/function");
+    // list_models counts them as validate_model does (spec issue 353), for the window's list.
+    let listed = setup.ok("list_models", json!({ "with_problems": true }));
+    assert_eq!(listed["problems"][0]["problems"], missing["problems"].as_array().unwrap().len(), "{listed}");
 
     std::fs::create_dir_all(setup.folder.join("code")).unwrap();
     std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
     assert_eq!(setup.ok("validate_model", json!({ "path": "every-nth.json" }))["valid"], true);
+    assert_eq!(setup.ok("list_models", json!({ "with_problems": true }))["problems"][0]["problems"], 0);
 
     // A parameter that doesn't fit, where it is written.
     let text = setup.folder.read("every-nth.json").replace("\"n\": 3", "\"n\": \"three\"");

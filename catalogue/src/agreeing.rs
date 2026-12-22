@@ -436,7 +436,7 @@ impl Operation for AnswerRequest {
         }
         let library_used = match (&use_library, input.answer) {
             (Some(using), Answer::Accept) => {
-                crate::libraries::start_using(catalogue, &mut model, using)?;
+                crate::libraries::start_using(catalogue, &mut model, using, crate::libraries::STAYS_WAITING)?;
                 Some(using.clone())
             }
             _ => None,

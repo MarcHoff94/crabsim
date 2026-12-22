@@ -173,6 +173,22 @@ pub enum Change {
     /// Adds a copy of a class, with its parent and values, under a new name, not linked to it.
     /// Its derived classes and instances aren't copied.
     DuplicateClass { name: String, to: String },
+    /// Adds an empty folder for the model's own classes (ADR 0040), by its path. A class in a
+    /// folder names it already, so this keeps one nothing is in. The window's, and out of the
+    /// schema: ADR 0041's `add_folder` is to give it to agents.
+    #[schemars(skip)]
+    AddFolder { folder: String },
+    /// Removes a folder of the model's own that nothing is in, by its path, as `add_folder`.
+    #[schemars(skip)]
+    RemoveFolder { folder: String },
+    /// Renames a folder of the model's own to another path, with every class and folder in it, so
+    /// moving it is renaming it, as `add_folder`.
+    #[schemars(skip)]
+    RenameFolder { folder: String, to: String },
+    /// Copies a class of a library the model uses into the model, unlinked, at its path in the
+    /// library, with the classes of that library it derives from. The window's, as `add_folder`.
+    #[schemars(skip)]
+    CopyLibraryClass { name: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
     /// `on_change.failed`: one row.
     SetAttribute { target: Target, attribute: String, value: Value },
@@ -315,6 +331,10 @@ impl Change {
             Change::RenameClass { .. } => "rename_class",
             Change::SetParent { .. } => "set_parent",
             Change::DuplicateClass { .. } => "duplicate_class",
+            Change::AddFolder { .. } => "add_folder",
+            Change::RemoveFolder { .. } => "remove_folder",
+            Change::RenameFolder { .. } => "rename_folder",
+            Change::CopyLibraryClass { .. } => "copy_library_class",
             Change::SetAttribute { .. } => "set_attribute",
             Change::RestoreInheritance { .. } => "restore_inheritance",
             Change::SetModelDescription { .. } => "set_model_description",
@@ -383,6 +403,10 @@ impl Change {
             Change::RenameClass { name, to } => format!("class rename {name} to {to}"),
             Change::SetParent { name, parent } => format!("set the parent of {name} to {parent}"),
             Change::DuplicateClass { name, to } => format!("class duplicate {name} as {to}"),
+            Change::AddFolder { folder } => format!("add the folder {folder}"),
+            Change::RemoveFolder { folder } => format!("remove the folder {folder}"),
+            Change::RenameFolder { folder, to } => format!("rename the folder {folder} to {to}"),
+            Change::CopyLibraryClass { name } => format!("copy {name} into the model"),
             Change::SetAttribute { target, attribute, value } => {
                 // An observer's row as the command language writes it: its function, then its
                 // `with` as JSON.
@@ -832,6 +856,29 @@ impl Draft {
         }
     }
 
+    /// The folders the file keeps while nothing is in them.
+    fn kept_folders(&mut self) -> &mut Vec<Value> {
+        let fields = self.model.as_object_mut().expect("a model is an object");
+        fields.entry("folders").or_insert_with(|| json!([])).as_array_mut().expect("folders are a list")
+    }
+
+    /// Keeps the folder `path` was in, though it may have been all that named it.
+    fn keep_folder_of(&mut self, path: &str) {
+        if let Some(above) = crabsim_model::folder_of(path) {
+            self.kept_folders().push(json!(above));
+        }
+    }
+
+    /// Every folder of the model's own: those its classes and kept folders name, and those above.
+    fn folders(&mut self) -> std::collections::BTreeSet<String> {
+        let kept: Vec<String> = self.kept_folders().iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let mut folders: std::collections::BTreeSet<String> = kept.iter().cloned().collect();
+        for path in self.classes().iter().filter_map(|class| class["name"].as_str()).map(str::to_string).chain(kept) {
+            folders.extend(path.match_indices(crabsim_model::PATH_SEPARATOR).map(|(at, _)| path[..at].to_string()));
+        }
+        folders
+    }
+
     fn new_instance_name(&mut self, name: &str) -> Result<(), Refusal> {
         if self.instances().iter().any(|instance| instance["name"] == name) {
             return Err(format!("an instance is already called `{name}`"));
@@ -1249,6 +1296,64 @@ impl Draft {
                 let mut copy = self.classes()[index].clone();
                 copy["name"] = json!(to);
                 self.classes().push(copy);
+            }
+            Change::AddFolder { folder } => {
+                if let Some(problem) = crabsim_model::path_problem(&folder) {
+                    return Err(problem);
+                }
+                if self.folders().contains(&folder) {
+                    return Err(format!("there is a folder `{folder}` already"));
+                }
+                self.kept_folders().push(json!(folder));
+            }
+            Change::RemoveFolder { folder } => {
+                let below = format!("{folder}{}", crabsim_model::PATH_SEPARATOR);
+                if !self.folders().contains(&folder) {
+                    return Err(format!("there is no folder `{folder}`"));
+                }
+                if self.classes().iter().any(|class| class["name"].as_str().is_some_and(|name| name.starts_with(&below))) || self.folders().iter().any(|other| other.starts_with(&below)) {
+                    return Err(format!("the folder `{folder}` isn't empty: move or remove what is in it first"));
+                }
+                self.kept_folders().retain(|other| *other != folder.as_str());
+                self.keep_folder_of(&folder);
+            }
+            Change::RenameFolder { folder, to } => {
+                let below = |path: &str| format!("{path}{}", crabsim_model::PATH_SEPARATOR);
+                if let Some(problem) = crabsim_model::path_problem(&to) {
+                    return Err(problem);
+                }
+                let folders = self.folders();
+                if !folders.contains(&folder) {
+                    return Err(format!("there is no folder `{folder}`"));
+                }
+                if to == folder || to.starts_with(&below(&folder)) {
+                    return Err(format!("the folder `{folder}` can't be moved into itself"));
+                }
+                if folders.contains(&to) {
+                    return Err(format!("there is a folder `{to}` already"));
+                }
+                let renamed = |path: &str| path.strip_prefix(&below(&folder)).map(|rest| format!("{}{rest}", below(&to)));
+                for kept in self.kept_folders().iter_mut() {
+                    let path = kept.as_str().unwrap_or_default().to_string();
+                    if path == folder {
+                        *kept = json!(to);
+                    } else if let Some(new) = renamed(&path) {
+                        *kept = json!(new);
+                    }
+                }
+                let classes: Vec<String> = self.classes().iter().filter_map(|class| class["name"].as_str()).map(str::to_string).collect();
+                for name in classes {
+                    if let Some(to) = renamed(&name) {
+                        self.apply(Change::RenameClass { name, to })?;
+                    }
+                }
+                self.keep_folder_of(&folder);
+            }
+            Change::CopyLibraryClass { name } => {
+                let mut model = crabsim_model::load_with_libraries(&self.model.to_string(), &self.places)
+                    .map_err(|problems| format!("the model can't be read to copy into: {}", problems.first().map(ToString::to_string).unwrap_or_default()))?;
+                model.copy_into_model(&name)?;
+                self.model = serde_json::from_str(&model.save()).expect("a saved model is JSON");
             }
             Change::SetAttribute { target, attribute, value } => {
                 if let Some(problem) = crabsim_model::observe::read_only_problem(&attribute) {

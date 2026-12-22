@@ -69,9 +69,36 @@ pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path:
 /// A model's problems, and its warnings when it has none.
 fn problems_and_warnings(catalogue: &Catalogue, path: Option<&str>, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
     match crate::libraries::load(catalogue, path, text) {
-        Ok(model) => (Vec::new(), model.warnings().iter().map(ModelProblem::from).collect()),
+        Ok(model) => {
+            // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions
+            // they don't have and parameters that don't fit, as a run would refuse them.
+            let code = code_problems(catalogue, path, &model);
+            let warnings = if code.is_empty() { model.warnings().iter().map(ModelProblem::from).collect() } else { Vec::new() };
+            (code, warnings)
+        }
         Err(problems) => (problems.iter().map(ModelProblem::from).collect(), Vec::new()),
     }
+}
+
+/// The problems of the model file at `path` holding `text`, its code's included, as validate_model
+/// gives them, without working out warnings: list_models counts them so (spec issue 353).
+pub(crate) fn problems_of(catalogue: &Catalogue, path: &str, text: &str) -> Vec<ModelProblem> {
+    match crate::libraries::load(catalogue, Some(path), text) {
+        Ok(model) => code_problems(catalogue, Some(path), &model),
+        Err(problems) => problems.iter().map(ModelProblem::from).collect(),
+    }
+}
+
+/// The problems of a valid model's code: modules that can't be loaded, functions they don't have
+/// and parameters that don't fit.
+fn code_problems(catalogue: &Catalogue, path: Option<&str>, model: &crabsim_model::Model) -> Vec<ModelProblem> {
+    if !model.has_code() && model.libraries.is_empty() {
+        return Vec::new();
+    }
+    let (library, mut found) = model.load_code(catalogue.folder().root(), path);
+    let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
+    found.extend(more);
+    found.iter().map(ModelProblem::from).collect()
 }
 
 // --- validate_model ---
@@ -127,19 +154,7 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (mut problems, warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
-        // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions they
-        // don't have and parameters that don't fit, as a run would refuse them.
-        if problems.is_empty()
-            && let Ok(model) = crate::libraries::load(catalogue, checked_path.as_deref(), &text)
-            && (model.has_code() || !model.libraries.is_empty())
-        {
-            let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
-            let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
-            found.extend(more);
-            problems.extend(found.iter().map(ModelProblem::from));
-        }
-        let warnings = if problems.is_empty() { warnings } else { Vec::new() };
+        let (problems, warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
     }
 }
@@ -196,7 +211,7 @@ impl Operation for ListModels {
                 .iter()
                 .map(|path| {
                     let text = catalogue.folder().model_file(path).ok().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
-                    ProblemCount { path: path.clone(), problems: crate::libraries::load(catalogue, Some(path), &text).err().map_or(0, |problems| problems.len()) }
+                    ProblemCount { path: path.clone(), problems: problems_of(catalogue, path, &text).len() }
                 })
                 .collect()
         });

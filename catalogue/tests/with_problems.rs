@@ -494,6 +494,12 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             false,
         ),
         (
+            "use_library",
+            json!({ "path": path, "library": "sorting", "version": 1 }),
+            Refuses,
+            false,
+        ),
+        (
             "copy_model",
             json!({ "from": path, "to": "copy.json" }),
             Works,

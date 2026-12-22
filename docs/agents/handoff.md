@@ -400,7 +400,7 @@ Built on 2026-12-22 on `claude/project-thread-na1kz7`, stacked on M4 (PR 350), a
 - **Debugging:** `debug_library` finds a used library's module and sources by the name the model knows it by (`conveyors@3` for a kept version), in the models folder's copy or phase-4's `code/lib`.
 - **Budget:** 75,700 (from 74,500; `get_library` and `use_library` cost about 1,200 bytes, as #339 says the budget rises by what new tools measure). `edit_model`'s description was shortened to stay within 10,000.
 - **Performance:** none on runs: loading reads the library files once per load, as the model crate does.
-- **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window still loads models without libraries (F3).
+- **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window opening models that use libraries came with F3, below.
 - **Tests:** `catalogue/tests/library_use.rs`, `libraries.rs`, the store version in the others.
 
 ### Library drafts for agents (spec issue 339, PR A2)
@@ -448,13 +448,24 @@ Built on 2026-12-22, stacked on E1 (ADR 0041), with #353's recommendations for i
 - **Renames** in a file with problems go through `crabsim_model::rename_in_file`; the lines it couldn't reach come back as edit_model's `not_renamed` (pointer and text).
 - **Agreed lines:** still compared by identity. Removing what a line names is refused for the new problem it makes. A name the line holds that named nothing before (the user removed it) may be added back, kept literal in `by_identity` (`same_check`'s `mended`).
 - **answer_request:** answers a file with problems, unless the problems are in its requests or expectations; accepting a `use_library` or a draft's `publish`, which rewrite the model, waits for it to be valid. Only the requests and expectations are written into the file.
-- **Reading:** get_attributes answers what has a sound chain of classes, else says which class is missing (`missing_in_chain`); query_model answers a structure question from what can be read with `model_problems`, refusing distribution, mix and paths with mu_class; list_models takes `with_problems` and gives each model's count without marking any validated (the window's, instead of validating every file).
+- **Reading:** get_attributes answers what has a sound chain of classes, else says which class is missing (`missing_in_chain`); query_model answers a structure question from what can be read with `model_problems`, refusing distribution, mix and paths with mu_class; list_models takes `with_problems` and gives each model's count, its code's included as validate_model counts them (`model_files::problems_of`), without marking any validated (the window's, instead of validating every file).
 - **call_together** (`Catalogue::call_together`, user only): `edit_model` and `run_commands` calls on one file as one write and one history step, all or none, a later call's commands reading the model the earlier ones leave; the window's gestures use it in E3.
 - **Every operation taking a path** has chosen its row on a file with problems in `catalogue/tests/with_problems.rs`, which compares the table with the catalogue, so a new operation must choose too: works, may be refused but never for the problems (edit_code, adopt_code, build_code, adopt_model), or refused with them (start_run, check_stage, debug_start, export_model).
 - **Budget:** 76,650 (from 76,500): query_model's and list_models' words, 152 bytes, the budget rising by what they measure as #353 says.
 - **Performance:** none on runs. A file with problems is read twice per batch (as it is and as far as it can be); a valid one as before.
 - **Not done:** saving any (E4), quick runs and the mark (E5), the window (E3).
 - **Tests:** `catalogue/tests/with_problems.rs`; `graph.rs`'s query on a model with problems now answers.
+
+### The Libraries panel (spec issue 339, PR F3)
+
+Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merged, as ADR 0040 settles, with #339's recommendations for its open questions.
+- **Opening:** the window reads models with `Catalogue::library_places` (taking the model's path since the join with A2, so its drafts are read), so one that uses libraries opens, moves, checks a line and undoes as any other.
+- **The tree** (`ui/src/libraries.rs`, `libraries_tree` in `main.rs`): This model, crabsim, each library with its version and the libraries it brings. Code modules sit beside the classes, and the macros under the tree. What derives from what moved to the class window, as links.
+- **Changing:** classes and folders move by dragging or by typing a path; a library's class is derived from or copied in; Upgrade asks first and is one step of undo. In the catalogue: the user-only `use_library`, `get_library`'s `installed` for the user alone, and `edit_model`'s `add_folder`, `remove_folder`, `rename_folder` and `copy_library_class`, left out of the agents' schema until ADR 0041's operations (issue 353) replace them.
+- **Names:** a class by its own name, told apart where two share one (`names_apart`).
+- **Waits:** dragging onto a library's draft, and marking drafts (A2, F4); Export (A3); Add library, choosing where versions meet, and Edit in library (F4). An upgrade where versions would meet is refused, naming them.
+- **Known gap:** `get_code` names a kept version's module by the library's name, not `conveyors@3`.
+- **Tests:** `ui/tests/libraries.rs`, `catalogue/tests/library_window.rs`.
 
 ### Building agents' code with a pinned Rust (PR 3b-2)
 

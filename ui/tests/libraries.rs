@@ -329,9 +329,9 @@ fn an_upgrade_where_two_versions_meet_asks_which_to_use_first() {
     assert_eq!(meetings.len(), 1);
     assert_eq!(meetings[0].words(), "Two versions of conveyors meet: this model uses v2, robots uses v1.");
     let choices = meetings[0].choices();
-    assert_eq!(choices.iter().map(|choice| choice.label.as_str()).collect::<Vec<_>>(), ["Keep both", "Use v2", "Use v1"]);
+    assert_eq!(choices.iter().map(|choice| choice.label.as_str()).collect::<Vec<_>>(), ["Keep both", "Use v2"], "v1 for everything would undo the upgrade");
     assert!(choices[0].means.contains("the other as conveyors@1/\u{2026}"), "{}", choices[0].means);
-    assert!(choices[1].means.contains("robots, made with v1"), "{}", choices[1].means);
+    assert!(choices[1].means.contains("also robots in place of v1"), "{}", choices[1].means);
     assert_eq!(meetings_answered(&meetings), None, "none is chosen for the user");
 
     // Kept, robots goes on with the version it was made with, beside the model's.
@@ -564,4 +564,16 @@ fn the_user_lets_agents_list_the_installed_libraries() {
     assert_eq!(agents().unwrap()["libraries"][0]["library"], "conveyors");
     workspace.let_agents_list(false).unwrap();
     assert!(!workspace.agents_may_list());
+}
+
+#[test]
+fn adding_a_library_offers_either_version_where_what_it_builds_on_meets_the_models() {
+    let place = Place::new("add-meets");
+    let user = Catalogue::open(place.settings(Source::Cli)).unwrap();
+    let text = LINE.replace(r#""robots":1,"conveyors":1"#, r#""conveyors":2"#).replace("robots/Cells/Robot", "Station").replace("conveyors/Belt", "conveyors/Lines/Belt");
+    user.call("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })).unwrap();
+    let workspace = place.window();
+    let meetings = workspace.meetings("robots", 1, &BTreeMap::new());
+    assert_eq!(meetings[0].words(), "Two versions of conveyors meet: this model uses v2, robots uses v1.");
+    assert_eq!(meetings[0].choices().iter().map(|choice| choice.label.as_str()).collect::<Vec<_>>(), ["Keep both", "Use v2", "Use v1"]);
 }

@@ -1772,7 +1772,7 @@ impl Workspace {
 
     /// As `versions_meeting`, worded for the dialog, each answered as `answers` has it.
     pub fn meetings(&self, library: &str, version: u32, answers: &BTreeMap<String, MeetingChoice>) -> Vec<Meeting> {
-        Meeting::of(&self.versions_meeting(library, version, answers), answers)
+        Meeting::of(&self.versions_meeting(library, version, answers), (library, version), answers)
     }
 
     /// Makes the model use a library at `version`, or upgrades it to that version, the moves the
@@ -1854,8 +1854,8 @@ impl Workspace {
         installed.iter().find(|listed| listed.library == library).and_then(|listed| listed.versions.first().copied()).unwrap_or(0).max(self.model.library_version(library).unwrap_or(0)) + 1
     }
 
-    /// The version its draft of `library` begins from and the newest installed, where that came out
-    /// since: publishing the draft leaves out what the newer one changed.
+    /// The version its draft of `library` begins from and the newest installed, where that is a
+    /// later one: publishing the draft leaves out what the newer one changed.
     pub fn overtaken(&self, library: &str) -> Option<(u32, u32)> {
         let from = self.model.library_version(library)?;
         let newest = self.next_version(library) - 1;

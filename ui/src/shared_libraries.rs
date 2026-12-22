@@ -74,6 +74,9 @@ pub struct Meeting {
     pub versions: Vec<(u32, String)>,
     /// The version that keeps the library's own name when all are kept.
     pub main: u32,
+    /// The version of this library asked for, when it is the one being added or upgraded: using
+    /// an earlier one for everything would undo what was asked, so it isn't offered.
+    pub asked: Option<u32>,
     pub chosen: Option<MeetingChoice>,
 }
 
@@ -86,8 +89,9 @@ fn listed(words: &[String]) -> String {
 }
 
 impl Meeting {
-    /// The meetings the model crate found, each answered as `chosen` has it.
-    pub fn of(meetings: &[VersionsMeeting], chosen: &BTreeMap<String, MeetingChoice>) -> Vec<Meeting> {
+    /// The meetings the model crate found once the model uses `asked`, a library and its version,
+    /// each answered as `chosen` has it.
+    pub fn of(meetings: &[VersionsMeeting], asked: (&str, u32), chosen: &BTreeMap<String, MeetingChoice>) -> Vec<Meeting> {
         let meeting = |meeting: &VersionsMeeting| {
             // The one that keeps the name when all are kept first, most often the model's own.
             let main = meeting.main_version();
@@ -103,6 +107,7 @@ impl Meeting {
                     })
                     .collect(),
                 main,
+                asked: (meeting.library == asked.0).then_some(asked.1),
                 chosen: chosen.get(&meeting.library).copied(),
             }
         };
@@ -123,10 +128,11 @@ impl Meeting {
         let keep = Choice {
             value: MeetingChoice::KeepAll,
             label: if self.versions.len() > 2 { "Keep them all".to_string() } else { "Keep both".to_string() },
-            means: format!("Each stays a set of classes of its own: v{} as {library}/\u{2026} and {} as {}. crabsim warns where objects of both meet.", self.main, if kept.len() > 1 { "the others" } else { "the other" }, listed(&kept)),
+            means: format!("Each stays a set of classes of its own: v{} as {library}/\u{2026} and {} as {}, and crabsim warns where objects of both meet.", self.main, if kept.len() > 1 { "the others" } else { "the other" }, listed(&kept)),
         };
-        let one = self.versions.iter().map(|(version, _)| {
-            let others: Vec<String> = self.versions.iter().filter(|(other, _)| other != version).map(|(other, users)| format!("{users}, made with v{other}")).collect();
+        let offered = self.versions.iter().filter(|(version, _)| self.asked.is_none_or(|asked| asked == *version));
+        let one = offered.map(|(version, _)| {
+            let others: Vec<String> = self.versions.iter().filter(|(other, _)| other != version).map(|(other, users)| format!("{users} in place of v{other}")).collect();
             Choice { value: MeetingChoice::Use(*version), label: format!("Use v{version}"), means: format!("v{version} serves everything, also {}. Results may change.", listed(&others)) }
         });
         std::iter::once(keep).chain(one).collect()
@@ -236,7 +242,8 @@ impl RequestChoices {
         let using = &request["use_library"];
         if let (Some(library), Some(version)) = (using["library"].as_str(), using["version"].as_u64()) {
             let proposed: BTreeMap<String, MeetingChoice> = using["versions"].as_object().into_iter().flatten().filter_map(|(library, choice)| Some((library.clone(), MeetingChoice::from_value(choice)?))).collect();
-            let found = Meeting::of(&meetings(library, version as u32), &proposed);
+            let version = version as u32;
+            let found = Meeting::of(&meetings(library, version), (library, version), &proposed);
             return (!found.is_empty()).then_some(RequestChoices::Meetings(found));
         }
         let clashes = Clash::of_request(&request["import_library"]);

@@ -253,7 +253,7 @@ fn the_user_accepts_with_other_choices_than_the_agent_proposed() {
     let agent = to.open(Source::Mcp);
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "robots", "doing": "asking for them" }));
     let keep_both = json!([{ "library": "conveyors", "version": 1, "choice": "keep_both" }]);
-    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "import_library": { "file": "robots-v1.crablib", "clashes": keep_both } }));
+    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "import_library": { "file": "robots-v1.crablib", "clashes": keep_both.clone() } }));
 
     // Choices go with accepting, and only where the request has any.
     let existing = json!([{ "library": "conveyors", "version": 1, "choice": "use_existing" }]);
@@ -261,13 +261,21 @@ fn the_user_accepts_with_other_choices_than_the_agent_proposed() {
     assert!(message(&declining).contains("go with `accept`"), "{declining}");
     let not_asked = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept", "versions": { "conveyors": "keep" } }));
     assert!(message(&not_asked).contains("`r1` doesn't ask to use a library"), "{not_asked}");
+    let twice = json!([existing[0], keep_both[0]]);
+    let twice = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept", "clashes": twice }));
+    assert!(message(&twice).contains("two choices for `conveyors` version 1"), "{twice}");
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept", "clashes": existing }));
     assert_eq!(outcomes(&answered["imported"]), ["robots 1: added", "conveyors 1: used_existing"]);
     assert_eq!(to.saved()["requests"][0]["import_library"]["clashes"], existing, "the file says what was accepted");
+    // The agent hears that it wasn't its own proposal.
+    let told = ok(&agent, "get_status", json!({ "path": "line.json" }))["unseen_answers"].to_string();
+    assert!(told.contains("chose `use_existing` for `conveyors` version 1, not `keep_both`"), "{told}");
 
     ok(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "use_library": { "library": "robots", "version": 1, "versions": { "conveyors": "keep" } } }));
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept", "versions": { "conveyors": 2 } }));
     assert_eq!(answered["library_used"]["versions"], json!({ "conveyors": 2 }), "{answered}");
+    let thread = &to.saved()["requests"][1]["thread"];
+    assert_eq!(thread[0]["comment"], "chose version 2 where versions of `conveyors` meet, not `keep`", "{thread}");
     assert_eq!(to.saved()["libraries"], json!({ "conveyors": 2, "robots": { "version": 1, "uses": { "conveyors": 2 } } }));
 }
 

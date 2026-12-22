@@ -826,7 +826,7 @@ pub struct LibraryRemoved {
 
 impl Operation for RemoveLibrary {
     const NAME: &'static str = "remove_library";
-    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, which is always allowed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it.";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it: a model there with no copy yet gets one first.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;

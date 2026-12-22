@@ -911,9 +911,15 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         ui.status_tab.asking = Some(Question { text, yes: yes.to_string(), action, take_over: held.is_some() });
         return;
     }
+    // A request about a library may bring no line to agree on.
+    let agrees = match (&action, &ui.status) {
+        (StatusAction::Answer { request, .. }, Some((Ok(status), _))) => status.request(request).is_some_and(|request| !request.drafts.is_empty()),
+        _ => false,
+    };
     let done = match &action {
         StatusAction::Answer { request, answer, comment, with } => ui.workspace.answer_with(request, answer, comment.as_deref(), with).map(|()| match *answer {
-            "accept" => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+            "accept" if agrees => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+            "accept" => format!("Accepted {request}"),
             "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
             _ => format!("Declined {request}: it stays, set aside, with your reason"),
         }),
@@ -3874,7 +3880,8 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
         }
         right = place.left() - 4.0;
     }
-    if let RowKind::Library { version, newer: Some(newer), .. } = &row.kind {
+    // While it is edited here the menu still has the upgrade, which leaves the draft behind.
+    if let RowKind::Library { version, newer: Some(newer), editing: Editing::No | Editing::Offered, .. } = &row.kind {
         let words = painter.layout_no_wrap(format!("Upgrade to v{newer}"), egui::FontId::proportional(theme::TEXT_SIZE - 2.0), c32(palette.accent));
         let place = egui::Rect::from_min_max(egui::pos2(right - words.size().x - 12.0, rect.top() + 3.0), egui::pos2(right, rect.bottom() - 3.0));
         let badge = panel.interact(place, id.with("newer"), egui::Sense::click());
@@ -4161,7 +4168,8 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
         LibraryAsk::EditLibrary(path) => {
             let Some(library) = ui.workspace.library_at(&path) else { return };
             ui.tree.opened.insert(library);
-            if folder_of(&path).is_some() {
+            // Its window stays as it is when that is where it was asked.
+            if folder_of(&path).is_some() && ui.class_window.as_ref().is_none_or(|window| window.class != path) {
                 show_class(ui, path);
             }
         }
@@ -4270,7 +4278,7 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
             let answer = library_question(ctx, &format!("Publish {library} as v{version}?"), "Publish", |modal| {
                 modal.label(format!("This model's draft becomes version {version} of {library}, which never changes again, and this model then uses it. Other models keep the version they use until you upgrade them."));
                 if let Some((from, newest)) = overtaken {
-                    prose_in(modal, &format!("The draft was begun from v{from}, and v{newest} is installed since: what v{newest} changed isn't in it, so v{version} is without it too."), c32(pal().note));
+                    prose_in(modal, &format!("The draft was begun from v{from}, and the newest installed is v{newest}: what v{newest} changed isn't in the draft, so v{version} goes without it."), c32(pal().note));
                 }
             });
             match answer {
@@ -4703,7 +4711,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 }
                 let read_only = library.as_ref().and_then(|library| match editing {
                     Editing::Opened | Editing::Draft => None,
-                    Editing::Offered => Some(format!("Greyed: it comes from the library {library}. Edit in library changes it there.")),
+                    Editing::Offered => Some(format!("Read-only until you edit it in the library {library} with the button above.")),
                     Editing::No => Some(format!("Read-only here: it comes from the library {library}, which this model doesn't name itself, so it can't edit it.")),
                 });
                 match (editing, &library) {

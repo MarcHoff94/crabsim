@@ -185,7 +185,7 @@ impl Tree<'_> {
     /// Adds a row that folds, and says whether what is under it shows.
     fn folding(&mut self, depth: usize, kind: RowKind, name: String, path: String, node: Node, holds: bool) -> bool {
         let needed = matches!(&kind, RowKind::Library { needed_by: Some(_), .. });
-        let own = matches!(&kind, RowKind::Folder { whose, .. } if whose.changes());
+        let own = matches!(&kind, RowKind::Folder { whose: Whose::Model, .. });
         let open = self.folds.is_open(&node, node.open_at_first(needed, own));
         self.rows.push(Row { depth, kind, name, path, fold: holds.then_some((node, open)) });
         holds && open

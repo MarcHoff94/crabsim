@@ -437,7 +437,7 @@ pub(crate) fn accept_import(catalogue: &Catalogue, import: &crabsim_model::Impor
         error.message += waiting;
         error
     })?;
-    if let Some(said) = unanswered(&output.libraries, "ask for changes, and the agent answers them in `clashes`") {
+    if let Some(said) = unanswered(&output.libraries, "accept it with your own `clashes`, or ask for changes, and the agent answers them") {
         return Err(OperationError::invalid_input(format!("importing `{}`: {said}{waiting}", import.file)));
     }
     Ok(output)

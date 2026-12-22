@@ -365,8 +365,10 @@ pub struct AnswerRequestInput {
 }
 
 /// Puts the user's own `versions` and `clashes` in the waiting request in place of those it
-/// proposes, before it is accepted (ADR 0040), so the file records what was accepted.
-fn choose(model: &mut crabsim_model::Model, input: &AnswerRequestInput) -> Result<(), OperationError> {
+/// proposes, before it is accepted (ADR 0040), so the file records what was accepted. What the user
+/// chose otherwise is said in the request's thread, as a change to a draft is, so its agent hears
+/// of it with the answer.
+fn choose(model: &mut Model, input: &AnswerRequestInput, at: &str) -> Result<(), OperationError> {
     if input.versions.is_none() && input.clashes.is_none() {
         return Ok(());
     }
@@ -374,19 +376,48 @@ fn choose(model: &mut crabsim_model::Model, input: &AnswerRequestInput) -> Resul
         return Err(OperationError::invalid_input("`versions` and `clashes` go with `accept`: they are the choices you accept the request with"));
     }
     let Some(request) = model.requests.iter_mut().find(|request| request.id == input.request && request.state == RequestState::Waiting) else { return Ok(()) };
+    let mut said = Vec::new();
     if let Some(versions) = &input.versions {
         let Some(using) = &mut request.use_library else {
             return Err(OperationError::invalid_input(format!("`{}` doesn't ask to use a library, so `versions` has nothing to choose", input.request)));
         };
+        let word = |choice: &crabsim_model::MeetingChoice| match choice {
+            crabsim_model::MeetingChoice::KeepAll => format!("`{}`", crabsim_model::KEEP_ALL),
+            crabsim_model::MeetingChoice::Use(version) => format!("version {version}"),
+        };
+        for (library, choice) in versions {
+            said.extend(chosen(&word(choice), &format!("where versions of `{library}` meet"), using.versions.get(library).map(word)));
+        }
         using.versions = versions.clone();
     }
     if let Some(clashes) = &input.clashes {
         let Some(import) = &mut request.import_library else {
             return Err(OperationError::invalid_input(format!("`{}` doesn't ask to import libraries, so `clashes` has nothing to choose", input.request)));
         };
+        for (place, clash) in clashes.iter().enumerate() {
+            let same = |other: &&crabsim_model::ClashChoice| (&other.library, other.version) == (&clash.library, clash.version);
+            // The model file takes one choice for each, so two are refused before anything installs.
+            if clashes[..place].iter().any(|other| same(&other)) {
+                return Err(OperationError::invalid_input(format!("`clashes` has two choices for `{}` version {}: give one", clash.library, clash.version)));
+            }
+            let proposed = import.clashes.iter().find(same).map(|other| format!("`{}`", other.choice.name()));
+            said.extend(chosen(&format!("`{}`", clash.choice.name()), &format!("for `{}` version {}", clash.library, clash.version), proposed));
+        }
         import.clashes = clashes.clone();
     }
+    if !said.is_empty() {
+        request.thread.push(Said { at: at.to_string(), by: USER.to_string(), answer: None, comment: Some(said.join("; ")) });
+    }
     Ok(())
+}
+
+/// What the user chose, if it isn't what was `proposed`.
+fn chosen(choice: &str, what: &str, proposed: Option<String>) -> Option<String> {
+    match proposed {
+        Some(proposed) if proposed == choice => None,
+        Some(proposed) => Some(format!("chose {choice} {what}, not {proposed}")),
+        None => Some(format!("chose {choice} {what}")),
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -429,7 +460,7 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. `versions` and `clashes` accept either with your own choices.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -453,7 +484,7 @@ impl Operation for AnswerRequest {
         }
         let with_problems = !start.problems.is_empty();
         let mut model = start.read.clone();
-        choose(&mut model, &input)?;
+        choose(&mut model, &input, &crate::editing::iso(editing.now()))?;
         let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         // Accepting a request to publish publishes before the file is saved, so a version that can't
         // be published leaves the request waiting.

@@ -2016,6 +2016,12 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         error
     };
     let applied = apply_labelled(&start, labels.iter().cloned().zip(changes).collect(), user, agent.clone(), (&places, path.to_string())).map_err(blamed)?;
+    // A connection that can never be right is never saved, whatever made it: a class changed to
+    // a Drain's as much as a connection added (Marcus, 2026-12-22).
+    if applied.model.is_err() {
+        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places);
+        refuse_never_right(Some(&start.read), &after, "these changes")?;
+    }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model
     {
@@ -2666,4 +2672,43 @@ pub(crate) fn at_side(name: &str, side: &Option<String>) -> String {
         Some(side) => format!("{name}.{side}"),
         None => name.to_string(),
     }
+}
+
+/// The connections in `model` that can never be right, in words: one out of a Drain, one into a
+/// Source and one from an object to itself (Marcus, 2026-12-22, on spec issue 353: crabsim must
+/// not let anyone give a Drain a successor).
+pub(crate) fn never_right(model: &crabsim_model::Model) -> Vec<String> {
+    let built_in = |name: &str| model.instances.iter().find(|instance| instance.name == name).and_then(|instance| model.chain(&instance.class)).map(|(_, built_in)| built_in);
+    model
+        .connections
+        .iter()
+        .filter_map(|connection| {
+            let (from, to) = (&connection.from, &connection.to);
+            if from == to {
+                Some(format!("`{from}` can't be its own successor"))
+            } else if built_in(from) == Some("Drain") {
+                Some(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it, as `{from}` > `{to}` does"))
+            } else if built_in(to) == Some("Source") {
+                Some(format!("`{to}` is a Source, which creates MUs and can't take any in, as `{from}` > `{to}` would have it"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Refuses `what` if the model it makes, `after`, has a connection that can never be right that
+/// `before` didn't have, so a file holding one stays open to mending.
+pub(crate) fn refuse_never_right(before: Option<&crabsim_model::Model>, after: &crabsim_model::Model, what: &str) -> Result<(), OperationError> {
+    // Counted, so a rename of what one names isn't taken for a new one.
+    let had = before.map(never_right).unwrap_or_default();
+    let now = never_right(after);
+    if now.len() <= had.len() {
+        return Ok(());
+    }
+    let mut new: Vec<String> = now.iter().filter(|said| !had.contains(said)).cloned().collect();
+    if new.is_empty() {
+        new = now;
+    }
+    Err(OperationError::invalid_input(format!("{what} would make a connection that can never be right, which crabsim never saves: {}. Nothing was changed", new.join("; "))))
 }

@@ -385,7 +385,13 @@ impl Operation for WriteModel {
         };
         let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
-            Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
+            Err(problems) => {
+                // Saved as given, but never with a new connection that can never be right
+                // (Marcus, 2026-12-22).
+                let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+                crate::edit::refuse_never_right(before.as_deref().map(read).as_ref(), &read(&text), "this text")?;
+                (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
+            }
         };
         let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;

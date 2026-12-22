@@ -123,13 +123,19 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
     }
 }
 
-/// An `edit_model` batch's changes, one line each, in the command language.
+/// An `edit_model` batch's changes, in a conversation recorded before crabsim's change operations
+/// took its place, one line each, in the command language as those operations word them.
 pub fn changes(input: &Value) -> Vec<String> {
     input["changes"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|change| crabsim_catalogue::word_change(change).unwrap_or_else(|_| format!("{} (not a change crabsim knows)", change["change"].as_str().unwrap_or("?"))))
+        .map(|change| {
+            crabsim_catalogue::recorded_call(change)
+                .and_then(|(operation, call)| crabsim_catalogue::word_call(operation, &call))
+                .map(|lines| lines.join("; "))
+                .unwrap_or_else(|| format!("{} (not a change crabsim knows)", change["change"].as_str().unwrap_or("?")))
+        })
         .collect()
 }
 

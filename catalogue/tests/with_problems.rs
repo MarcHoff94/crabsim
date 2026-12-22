@@ -96,7 +96,7 @@ fn a_file_with_problems_is_changed_when_the_changes_add_no_problem_and_saved_in_
         missing["message"]
             .as_str()
             .unwrap()
-            .contains("changes/0 (remove_instance)"),
+            .contains("calls/0 names/0 (Nowhere)"),
         "{missing}"
     );
     assert!(
@@ -496,12 +496,6 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         (
             "get_library",
             json!({ "path": path, "library": "crabsim" }),
-            Works,
-            false,
-        ),
-        (
-            "edit_model",
-            json!({ "path": path, "changes": [{ "change": "set_model_description", "description": "x" }] }),
             Works,
             false,
         ),

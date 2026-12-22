@@ -228,7 +228,10 @@ pub fn table(answer: &Value) -> Table {
                     Some(Cell { mean, ci95: pair(&cell["ci95"]), difference })
                 })
                 .collect();
-            let mut changes: Vec<String> = row["changes"].as_array().into_iter().flatten().map(|change| crabsim_catalogue::word_change(change).unwrap_or_else(|_| change.to_string())).collect();
+            // An older run's variants give `changes` (spec issue 353, PR E5), worded as the
+            // change operations they would be now.
+            let worded = |change: &Value| crabsim_catalogue::recorded_call(change).and_then(|(operation, call)| crabsim_catalogue::word_call(operation, &call)).map(|lines| lines.join("; ")).unwrap_or_else(|| change.to_string());
+            let mut changes: Vec<String> = row["changes"].as_array().into_iter().flatten().map(worded).collect();
             if let Some(commands) = row["commands"].as_str() {
                 changes.push(commands.to_string());
             }

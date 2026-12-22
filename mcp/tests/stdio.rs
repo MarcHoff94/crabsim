@@ -179,7 +179,8 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
     assert_eq!(tools.len(), 75, "{listed}");
-    // edit_model is the user's since the change operations (spec issue 353, PR E4).
+    // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
+    // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
@@ -353,6 +354,7 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
 
 /// The tools the owner's two chat trials loaded through Claude Code's `ToolSearch` (issue 58):
 /// Claude Code shows an MCP server's tools by name and loads a tool's schema when the model asks.
+/// edit_model, which both loaded, is gone (spec issue 353, PR E8), so it counts nothing now.
 const CHAT_2_LOADED: [&str; 10] = ["edit_model", "syntax", "start_run", "query_results", "query_model", "get_status", "get_attributes", "find_bottleneck", "delete_model", "claim_model"];
 const CHAT_3_LOADED: [&str; 12] =
     ["get_status", "describe_model", "syntax", "list_figures", "edit_model", "find_bottleneck", "run_results", "get_attributes", "claim_model", "release_model", "check_stage", "run_status"];

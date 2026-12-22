@@ -97,7 +97,7 @@ impl Setup {
     /// output schema, which an MCP client checks too and throws away a result that breaks it.
     pub fn ok(&self, name: &str, input: Value) -> Value {
         let output = call(&self.catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
-        assert_fits_its_schema(&self.catalogue, name, &output);
+        assert_fits_unless_edited(&self.catalogue, name, &output);
         output
     }
 
@@ -128,10 +128,10 @@ impl Setup {
     }
 }
 
-/// Panics unless `output` fits the output schema `name` publishes, but for an agent's edit_model
-/// batch, which `call` made by other operations, each checked.
+/// Panics unless `output` fits the output schema `name` publishes, but for edit_model's batch,
+/// which `call` made by other operations, each checked.
 pub fn assert_fits_unless_edited(catalogue: &Catalogue, name: &str, output: &Value) {
-    if name != "edit_model" || catalogue.source().is_user() {
+    if name != "edit_model" {
         assert_fits_its_schema(catalogue, name, output);
     }
 }
@@ -331,14 +331,14 @@ pub fn call(catalogue: &Catalogue, name: &str, input: Value) -> Result<Value, Op
     }
 }
 
-/// Makes edit_model's batch `input` (`path`, `changes`, `expected_hash`) as its caller may: the
-/// user through edit_model, an agent, which isn't offered it since spec issue 353's PR E4, through
+/// Makes edit_model's batch `input` (`path`, `changes`, `expected_hash`), gone since spec issue
+/// 353's PR E8, as its caller may: the user as one step through `call_together`, an agent through
 /// the change operations, one call a change in order, each expecting the hash the last gave and
 /// stopping at the first refused. The answer is the last call's, `changed` and edit_model's
 /// `changes` counting them all.
 pub fn edit(catalogue: &Catalogue, input: Value) -> Result<Value, OperationError> {
     if catalogue.source().is_user() {
-        return catalogue.call("edit_model", input);
+        return together(catalogue, input);
     }
     let path = input["path"].clone();
     let mut expected = input.get("expected_hash").cloned().filter(|hash| !hash.is_null());
@@ -362,85 +362,38 @@ pub fn edit(catalogue: &Catalogue, input: Value) -> Result<Value, OperationError
     Ok(answer)
 }
 
-/// The change operation making edit_model's `change`, and its input but for `path`.
+/// The user's batch as one step through `call_together`, as the window makes a gesture, a call
+/// a change, refused if it adds a problem, `changes` counting them.
+fn together(catalogue: &Catalogue, input: Value) -> Result<Value, OperationError> {
+    let path = input["path"].as_str().expect("a batch names its path").to_string();
+    let mut calls = Vec::new();
+    for (place, change) in input["changes"].as_array().expect("a batch lists its changes").iter().enumerate() {
+        let (name, mut call) = as_operation(change)?;
+        call.insert("path".to_string(), json!(path));
+        if place == 0 && let Some(hash) = input.get("expected_hash").filter(|hash| !hash.is_null()) {
+            call.insert("expected_hash".to_string(), hash.clone());
+        }
+        calls.push((name.to_string(), Value::Object(call)));
+    }
+    let count = calls.len();
+    // As the window makes it, keeping no new problems, as edit_model did.
+    let before = catalogue.no_new_problems();
+    catalogue.set_no_new_problems(true);
+    let answer = catalogue.call_together(&path, calls);
+    catalogue.set_no_new_problems(before);
+    let mut answer = answer?;
+    if let Value::Object(fields) = &mut answer {
+        fields.insert("changes".to_string(), json!(count));
+        fields.insert("path".to_string(), json!(path));
+    }
+    Ok(answer)
+}
+
+/// The change operation making edit_model's `change`, and its input but for `path`, as the
+/// catalogue reads a recorded one (`recorded_call`).
 pub fn as_operation(change: &Value) -> Result<(&'static str, Map<String, Value>), OperationError> {
-    let mut fields = change.as_object().cloned().unwrap_or_default();
-    let kind = fields.remove("change").and_then(|kind| kind.as_str().map(str::to_string)).unwrap_or_default();
-    let take = |fields: &mut Map<String, Value>, name: &str| fields.remove(name).unwrap_or(Value::Null);
-    let one = |field: &str, item: Map<String, Value>| Map::from_iter([(field.to_string(), json!([item]))]);
-    let target_value = |fields: &mut Map<String, Value>, value: Value| {
-        let target = take(fields, "target");
-        let attribute = take(fields, "attribute");
-        let (name, object) = match (target.get("instance"), target.get("class")) {
-            (Some(instance), _) => ("set_instance_values", instance.clone()),
-            (_, class) => ("set_class_values", class.cloned().unwrap_or_default()),
-        };
-        (name, Map::from_iter([("values".to_string(), json!([{ "name": object, "attribute": attribute, "value": value }]))]))
-    };
-    Ok(match kind.as_str() {
-        "add_instance" => ("add_instances", one("instances", fields)),
-        "remove_instance" => ("remove_instances", Map::from_iter([("names".to_string(), json!([take(&mut fields, "name")]))])),
-        "rename_instance" => ("rename_instance", fields),
-        "move_instance" => ("move_instances", one("moves", fields)),
-        "set_class" => ("change_class", one("instances", fields)),
-        "duplicate_instance" => {
-            let copy_of = take(&mut fields, "name");
-            let name = take(&mut fields, "to");
-            fields.insert("name".to_string(), name);
-            fields.insert("copy_of".to_string(), copy_of);
-            ("add_instances", one("instances", fields))
-        }
-        "connect" => ("connect", one("connections", fields)),
-        "disconnect" => ("disconnect", one("connections", fields)),
-        "set_connection" => ("set_connection", fields),
-        "add_class" => ("add_classes", one("classes", fields)),
-        "remove_class" => {
-            let mut call = Map::from_iter([("names".to_string(), json!([take(&mut fields, "name")]))]);
-            if let Some(delete) = fields.remove("delete_dependents") {
-                call.insert("delete_dependents".to_string(), delete);
-            }
-            ("remove_classes", call)
-        }
-        "rename_class" => ("rename_class", fields),
-        "set_parent" => ("set_parent", one("classes", fields)),
-        "duplicate_class" => ("add_classes", one("classes", Map::from_iter([("name".to_string(), take(&mut fields, "to")), ("copy_of".to_string(), take(&mut fields, "name"))]))),
-        "add_folder" => ("add_folder", fields),
-        "remove_folder" => ("remove_classes", Map::from_iter([("names".to_string(), json!([take(&mut fields, "folder")]))])),
-        "rename_folder" => ("rename_class", Map::from_iter([("name".to_string(), take(&mut fields, "folder")), ("to".to_string(), take(&mut fields, "to"))])),
-        "copy_library_class" => {
-            let copy_of = take(&mut fields, "name");
-            let name = copy_of.as_str().and_then(|path| path.split_once('/')).map_or(copy_of.clone(), |(_, inside)| json!(inside));
-            ("add_classes", one("classes", Map::from_iter([("name".to_string(), name), ("copy_of".to_string(), copy_of)])))
-        }
-        "set_attribute" => {
-            let value = take(&mut fields, "value");
-            target_value(&mut fields, value)
-        }
-        "restore_inheritance" => target_value(&mut fields, Value::Null),
-        "set_model_description" => ("set_model_description", Map::from_iter([("description".to_string(), json!(fields.remove("description").and_then(|text| text.as_str().map(str::to_string)).unwrap_or_default()))])),
-        "set_stream" => ("set_stream", fields),
-        "add_expectation" => ("add_expectations", one("expectations", fields)),
-        "set_expectation" => ("set_expectation", fields),
-        "remove_expectation" => ("remove_expectations", Map::from_iter([("ids".to_string(), json!([take(&mut fields, "id")]))])),
-        "add_request" => ("add_request", fields),
-        "set_request" => ("revise_request", fields),
-        "remove_request" => ("withdraw_request", fields),
-        "add_draft" => {
-            let request = take(&mut fields, "request");
-            ("add_draft", Map::from_iter([("request".to_string(), request), ("draft".to_string(), Value::Object(fields))]))
-        }
-        "set_draft" => {
-            let mut call = Map::new();
-            for name in ["request", "id", "was"] {
-                if let Some(value) = fields.remove(name) {
-                    call.insert(name.to_string(), value);
-                }
-            }
-            call.insert("draft".to_string(), Value::Object(fields));
-            ("set_draft", call)
-        }
-        "remove_draft" => ("remove_draft", fields),
-        "set_stage_settings" => ("set_stage_settings", fields),
-        other => return Err(OperationError::invalid_input(format!("no change operation makes `{other}`"))),
-    })
+    let (name, call) = crabsim_catalogue::recorded_call(change).ok_or_else(|| OperationError::invalid_input(format!("no change operation makes `{}`", change["change"])))?;
+    let Value::Object(mut call) = call else { unreachable!("a call's input is an object") };
+    call.remove("path");
+    Ok((name, call))
 }

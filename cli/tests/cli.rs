@@ -832,9 +832,9 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     assert!(stdout(&answer).contains("only for the user"), "{answer:?}");
     let agreed = call(Some("tester"), "add_expectations", r#"{"path": "demo.json", "expectations": [{"text": "model.throughput_per_hour since start >= 1/h"}]}"#);
     assert!(stdout(&agreed).contains("profile names it"), "{agreed:?}");
-    // edit_model is the user's (spec issue 353, PR E4).
-    let batch = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": []}"#);
-    assert!(stdout(&batch).contains("only for the user"), "{batch:?}");
+    // set_stream is the user's (spec issue 353, PR E4).
+    let stream = call(Some("tester"), "set_stream", r#"{"path": "demo.json", "name": "Source", "stream": 40}"#);
+    assert!(stdout(&stream).contains("only for the user"), "{stream:?}");
     // Its own change it may undo, in another command.
     let history = json_out(&call(Some("tester"), "get_history", r#"{"path": "demo.json"}"#));
     assert_eq!(history["entries"][0]["yours"], true, "{history:#}");

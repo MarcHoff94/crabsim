@@ -1,5 +1,5 @@
 //! A Station's process time by MU and which MUs an object takes (ADR 0030, spec issue 162's
-//! PR 5) through `call(name, JSON)`, as an agent uses them: written with edit_model, refused where
+//! PR 5) through `call(name, JSON)`, as an agent uses them: written with the change operations, refused where
 //! they don't fit, renamed with what they name, run, and judged, the first MU that broke a limit
 //! named in run_results and the results store with its class and step; and an older store
 //! upgraded.
@@ -35,7 +35,7 @@ fn line() -> String {
 
 fn set_process_time(setup: &Setup, value: Value) -> Result<Value, crabsim_catalogue::OperationError> {
     let change = json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": value });
-    setup.catalogue.call("edit_model", json!({ "path": "line.json", "changes": [change] }))
+    common::call(&setup.catalogue, "edit_model", json!({ "path": "line.json", "changes": [change] }))
 }
 
 #[test]

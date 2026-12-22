@@ -69,7 +69,7 @@ CREATE INDEX IF NOT EXISTS versions_by_path ON versions (path);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// A batch of changes, through edit_model or run_commands.
+    /// A batch of changes, through a change operation, run_commands or call_together.
     Change,
     /// The whole file written over, through write_model.
     Written,

@@ -14,7 +14,7 @@ fn canonical(text: &str) -> String {
 fn describe(setup: &Setup, path: &str) -> Result<Value, Value> {
     setup
         .catalogue
-        .call("edit_model", json!({ "path": path, "changes": [{ "change": "set_model_description", "description": "changed" }] }))
+        .call("set_model_description", json!({ "path": path, "description": "changed" }))
         .map_err(|error| error.to_json())
 }
 
@@ -90,10 +90,7 @@ fn expected_hash_refuses_a_change_based_on_an_older_reading() {
     assert_eq!(hash, setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" } }))["file_hash"]);
 
     let change = |expected: &str| {
-        setup.catalogue.call(
-            "edit_model",
-            json!({ "path": "line.json", "expected_hash": expected, "changes": [{ "change": "move_instance", "name": "In", "position": { "x": 1, "y": 0 } }] }),
-        )
+        setup.catalogue.call("move_instances", json!({ "path": "line.json", "expected_hash": expected, "moves": [{ "name": "In", "position": { "x": 1, "y": 0 } }] }))
     };
     let edited = change(&hash).unwrap();
     let before = setup.folder.read("line.json");

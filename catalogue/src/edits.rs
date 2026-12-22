@@ -75,9 +75,97 @@ change_operations!(
 );
 
 /// The operations that change a model file, by name, as the history, the chat and the CLI's
-/// `edit` know them: edit_model's and these.
+/// `edit` know them.
 pub fn change_operations() -> Vec<&'static str> {
     entries().into_iter().map(|entry| entry.info.name).collect()
+}
+
+/// The change operation's call that one change of an `edit_model` batch makes, as stored or
+/// recorded before spec issue 353's PR E8 took edit_model away: its name and its input, `path`
+/// left empty. So a front-end words a run's stored variant or a recorded conversation with
+/// `word_call`. `None` for what isn't such a change.
+pub fn recorded_call(change: &Value) -> Option<(&'static str, Value)> {
+    let mut fields = change.as_object().cloned()?;
+    let kind = fields.remove("change")?.as_str()?.to_string();
+    let take = |fields: &mut Map<String, Value>, name: &str| fields.remove(name).unwrap_or(Value::Null);
+    let one = |field: &str, item: Map<String, Value>| Map::from_iter([(field.to_string(), json!([item]))]);
+    let target_value = |fields: &mut Map<String, Value>, value: Value| {
+        let target = take(fields, "target");
+        let attribute = take(fields, "attribute");
+        let (name, object) = match (target.get("instance"), target.get("class")) {
+            (Some(instance), _) => ("set_instance_values", instance.clone()),
+            (_, class) => ("set_class_values", class.cloned().unwrap_or_default()),
+        };
+        (name, Map::from_iter([("values".to_string(), json!([{ "name": object, "attribute": attribute, "value": value }]))]))
+    };
+    let (name, mut call) = match kind.as_str() {
+        "add_instance" => ("add_instances", one("instances", fields)),
+        "remove_instance" => ("remove_instances", Map::from_iter([("names".to_string(), json!([take(&mut fields, "name")]))])),
+        "rename_instance" => ("rename_instance", fields),
+        "move_instance" => ("move_instances", one("moves", fields)),
+        "set_class" => ("change_class", one("instances", fields)),
+        "duplicate_instance" => {
+            let copy_of = take(&mut fields, "name");
+            let name = take(&mut fields, "to");
+            fields.insert("name".to_string(), name);
+            fields.insert("copy_of".to_string(), copy_of);
+            ("add_instances", one("instances", fields))
+        }
+        "connect" => ("connect", one("connections", fields)),
+        "disconnect" => ("disconnect", one("connections", fields)),
+        "set_connection" => ("set_connection", fields),
+        "add_class" => ("add_classes", one("classes", fields)),
+        "remove_class" => {
+            let mut call = Map::from_iter([("names".to_string(), json!([take(&mut fields, "name")]))]);
+            if let Some(delete) = fields.remove("delete_dependents") {
+                call.insert("delete_dependents".to_string(), delete);
+            }
+            ("remove_classes", call)
+        }
+        "rename_class" => ("rename_class", fields),
+        "set_parent" => ("set_parent", one("classes", fields)),
+        "duplicate_class" => ("add_classes", one("classes", Map::from_iter([("name".to_string(), take(&mut fields, "to")), ("copy_of".to_string(), take(&mut fields, "name"))]))),
+        "add_folder" => ("add_folder", fields),
+        "remove_folder" => ("remove_classes", Map::from_iter([("names".to_string(), json!([take(&mut fields, "folder")]))])),
+        "rename_folder" => ("rename_class", Map::from_iter([("name".to_string(), take(&mut fields, "folder")), ("to".to_string(), take(&mut fields, "to"))])),
+        "copy_library_class" => {
+            let copy_of = take(&mut fields, "name");
+            let name = copy_of.as_str().and_then(|path| path.split_once('/')).map_or(copy_of.clone(), |(_, inside)| json!(inside));
+            ("add_classes", one("classes", Map::from_iter([("name".to_string(), name), ("copy_of".to_string(), copy_of)])))
+        }
+        "set_attribute" => {
+            let value = take(&mut fields, "value");
+            target_value(&mut fields, value)
+        }
+        "restore_inheritance" => target_value(&mut fields, Value::Null),
+        "set_model_description" => ("set_model_description", Map::from_iter([("description".to_string(), json!(fields.remove("description").and_then(|text| text.as_str().map(str::to_string)).unwrap_or_default()))])),
+        "set_stream" => ("set_stream", fields),
+        "add_expectation" => ("add_expectations", one("expectations", fields)),
+        "set_expectation" => ("set_expectation", fields),
+        "remove_expectation" => ("remove_expectations", Map::from_iter([("ids".to_string(), json!([take(&mut fields, "id")]))])),
+        "add_request" => ("add_request", fields),
+        "set_request" => ("revise_request", fields),
+        "remove_request" => ("withdraw_request", fields),
+        "add_draft" => {
+            let request = take(&mut fields, "request");
+            ("add_draft", Map::from_iter([("request".to_string(), request), ("draft".to_string(), Value::Object(fields))]))
+        }
+        "set_draft" => {
+            let mut call = Map::new();
+            for name in ["request", "id", "was"] {
+                if let Some(value) = fields.remove(name) {
+                    call.insert(name.to_string(), value);
+                }
+            }
+            call.insert("draft".to_string(), Value::Object(fields));
+            ("set_draft", call)
+        }
+        "remove_draft" => ("remove_draft", fields),
+        "set_stage_settings" => ("set_stage_settings", fields),
+        _ => return None,
+    };
+    call.insert("path".to_string(), json!(""));
+    Some((name, Value::Object(call)))
 }
 
 /// The add_request input proposing what the agreed-lines operation `name` was called to do with

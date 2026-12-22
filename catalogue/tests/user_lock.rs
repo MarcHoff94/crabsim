@@ -40,7 +40,7 @@ fn the_ui_counts_as_the_user() {
     let editors = ok(&ui, "get_editors", json!({ "path": "line.json" }));
     assert_eq!(editors["files"][0]["editor"], "user", "{editors}");
     ok(&ui, "release_model", json!({ "path": "line.json" }));
-    ok(&ui, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_stream", "name": "Work", "stream": 40 }] }));
+    ok(&ui, "set_stream", json!({ "path": "line.json", "name": "Work", "stream": 40 }));
 
     let run = ok(&ui, "start_run", json!({ "model": "line.json", "length": "1:00", "observations": 1, "wait": 30 }))["run"].as_str().unwrap().to_string();
     let source = ok(&ui, "query_results", json!({ "sql": format!("SELECT source FROM runs WHERE id = '{run}'") }));
@@ -69,7 +69,7 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
     let cli = open(&folder, Source::Cli);
 
     for (name, input) in [
-        ("edit_model", json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Work", "position": { "x": 1, "y": 1 } }] })),
+        ("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 1, "y": 1 } }] })),
         ("write_model", json!({ "path": "new.json", "text": SMALL })),
         ("copy_model", json!({ "from": "line.json", "to": "copy.json" })),
         ("delete_model", json!({ "path": "spare.json" })),
@@ -87,6 +87,8 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
         assert!(refused["message"].as_str().unwrap().contains("window"), "{name}: {refused}");
     }
     assert!(folder.join("spare.json").is_file() && !folder.join("new.json").exists() && !folder.join("copy.json").exists());
+    let together = cli.call_together("line.json", vec![("move_instances".to_string(), json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 1, "y": 1 } }] }))]);
+    assert_eq!(together.unwrap_err().kind, crabsim_catalogue::ErrorKind::FolderInUse, "a gesture of several changes too");
 
     for (name, input) in [
         ("read_model", json!({ "path": "line.json" })),
@@ -103,7 +105,7 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
     }
 
     drop(ui);
-    ok(&cli, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Work", "position": { "x": 1, "y": 1 } }] }));
+    ok(&cli, "move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 1, "y": 1 } }] }));
 }
 
 #[test]
@@ -112,7 +114,7 @@ fn agents_keep_changing_models_while_a_ui_has_the_folder() {
     let _ui = open(&folder, Source::Ui);
     let agent = open(&folder, Source::Mcp);
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "a tidier layout", "doing": "moving Work" }));
-    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Work", "position": { "x": 2, "y": 0 } }] }));
+    ok(&agent, "move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 2, "y": 0 } }] }));
 }
 
 #[test]
@@ -121,10 +123,10 @@ fn the_ui_may_change_a_model_past_an_agent_that_holds_it_and_the_agent_keeps_its
     let ui = open(&folder, Source::Ui);
     let agent = open(&folder, Source::Mcp);
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "a tidier layout", "doing": "moving Work" }));
-    let change = json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Work", "position": { "x": 3, "y": 0 } }] });
-    assert_eq!(err(&ui, "edit_model", change.clone())["kind"], "not_editor");
+    let change = json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 3, "y": 0 } }] });
+    assert_eq!(err(&ui, "move_instances", change.clone())["kind"], "not_editor");
     ui.set_take_over(true);
-    ok(&ui, "edit_model", change);
+    ok(&ui, "move_instances", change);
     let editors = ok(&ui, "get_editors", json!({ "path": "line.json" }));
     assert_eq!(editors["files"][0]["editor"], "agent-1", "{editors}");
 }

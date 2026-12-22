@@ -1,5 +1,7 @@
-//! Changing a model through `edit_model` and reading its values through `get_attributes`, by
-//! `call(name, JSON)`: a batch of changes in, the file it produced out, compared in canonical form.
+//! Changing a model through batches of the change core's changes and reading its values through
+//! `get_attributes`, by `call(name, JSON)`: a batch in, the file it produced out, compared in
+//! canonical form. A batch is written as edit_model's was, which `common::edit` makes through the
+//! change operations (spec issue 353, PR E8): for the user one step of `call_together`.
 
 mod common;
 
@@ -99,7 +101,6 @@ fn a_batch_applies_in_order_and_saves_the_model_canonical() {
     assert_eq!(output["file_hash"], hash(&saved), "the hash of the file as saved");
     assert_eq!(output["changes"], 5);
     assert!(output.get("instance_order_changed").is_none(), "streams keep pairing, whatever the order");
-    assert_eq!(output["also_removed"], json!({ "instances": [], "classes": [], "connections": [], "mu_classes_from": [] }));
 }
 
 #[test]
@@ -135,7 +136,11 @@ fn a_change_that_cant_apply_refuses_the_batch_naming_its_place_and_changes_nothi
     ] {
         let error = edit_err(&setup, changes.clone());
         assert_eq!(error["kind"], "invalid_input", "{changes}");
-        assert!(error["message"].as_str().unwrap().contains(says), "{changes}: {error}");
+        // Named by the call that made it, and in it, as the change operations name it.
+        let (place, says) = says.split_once(" (").unwrap();
+        let (_, says) = says.split_once("): ").unwrap();
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with(&place.replace("changes/", "calls/")) && message.contains(says), "{changes}: {error}");
         assert_eq!(setup.folder.read("line.json"), before, "{changes} changed the file");
     }
     assert_eq!(edit_err(&setup, json!([{ "change": "paint", "name": "In" }]))["kind"], "invalid_input");
@@ -169,8 +174,9 @@ fn a_file_that_is_already_invalid_is_refused_and_write_model_stays_the_way_to_fi
     assert_eq!(error["kind"], "invalid_model");
     assert!(error["message"].as_str().unwrap().contains("write_model"), "{error}");
     assert_eq!(setup.folder.read("broken.json"), common::BROKEN);
-    assert_eq!(setup.err("edit_model", json!({ "path": "gone.json", "changes": [] }))["kind"], "not_found");
-    assert_eq!(setup.err("edit_model", json!({ "path": "../line.json", "changes": [] }))["kind"], "outside_models_folder");
+    let describe = json!([{ "change": "set_model_description", "description": "x" }]);
+    assert_eq!(setup.err("edit_model", json!({ "path": "gone.json", "changes": describe }))["kind"], "not_found");
+    assert_eq!(setup.err("edit_model", json!({ "path": "../line.json", "changes": describe }))["kind"], "outside_models_folder");
 }
 
 #[test]
@@ -578,15 +584,18 @@ fn only_the_user_sets_a_stream_and_it_must_be_unique() {
     let setup = setup("set-stream");
     let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "check the streams", "doing": "renumbering streams" })).unwrap();
-    let refused = agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_stream", "name": "Mill 1", "stream": 40 }] })).unwrap_err().to_json();
+    let refused = agent.call("set_stream", json!({ "path": "line.json", "name": "Mill 1", "stream": 40 })).unwrap_err().to_json();
     assert_eq!(refused["kind"], "invalid_input");
     assert!(refused["message"].as_str().unwrap().contains("only for the user"), "{refused}");
 
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     let user = &setup.catalogue;
-    user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_stream", "name": "Mill 1", "stream": 40 }] })).unwrap();
+    user.call("set_stream", json!({ "path": "line.json", "name": "Mill 1", "stream": 40 })).unwrap();
     assert!(streams_in(&setup).contains(&("Mill 1".to_string(), 40)));
-    let taken = user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_stream", "name": "Mill 2", "stream": 40 }] })).unwrap_err().to_json();
+    // The window keeps a model free of new problems, so a stream already taken is refused there.
+    user.set_no_new_problems(true);
+    let taken = user.call("set_stream", json!({ "path": "line.json", "name": "Mill 2", "stream": 40 })).unwrap_err().to_json();
+    user.set_no_new_problems(false);
     assert_eq!(taken["kind"], "invalid_model");
     assert_eq!(taken["problems"][0]["pointer"], "/instances/2/stream");
 }
@@ -679,11 +688,13 @@ fn removing_an_mu_class_a_source_makes_is_refused_unless_asked_and_then_it_makes
 }
 
 #[test]
-fn a_change_is_worded_in_the_command_language_for_front_ends() {
-    use crabsim_catalogue::word_change;
-    assert_eq!(word_change(&json!({ "change": "connect", "from": "Split", "to": "Mill 2" })).unwrap(), "connect Split > Mill 2");
-    assert_eq!(word_change(&json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": "0:45" })).unwrap(), "set Mill.process_time 0:45");
-    assert!(word_change(&json!({ "change": "paint", "name": "Mill" })).is_err(), "not a change");
+fn a_recorded_change_is_worded_as_the_change_operation_it_would_be_now() {
+    use crabsim_catalogue::{recorded_call, word_call};
+    let worded = |change: Value| recorded_call(&change).and_then(|(operation, call)| word_call(operation, &call)).map(|lines| lines.join("; "));
+    assert_eq!(worded(json!({ "change": "connect", "from": "Split", "to": "Mill 2" })).unwrap(), "connect Split > Mill 2");
+    assert_eq!(worded(json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": "0:45" })).unwrap(), "set Mill.process_time 0:45");
+    assert_eq!(recorded_call(&json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "capacity", "value": 2 })).unwrap().0, "set_instance_values");
+    assert!(recorded_call(&json!({ "change": "paint", "name": "Mill" })).is_none(), "not a change");
 }
 
 #[test]

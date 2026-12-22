@@ -271,6 +271,12 @@ fn along(segment: Segment, at: At, u: f64) -> At {
     }
 }
 
+/// The most points `centreline` gives along an arc or a helix, some 270 turns at 1 degree each,
+/// and along a transition, whose every point takes an integral of its own. A file may give a
+/// helix any number of turns, and past this its points only lie further apart.
+const MOST_POINTS: f64 = 100_000.0;
+const MOST_TRANSITION_POINTS: f64 = 1_000.0;
+
 /// The integral of (cos, sin) of `heading` from 0 to `u`, by Gauss-Legendre on panels each
 /// turning at most a tenth of a radian, so a clothoid's place is right to well under a
 /// micrometre. `turning` bounds how far the heading turns over the whole stretch.
@@ -285,7 +291,7 @@ fn integrate(heading: impl Fn(f64) -> f64, u: f64, turning: f64) -> (f64, f64) {
     if u <= 0.0 {
         return (0.0, 0.0);
     }
-    let panels = (turning / 0.1).ceil().clamp(1.0, 100_000.0) as usize;
+    let panels = (turning / 0.1).ceil().clamp(1.0, 2_000.0) as usize;
     let width = u / panels as f64;
     let (mut x, mut y) = (0.0, 0.0);
     for panel in 0..panels {
@@ -372,7 +378,7 @@ pub fn pose_at(path: &[Segment], laid: Laid, distance: f64) -> Pose {
 
 /// Points along the path's centreline from its first point to its last, each with its distance
 /// along the path in 3D from the first, close enough that the heading turns at most `step_degrees`
-/// between two, and with every point where a bend heads along an axis, so the outermost points of
+/// between two, up to `MOST_POINTS`, and with every point where a bend heads along an axis, so the outermost points of
 /// arcs and helices are on it exactly. The window draws from it, and the bounds come from it.
 pub fn centreline(path: &[Segment], origin: Pose, step_degrees: f64) -> Vec<(f64, Pose)> {
     let step = step_degrees.to_radians().max(1e-3);
@@ -387,20 +393,18 @@ pub fn centreline(path: &[Segment], origin: Pose, step_degrees: f64) -> Vec<(f64
             Segment::Arc { .. } | Segment::Helix { .. } => {
                 let k = segment.end_curvature();
                 let turn = (k * plan).abs();
-                let pieces = (turn / step).ceil() as usize;
+                let pieces = (turn / step).ceil().min(MOST_POINTS) as usize;
                 at.extend((1..pieces).map(|piece| plan * piece as f64 / pieces as f64));
                 // Where it heads along an axis: a multiple of a quarter turn.
                 let (from, to) = (start.theta, start.theta + k * plan);
                 let (low, high) = (from.min(to), from.max(to));
-                let mut quarter = (low / (PI / 2.0)).ceil();
-                while quarter * PI / 2.0 < high {
-                    at.push((quarter * PI / 2.0 - from) / k);
-                    quarter += 1.0;
-                }
+                let first = (low / (PI / 2.0)).ceil();
+                let quarters = ((high - low) / (PI / 2.0)).ceil().min(MOST_POINTS) as usize;
+                at.extend((0..=quarters).map(|quarter| (first + quarter as f64) * PI / 2.0).take_while(|&heading| heading < high).map(|heading| (heading - from) / k));
             }
             Segment::Transition { length, to, .. } => {
                 let turn = start.curvature.abs().max(to.curvature().abs()) * length;
-                let pieces = (turn / step).ceil().max(4.0) as usize;
+                let pieces = (turn / step).ceil().clamp(4.0, MOST_TRANSITION_POINTS) as usize;
                 at.extend((1..pieces).map(|piece| plan * piece as f64 / pieces as f64));
             }
         }
@@ -918,6 +922,22 @@ mod tests {
         // A half circle to the left of radius 2 reaches y = 4 at its end and x = 2 at its middle.
         let half = geometry(&[Segment::Arc { radius: 2.0, angle: 180.0, rise: 0.0 }], laid(ORIGIN)).bounds;
         assert!(close(half.max_x, 2.3) && close(half.max_y, 4.3) && close(half.min_x, -0.0) && close(half.min_y, -0.3), "{half:?}");
+    }
+
+    #[test]
+    fn absurd_turns_and_headings_are_worked_out_all_the_same() {
+        let turning = |segment: Segment| vec![Segment::Arc { radius: 1.0, angle: 90.0, rise: 0.0 }, segment];
+        for path in [
+            turning(Segment::Helix { radius: 1.0, turns: 1e300, rise: 1.0 }),
+            turning(Segment::Transition { length: 1e300, to: Bend::Radius(0.5), rise: 0.0 }),
+            turning(Segment::Transition { length: 1e6, to: Bend::Radius(0.5), rise: 0.0 }),
+        ] {
+            assert!(value_problems(&path).is_empty(), "a file may say it");
+            for heading_degrees in [0.0, 1e300] {
+                let points = centreline(&path, Pose { heading_degrees, ..ORIGIN }, 1.0);
+                assert!(points.len() < 400_000, "{}", points.len());
+            }
+        }
     }
 
     #[test]

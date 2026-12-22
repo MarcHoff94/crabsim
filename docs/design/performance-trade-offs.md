@@ -16,6 +16,16 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Saving a model file orders its keys in one pass of its own (2026-12-22, ADR 0041, spec issue 353 PR E1)
+- **Chosen:** `write` builds the JSON and then passes it through `form::fixed_form`, the one place that knows the order of the keys, which the fixed form of a model with problems needs too. Chosen over leaving the order in `write.rs` and keeping a second list for files with problems, which could drift. A map already in order is only looked at, and only one out of order is built again.
+- **Cost,** `Model::save` on 6,020 instances and 7,740 connections (430 copies of the demo, 2.2 MB, release, 60 saves a time, three times each in turn, in the container): median 18.4, 19.0 and 18.4 ms before, 18.9, 19.5 and 17.9 ms after, no difference beyond the noise. Nothing per event or per run.
+- **Decided by** the modelling-language specialist building E1; Marcus reviews it in the PR.
+
+### A path's centreline has a most number of points (2026-12-22, spec issue 353 PR E1)
+- **Chosen:** at most 100,000 points along an arc or a helix and 1,000 along a transition curve, and at most 2,000 panels in a transition's integral, down from 100,000. A valid file with a helix of 1e300 turns made drawing it panic for want of memory. Chosen over refusing such a path, which is a change to what a file may say.
+- **Cost:** past about 270 turns at 1 degree a point, a drawn helix's points lie further apart, and a transition turning through hundreds of turns is worked out less exactly. No path of a real conveyor comes near either.
+- **Decided by** the modelling-language specialist building E1; Marcus reviews it in the PR.
+
 ### Opening a models folder looks for one mark file (2026-12-22, ADR 0040, spec issue 339 PR A2c)
 - **Chosen:** `Catalogue::open` checks for `.crabsim/libraries-read-in`; a folder crabsim opened before without it has its phase 4 code read in as libraries once (`libraries::read_in`), a new folder is only marked. Chosen over checking `code/` on every open, which would read in modules a user puts there later, and over reading in on demand, which every operation reading code would have to ask for.
 - **Cost:** one file check per open; the read-in itself, once per folder, copies each version and reads each model file. Nothing per event or per run. Not measured.

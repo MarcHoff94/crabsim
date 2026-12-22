@@ -1,4 +1,4 @@
-//! Saving a model in its one canonical form: keys in a fixed order, fields an instance doesn't
+//! Saving a model in its one canonical form: keys in a fixed order, which `form` gives, fields an instance doesn't
 //! need left out, times as `format_time_exact` writes them, two-space indentation and a final
 //! newline. Saving, loading and saving again gives the same bytes.
 
@@ -26,18 +26,7 @@ pub(crate) fn write(model: &Model) -> String {
     }
     file.insert("instances".into(), Value::Array(model.instances.iter().map(instance).collect()));
     if !model.connections.is_empty() {
-        // The list's order means nothing, so it is saved in one: by the place of the instance each
-        // leaves, then by exit, which reads as each object's exits in turn.
-        // Each instance's place looked up once, not per comparison, and the names borrowed: on
-        // 6,006 objects the sort took half of an edit_model call before (issue 106).
-        let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(model.instances.len());
-        for (index, instance) in model.instances.iter().enumerate() {
-            places.entry(instance.name.as_str()).or_insert(index);
-        }
-        let place = |name: &str| places.get(name).copied().unwrap_or(usize::MAX);
-        let mut connections: Vec<&Connection> = model.connections.iter().collect();
-        connections.sort_by_cached_key(|c| (place(&c.from), c.from.as_str(), c.exit, place(&c.to), c.to.as_str(), c.entrance));
-        file.insert("connections".into(), Value::Array(connections.into_iter().map(connection).collect()));
+        file.insert("connections".into(), Value::Array(model.connections.iter().map(connection).collect()));
     }
     if !model.hooks.is_empty() {
         let mut hooks = Map::new();
@@ -86,9 +75,8 @@ pub(crate) fn write(model: &Model) -> String {
     if !model.expectations.is_empty() {
         file.insert("expectations".into(), Value::Array(model.expectations.iter().map(expectation).collect()));
     }
-    let mut text = serde_json::to_string_pretty(&Value::Object(file)).expect("a model always serialises");
-    text.push('\n');
-    text
+    // The keys and connections in their order.
+    crate::form::fixed_form(Value::Object(file))
 }
 
 /// A library file in its one canonical form (ADR 0040, spec issue 339, PR M2): its fields in the
@@ -123,9 +111,7 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
     if !library.moves.is_empty() {
         file.insert("moves".into(), Value::Array(library.moves.iter().map(|step| json!({ "from": step.from, "to": step.to })).collect()));
     }
-    let mut text = serde_json::to_string_pretty(&Value::Object(file)).expect("a library always serialises");
-    text.push('\n');
-    text
+    crate::form::fixed_library_form(Value::Object(file))
 }
 
 /// An expectation, its stage left out while it is verification, the default.

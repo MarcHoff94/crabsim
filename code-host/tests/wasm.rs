@@ -491,6 +491,83 @@ fn a_live_session_sends_code_log_lines_and_going_back_drops_the_later_ones() {
     assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice: {times:?}");
 }
 
+/// A clock the test moves, for sessions animated.
+#[derive(Clone, Default)]
+struct Moved(Arc<Mutex<std::time::Duration>>);
+
+impl crabsim::Clock for Moved {
+    fn elapsed(&self) -> std::time::Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// A live session on the fork, `faults.count` logging a line at each MU entering Left, every 20 s.
+fn counting_session() -> (crabsim::LiveSession, Moved, u32) {
+    let mut fork = fork_model();
+    give_code(&mut fork.model, library_with("faults", common::faults()), &[("faults.count", json!({}))], Options::default());
+    fork.model.set_object_hooks(fork.left, ObjectHooks { on_entry: Some(crabsim::Hook::new(0)), ..ObjectHooks::default() });
+    let clock = Moved::default();
+    let (left, session_clock) = (fork.left, clock.clone());
+    (crabsim::LiveSession::new(move || fork.model.build(0), session_clock), clock, left)
+}
+
+/// The log at `at` seconds, the session having got there with everything it reported taken in.
+fn log_at(session: &crabsim::LiveSession, clock: &Moved, log: &mut crabsim::code_log::CodeLog, at: u64) {
+    session.sync().unwrap();
+    *clock.0.lock().unwrap() = std::time::Duration::from_secs(at);
+    session.sync().unwrap();
+    session.outputs().try_iter().for_each(|output| log.observe(&output));
+}
+
+/// The lines up to shown time, as a call's number and its time.
+fn shown_lines(log: &crabsim::code_log::CodeLog) -> Vec<(String, SimTime)> {
+    log.lines().take(log.shown_count()).map(|line| (line.message.clone(), line.time)).collect()
+}
+
+/// The window asks for the full state several times a second while an object window is open: the
+/// lines computed ahead by then stay, so the log has them once shown time gets there.
+#[test]
+fn asking_a_live_session_for_its_state_keeps_the_log_lines_computed_ahead() {
+    let (session, clock, left) = counting_session();
+    let (plain, plain_clock, _) = counting_session();
+    let (mut log, mut expected) = (crabsim::code_log::CodeLog::default(), crabsim::code_log::CodeLog::default());
+    // Halting at Left's 5th line, so nothing is computed after it that would hide a loss.
+    session.set_breakpoints(vec![crabsim::Breakpoint { object: Some(left), nth: Some(5), ..Default::default() }]).unwrap();
+    session.start().unwrap();
+    plain.start().unwrap();
+    for at in (0..=300).step_by(10) {
+        session.request_state().unwrap();
+        log_at(&session, &clock, &mut log, at);
+    }
+    log_at(&plain, &plain_clock, &mut expected, log.shown().as_secs());
+    let lines = shown_lines(&log);
+    assert_eq!(lines.len(), 5, "halted at the breakpoint with every line up to it: {lines:?}");
+    assert_eq!(lines, shown_lines(&expected));
+}
+
+/// An intervention and breakpoints changed throw away what was computed ahead, and computing it
+/// again sends its lines anew: none twice, and none of the run that didn't come to be.
+#[test]
+fn what_an_intervention_throws_away_leaves_the_log_with_its_lines() {
+    let (session, clock, left) = counting_session();
+    let mut log = crabsim::code_log::CodeLog::default();
+    session.start().unwrap();
+    log_at(&session, &clock, &mut log, 100);
+    let before = shown_lines(&log);
+    assert!(log.lines().len() > before.len(), "lines are computed ahead");
+
+    session.set_breakpoints(Vec::new()).unwrap();
+    log_at(&session, &clock, &mut log, 101);
+    let times: Vec<SimTime> = log.lines().map(|line| line.time).collect();
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "no line twice after breakpoints changed");
+
+    session.pause(left).unwrap();
+    log_at(&session, &clock, &mut log, 1_000);
+    let lines = shown_lines(&log);
+    assert!(lines.len() <= before.len() + 1, "Left is paused and takes no more MUs: {lines:?}");
+    assert_eq!(lines[..before.len()], before);
+}
+
 /// A live session reports how fast it computes while asked, with each hook function's calls.
 #[test]
 fn a_live_session_reports_its_performance_with_codes_calls() {

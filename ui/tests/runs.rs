@@ -208,3 +208,26 @@ fn the_experiments_table_gives_each_variants_figures_its_difference_from_the_bas
     assert_eq!(slower.lines_text(), "not met: e1");
     assert!(slower.changes.contains("Press.process_time 13"), "{}", slower.changes);
 }
+
+#[test]
+fn another_model_opening_closes_what_shows_unless_it_is_that_models_or_every_model_is_listed() {
+    let answer = json!({ "rows": [
+        ["run-3", "late", "other.json", "done", 2, "t3", null],
+        ["run-2", "fast", "line.json", "done", 2, "t2", "run-1"],
+        ["run-1", "press", "line.json", "done", 2, "t1", null]
+    ] });
+    let mut runs = Runs { rows: Some(Ok(grouped(&answer))), ..Runs::default() };
+    let shown = [Shown::Experiment("run-1".into()), Shown::Run("run-2".into())];
+    for shown in shown {
+        runs.show(shown.clone());
+        runs.close_another_models(Some("line.json"));
+        assert_eq!(runs.shown, Some(shown.clone()), "the same model's stays, a variant's too");
+        runs.all_models = true;
+        runs.close_another_models(Some("other.json"));
+        assert_eq!(runs.shown, Some(shown), "listed on the left, so it stays");
+        // Another model opening, or All models unticked while it is open.
+        runs.all_models = false;
+        runs.close_another_models(Some("other.json"));
+        assert_eq!(runs.shown, None);
+    }
+}

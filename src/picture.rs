@@ -108,6 +108,7 @@ impl Picture {
             SessionOutput::Occurrences(_) => self.pending.clear(),
             SessionOutput::Status(_)
             | SessionOutput::LogLines(_)
+            | SessionOutput::FutureDropped(_)
             | SessionOutput::Performance(_)
             | SessionOutput::Breakpoint(_)
             | SessionOutput::Error(_)

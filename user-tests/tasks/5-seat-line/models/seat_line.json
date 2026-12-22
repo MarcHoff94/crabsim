@@ -1,0 +1,3467 @@
+{
+  "format_version": 3,
+  "description": "Front seat assembly system (frame feeder, trim feeder, seat mainline) per the supplier specification rev. A and station cycle data. Straight conveyors and cross transfers only. Process times are the table cycle less the 1 s carrier exchange (M01: 2 s, including the trim lift), so each station's output interval equals the table cycle. Coordinates are metres from the south-west corner of the 120 x 84 m hall.",
+  "classes": [
+    {
+      "name": "Frame carrier",
+      "parent": "MU",
+      "attributes": {
+        "description": "Reusable pallet for a frame and then the seat. Assumed 1.0 x 1.0 m.",
+        "length": 1.0,
+        "width": 1.0,
+        "work_plan": [
+          {
+            "at": "F03 machine"
+          },
+          {
+            "at": "F04 machine"
+          },
+          {
+            "at": "Finished seats"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Trim carrier",
+      "parent": "MU",
+      "attributes": {
+        "description": "Reusable carrier for a matched cushion/backrest trim set. Assumed 1.0 x 1.0 m.",
+        "length": 1.0,
+        "width": 1.0,
+        "work_plan": [
+          {
+            "at": "T02 machine"
+          },
+          {
+            "at": "T03 machine"
+          },
+          {
+            "at": "Trim set consumed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Production station",
+      "parent": "Station",
+      "attributes": {
+        "failures": [
+          {
+            "name": "Failures",
+            "availability": 0.97,
+            "repair_time": {
+              "erlang": {
+                "mean": "00:10:00",
+                "k": 1
+              }
+            }
+          }
+        ],
+        "description": "97 % technical availability, MTTR 600 s (exponential repair time)"
+      }
+    },
+    {
+      "name": "F03 machine",
+      "parent": "Production station",
+      "attributes": {
+        "process_time": "00:01:55",
+        "description": "Seat-track assembly and fastening (two parallel machines)"
+      }
+    },
+    {
+      "name": "F04 machine",
+      "parent": "Production station",
+      "attributes": {
+        "process_time": "00:01:59",
+        "description": "Recliner and drive-motor installation (two parallel machines)"
+      }
+    },
+    {
+      "name": "T02 machine",
+      "parent": "Production station",
+      "attributes": {
+        "process_time": "00:01:57",
+        "description": "Cushion foam and trim-cover assembly (two parallel machines)"
+      }
+    },
+    {
+      "name": "T03 machine",
+      "parent": "Production station",
+      "attributes": {
+        "process_time": "00:01:55",
+        "description": "Backrest foam and trim-cover assembly (two parallel machines)"
+      }
+    },
+    {
+      "name": "Roller conveyor",
+      "parent": "Conveyor",
+      "attributes": {
+        "description": "Straight accumulating roller conveyor, 0.5 m/s",
+        "width": 1.2,
+        "speed": 0.5,
+        "gap": 0.0
+      }
+    },
+    {
+      "name": "Cross transfer",
+      "parent": "CrossConveyor",
+      "attributes": {
+        "description": "Cross conveyor",
+        "length": 1.2,
+        "width": 1.2,
+        "speed": 0.5,
+        "switch_time": "00:00:02"
+      }
+    }
+  ],
+  "instances": [
+    {
+      "name": "Frame carriers",
+      "class": "Source",
+      "stream": 0,
+      "position": {
+        "x": 48.85,
+        "y": 31.5
+      },
+      "attributes": {
+        "description": "Empty frame carriers after seat unload (the carrier fleet is not simulated)",
+        "mu_class": "Frame carrier"
+      }
+    },
+    {
+      "name": "C FR return",
+      "class": "Roller conveyor",
+      "stream": 1,
+      "position": {
+        "x": 48.85,
+        "y": 31.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 15.4,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "description": "Empty frame carrier return",
+        "path": [
+          {
+            "straight": 15.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "X FR return corner",
+      "class": "Cross transfer",
+      "stream": 2,
+      "position": {
+        "x": 48.85,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "F03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F01 in",
+      "class": "Roller conveyor",
+      "stream": 3,
+      "position": {
+        "x": 49.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "F01",
+      "class": "Production station",
+      "stream": 4,
+      "position": {
+        "x": 53.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 5.0,
+          "width": 4.0,
+          "height": 1.8
+        },
+        "description": "Frame component load and identification"
+      }
+    },
+    {
+      "name": "C F01-F02",
+      "class": "Roller conveyor",
+      "stream": 5,
+      "position": {
+        "x": 55.95,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "F02",
+      "class": "Production station",
+      "stream": 6,
+      "position": {
+        "x": 60.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Frame datum and incoming inspection"
+      }
+    },
+    {
+      "name": "C F02-F03",
+      "class": "Roller conveyor",
+      "stream": 7,
+      "position": {
+        "x": 63.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F03 split",
+      "class": "Cross transfer",
+      "stream": 8,
+      "position": {
+        "x": 65.55,
+        "y": 15.0
+      },
+      "attributes": {
+        "distribution": {
+          "rules": [
+            "when F03A.state now = failed then to C F03 B branch",
+            "when F03B.state now = failed then to C F03 A in",
+            "otherwise default"
+          ]
+        },
+        "exits": {
+          "front": [
+            "F03 machine"
+          ],
+          "left": [
+            "F03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F03 A in",
+      "class": "Roller conveyor",
+      "stream": 9,
+      "position": {
+        "x": 66.15,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "F03A",
+      "class": "F03 machine",
+      "stream": 10,
+      "position": {
+        "x": 70.85,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C F03 A out",
+      "class": "Roller conveyor",
+      "stream": 11,
+      "position": {
+        "x": 74.35,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "C F03 B branch",
+      "class": "Roller conveyor",
+      "stream": 12,
+      "position": {
+        "x": 65.55,
+        "y": 15.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F03B in",
+      "class": "Cross transfer",
+      "stream": 13,
+      "position": {
+        "x": 65.55,
+        "y": 21.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "F03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F03 B in",
+      "class": "Roller conveyor",
+      "stream": 14,
+      "position": {
+        "x": 66.15,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "F03B",
+      "class": "F03 machine",
+      "stream": 15,
+      "position": {
+        "x": 70.85,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C F03 B out",
+      "class": "Roller conveyor",
+      "stream": 16,
+      "position": {
+        "x": 74.35,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F03B out",
+      "class": "Cross transfer",
+      "stream": 17,
+      "position": {
+        "x": 76.15,
+        "y": 21.0
+      },
+      "attributes": {
+        "exits": {
+          "right": [
+            "F04 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F03 B back",
+      "class": "Roller conveyor",
+      "stream": 18,
+      "position": {
+        "x": 76.15,
+        "y": 20.4
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F03 merge",
+      "class": "Cross transfer",
+      "stream": 19,
+      "position": {
+        "x": 76.15,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "F04 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F03-F04",
+      "class": "Roller conveyor",
+      "stream": 20,
+      "position": {
+        "x": 76.75,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F04 split",
+      "class": "Cross transfer",
+      "stream": 21,
+      "position": {
+        "x": 78.85,
+        "y": 15.0
+      },
+      "attributes": {
+        "distribution": {
+          "rules": [
+            "when F04A.state now = failed then to C F04 B branch",
+            "when F04B.state now = failed then to C F04 A in",
+            "otherwise default"
+          ]
+        },
+        "exits": {
+          "front": [
+            "F04 machine"
+          ],
+          "left": [
+            "F04 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F04 A in",
+      "class": "Roller conveyor",
+      "stream": 22,
+      "position": {
+        "x": 79.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "F04A",
+      "class": "F04 machine",
+      "stream": 23,
+      "position": {
+        "x": 84.15,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C F04 A out",
+      "class": "Roller conveyor",
+      "stream": 24,
+      "position": {
+        "x": 87.65,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "C F04 B branch",
+      "class": "Roller conveyor",
+      "stream": 25,
+      "position": {
+        "x": 78.85,
+        "y": 15.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F04B in",
+      "class": "Cross transfer",
+      "stream": 26,
+      "position": {
+        "x": 78.85,
+        "y": 21.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "F04 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F04 B in",
+      "class": "Roller conveyor",
+      "stream": 27,
+      "position": {
+        "x": 79.45,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "F04B",
+      "class": "F04 machine",
+      "stream": 28,
+      "position": {
+        "x": 84.15,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C F04 B out",
+      "class": "Roller conveyor",
+      "stream": 29,
+      "position": {
+        "x": 87.65,
+        "y": 21.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F04B out",
+      "class": "Cross transfer",
+      "stream": 30,
+      "position": {
+        "x": 89.45,
+        "y": 21.0
+      },
+      "attributes": {
+        "exits": {
+          "right": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F04 B back",
+      "class": "Roller conveyor",
+      "stream": 31,
+      "position": {
+        "x": 89.45,
+        "y": 20.4
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F04 merge",
+      "class": "Cross transfer",
+      "stream": 32,
+      "position": {
+        "x": 89.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "right": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F04 down",
+      "class": "Roller conveyor",
+      "stream": 33,
+      "position": {
+        "x": 89.45,
+        "y": 14.4
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.3,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 7.3
+          }
+        ]
+      }
+    },
+    {
+      "name": "X F leg2 corner",
+      "class": "Cross transfer",
+      "stream": 34,
+      "position": {
+        "x": 89.45,
+        "y": 6.5
+      },
+      "attributes": {
+        "exits": {
+          "back": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C F04-F05",
+      "class": "Roller conveyor",
+      "stream": 35,
+      "position": {
+        "x": 88.85,
+        "y": 6.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "F05",
+      "class": "Production station",
+      "stream": 36,
+      "position": {
+        "x": 84.65,
+        "y": 6.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Frame harness routing and connector securing"
+      }
+    },
+    {
+      "name": "C F05-F06",
+      "class": "Roller conveyor",
+      "stream": 37,
+      "position": {
+        "x": 81.65,
+        "y": 6.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.23,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 4.23
+          }
+        ]
+      }
+    },
+    {
+      "name": "F06",
+      "class": "Production station",
+      "stream": 38,
+      "position": {
+        "x": 74.42,
+        "y": 6.5
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Critical fastening and traceability check"
+      }
+    },
+    {
+      "name": "C F06-F07",
+      "class": "Roller conveyor",
+      "stream": 39,
+      "position": {
+        "x": 71.42,
+        "y": 6.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.23,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 4.23
+          }
+        ]
+      }
+    },
+    {
+      "name": "F07",
+      "class": "Production station",
+      "stream": 40,
+      "position": {
+        "x": 63.68,
+        "y": 6.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Track travel and frame function test"
+      }
+    },
+    {
+      "name": "C F07-F08",
+      "class": "Roller conveyor",
+      "stream": 41,
+      "position": {
+        "x": 60.18,
+        "y": 6.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.23,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 4.23
+          }
+        ]
+      }
+    },
+    {
+      "name": "F08",
+      "class": "Production station",
+      "stream": 42,
+      "position": {
+        "x": 53.45,
+        "y": 6.5
+      },
+      "attributes": {
+        "process_time": "00:00:55",
+        "dimensions": {
+          "length": 5.0,
+          "width": 4.0,
+          "height": 1.8
+        },
+        "description": "Frame inspection, release and buffer load"
+      }
+    },
+    {
+      "name": "C FB 1",
+      "class": "Roller conveyor",
+      "stream": 43,
+      "position": {
+        "x": 50.95,
+        "y": 6.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 3.3,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "description": "Frame buffer",
+        "path": [
+          {
+            "straight": 3.3
+          }
+        ]
+      }
+    },
+    {
+      "name": "X FB corner 1",
+      "class": "Cross transfer",
+      "stream": 44,
+      "position": {
+        "x": 47.05,
+        "y": 6.5
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C FB 2",
+      "class": "Roller conveyor",
+      "stream": 45,
+      "position": {
+        "x": 47.05,
+        "y": 7.1
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 23.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "description": "Frame buffer",
+        "path": [
+          {
+            "straight": 23.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X FB corner 2",
+      "class": "Cross transfer",
+      "stream": 46,
+      "position": {
+        "x": 47.05,
+        "y": 31.5
+      },
+      "attributes": {
+        "exits": {
+          "back": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C FB 3",
+      "class": "Roller conveyor",
+      "stream": 47,
+      "position": {
+        "x": 46.45,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 25.4,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "description": "Frame buffer",
+        "path": [
+          {
+            "straight": 25.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "X FB corner 3",
+      "class": "Cross transfer",
+      "stream": 48,
+      "position": {
+        "x": 20.45,
+        "y": 31.5
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C FB 4",
+      "class": "Roller conveyor",
+      "stream": 49,
+      "position": {
+        "x": 20.45,
+        "y": 32.1
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "description": "Frame buffer",
+        "path": [
+          {
+            "straight": 7.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X FB corner 4",
+      "class": "Cross transfer",
+      "stream": 50,
+      "position": {
+        "x": 20.45,
+        "y": 40.5
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C FB 5",
+      "class": "Roller conveyor",
+      "stream": 51,
+      "position": {
+        "x": 21.05,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "description": "Frame buffer",
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "Trim carriers",
+      "class": "Source",
+      "stream": 52,
+      "position": {
+        "x": 27.25,
+        "y": 45.2
+      },
+      "attributes": {
+        "description": "Empty trim carriers leaving the marriage point (carrier fleet not simulated)",
+        "mu_class": "Trim carrier"
+      }
+    },
+    {
+      "name": "C TR return 1",
+      "class": "Roller conveyor",
+      "stream": 53,
+      "position": {
+        "x": 26.75,
+        "y": 45.2
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 15.3,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "description": "Empty trim carrier return",
+        "path": [
+          {
+            "straight": 15.3
+          }
+        ]
+      }
+    },
+    {
+      "name": "X TR return corner 1",
+      "class": "Cross transfer",
+      "stream": 54,
+      "position": {
+        "x": 10.85,
+        "y": 45.2
+      },
+      "attributes": {
+        "exits": {
+          "right": [
+            "T02 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C TR return 2",
+      "class": "Roller conveyor",
+      "stream": 55,
+      "position": {
+        "x": 10.85,
+        "y": 44.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 29.0,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "description": "Empty trim carrier return",
+        "path": [
+          {
+            "straight": 29.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "X TR return corner 2",
+      "class": "Cross transfer",
+      "stream": 56,
+      "position": {
+        "x": 10.85,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "T02 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T01 in",
+      "class": "Roller conveyor",
+      "stream": 57,
+      "position": {
+        "x": 11.45,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "T01",
+      "class": "Production station",
+      "stream": 58,
+      "position": {
+        "x": 15.95,
+        "y": 15.0
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Foam, cover, heater and sensor kit verification"
+      }
+    },
+    {
+      "name": "C T01-T02",
+      "class": "Roller conveyor",
+      "stream": 59,
+      "position": {
+        "x": 18.95,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T02 split",
+      "class": "Cross transfer",
+      "stream": 60,
+      "position": {
+        "x": 21.05,
+        "y": 15.0
+      },
+      "attributes": {
+        "distribution": {
+          "rules": [
+            "when T02A.state now = failed then to C T02 B branch",
+            "when T02B.state now = failed then to C T02 A in",
+            "otherwise default"
+          ]
+        },
+        "exits": {
+          "front": [
+            "T02 machine"
+          ],
+          "right": [
+            "T02 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T02 A in",
+      "class": "Roller conveyor",
+      "stream": 61,
+      "position": {
+        "x": 21.65,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "T02A",
+      "class": "T02 machine",
+      "stream": 62,
+      "position": {
+        "x": 26.35,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C T02 A out",
+      "class": "Roller conveyor",
+      "stream": 63,
+      "position": {
+        "x": 29.85,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "C T02 B branch",
+      "class": "Roller conveyor",
+      "stream": 64,
+      "position": {
+        "x": 21.05,
+        "y": 14.4
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T02B in",
+      "class": "Cross transfer",
+      "stream": 65,
+      "position": {
+        "x": 21.05,
+        "y": 9.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "T02 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T02 B in",
+      "class": "Roller conveyor",
+      "stream": 66,
+      "position": {
+        "x": 21.65,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "T02B",
+      "class": "T02 machine",
+      "stream": 67,
+      "position": {
+        "x": 26.35,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C T02 B out",
+      "class": "Roller conveyor",
+      "stream": 68,
+      "position": {
+        "x": 29.85,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T02B out",
+      "class": "Cross transfer",
+      "stream": 69,
+      "position": {
+        "x": 31.65,
+        "y": 9.0
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "T03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T02 B back",
+      "class": "Roller conveyor",
+      "stream": 70,
+      "position": {
+        "x": 31.65,
+        "y": 9.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T02 merge",
+      "class": "Cross transfer",
+      "stream": 71,
+      "position": {
+        "x": 31.65,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "T03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T02-T03",
+      "class": "Roller conveyor",
+      "stream": 72,
+      "position": {
+        "x": 32.25,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T03 split",
+      "class": "Cross transfer",
+      "stream": 73,
+      "position": {
+        "x": 34.35,
+        "y": 15.0
+      },
+      "attributes": {
+        "distribution": {
+          "rules": [
+            "when T03A.state now = failed then to C T03 B branch",
+            "when T03B.state now = failed then to C T03 A in",
+            "otherwise default"
+          ]
+        },
+        "exits": {
+          "front": [
+            "T03 machine"
+          ],
+          "right": [
+            "T03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T03 A in",
+      "class": "Roller conveyor",
+      "stream": 74,
+      "position": {
+        "x": 34.95,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "T03A",
+      "class": "T03 machine",
+      "stream": 75,
+      "position": {
+        "x": 39.65,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C T03 A out",
+      "class": "Roller conveyor",
+      "stream": 76,
+      "position": {
+        "x": 43.15,
+        "y": 15.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "C T03 B branch",
+      "class": "Roller conveyor",
+      "stream": 77,
+      "position": {
+        "x": 34.35,
+        "y": 14.4
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T03B in",
+      "class": "Cross transfer",
+      "stream": 78,
+      "position": {
+        "x": 34.35,
+        "y": 9.0
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "T03 machine"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T03 B in",
+      "class": "Roller conveyor",
+      "stream": 79,
+      "position": {
+        "x": 34.95,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "T03B",
+      "class": "T03 machine",
+      "stream": 80,
+      "position": {
+        "x": 39.65,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        }
+      }
+    },
+    {
+      "name": "C T03 B out",
+      "class": "Roller conveyor",
+      "stream": 81,
+      "position": {
+        "x": 43.15,
+        "y": 9.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T03B out",
+      "class": "Cross transfer",
+      "stream": 82,
+      "position": {
+        "x": 44.95,
+        "y": 9.0
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "Trim set consumed"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T03 B back",
+      "class": "Roller conveyor",
+      "stream": 83,
+      "position": {
+        "x": 44.95,
+        "y": 9.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "path": [
+          {
+            "straight": 4.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T03 merge",
+      "class": "Cross transfer",
+      "stream": 84,
+      "position": {
+        "x": 44.95,
+        "y": 15.0
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "Trim set consumed"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T03 up",
+      "class": "Roller conveyor",
+      "stream": 85,
+      "position": {
+        "x": 44.95,
+        "y": 15.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 6.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "path": [
+          {
+            "straight": 6.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X T leg2 corner",
+      "class": "Cross transfer",
+      "stream": 86,
+      "position": {
+        "x": 44.95,
+        "y": 23.0
+      },
+      "attributes": {
+        "exits": {
+          "back": [
+            "Trim set consumed"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C T03-T04",
+      "class": "Roller conveyor",
+      "stream": 87,
+      "position": {
+        "x": 44.35,
+        "y": 23.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "T04",
+      "class": "Production station",
+      "stream": 88,
+      "position": {
+        "x": 40.15,
+        "y": 23.0
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Heater and sensor integration/check"
+      }
+    },
+    {
+      "name": "C T04-T05",
+      "class": "Roller conveyor",
+      "stream": 89,
+      "position": {
+        "x": 37.15,
+        "y": 23.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.92,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 4.92
+          }
+        ]
+      }
+    },
+    {
+      "name": "T05",
+      "class": "Production station",
+      "stream": 90,
+      "position": {
+        "x": 28.73,
+        "y": 23.0
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Seam, appearance and component inspection"
+      }
+    },
+    {
+      "name": "C T05-T06",
+      "class": "Roller conveyor",
+      "stream": 91,
+      "position": {
+        "x": 25.23,
+        "y": 23.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 3.28,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 3.28
+          }
+        ]
+      }
+    },
+    {
+      "name": "T06",
+      "class": "Production station",
+      "stream": 92,
+      "position": {
+        "x": 18.95,
+        "y": 23.0
+      },
+      "attributes": {
+        "process_time": "00:00:55",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Trim-set consolidation and release"
+      }
+    },
+    {
+      "name": "C TB 1",
+      "class": "Roller conveyor",
+      "stream": 93,
+      "position": {
+        "x": 15.95,
+        "y": 23.0
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.6,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "description": "Trim buffer",
+        "path": [
+          {
+            "straight": 1.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "X TB corner 1",
+      "class": "Cross transfer",
+      "stream": 94,
+      "position": {
+        "x": 13.75,
+        "y": 23.0
+      },
+      "attributes": {
+        "exits": {
+          "left": [
+            "Trim set consumed"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C TB 2",
+      "class": "Roller conveyor",
+      "stream": 95,
+      "position": {
+        "x": 13.75,
+        "y": 23.6
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 19.5,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 90.0
+        },
+        "description": "Trim buffer",
+        "path": [
+          {
+            "straight": 19.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "X TB corner 2",
+      "class": "Cross transfer",
+      "stream": 96,
+      "position": {
+        "x": 13.75,
+        "y": 43.7
+      },
+      "attributes": {
+        "exits": {
+          "front": [
+            "Trim set consumed"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C TB 3",
+      "class": "Roller conveyor",
+      "stream": 97,
+      "position": {
+        "x": 14.35,
+        "y": 43.7
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 10.9,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "description": "Trim buffer",
+        "path": [
+          {
+            "straight": 10.9
+          }
+        ]
+      }
+    },
+    {
+      "name": "Trim set consumed",
+      "class": "Drain",
+      "stream": 98,
+      "position": {
+        "x": 25.75,
+        "y": 43.7
+      },
+      "attributes": {
+        "description": "Marriage point: the trim set is lifted onto the frame at M01. Kept paused until M01 asks for one.",
+        "on_entry": {
+          "code": {
+            "function": "seat_marriage.taken",
+            "with": {
+              "station": "M01"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "M01",
+      "class": "Production station",
+      "stream": 99,
+      "position": {
+        "x": 25.25,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Frame/trim retrieval and configuration match (marriage)",
+        "on_entry": {
+          "code": {
+            "function": "seat_marriage.marry",
+            "with": {
+              "consumed": "Trim set consumed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "C M01-M02",
+      "class": "Roller conveyor",
+      "stream": 100,
+      "position": {
+        "x": 28.25,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.88,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 4.88
+          }
+        ]
+      }
+    },
+    {
+      "name": "M02",
+      "class": "Production station",
+      "stream": 101,
+      "position": {
+        "x": 36.63,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Cushion-to-frame installation"
+      }
+    },
+    {
+      "name": "C M02-M03",
+      "class": "Roller conveyor",
+      "stream": 102,
+      "position": {
+        "x": 40.13,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.88,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 4.88
+          }
+        ]
+      }
+    },
+    {
+      "name": "M03",
+      "class": "Production station",
+      "stream": 103,
+      "position": {
+        "x": 48.51,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Backrest-to-frame installation"
+      }
+    },
+    {
+      "name": "C M03-M04",
+      "class": "Roller conveyor",
+      "stream": 104,
+      "position": {
+        "x": 52.01,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.88,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 4.88
+          }
+        ]
+      }
+    },
+    {
+      "name": "M04",
+      "class": "Production station",
+      "stream": 105,
+      "position": {
+        "x": 60.39,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Recliner, drive and mechanism connections"
+      }
+    },
+    {
+      "name": "C M04-M05",
+      "class": "Roller conveyor",
+      "stream": 106,
+      "position": {
+        "x": 63.89,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.88,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 4.88
+          }
+        ]
+      }
+    },
+    {
+      "name": "M05",
+      "class": "Production station",
+      "stream": 107,
+      "position": {
+        "x": 72.27,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Airbag/safety-component installation"
+      }
+    },
+    {
+      "name": "C M05-M06",
+      "class": "Roller conveyor",
+      "stream": 108,
+      "position": {
+        "x": 75.77,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 4.88,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 4.88
+          }
+        ]
+      }
+    },
+    {
+      "name": "M06",
+      "class": "Production station",
+      "stream": 109,
+      "position": {
+        "x": 84.15,
+        "y": 40.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Harness routing and electrical connector mating"
+      }
+    },
+    {
+      "name": "C M06 out",
+      "class": "Roller conveyor",
+      "stream": 110,
+      "position": {
+        "x": 87.65,
+        "y": 40.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "X M corner 1",
+      "class": "Cross transfer",
+      "stream": 111,
+      "position": {
+        "x": 89.45,
+        "y": 40.5
+      },
+      "attributes": {
+        "exits": {
+          "right": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "C M06 down",
+      "class": "Roller conveyor",
+      "stream": 112,
+      "position": {
+        "x": 89.45,
+        "y": 39.9
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 7.8,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 270.0
+        },
+        "path": [
+          {
+            "straight": 7.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "X M corner 2",
+      "class": "Cross transfer",
+      "stream": 113,
+      "position": {
+        "x": 89.45,
+        "y": 31.5
+      },
+      "attributes": {
+        "exits": {
+          "back": [
+            "Finished seats"
+          ]
+        }
+      }
+    },
+    {
+      "name": "M10",
+      "class": "Production station",
+      "stream": 114,
+      "position": {
+        "x": 55.85,
+        "y": 31.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 1.8
+        },
+        "description": "Appearance inspection, label and outfeed"
+      }
+    },
+    {
+      "name": "M09",
+      "class": "Production station",
+      "stream": 115,
+      "position": {
+        "x": 64.78,
+        "y": 31.5
+      },
+      "attributes": {
+        "process_time": "00:00:57",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 1.8
+        },
+        "description": "Electrical/heater/sensor functional test"
+      }
+    },
+    {
+      "name": "M08",
+      "class": "Production station",
+      "stream": 116,
+      "position": {
+        "x": 74.72,
+        "y": 31.5
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 1.8
+        },
+        "description": "Powered travel, recline and adjustment function test"
+      }
+    },
+    {
+      "name": "M07",
+      "class": "Production station",
+      "stream": 117,
+      "position": {
+        "x": 84.15,
+        "y": 31.5
+      },
+      "attributes": {
+        "process_time": "00:00:59",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 1.8
+        },
+        "description": "Final fastening and data confirmation"
+      }
+    },
+    {
+      "name": "C M06-M07",
+      "class": "Roller conveyor",
+      "stream": 118,
+      "position": {
+        "x": 88.85,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.2,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.2
+          }
+        ]
+      }
+    },
+    {
+      "name": "C M07-M08",
+      "class": "Roller conveyor",
+      "stream": 119,
+      "position": {
+        "x": 80.65,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.93,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.93
+          }
+        ]
+      }
+    },
+    {
+      "name": "C M08-M09",
+      "class": "Roller conveyor",
+      "stream": 120,
+      "position": {
+        "x": 70.72,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.93,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.93
+          }
+        ]
+      }
+    },
+    {
+      "name": "C M09-M10",
+      "class": "Roller conveyor",
+      "stream": 121,
+      "position": {
+        "x": 60.78,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.93,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "path": [
+          {
+            "straight": 1.93
+          }
+        ]
+      }
+    },
+    {
+      "name": "C seat outfeed",
+      "class": "Roller conveyor",
+      "stream": 122,
+      "position": {
+        "x": 52.85,
+        "y": 31.5
+      },
+      "attributes": {
+        "dimensions": {
+          "length": 1.5,
+          "width": 1.2,
+          "height": 0.8,
+          "rotation_degrees": 180.0
+        },
+        "description": "Finished-seat outfeed",
+        "path": [
+          {
+            "straight": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "Finished seats",
+      "class": "Drain",
+      "stream": 123,
+      "position": {
+        "x": 50.85,
+        "y": 31.5
+      },
+      "attributes": {
+        "description": "Conforming finished seats leave the system"
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "Frame carriers",
+      "to": "C FR return",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C FR return",
+      "to": "X FR return corner",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X FR return corner",
+      "to": "C F01 in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C F01 in",
+      "to": "F01",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F01",
+      "to": "C F01-F02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F01-F02",
+      "to": "F02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F02",
+      "to": "C F02-F03",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F02-F03",
+      "to": "X F03 split",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X F03 split",
+      "to": "C F03 A in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "X F03 split",
+      "to": "C F03 B branch",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C F03 A in",
+      "to": "F03A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F03A",
+      "to": "C F03 A out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F03 A out",
+      "to": "X F03 merge",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "C F03 B branch",
+      "to": "X F03B in",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X F03B in",
+      "to": "C F03 B in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C F03 B in",
+      "to": "F03B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F03B",
+      "to": "C F03 B out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F03 B out",
+      "to": "X F03B out",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X F03B out",
+      "to": "C F03 B back",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C F03 B back",
+      "to": "X F03 merge",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "X F03 merge",
+      "to": "C F03-F04",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C F03-F04",
+      "to": "X F04 split",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X F04 split",
+      "to": "C F04 A in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "X F04 split",
+      "to": "C F04 B branch",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C F04 A in",
+      "to": "F04A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F04A",
+      "to": "C F04 A out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F04 A out",
+      "to": "X F04 merge",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "C F04 B branch",
+      "to": "X F04B in",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X F04B in",
+      "to": "C F04 B in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C F04 B in",
+      "to": "F04B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F04B",
+      "to": "C F04 B out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F04 B out",
+      "to": "X F04B out",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X F04B out",
+      "to": "C F04 B back",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C F04 B back",
+      "to": "X F04 merge",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "X F04 merge",
+      "to": "C F04 down",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C F04 down",
+      "to": "X F leg2 corner",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X F leg2 corner",
+      "to": "C F04-F05",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "back"
+    },
+    {
+      "from": "C F04-F05",
+      "to": "F05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F05",
+      "to": "C F05-F06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F05-F06",
+      "to": "F06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F06",
+      "to": "C F06-F07",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F06-F07",
+      "to": "F07",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F07",
+      "to": "C F07-F08",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C F07-F08",
+      "to": "F08",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "F08",
+      "to": "C FB 1",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C FB 1",
+      "to": "X FB corner 1",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "front"
+    },
+    {
+      "from": "X FB corner 1",
+      "to": "C FB 2",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C FB 2",
+      "to": "X FB corner 2",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X FB corner 2",
+      "to": "C FB 3",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "back"
+    },
+    {
+      "from": "C FB 3",
+      "to": "X FB corner 3",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "front"
+    },
+    {
+      "from": "X FB corner 3",
+      "to": "C FB 4",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C FB 4",
+      "to": "X FB corner 4",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X FB corner 4",
+      "to": "C FB 5",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C FB 5",
+      "to": "M01",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Trim carriers",
+      "to": "C TR return 1",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C TR return 1",
+      "to": "X TR return corner 1",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "front"
+    },
+    {
+      "from": "X TR return corner 1",
+      "to": "C TR return 2",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C TR return 2",
+      "to": "X TR return corner 2",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X TR return corner 2",
+      "to": "C T01 in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C T01 in",
+      "to": "T01",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T01",
+      "to": "C T01-T02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T01-T02",
+      "to": "X T02 split",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X T02 split",
+      "to": "C T02 A in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "X T02 split",
+      "to": "C T02 B branch",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C T02 A in",
+      "to": "T02A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T02A",
+      "to": "C T02 A out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T02 A out",
+      "to": "X T02 merge",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "C T02 B branch",
+      "to": "X T02B in",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X T02B in",
+      "to": "C T02 B in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C T02 B in",
+      "to": "T02B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T02B",
+      "to": "C T02 B out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T02 B out",
+      "to": "X T02B out",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X T02B out",
+      "to": "C T02 B back",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C T02 B back",
+      "to": "X T02 merge",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "X T02 merge",
+      "to": "C T02-T03",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C T02-T03",
+      "to": "X T03 split",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X T03 split",
+      "to": "C T03 A in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "X T03 split",
+      "to": "C T03 B branch",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C T03 A in",
+      "to": "T03A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T03A",
+      "to": "C T03 A out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T03 A out",
+      "to": "X T03 merge",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "C T03 B branch",
+      "to": "X T03B in",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X T03B in",
+      "to": "C T03 B in",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C T03 B in",
+      "to": "T03B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T03B",
+      "to": "C T03 B out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T03 B out",
+      "to": "X T03B out",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X T03B out",
+      "to": "C T03 B back",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C T03 B back",
+      "to": "X T03 merge",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "X T03 merge",
+      "to": "C T03 up",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C T03 up",
+      "to": "X T leg2 corner",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X T leg2 corner",
+      "to": "C T03-T04",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "back"
+    },
+    {
+      "from": "C T03-T04",
+      "to": "T04",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T04",
+      "to": "C T04-T05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T04-T05",
+      "to": "T05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T05",
+      "to": "C T05-T06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C T05-T06",
+      "to": "T06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "T06",
+      "to": "C TB 1",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C TB 1",
+      "to": "X TB corner 1",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "front"
+    },
+    {
+      "from": "X TB corner 1",
+      "to": "C TB 2",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "C TB 2",
+      "to": "X TB corner 2",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "right"
+    },
+    {
+      "from": "X TB corner 2",
+      "to": "C TB 3",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "C TB 3",
+      "to": "Trim set consumed",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M01",
+      "to": "C M01-M02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M01-M02",
+      "to": "M02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M02",
+      "to": "C M02-M03",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M02-M03",
+      "to": "M03",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M03",
+      "to": "C M03-M04",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M03-M04",
+      "to": "M04",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M04",
+      "to": "C M04-M05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M04-M05",
+      "to": "M05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M05",
+      "to": "C M05-M06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M05-M06",
+      "to": "M06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M06",
+      "to": "C M06 out",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M06 out",
+      "to": "X M corner 1",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "X M corner 1",
+      "to": "C M06 down",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "C M06 down",
+      "to": "X M corner 2",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "left"
+    },
+    {
+      "from": "X M corner 2",
+      "to": "C M06-M07",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "back"
+    },
+    {
+      "from": "M10",
+      "to": "C seat outfeed",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M09",
+      "to": "C M09-M10",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M08",
+      "to": "C M08-M09",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "M07",
+      "to": "C M07-M08",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M06-M07",
+      "to": "M07",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M07-M08",
+      "to": "M08",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M08-M09",
+      "to": "M09",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C M09-M10",
+      "to": "M10",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "C seat outfeed",
+      "to": "Finished seats",
+      "exit": 1,
+      "entrance": 1
+    }
+  ],
+  "hooks": {
+    "after_init": {
+      "code": {
+        "function": "seat_marriage.start",
+        "with": {
+          "consumed": "Trim set consumed"
+        }
+      }
+    }
+  },
+  "requests": [
+    {
+      "id": "r1",
+      "words": "build simulation model for this. [...] For technical availability you can assume 97% for every station and 600s MTTR. You must take the facility layout and station dimensions into account. Try to use as  little space as possible to achieve the target output. Curves are not allowed, only crossconveyors",
+      "agent": "claude-code",
+      "restatement": "Without failures the line runs at the 60 s pitch (60 seats/h) with one trim set married per seat. With 97 % availability and 600 s MTTR at every station it delivers at least 48 conforming seats per scheduled hour (scrap/rework not modelled), and every station stays above 90 % availability (spec §7). Floor space and 'no curves' are checked by the layout itself, not by a line.",
+      "drafts": [
+        {
+          "id": "pitch",
+          "text": "Finished seats.throughput_per_hour since start >= 59.9/h",
+          "source": "Spec §3: 60 s nominal pitch",
+          "length": "1d 00:00:00",
+          "warm_up": "04:00:00"
+        },
+        {
+          "id": "marriage",
+          "text": "Trim set consumed.throughput_per_hour since start >= 59.9/h",
+          "source": "Spec §4.3: one trim set per frame",
+          "length": "1d 00:00:00",
+          "warm_up": "04:00:00"
+        },
+        {
+          "id": "net-output",
+          "text": "Finished seats.throughput_per_hour since start >= 48/h",
+          "stage": "validation",
+          "source": "Spec §3 and §8: minimum net output",
+          "length": "20d 00:00:00",
+          "warm_up": "1d 00:00:00",
+          "observations": 20
+        },
+        {
+          "id": "station-availability",
+          "text": "every Production station.availability since start > 90%",
+          "stage": "validation",
+          "source": "Spec §7",
+          "length": "20d 00:00:00",
+          "warm_up": "1d 00:00:00",
+          "observations": 20
+        }
+      ],
+      "thread": [
+        {
+          "at": "2026-12-07T16:09:32Z",
+          "by": "user",
+          "answer": "accept"
+        }
+      ],
+      "state": "accepted"
+    }
+  ],
+  "expectations": [
+    {
+      "id": "pitch",
+      "text": "Finished seats.throughput_per_hour since start >= 59.9/h",
+      "source": "Spec §3: 60 s nominal pitch",
+      "request": "r1",
+      "length": "1d 00:00:00",
+      "warm_up": "04:00:00"
+    },
+    {
+      "id": "marriage",
+      "text": "Trim set consumed.throughput_per_hour since start >= 59.9/h",
+      "source": "Spec §4.3: one trim set per frame",
+      "request": "r1",
+      "length": "1d 00:00:00",
+      "warm_up": "04:00:00"
+    },
+    {
+      "id": "net-output",
+      "text": "Finished seats.throughput_per_hour since start >= 48/h",
+      "stage": "validation",
+      "source": "Spec §3 and §8: minimum net output",
+      "request": "r1",
+      "length": "20d 00:00:00",
+      "warm_up": "1d 00:00:00",
+      "observations": 20
+    },
+    {
+      "id": "station-availability",
+      "text": "every Production station.availability since start > 90%",
+      "stage": "validation",
+      "source": "Spec §7",
+      "request": "r1",
+      "length": "20d 00:00:00",
+      "warm_up": "1d 00:00:00",
+      "observations": 20
+    }
+  ]
+}

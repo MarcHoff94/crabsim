@@ -52,6 +52,7 @@ use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, Next
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
+use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -420,6 +421,7 @@ fn main() {
             several_folds: Folds::default(),
             validation: None,
             window_bar: WindowBar::default(),
+            code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
             paths: Paths::default(),
             model_generation: 0,
             overlay: None,
@@ -1129,6 +1131,8 @@ struct Ui {
     validation: Option<Result<Vec<crabsim_ui::workspace::Issue>, String>>,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
+    /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
+    code: Code,
     /// The Paths tab's views and routes.
     paths: Paths,
     /// Counts the models the window has used, so what was worked out for an earlier one is
@@ -1544,7 +1548,10 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     let wall = ui.clock.elapsed();
     let ui = &mut *ui;
     {
-        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).collect();
+        // The open code windows' files too, so one changed by an agent shows at once (spec issue
+        // 339, F2).
+        let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
+        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).collect();
         let mut watching = watched.0.lock().expect("the watched paths' lock is never poisoned");
         if *watching != files {
             *watching = files;
@@ -2555,6 +2562,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut models_asked = None;
     let mut class_asked = None;
     let mut macros_asked = None;
+    let mut code_asked = None;
     let mut theme_asked = None;
     let mut status_asked = false;
     let building = ui.view.allows_building();
@@ -2590,10 +2598,13 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         panel.weak("No models folder is open.");
                     }
                     Place::Libraries => {
-                        panel.label(egui::RichText::new("The open model's classes, MU classes and macros. Libraries of their own come after their design round.").weak());
+                        panel.label(egui::RichText::new("The open model's classes, MU classes, code and macros. Libraries of their own come after their design round.").weak());
                         if ui.workspace.opened().is_some() {
                             let selected_class = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
                             class_asked = classes_panel(panel, &ui.workspace.classes(), selected_class, building);
+                        }
+                        if ui.workspace.has_folder() {
+                            code_asked = code_section(panel, ui);
                         }
                         macros_asked = macros_panel(panel, &ui.macros);
                     }
@@ -2605,6 +2616,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                     }
                     Place::Settings => {
                         theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
+                        editor_setting(panel, ui);
                         panel.add_space(10.0);
                         editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                     }
@@ -2783,6 +2795,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }
+    if let Some(key) = code_asked {
+        open_code(ui, key, None);
+    }
     match macros_asked {
         Some(MacroAsk::Run(name)) => {
             ui.keys.open_prompt(PromptKind::Command, format!("@{name} "));
@@ -2895,6 +2910,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let bar_shows = ui.window_bar.shows() && !ui.bottom.maximized();
     let windows_room = if bar_shows { canvas.with_max_y(canvas.max.y - crabsim_ui::window_bar::HEIGHT) } else { canvas };
     object_windows(&ctx, ui, &session, windows_room, wall);
+    code_windows(&ctx, ui, windows_room);
     canvas_menu(&ctx, ui);
     if let Some((line, unseen)) = ui.confirm_macro.clone()
         && let Some(run) = confirm_macro(&ctx, &unseen)
@@ -8035,6 +8051,9 @@ fn open_windows(ui: &Ui) -> Vec<BarOpen> {
     if ui.validation.is_some() {
         open.push(BarOpen::new(BarWindow::Validation, format!("Validate {}", ui.workspace.opened().unwrap_or("the model"))));
     }
+    for window in ui.code.windows.iter() {
+        open.push(BarOpen::new(BarWindow::Code(window.id), window.key.name()));
+    }
     open
 }
 
@@ -8050,6 +8069,7 @@ fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
         BarWindow::Paths => egui::Id::new("paths window"),
         BarWindow::Keys => egui::Id::new("Keys"),
         BarWindow::Validation => egui::Id::new("validation"),
+        BarWindow::Code(id) => code_window_id(id, ui.code.windows.by_id(id).is_some_and(|window| window.maximized)),
     };
     egui::LayerId::new(egui::Order::Middle, id)
 }
@@ -8072,6 +8092,11 @@ fn close_bar_window(ui: &mut Ui, window: BarWindow) {
         BarWindow::Paths => ui.paths_open = false,
         BarWindow::Keys => ui.keys_help = false,
         BarWindow::Validation => ui.validation = None,
+        BarWindow::Code(id) => {
+            if let Some(key) = ui.code.windows.by_id(id).map(|window| window.key.clone()) {
+                ui.code.windows.close(&key);
+            }
+        }
     }
 }
 
@@ -8116,6 +8141,588 @@ fn window_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     }
     for window in close {
         close_bar_window(ui, window);
+    }
+}
+
+/// The code windows and what they share (spec issue 339, F2; ADR 0040): the listing of the user
+/// code `get_code` gives, the builds asked for from the window, the editor command from Settings
+/// and each window's lines highlighted.
+#[derive(Default)]
+struct Code {
+    windows: CodeWindows,
+    /// The modules and their files, read again when the model or the code folders change.
+    listing: Option<Result<Vec<Listed>, String>>,
+    /// The code folders' stamp when the listing was read, and when it was last looked at.
+    listing_stamp: u64,
+    stamp_checked: Option<std::time::Instant>,
+    /// The model the listing and the own code windows are of.
+    model: Option<String>,
+    /// Each open file's size and modified time when it was read, and when they were last looked at.
+    file_stamps: HashMap<CodeKey, Option<(u64, Option<std::time::SystemTime>)>>,
+    files_checked: Option<std::time::Instant>,
+    /// The module being built from the window, and where its thread sends the answer.
+    building: Option<(String, Arc<Mutex<Option<Result<Built, BuildRefused>>>>)>,
+    /// The last build from the window of each of the model's own modules.
+    built: HashMap<String, Built>,
+    /// The command that opens a file in the user's editor, from Settings, kept in `window.json`.
+    editor: Option<String>,
+    /// The Settings field's text while it is changed.
+    editor_typed: Option<String>,
+    /// Each window's lines highlighted: its text's hash, the theme, and a job per line.
+    jobs: HashMap<u64, (u64, bool, Vec<egui::text::LayoutJob>)>,
+}
+
+/// How often the code folders and the open files are looked at for changes, on frames drawn
+/// anyway; the watcher thread wakes an idle window for the open files.
+const CODE_LOOK_EVERY: Duration = Duration::from_millis(700);
+
+/// A code window's size when it first opens.
+const CODE_WINDOW_SIZE: egui::Vec2 = egui::vec2(660.0, 540.0);
+
+/// The egui id of a code window, maximized another window of its own, as an object window's is.
+fn code_window_id(id: u64, maximized: bool) -> egui::Id {
+    if maximized { egui::Id::new(("code window maximized", id)) } else { egui::Id::new(("code window", id)) }
+}
+
+/// Keeps the code windows, the listing and the builds in step with the open model and the files:
+/// another model opening closes the old one's own code windows, the listing is read again when the
+/// code folders change, an open file when it changes, and a finished build is taken in.
+fn follow_the_code(ui: &mut Ui) {
+    let opened = ui.workspace.opened().map(str::to_string);
+    if ui.code.model != opened {
+        ui.code.windows.retain(|key| !key.own);
+        ui.code.built.clear();
+        ui.code.listing = None;
+        ui.code.model = opened;
+    }
+    let finished = ui.code.building.as_ref().and_then(|(module, answers)| {
+        let answer = answers.lock().expect("the build's answer lock is never poisoned").take();
+        answer.map(|answer| (module.clone(), answer))
+    });
+    if let Some((module, answer)) = finished {
+        ui.code.building = None;
+        let wants_rust = answer == Err(BuildRefused::RustNotAllowed);
+        let note = match answer {
+            Ok(built) => {
+                let words = built.words();
+                let failed = !built.built;
+                ui.code.built.insert(module.clone(), built);
+                ui.code.listing = None;
+                (words, failed)
+            }
+            Err(refused) => (refused.words(), true),
+        };
+        for window in ui.code.windows.iter_mut().filter(|window| window.key.module == module && window.key.buildable()) {
+            window.note = Some(note.clone());
+            window.wants_rust = wants_rust;
+        }
+    }
+    let due = |at: Option<std::time::Instant>| at.is_none_or(|at| at.elapsed() >= CODE_LOOK_EVERY);
+    if !ui.code.windows.is_empty() && due(ui.code.files_checked) {
+        ui.code.files_checked = Some(std::time::Instant::now());
+        for key in ui.code.windows.keys() {
+            let stamp = ui.workspace.code_path(&key).and_then(|path| stamp_of(&path));
+            let known = ui.code.file_stamps.get(&key).copied();
+            if known != Some(stamp) {
+                ui.code.file_stamps.insert(key.clone(), stamp);
+                if known.is_some() {
+                    let read = ui.workspace.code_text(&key);
+                    if let Some(window) = ui.code.windows.get_mut(&key) {
+                        window.read(read);
+                    }
+                }
+            }
+        }
+        ui.code.file_stamps.retain(|key, _| ui.code.windows.is_open(key));
+    }
+    if ui.code.listing.is_some() && due(ui.code.stamp_checked) {
+        ui.code.stamp_checked = Some(std::time::Instant::now());
+        if ui.workspace.code_stamp() != ui.code.listing_stamp {
+            ui.code.listing = None;
+        }
+    }
+}
+
+/// The code listing, read through `get_code` when it isn't yet.
+fn code_listing(ui: &mut Ui) -> &Result<Vec<Listed>, String> {
+    if ui.code.listing.is_none() {
+        ui.code.listing_stamp = ui.workspace.code_stamp();
+        ui.code.stamp_checked = Some(std::time::Instant::now());
+        ui.code.listing = Some(ui.workspace.code_listing());
+    }
+    ui.code.listing.as_ref().expect("read above")
+}
+
+/// Opens `key`'s code window, or brings it forward, going to `line` (from 1) if given.
+fn open_code(ui: &mut Ui, key: CodeKey, line: Option<usize>) {
+    let Ui { code, workspace, .. } = ui;
+    let window = code.windows.open(key.clone(), || workspace.code_text(&key));
+    if let Some(line) = line {
+        window.go_to_line(line);
+    }
+}
+
+/// The Libraries panel's Code section: each module of the user code with its source files, the
+/// model's own first, each file opening its code window on a click.
+fn code_section(panel: &mut egui::Ui, ui: &mut Ui) -> Option<CodeKey> {
+    let mut chosen = None;
+    panel.add_space(10.0);
+    panel.horizontal(|row| {
+        row.heading("Code").on_hover_text("The model's own code modules, those shared in code/ and the libraries' code. A file opens read-only in a code window.");
+    });
+    let open: Vec<CodeKey> = ui.code.windows.keys();
+    let no_model = ui.workspace.opened().is_none();
+    match code_listing(ui) {
+        Err(why) => {
+            panel.colored_label(c32(pal().problem), why.as_str());
+        }
+        Ok(listed) if listed.is_empty() && no_model => {
+            panel.weak("Open a model to see its own code.");
+        }
+        Ok(listed) if listed.is_empty() => {
+            panel.weak("No code yet. An agent writes the model's own code with write_code.");
+        }
+        Ok(listed) => {
+            for module in listed {
+                let header = egui::RichText::new(module.heading()).strong();
+                let header = panel.label(header);
+                match &module.problem {
+                    Some(problem) => header.on_hover_text(problem.as_str()),
+                    None => header.on_hover_text(format!("{} code", capitalised(module.key("").whose()))),
+                };
+                panel.indent(("code module", &module.module, module.version), |files| {
+                    for file in module.files() {
+                        let key = module.key(file);
+                        let shown = open.contains(&key);
+                        if files.selectable_label(shown, egui::RichText::new(file).monospace()).on_hover_text("Open it read-only in a code window").clicked() {
+                            chosen = Some(key);
+                        }
+                    }
+                    if module.more_sources {
+                        files.weak("… more files than listed");
+                    }
+                });
+            }
+        }
+    }
+    chosen
+}
+
+fn capitalised(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// The Settings panel's Code section: the command Open in my editor runs, the operating system's
+/// own program for a file while it is empty.
+fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
+    panel.add_space(10.0);
+    panel.label(egui::RichText::new("Code").strong());
+    panel.label(egui::RichText::new("Open in my editor runs this, with {file} and {line} put in. Empty, your system's program for the file opens it.").weak());
+    let mut typed = ui.code.editor_typed.clone().unwrap_or_else(|| ui.code.editor.clone().unwrap_or_default());
+    let field = panel.add(egui::TextEdit::singleline(&mut typed).font(egui::TextStyle::Monospace).hint_text("code -g {file}:{line}").desired_width(f32::INFINITY));
+    let field = field.on_hover_text("Such as code -g {file}:{line} for VS Code. Kept for every models folder.");
+    if field.changed() {
+        ui.code.editor_typed = Some(typed.clone());
+    }
+    if field.lost_focus() && ui.code.editor_typed.is_some() {
+        ui.code.editor_typed = None;
+        let command = Some(typed.trim().to_string()).filter(|command| !command.is_empty());
+        if command != ui.code.editor {
+            ui.code.editor = command;
+            if let Some(file) = &ui.remembered_file
+                && let Err(error) = crabsim_ui::code_window::write_editor(file, ui.code.editor.as_deref())
+            {
+                ui.build_error = Some(format!("The editor command couldn't be kept for next time: {error}"));
+            }
+        }
+    }
+}
+
+/// Opens a code window's file in the user's editor, at the line gone to.
+fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
+    let path = ui.workspace.code_path(key).ok_or("the file's place isn't known: open its model first")?;
+    let line = ui.code.windows.get(key).and_then(|window| window.marked).map_or(1, |line| line + 1);
+    let (program, words) = crabsim_ui::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
+    let mut command = std::process::Command::new(&program);
+    command.args(&words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        // `cmd /C start` without a console window of its own flashing up.
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.spawn().map_err(|error| format!("{program} couldn't be started: {error}. Set the editor command in Settings"))?;
+    Ok(match &ui.code.editor {
+        Some(_) => format!("Opened in {program}"),
+        None => "Opened with your system's program for it".to_string(),
+    })
+}
+
+/// Starts building `module` of the open model's own code, the answer coming back to
+/// `follow_the_code` and waking the window.
+fn build_module(ui: &mut Ui, module: &str) -> Result<(), String> {
+    if ui.code.building.is_some() {
+        return Err("A build is going: wait for it to end".to_string());
+    }
+    let answers = Arc::new(Mutex::new(None));
+    let send = answers.clone();
+    let waker = ui.waker.clone();
+    ui.workspace.build_code(module, move |answer| {
+        *send.lock().expect("the build's answer lock is never poisoned") = Some(answer);
+        if let Some(waker) = waker {
+            waker();
+        }
+    })?;
+    ui.code.building = Some((module.to_string(), answers));
+    Ok(())
+}
+
+/// What a code window asked for this frame.
+enum CodeAsk {
+    Close,
+    Build,
+    Editor,
+    /// Allows installing Rust, for good or for this models folder, then builds.
+    AllowRust(bool),
+}
+
+/// Draws every open code window: floating, stacking and maximizable as object windows are, each
+/// with its title row, its tools (go to line, fold, Build, Open in my editor), its last build's
+/// problems and its lines, read-only.
+fn code_windows(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
+    follow_the_code(ui);
+    if ui.code.windows.is_empty() {
+        return;
+    }
+    let raise = ui.code.windows.take_raise();
+    let building = ui.code.building.as_ref().map(|(module, _)| module.clone());
+    let mut asked: Vec<(CodeKey, CodeAsk)> = Vec::new();
+    let first_place = egui::pos2(canvas.left() + 24.0, canvas.top() + 16.0);
+    let Ui { code, .. } = ui;
+    let Code { windows, built, jobs, .. } = code;
+    for (index, window) in windows.iter_mut().enumerate() {
+        let id = window.id;
+        let mut frame = egui::Window::new(window.key.name()).title_bar(false).id(code_window_id(id, window.maximized));
+        frame = if window.maximized {
+            frame.fixed_rect(canvas)
+        } else {
+            let step = 28.0 * (index % 8) as f32;
+            frame.default_pos(first_place + egui::vec2(step, step)).default_size(CODE_WINDOW_SIZE)
+        };
+        window.placed = true;
+        let built = built.get(&window.key.module).filter(|_| window.key.buildable());
+        let shown = frame.resizable(!window.maximized).vscroll(false).show(ctx, |area| {
+            if let Some(ask) = code_window_title(area, window, building.as_deref(), built) {
+                asked.push((window.key.clone(), ask));
+            }
+            let lines = code_line_jobs(area, window, jobs);
+            code_lines(area, window, built, &lines);
+        });
+        if raise.as_ref() == Some(&window.key)
+            && let Some(shown) = &shown
+        {
+            ctx.move_to_top(shown.response.layer_id);
+        }
+    }
+    for (key, ask) in asked {
+        let note = match ask {
+            CodeAsk::Close => {
+                ui.code.windows.close(&key);
+                continue;
+            }
+            // The spinner beside Build says it is going.
+            CodeAsk::Build => match build_module(ui, &key.module) {
+                Ok(()) => {
+                    if let Some(window) = ui.code.windows.get_mut(&key) {
+                        window.note = None;
+                    }
+                    continue;
+                }
+                Err(why) => Err(why),
+            },
+            CodeAsk::AllowRust(for_good) => ui.workspace.allow_rust(for_good).and_then(|()| build_module(ui, &key.module)).map(|()| format!("Installing Rust and building {}: the first time takes a few minutes", key.module)),
+            CodeAsk::Editor => open_in_editor(ui, &key),
+        };
+        if let Some(window) = ui.code.windows.get_mut(&key) {
+            window.note = Some(match note {
+                Ok(words) => (words, false),
+                Err(why) => (why, true),
+            });
+        }
+    }
+}
+
+/// A code window's title row and tools: its file's name and where it is, Maximize or Restore and
+/// close; then go to line, Fold all and Unfold all, Build for the model's own code and Open in my
+/// editor; then what the last of them did, and the last build's problems in this file as links to
+/// their lines.
+fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Option<&str>, built: Option<&Built>) -> Option<CodeAsk> {
+    let mut ask = None;
+    area.horizontal(|row| {
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            if row.small_button("\u{d7}").on_hover_text("Close this code window").clicked() {
+                ask = Some(CodeAsk::Close);
+            }
+            let (words, hint) = if window.maximized { ("Restore", "Back to its place and size") } else { ("Maximize", "Fill the canvas's area") };
+            if row.small_button(words).on_hover_text(hint).clicked() {
+                window.maximized = !window.maximized;
+            }
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                row.add(egui::Label::new(egui::RichText::new(window.key.name()).strong().size(theme::TEXT_SIZE + 2.0)).selectable(false));
+                row.add(egui::Label::new(egui::RichText::new(window.key.place()).weak()).truncate().selectable(false))
+                    .on_hover_text(format!("{}, {} code. Read-only: an agent or your own editor changes it.", window.key.place(), window.key.whose()));
+            });
+        });
+    });
+    area.horizontal(|row| {
+        row.label("Go to");
+        let field = row.add(egui::TextEdit::singleline(&mut window.go_to).id_salt(("code go to", window.id)).hint_text("line").desired_width(56.0));
+        let field = field.on_hover_text("Type a line, or line:column, and press Enter.");
+        if field.lost_focus() && row.input(|input| input.key_pressed(egui::Key::Enter)) && !window.go_to.trim().is_empty() {
+            window.note = match window.go_to_typed() {
+                Ok(_) => None,
+                Err(why) => Some((why, true)),
+            };
+        }
+        row.separator();
+        let any_folds = !window.folds().is_empty();
+        if row.add_enabled(any_folds, egui::Button::new("Fold all")).on_hover_text("Fold every block, so the file shows its items one a line.").clicked() {
+            window.fold_all();
+        }
+        if row.add_enabled(any_folds, egui::Button::new("Unfold all")).on_hover_text("Show every line again.").clicked() {
+            window.unfold_all();
+        }
+        row.separator();
+        if window.key.buildable() {
+            if building == Some(window.key.module.as_str()) {
+                spinner(row);
+                row.weak("Building…");
+            } else if row
+                .add_enabled(building.is_none(), egui::Button::new("Build"))
+                .on_hover_text("Build this module with crabsim's Rust, its errors shown at their lines.")
+                .on_disabled_hover_text("Another module is building: wait for it to end.")
+                .clicked()
+            {
+                ask = Some(CodeAsk::Build);
+            }
+        }
+        if row.button("Open in my editor").on_hover_text("Open the file in your editor at the line gone to. Settings › Code names the editor.").clicked() {
+            ask = Some(CodeAsk::Editor);
+        }
+    });
+    if let Some(why) = &window.unread {
+        area.colored_label(c32(pal().problem), format!("It can't be read now: {why}"));
+    }
+    if let Some((words, refused)) = &window.note {
+        let colour = if *refused { pal().problem } else { pal().met };
+        area.colored_label(c32(colour), words.as_str());
+    }
+    if window.wants_rust {
+        area.horizontal(|row| {
+            if row.button("Allow for this folder").on_hover_text("crabsim installs its pinned Rust, used for this models folder's code.").clicked() {
+                window.wants_rust = false;
+                ask = Some(CodeAsk::AllowRust(false));
+            }
+            if row.button("Allow for good").on_hover_text("crabsim installs its pinned Rust, used for every models folder's code.").clicked() {
+                window.wants_rust = false;
+                ask = Some(CodeAsk::AllowRust(true));
+            }
+        });
+    }
+    if let Some(built) = built {
+        let here: Vec<&crabsim_ui::code_window::Problem> = built.problems_in(&window.key.file).collect();
+        let elsewhere = built.problems.iter().filter(|problem| problem.file.as_deref() != Some(window.key.file.as_str())).count();
+        let mut go = None;
+        egui::ScrollArea::vertical().id_salt(("code problems", window.id)).max_height(110.0).auto_shrink([false, true]).show(area, |list| {
+            for problem in &here {
+                let colour = if problem.error { pal().problem } else { pal().note };
+                let words = format!("{}  {}", problem.line.map_or_else(String::new, |line| format!("line {line}:")), problem.message);
+                let link = list.add(egui::Label::new(egui::RichText::new(words).color(c32(colour))).sense(egui::Sense::click()).wrap());
+                if link.on_hover_text("Go to its line").clicked() {
+                    go = problem.line;
+                }
+            }
+            if elsewhere > 0 {
+                list.weak(format!("{elsewhere} more in other files of {}", window.key.module));
+            }
+        });
+        if let Some(line) = go {
+            window.go_to_line(line);
+        }
+    }
+    area.separator();
+    ask
+}
+
+/// A code window's lines highlighted, a job per line, highlighted again only when its text or
+/// the theme changes. The highlighter is syntect's, through egui_extras. A
+/// token's colour is darkened (or lightened) until it reads against the window's fill, since both
+/// highlighters' light themes draw some tokens too pale.
+fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, jobs: &mut HashMap<u64, (u64, bool, Vec<egui::text::LayoutJob>)>) -> Vec<egui::text::LayoutJob> {
+    use std::hash::{Hash, Hasher};
+    // The style's own theme, not the setting: a theme chosen this frame reaches the style only on
+    // the next, and lines highlighted in between would keep the old theme's colours.
+    let dark = area.style().visuals.dark_mode;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    window.text().hash(&mut hasher);
+    let hash = hasher.finish();
+    if let Some((known, known_dark, lines)) = jobs.get(&window.id)
+        && *known == hash
+        && *known_dark == dark
+    {
+        return lines.clone();
+    }
+    let style = area.style();
+    let font = egui::TextStyle::Monospace.resolve(style);
+    let theme = code_theme(style);
+    let fill = code_background(&style.visuals);
+    let background = [fill.r(), fill.g(), fill.b()];
+    let whole = egui_extras::syntax_highlighting::highlight(area.ctx(), style, &theme, window.text(), window.key.language().extension());
+    let ranges: Vec<std::ops::Range<usize>> = whole.sections.iter().map(|section| section.byte_range.start.0..section.byte_range.end.0).collect();
+    let by_line = crabsim_ui::code_window::sections_by_line(&whole.text, &ranges);
+    let line_ranges = crabsim_ui::code_window::line_ranges(&whole.text);
+    let lines: Vec<egui::text::LayoutJob> = line_ranges
+        .iter()
+        .zip(by_line)
+        .map(|(range, sections)| {
+            let text = &whole.text[range.clone()];
+            let mut job = egui::text::LayoutJob { text: text.to_string(), ..Default::default() };
+            job.wrap.max_width = f32::INFINITY;
+            for (part, index) in sections {
+                let mut format = whole.sections[index].format.clone();
+                format.font_id = font.clone();
+                if format.color.a() == 255 {
+                    let [r, g, b] = crabsim_ui::code_window::readable([format.color.r(), format.color.g(), format.color.b()], background, crabsim_ui::code_window::code_contrast(dark));
+                    format.color = egui::Color32::from_rgb(r, g, b);
+                }
+                job.sections.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: egui::text::ByteIndex(part.start)..egui::text::ByteIndex(part.end), format });
+            }
+            if job.sections.is_empty() && !text.is_empty() {
+                job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color: c32(pal().text), ..Default::default() });
+                job.text = text.to_string();
+            }
+            job
+        })
+        .collect();
+    jobs.insert(window.id, (hash, dark, lines.clone()));
+    lines
+}
+
+/// The ground code is drawn on: white on the light theme, where the window's grey cost the
+/// highlighter's colours their contrast, and the darkest ground on the dark one.
+fn code_background(visuals: &egui::Visuals) -> egui::Color32 {
+    if visuals.dark_mode { visuals.extreme_bg_color } else { egui::Color32::WHITE }
+}
+
+/// The highlighter's colours for the window's theme: syntect's Ocean (dark) and InspiredGitHub
+/// (light) themes, which egui_extras sets only through its serde form.
+fn code_theme(style: &egui::Style) -> egui_extras::syntax_highlighting::CodeTheme {
+    let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(style);
+    let Ok(mut value) = serde_json::to_value(&theme) else { return theme };
+    value["syntect_theme"] = serde_json::json!(if style.visuals.dark_mode { "Base16OceanDark" } else { "InspiredGitHub" });
+    serde_json::from_value(value).unwrap_or(theme)
+}
+
+/// A code window's lines under its tools: a gutter with each line's number, a mark at a line
+/// with a build problem and a triangle where a block folds, then the line, a folded block's
+/// first line ending in how many lines it hides; each problem's message under its line. Lines out
+/// of sight are only counted, so a long file costs only what shows.
+fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built>, lines: &[egui::text::LayoutJob]) {
+    let font = egui::TextStyle::Monospace.resolve(area.style());
+    let row_height = (area.ctx().fonts_mut(|fonts| fonts.row_height(&font)) * 1.3).round();
+    let digit = area.ctx().fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+    let digits = window.line_count().max(1).to_string().len() as f32;
+    let gutter = 10.0 + digits * digit + 8.0 + 16.0;
+    let problems: Vec<&crabsim_ui::code_window::Problem> = built.map(|built| built.problems_in(&window.key.file).filter(|problem| problem.line.is_some()).collect()).unwrap_or_default();
+    let rows = window.rows();
+    let mut toggled = None;
+    let mut scroll_to = window.scroll_to.take();
+    area.painter().rect_filled(area.available_rect_before_wrap(), 0.0, code_background(area.visuals()));
+    egui::ScrollArea::both().id_salt(("code lines", window.id)).auto_shrink([false, false]).show(area, |body| {
+        body.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for &number in &rows {
+            let at_line: Vec<&&crabsim_ui::code_window::Problem> = problems.iter().filter(|problem| problem.line == Some(number + 1)).collect();
+            let top = body.cursor().min;
+            let rect = egui::Rect::from_min_size(top, egui::vec2(body.available_width().max(1.0), row_height));
+            if scroll_to == Some(number) {
+                // Up or down only: across the rect is what shows already, so nothing scrolls sideways.
+                body.scroll_to_rect(egui::Rect::from_x_y_ranges(body.clip_rect().x_range(), rect.y_range()), Some(egui::Align::Center));
+                scroll_to = None;
+            }
+            if !body.is_rect_visible(rect.expand2(egui::vec2(0.0, row_height * 4.0))) {
+                body.allocate_space(egui::vec2(1.0, row_height * (1 + at_line.len()) as f32));
+                continue;
+            }
+            let ground = body.painter().add(egui::Shape::Noop);
+            let row_rect = body
+                .allocate_ui_with_layout(egui::vec2(body.available_width(), row_height), egui::Layout::left_to_right(egui::Align::Center), |row| {
+                    row.set_height(row_height);
+                    let (laid, _) = row.allocate_exact_size(egui::vec2(gutter, row_height), egui::Sense::hover());
+                    if let Some(job) = lines.get(number) {
+                        row.add(egui::Label::new(job.clone()).selectable(true).wrap_mode(egui::TextWrapMode::Extend));
+                    }
+                    let fold = window.fold_at(number);
+                    if let Some(fold) = fold.filter(|_| window.is_folded(number)) {
+                        row.add_space(digit);
+                        let chip = egui::RichText::new(format!(" \u{2026} {} line{} ", fold.hidden(), plural(fold.hidden()))).monospace().color(c32(pal().muted)).background_color(c32(pal().raised));
+                        if row.add(egui::Label::new(chip).sense(egui::Sense::click())).on_hover_text("Unfold them").clicked() {
+                            toggled = Some(number);
+                        }
+                    }
+                    // The gutter stays at the window's left edge while long lines scroll sideways
+                    // under it, so a line's number is always beside it.
+                    let gutter_rect = egui::Rect::from_min_size(egui::pos2(laid.left().max(row.clip_rect().left()), laid.top()), laid.size());
+                    let gutter_response = row.interact(gutter_rect, row.id().with(("code gutter", number)), egui::Sense::click());
+                    let painter = row.painter();
+                    painter.rect_filled(gutter_rect, 0.0, row.visuals().window_fill);
+                    if window.marked == Some(number) {
+                        painter.rect_filled(gutter_rect, 0.0, c32(pal().selection).gamma_multiply(0.8));
+                    }
+                    // A folded block marks the worst problem in the lines it hides too.
+                    let last = fold.filter(|_| window.is_folded(number)).map_or(number, |fold| fold.last);
+                    let marked: Vec<&&crabsim_ui::code_window::Problem> = problems.iter().filter(|problem| problem.line.is_some_and(|line| line > number && line <= last + 1) || problem.line == Some(number + 1)).collect();
+                    let worst = marked.iter().find(|problem| problem.error).or(marked.first());
+                    if let Some(problem) = worst {
+                        let colour = if problem.error { pal().problem } else { pal().note };
+                        painter.rect_filled(egui::Rect::from_min_size(gutter_rect.min + egui::vec2(2.0, 3.0), egui::vec2(4.0, row_height - 6.0)), 1.0, c32(colour));
+                    }
+                    let number_colour = if window.marked == Some(number) { pal().text } else { pal().muted };
+                    painter.text(egui::pos2(gutter_rect.left() + 10.0 + digits * digit, gutter_rect.center().y), egui::Align2::RIGHT_CENTER, (number + 1).to_string(), font.clone(), c32(number_colour));
+                    if let Some(fold) = fold {
+                        let folded = window.is_folded(number);
+                        let arrow = if folded { "\u{25b8}" } else { "\u{25be}" };
+                        let colour = if gutter_response.hovered() { pal().text } else { pal().muted };
+                        painter.text(egui::pos2(gutter_rect.right() - 10.0, gutter_rect.center().y), egui::Align2::CENTER_CENTER, arrow, font.clone(), c32(colour));
+                        let hint = if folded { format!("Unfold the {} line{} hidden here", fold.hidden(), plural(fold.hidden())) } else { format!("Fold lines {} to {}", fold.first + 2, fold.last + 1) };
+                        if gutter_response.on_hover_text(hint).clicked() {
+                            toggled = Some(number);
+                        }
+                    }
+                })
+                .response
+                .rect;
+            let full = egui::Rect::from_min_max(egui::pos2(body.min_rect().left(), row_rect.top()), egui::pos2(body.clip_rect().right().max(row_rect.right()), row_rect.bottom()));
+            if window.marked == Some(number) {
+                body.painter().set(ground, egui::Shape::rect_filled(full, 0.0, c32(pal().selection).gamma_multiply(0.8)));
+            } else if let Some(problem) = at_line.first() {
+                let colour = if at_line.iter().any(|problem| problem.error) || problem.error { pal().problem } else { pal().note };
+                body.painter().set(ground, egui::Shape::rect_filled(full, 0.0, c32(colour).gamma_multiply(0.12)));
+            }
+            for problem in at_line {
+                body.allocate_ui_with_layout(egui::vec2(body.available_width(), row_height), egui::Layout::left_to_right(egui::Align::Center), |row| {
+                    row.set_height(row_height);
+                    row.add_space(gutter);
+                    let colour = if problem.error { pal().problem } else { pal().note };
+                    let column = problem.column.map_or_else(String::new, |column| format!(" (column {column})"));
+                    let kind = if problem.error { "error" } else { "warning" };
+                    row.add(egui::Label::new(egui::RichText::new(format!("\u{2514} {kind}{column}: {}", problem.message)).color(c32(colour))).wrap_mode(egui::TextWrapMode::Extend));
+                });
+            }
+        }
+    });
+    if let Some(number) = toggled {
+        window.toggle(number);
     }
 }
 
@@ -8186,6 +8793,10 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
             }
             None
         }
+        PaletteEnter::Act(PaletteAction::OpenCode(key)) => {
+            open_code(ui, key, None);
+            None
+        }
         PaletteEnter::Act(PaletteAction::OpenClass(class)) => {
             let values = ui.workspace.class_attributes(&class);
             ui.class_selected = Some((class.clone(), values));
@@ -8208,6 +8819,10 @@ fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
     if !ui.palette.is_open() {
         return;
     }
+    // The source files are found too, from the code listing.
+    if ui.workspace.has_folder() {
+        let _ = code_listing(ui);
+    }
     let model = ui.workspace.model();
     let objects: Vec<crabsim_ui::palette::Placed> = ui
         .view
@@ -8218,7 +8833,12 @@ fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
     let classes = ui.workspace.classes();
     let class_names: Vec<&str> = classes.iter().filter(|class| !class.built_in).map(|class| class.name.as_str()).collect();
     let results = ui.view.results();
-    let entries = crabsim_ui::palette::entries(&objects, &class_names, results.as_ref());
+    let mut entries = crabsim_ui::palette::entries(&objects, &class_names, results.as_ref());
+    let files: Vec<CodeKey> = match ui.code.listing.as_ref() {
+        Some(Ok(listed)) => listed.iter().flat_map(|module| module.files().into_iter().map(|file| module.key(file))).collect(),
+        _ => Vec::new(),
+    };
+    entries.extend(crabsim_ui::palette::code_entries(&files));
     let listed = crabsim_ui::palette::ranked(&entries, &ui.palette.text);
     // Its keys, taken before the field sees them.
     let (up, down, enter, escape) = ctx.input_mut(|input| {

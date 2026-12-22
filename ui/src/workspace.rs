@@ -261,7 +261,7 @@ struct Read {
 
 pub struct Workspace {
     /// Absent without a folder, or when it couldn't be opened.
-    catalogue: Option<Catalogue>,
+    catalogue: Option<std::sync::Arc<Catalogue>>,
     /// Why there is no folder when one was asked for.
     banner: Option<String>,
     models: Vec<ModelEntry>,
@@ -382,7 +382,7 @@ impl Workspace {
         };
         match Catalogue::open(Settings::new(models, Source::Ui)) {
             Ok(catalogue) => {
-                workspace.catalogue = Some(catalogue);
+                workspace.catalogue = Some(std::sync::Arc::new(catalogue));
                 workspace.refresh();
             }
             Err(error) if error.kind == ErrorKind::FolderInUse => {
@@ -1158,6 +1158,104 @@ impl Workspace {
             .collect()
     }
 
+    /// The code modules the code window can show (spec issue 339, F2), through `get_code`: the
+    /// open model's own first, then those shared in `code/`, then the libraries. None while no
+    /// folder is open; refused, saying why, when `get_code` refuses.
+    pub fn code_listing(&self) -> Result<Vec<crate::code_window::Listed>, String> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Ok(Vec::new()) };
+        let input = self.opened.as_deref().map_or_else(|| json!({}), |path| json!({ "path": path }));
+        let got = catalogue.call("get_code", input).map_err(|error| error.message)?;
+        Ok(crate::code_window::Listed::from_answer(&got))
+    }
+
+    /// A stamp of the code folders that changes when a module or a source file is added, taken
+    /// away or built: the modified times of `code/`, the open model's own code folder, each
+    /// module's folder and its `src/`, and each `.wasm`. Cheap enough to look at every second,
+    /// where reading the listing loads every module.
+    pub fn code_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let Some(catalogue) = self.catalogue.as_ref() else { return 0 };
+        let root = catalogue.folder().root();
+        let code = root.join(crabsim_model::CODE_FOLDER);
+        let mut folders = vec![code.clone(), code.join(crabsim_model::LIBRARIES)];
+        if let Some(model) = &self.opened {
+            folders.push(root.join(crabsim_model::model_code_folder(model)));
+        }
+        folders.extend(std::fs::read_dir(code.join(crabsim_model::LIBRARIES)).into_iter().flatten().flatten().map(|entry| entry.path()));
+        for folder in folders {
+            folder.hash(&mut hasher);
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+            entries.sort();
+            for path in entries.iter().chain(entries.iter().filter(|path| path.is_dir()).map(|path| path.join("src")).collect::<Vec<_>>().iter()) {
+                path.hash(&mut hasher);
+                std::fs::metadata(path).ok().and_then(|metadata| metadata.modified().ok()).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    /// A source file's whole text, through `get_code`, which gives it 64 KB at a time.
+    pub fn code_text(&self, key: &crate::code_window::CodeKey) -> Result<String, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let mut text = String::new();
+        let mut from_line = 1;
+        loop {
+            let mut input = json!({ "module": key.module, "file": key.file, "from_line": from_line });
+            if key.own {
+                input["path"] = json!(self.opened.as_deref().ok_or("the model whose code it is isn't open")?);
+            }
+            if let Some(version) = key.version {
+                input["version"] = json!(version);
+            }
+            let got = catalogue.call("get_code", input).map_err(|error| error.message)?;
+            text.push_str(got["source"]["text"].as_str().unwrap_or_default());
+            match got["source"]["next_line"].as_u64() {
+                Some(next) if next as usize > from_line => from_line = next as usize,
+                _ => return Ok(text),
+            }
+        }
+    }
+
+    /// Where a source file is on disk, to open it in the user's editor and to notice it changing.
+    pub fn code_path(&self, key: &crate::code_window::CodeKey) -> Option<PathBuf> {
+        let catalogue = self.catalogue.as_ref()?;
+        crate::code_window::path_on_disk(catalogue.folder().root(), key, self.opened.as_deref())
+    }
+
+    /// Builds `module` of the open model's own code through `build_code` on a thread of its own,
+    /// since a build takes seconds and installing Rust minutes; `done` is given the answer for
+    /// that module, or why it was refused. Refused at once while no model is open.
+    pub fn build_code(&self, module: &str, done: impl FnOnce(Result<crate::code_window::Built, crate::code_window::BuildRefused>) + Send + 'static) -> Result<(), String> {
+        use crate::code_window::{BuildRefused, Built};
+        let catalogue = self.catalogue.clone().ok_or("no models folder is open")?;
+        let path = self.opened.clone().ok_or("no model file is open")?;
+        let module = module.to_string();
+        std::thread::Builder::new()
+            .name("build code".into())
+            .spawn(move || {
+                let built = catalogue
+                    .call("build_code", json!({ "path": path, "module": module }))
+                    .map_err(|error| match error.kind {
+                        ErrorKind::NotAllowed => BuildRefused::RustNotAllowed,
+                        ErrorKind::Installing => BuildRefused::Said(format!("{}. Build again in a minute", error.message.split(": call build_code again").next().unwrap_or(&error.message))),
+                        _ => BuildRefused::Said(error.message),
+                    })
+                    .and_then(|answer| {
+                        answer["modules"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|built| built["module"].as_str() == Some(module.as_str()))
+                            .map(Built::from_answer)
+                            .ok_or_else(|| BuildRefused::Said(format!("build_code said nothing about `{module}`")))
+                    });
+                done(built);
+            })
+            .map(|_| ())
+            .map_err(|error| format!("the build couldn't start: {error}"))
+    }
+
     /// What an observer on an instance of `class`, or on MU class `class`, can watch (ADR 0038):
     /// an object's state, with the states it can be in, its MUs and a Station's process time; an
     /// MU class's attributes, each with its type and, for text, the texts it can hold. None for a
@@ -1687,7 +1785,7 @@ impl Workspace {
 
     /// The catalogue on the folder, for what the window asks of it.
     pub fn catalogue(&self) -> Option<&Catalogue> {
-        self.catalogue.as_ref()
+        self.catalogue.as_deref()
     }
 }
 
@@ -1926,7 +2024,7 @@ impl Workspace {
 
     /// The agent profiles on the models folder, crabsim's first (ADR 0035).
     pub fn profiles(&self) -> Vec<crabsim_catalogue::Profile> {
-        self.catalogue.as_ref().map(Catalogue::profiles).unwrap_or_default()
+        self.catalogue.as_deref().map(Catalogue::profiles).unwrap_or_default()
     }
 
     /// The profile the chat's agent starts with.

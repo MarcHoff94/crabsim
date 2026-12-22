@@ -117,6 +117,12 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     assert_eq!(stale["kind"], "model_changed", "{stale}");
     ok(&agent, "read_model", json!({ "path": "line.json" }));
 
+    // Nor which versions it keeps where two meet, the user's choice too.
+    let keeping = place.folder.read("line.json").replacen("\"conveyors\": 1", "\"conveyors\": {\"version\": 1, \"kept\": [2]}", 1);
+    let kept = refused(&agent, "write_model", json!({ "path": "line.json", "text": keeping, "overwrite": true }));
+    assert_eq!(kept["kind"], "agreed", "{kept}");
+    assert!(message(&kept).contains("keeps or uses where two meet"), "{kept}");
+
     // The library as the model sees it, and one class's attributes as its file writes them.
     let library = ok(&agent, "get_library", json!({ "path": "line.json", "library": "conveyors" }));
     assert_eq!(library["version"], "1");

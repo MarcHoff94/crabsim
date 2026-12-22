@@ -184,9 +184,12 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         }
     }
     // Which libraries a model uses, and at which versions, changes only by the user's accepting a
-    // request (ADR 0040), since an upgrade rewrites the model.
+    // request (ADR 0040), since an upgrade rewrites the model; so does which versions it keeps
+    // beside them or uses in place of those a library pins, the user's choice where they meet.
     if before.libraries != after.libraries {
         touched.push("changes the libraries the model uses, which only the user's accepting a request with `use_library` does".to_string());
+    } else if before.version_choices != after.version_choices {
+        touched.push("changes which library versions the model keeps or uses where two meet, which is the user's choice".to_string());
     }
     touched
 }

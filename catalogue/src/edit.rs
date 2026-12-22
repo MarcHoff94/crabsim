@@ -1849,9 +1849,10 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         }
         error
     };
+    let had = had_problems(&start, &changes, user, &agent, (&places, &input.path));
     let applied = apply_to(&start, input.changes, user, agent.clone(), (&places, input.path.clone())).map_err(blamed)?;
     if let Err(after) = &applied.model {
-        let new: Vec<crabsim_model::Problem> = after.iter().filter(|problem| !start.problems.iter().any(|had| had.name == problem.name && had.message == problem.message)).cloned().collect();
+        let new: Vec<crabsim_model::Problem> = after.iter().filter(|problem| !had.iter().any(|had| had.name == problem.name && had.message == problem.message)).cloned().collect();
         if !new.is_empty() {
             let mut error = OperationError::invalid_model("the model these changes would make", &new);
             if with_problems {
@@ -1987,15 +1988,36 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
     Ok((edited, applied.also))
 }
 
+/// The draft of `start`'s model that changes are made to.
+fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
+    Draft { model: start.json.clone(), also: AlsoRemoved::default(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new() }
+}
+
+/// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
+/// rename things, the same problems under the new names, those of the file with only its renames
+/// made, so renaming what has a problem isn't refused for it (spec issue 353).
+pub(crate) fn had_problems(start: &Start, changes: &[Change], user: bool, agent: &Option<String>, (places, path): (&LibraryPlaces, &str)) -> Vec<crabsim_model::Problem> {
+    let renames: Vec<Change> = changes.iter().filter(|change| matches!(change, Change::RenameInstance { .. } | Change::RenameClass { .. } | Change::RenameFolder { .. })).cloned().collect();
+    if start.problems.is_empty() || renames.is_empty() {
+        return start.problems.clone();
+    }
+    let mut draft = draft_of(start, user, agent.clone(), (places, path.to_string()));
+    for rename in renames {
+        let _ = draft.apply(rename);
+    }
+    let renamed = crabsim_model::load_with_libraries(&draft.model.to_string(), places).err().unwrap_or_default();
+    start.problems.iter().cloned().chain(renamed).collect()
+}
+
 /// What `changes` make of the file `start` holds, all or nothing: a refusal names every change
 /// that can't apply, with the problems of what the others would make. Whether the result may
 /// have problems is the caller's to say. Nothing is saved.
 pub(crate) fn apply_to(start: &Start, changes: Vec<Change>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<Applied, OperationError> {
-    let folder = places.models_folder.clone();
     for change in &changes {
         revised_since(&start.read, change)?;
     }
-    let mut draft = Draft { model: start.json.clone(), also: AlsoRemoved::default(), user, agent, folder, path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new() };
+    let had = had_problems(start, &changes, user, &agent, (places, &path));
+    let mut draft = draft_of(start, user, agent, (places, path));
     // Every change that can't apply, after which the rest still apply, so the result's own
     // problems can be reported along with them in one go.
     let mut refused = Vec::new();
@@ -2010,7 +2032,7 @@ pub(crate) fn apply_to(start: &Start, changes: Vec<Change>, user: bool, agent: O
         let mut error = OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; ")));
         if let Err(problems) = &model {
             // In a file with problems, only those the other changes would add.
-            let new = problems.iter().filter(|problem| !start.problems.iter().any(|had| had.name == problem.name && had.message == problem.message));
+            let new = problems.iter().filter(|problem| !had.iter().any(|had| had.name == problem.name && had.message == problem.message));
             error.problems = new.map(crate::ModelProblem::from).collect();
             if !error.problems.is_empty() {
                 error.message += ". The problems are those of the model the other changes would make";

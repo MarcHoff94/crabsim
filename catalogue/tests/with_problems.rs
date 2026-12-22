@@ -179,6 +179,41 @@ fn a_rename_in_a_file_with_problems_names_the_lines_it_couldnt_be_carried_into()
     assert_eq!(saved["connections"][1]["to"], "Shipping");
 }
 
+/// A line whose class `Mills/Mill` has a process time that can't be read, `Work` being one, and
+/// whose Station `Test` has one too and is fed from the Drain: three problems, each naming what has
+/// it.
+const NAMED: &str = r#"{"format_version":3,"classes":[
+  {"name":"Mills/Mill","parent":"Station","attributes":{"process_time":"soon"}}],"instances":[
+  {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},
+  {"name":"Work","class":"Mills/Mill","position":{"x":3,"y":0}},
+  {"name":"Test","class":"Station","position":{"x":3,"y":3},"attributes":{"process_time":"soon"}},
+  {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
+  {"from":"In","to":"Work","exit":1,"entrance":1},
+  {"from":"Work","to":"Out","exit":1,"entrance":1},
+  {"from":"Out","to":"Test","exit":1,"entrance":1}]}"#;
+
+#[test]
+fn renaming_what_has_a_problem_keeps_the_problem_under_its_new_name() {
+    let setup = Setup::new("problems-renamed");
+    setup.ok("write_model", json!({ "path": "line.json", "text": NAMED, "overwrite": true }));
+    let before = problems(&setup, "line.json").len();
+    assert!(before >= 2, "{:?}", problems(&setup, "line.json"));
+    for change in [
+        json!({ "change": "rename_instance", "name": "Test", "to": "Check" }),
+        json!({ "change": "rename_class", "name": "Mills/Mill", "to": "Mills/Big mill" }),
+        json!({ "change": "rename_folder", "folder": "Mills", "to": "Machines" }),
+    ] {
+        setup.ok("edit_model", json!({ "path": "line.json", "changes": [change] }));
+        assert_eq!(problems(&setup, "line.json").len(), before, "the same problems after {change}");
+    }
+    let saved = file(&setup, "line.json");
+    assert_eq!(saved["instances"][2]["name"], "Check");
+    assert_eq!(saved["classes"][0]["name"], "Machines/Big mill");
+    // A rename that makes a problem of its own is still refused: a name already taken.
+    let taken = setup.error("edit_model", json!({ "path": "line.json", "changes": [{ "change": "rename_instance", "name": "Check", "to": "Work" }] }));
+    assert!(taken.to_string().contains("Work"), "{taken}");
+}
+
 #[test]
 fn the_reading_operations_answer_from_what_can_be_read() {
     let setup = Setup::new("problems-reading");

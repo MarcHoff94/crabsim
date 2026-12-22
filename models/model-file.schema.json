@@ -1915,6 +1915,10 @@
           "description": "A library version the request asks the model to use (ADR 0040), which accepting the request does: added to `libraries`, or upgraded to from the version in use, the moves it recorded rewriting the model's lines.",
           "$ref": "#/$defs/UseLibraryFile"
         },
+        "grant": {
+          "description": "A library the agent asks the right to edit, in the model's draft of it, while it holds the model's claim, which accepting the request grants.",
+          "$ref": "#/$defs/GrantFile"
+        },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
@@ -2115,6 +2119,21 @@
       "required": [
         "library",
         "version"
+      ]
+    },
+    "GrantFile": {
+      "description": "A request's grant entry (ADR 0040): a library the agent asks the right to edit in the model's draft of it, while it holds the model's claim.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library"
       ]
     },
     "ExpectationFile": {

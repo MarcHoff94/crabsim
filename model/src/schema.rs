@@ -114,6 +114,16 @@ pub struct UseLibraryFile {
     pub version: u32,
 }
 
+/// A request's grant entry (ADR 0040): a library the agent asks the right to edit in the model's
+/// draft of it, while it holds the model's claim.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantFile {
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+}
+
 /// A request's publish entry (spec issue 156): a module of the model's own code to publish as a
 /// library's version.
 #[derive(JsonSchema)]
@@ -249,6 +259,9 @@ pub struct RequestFile {
     /// request does: added to `libraries`, or upgraded to from the version in use, the moves it
     /// recorded rewriting the model's lines.
     pub use_library: Option<UseLibraryFile>,
+    /// A library the agent asks the right to edit, in the model's draft of it, while it holds
+    /// the model's claim, which accepting the request grants.
+    pub grant: Option<GrantFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]

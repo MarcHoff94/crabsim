@@ -150,6 +150,10 @@ struct Claim {
     /// claim lasts while the user reads (spec issue 172's user story 9).
     #[serde(default)]
     awaits_user: u64,
+    /// The libraries the user granted the agent to edit, in this model's drafts of them, while it
+    /// holds this claim (ADR 0040, spec issue 339, PR A2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    libraries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,7 +191,7 @@ impl State {
                 if let Some(process) = old.process {
                     let goal = old.purpose.unwrap_or_default();
                     let hash = self.records.get(path).cloned();
-                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0 });
+                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0, libraries: Vec::new() });
                 }
             }
         }
@@ -408,6 +412,34 @@ impl Editing {
         Ok(())
     }
 
+    /// Grants `library` to the agent holding the claim on `path` whose harness is `client`, for as
+    /// long as it holds the claim (ADR 0040): false when no such agent holds it.
+    pub(crate) fn grant(&mut self, path: &str, client: &str, library: &str) -> bool {
+        let process = self.held.state.files.get(path).and_then(|file| file.claim.as_ref()).map(|claim| claim.process.clone());
+        let Some(process) = process.filter(|process| self.agent(process).is_some_and(|agent| agent.client == client)) else { return false };
+        if let Some(claim) = self.state().files.get_mut(path).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == process)
+            && !claim.libraries.iter().any(|granted| granted == library)
+        {
+            claim.libraries.push(library.to_string());
+        }
+        true
+    }
+
+    /// Whether the asker may change `path`'s draft of `library`: the user always, as for the
+    /// model; an agent while its claim on `path` holds the grant for it.
+    pub(crate) fn may_change_draft(&mut self, path: &str, library: &str) -> Result<(), OperationError> {
+        self.may_change(path)?;
+        let Asker::Agent(me) = &self.asker else { return Ok(()) };
+        let granted = self.held.state.files.get(path).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.process == *me && claim.libraries.iter().any(|granted| granted == library));
+        if granted {
+            return Ok(());
+        }
+        Err(OperationError::new(
+            ErrorKind::NotEditor,
+            format!("you may not edit library `{library}`: ask the user once for the right to, with add_request's `grant`, which lasts while you hold `{path}`'s claim"),
+        ))
+    }
+
     /// Whether the asker is an agent holding its claim on `path`, paused or not.
     pub(crate) fn holds(&self, path: &str) -> bool {
         let Asker::Agent(me) = &self.asker else { return false };
@@ -502,6 +534,7 @@ impl Editing {
                 since: iso(claim.since),
                 last_active: iso(claim.last_active),
                 paused: file.user.is_some(),
+                libraries: claim.libraries.clone(),
             }
         });
         let editor = match (&file.user, &claim) {
@@ -812,6 +845,10 @@ pub struct ClaimView {
     pub last_active: String,
     /// The user has taken the file: the agent may not change it until the user releases it.
     pub paused: bool,
+    /// The libraries the user granted the agent to edit, in this model's drafts of them, while it
+    /// holds this claim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -878,8 +915,9 @@ impl Operation for AdoptModel {
             }
             None => crate::history::forget(catalogue, &input.path),
         }
-        let problems = crate::libraries::load(catalogue, &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
-        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash: crate::edit::model_hash(catalogue, &text), problems })
+        let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
+        let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
+        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems })
     }
 }
 
@@ -954,7 +992,7 @@ impl Operation for ClaimModel {
             }
             None => {
                 let trail = vec![Activity { doing: doing.clone(), since: now }];
-                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, carried: Vec::new(), awaits_user: 0 });
+                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, carried: Vec::new(), awaits_user: 0, libraries: Vec::new() });
             }
         }
         let file = editing.view(&path).expect("just claimed");

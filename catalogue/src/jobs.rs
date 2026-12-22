@@ -858,7 +858,7 @@ pub(crate) struct Prepared {
 /// Reads and checks the model file at `path`, whose text is `text`, with its code.
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
     let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
-    let model = crate::libraries::load(catalogue, text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
+    let model = crate::libraries::load(catalogue, Some(path), text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
     // Its own code modules changed since they were built are built first (spec issue 156, PR 3b-2).
     crate::code_files::build_stale(catalogue, path)?;
     prepare_model(catalogue, path, &format!("`{path}`"), model, changed_outside)
@@ -965,9 +965,12 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     }
     // And which library versions it used (ADR 0040), whose copies the models folder then keeps.
     for linked in &model.linked {
+        // A draft keeps its library.json and a hash of its files, so the run isn't read again
+        // once the draft changed (ADR 0040).
+        let draft = crate::libraries::is_draft(catalogue, &linked.folder).then(|| (linked.library.save(), crate::libraries::draft_hash(&linked.folder)));
         store.connection().execute(
-            "INSERT INTO run_libraries (run, library, version, needed_by) VALUES (?1, ?2, ?3, ?4)",
-            params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by],
+            "INSERT INTO run_libraries (run, library, version, needed_by, draft_file, draft_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],
         )?;
     }
     // The check's first run gives the check its number.
@@ -1040,7 +1043,7 @@ impl Operation for StartRun {
             if !labels.insert(variant.label.as_str()) {
                 return Err(OperationError::invalid_input(format!("variants/{place}: another variant is labelled `{}` too: give each its own label", variant.label)));
             }
-            let model = variant_model(&prepared.model, place, variant, &crate::libraries::places(catalogue))?;
+            let model = variant_model(&prepared.model, place, variant, &crate::libraries::places_for(catalogue, Some(&input.model)))?;
             let what = format!("variant `{}` of `{}`", variant.label, input.model);
             variants.push(prepare_model(catalogue, &input.model, &what, model, prepared.changed_outside)?);
         }

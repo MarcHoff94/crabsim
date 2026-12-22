@@ -60,7 +60,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
-pub use crate::libraries::{installed_root as installed_libraries, BUILT_IN_LIBRARY};
+pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
 pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,

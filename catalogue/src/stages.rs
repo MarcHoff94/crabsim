@@ -53,6 +53,9 @@ struct Finished {
     verdicts: HashMap<String, ExpectationResults>,
     /// The run that judged each line, by id.
     judged_by: HashMap<String, String>,
+    /// A run of it used a library draft: its verdicts show, but no stage rests on a draft, which
+    /// can change under them (ADR 0040, spec issue 339, question 4).
+    drafts: bool,
 }
 
 /// A run of an earlier finished check: its id, the model it ran, whether deterministic, and its
@@ -115,7 +118,8 @@ fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks,
         }
         let first = check[0];
         let at = check.iter().filter_map(|row| row.8.clone()).max();
-        checks.finished = Some(Finished { runs: check.iter().map(|row| row.0.clone()).collect(), model: crate::libraries::load(catalogue, &first.3).ok(), change: first.7, at, verdicts, judged_by });
+        let drafts = check.iter().any(|row| connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&row.0], |count| count.get::<_, i64>(0)).unwrap_or(0) > 0);
+        checks.finished = Some(Finished { runs: check.iter().map(|row| row.0.clone()).collect(), model: crate::libraries::load(catalogue, Some(key), &first.3).ok(), change: first.7, at, verdicts, judged_by, drafts });
     }
     Ok(checks)
 }
@@ -173,7 +177,18 @@ impl Finished {
         let agreed = now.expectations.iter().filter(|expectation| expectation.stage == stage);
         if agreed.clone().next().is_some() {
             let judged = agreed.clone().any(|expectation| self.verdicts.contains_key(&expectation.id));
-            return (if !judged { "checked" } else if self.passed(now, stage) { "met" } else { "not met" }, false);
+            return (
+                if !judged {
+                    "checked"
+                } else if self.passed(now, stage) {
+                    "met"
+                } else if self.drafts && self.all_met(now, stage) {
+                    "met on a library draft"
+                } else {
+                    "not met"
+                },
+                false,
+            );
         }
         let lines = now.lines();
         let drafts: Vec<Verdict> = lines
@@ -192,8 +207,15 @@ impl Finished {
     }
 
     /// Whether every line of `stage` agreed in `now` that this check judged is met, and there is
-    /// one at least. Drafts count for no stage.
+    /// one at least, on published library versions. Drafts, of lines or libraries, count for no
+    /// stage.
     fn passed(&self, now: &Model, stage: CheckStage) -> bool {
+        !self.drafts && self.all_met(now, stage)
+    }
+
+    /// Whether every line of `stage` agreed in `now` that this check judged is met, and there is
+    /// one at least.
+    fn all_met(&self, now: &Model, stage: CheckStage) -> bool {
         let judged: Vec<&ExpectationResults> = now.expectations.iter().filter(|expectation| expectation.stage == stage).filter_map(|expectation| self.verdicts.get(&expectation.id)).collect();
         !judged.is_empty() && judged.iter().all(|result| result.verdict == Verdict::Met)
     }
@@ -383,6 +405,9 @@ pub struct RequestStatus {
     pub publish: Option<crabsim_model::Publish>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_library: Option<crabsim_model::UseLibrary>,
+    /// The library the agent asks the right to edit, in the model's draft of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<crabsim_model::Grant>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
     /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
     /// not_met_yet otherwise.
@@ -465,9 +490,9 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
     let (_, text) = read_file(catalogue, path)?;
     crate::editing::note_read(catalogue, path, &text);
     let key = crate::editing::key_of(catalogue, path)?;
-    let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, &text);
+    let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &text);
     check_show(&model, path, show)?;
-    let hash = crate::edit::model_hash(catalogue, &text);
+    let hash = crate::edit::model_hash(catalogue, Some(path), &text);
     let part = problems.is_empty().then(|| model_part(&model));
     let mut stages = Vec::new();
     for stage in [CheckStage::Verification, CheckStage::Validation] {
@@ -582,6 +607,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 restatement: request.restatement.clone(),
                 publish: request.publish.clone(),
                 use_library: request.use_library.clone(),
+                grant: request.grant.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),

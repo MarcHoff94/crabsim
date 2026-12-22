@@ -348,9 +348,10 @@ fn the_tool_lists_size() {
 /// answers smaller but the list larger. The stacks merged on 2026-12-09 took it to 72,000, and
 /// spec issue 156's debugging tools (PR 3c-1) to 73,700, about 1,700 bytes more, as Marcus agreed, and its line breakpoints
 /// (PR 3c-2) to 74,500. Libraries (spec issue 339, PR A1) added `get_library` and add_request's
-/// `use_library`, about 1,200 bytes, as #339 says the budget rises by what the new tools measure.
+/// `use_library`, about 1,200 bytes, as #339 says the budget rises by what the new tools measure,
+/// and its library drafts (PR A2) `grant` and the code operations' `library`, about 800 more.
 /// Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 75_700;
+const WHOLE_LIST_BUDGET: usize = 76_500;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

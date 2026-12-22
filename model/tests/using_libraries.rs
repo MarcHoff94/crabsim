@@ -175,6 +175,40 @@ fn an_installed_root_is_looked_in_after_the_models_folder() {
     assert_eq!(model.library_of("robots/Welding/Robot cell").unwrap().folder, LibraryPlaces::version_folder(&folder.0.join("libraries"), "robots", 2));
 }
 
+#[test]
+fn a_draft_is_read_in_place_of_the_version_it_started_from() {
+    let folder = installed("draft");
+    let mut draft = robots();
+    draft["classes"][0]["attributes"]["process_time"]["default"] = json!("30");
+    folder.write("drafts/robots/library.json", &draft.to_string());
+    let places = folder.places().and_draft("robots", folder.0.join("drafts/robots"));
+    let model = load_with_libraries(&line().to_string(), &places).unwrap();
+    assert_eq!(model.class("robots/Welding/Robot cell").unwrap().attributes.process_time, Some(SimTime::from_secs(30)));
+    assert_eq!(model.library_of("robots/Welding/Robot cell").unwrap().folder, folder.0.join("drafts/robots"));
+    assert_eq!(places.draft("robots", 2), Some(folder.0.join("drafts/robots").as_path()));
+
+    // A draft of another version, or not there, is passed over.
+    assert_eq!(places.draft("robots", 1), None);
+    let elsewhere = folder.places().and_draft("robots", folder.0.join("drafts/none"));
+    let model = load_with_libraries(&line().to_string(), &elsewhere).unwrap();
+    assert_eq!(model.class("robots/Welding/Robot cell").unwrap().attributes.process_time, Some(SimTime::from_secs(40)));
+    assert_eq!(model.library_of("conveyors/Pallet").unwrap().folder, LibraryPlaces::version_folder(&folder.0.join("libraries"), "conveyors", 3));
+
+    // A draft with problems is taken all the same, by the name and version it says, and its
+    // problems name the draft, not the version it started from.
+    let mut broken = robots();
+    broken["classes"][1]["attributes"]["capacity"] = json!("many");
+    folder.write("drafts/robots/library.json", &broken.to_string());
+    let found = problems(&line(), &places);
+    has_problem(&found, "/libraries/robots", "the model's draft of library `robots` (drafts/robots) has problems in its library.json");
+    broken = robots();
+    broken["version"] = json!("2");
+    folder.write("drafts/robots/library.json", &broken.to_string());
+    has_problem(&problems(&line(), &places), "/libraries/robots", "the model's draft of library `robots`");
+    folder.write("drafts/robots/library.json", "{ not json");
+    has_problem(&problems(&line(), &places), "/libraries/robots", "the model's draft of library `robots`");
+}
+
 // ---------- Problems ----------
 
 #[test]

@@ -403,6 +403,18 @@ Built on 2026-12-22 on `claude/project-thread-na1kz7`, stacked on M4 (PR 350), a
 - **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window still loads models without libraries (F3).
 - **Tests:** `catalogue/tests/library_use.rs`, `libraries.rs`, the store version in the others.
 
+### Library drafts for agents (spec issue 339, PR A2)
+
+Built on 2026-12-22, on master after A1, as ADR 0040 (amended by ADR 0041: no `edit_library`) and spec issue 339 settle, with #339's recommendations for its open questions (Q4: checks on a draft move no stage).
+- **Where a draft is:** `libraries/<library>/drafts/<model without .json>/`, shaped like a version's folder: a `library.json` of the version it started from, the module's sources in `<library>/`, its built `<library>.wasm` (`libraries::draft_folder`, `make_draft`, which also drafts a phase 4 code library in that shape). The model crate reads it in place of that version (`LibraryPlaces::and_draft`), so every catalogue read of a model passes its path (`libraries::load(catalogue, Some(path), text)`, `places_for`, `load_ran(connection, run, text)`), and the CLI's headless run finds the drafts beside the model.
+- **The grant:** a request entry `grant {library}` (`crabsim_model::Grant`), from `add_request`'s `grant: "<library>"`, an agent's only, for a library the model uses. Accepting gives it to the claim of the agent that asked, if it holds the model then (`Editing::grant`, the claim's `libraries`, shown in get_editors), and makes the draft; it ends with the claim. The user edits drafts without one.
+- **Code on a draft:** write_code, edit_code, undo_code, adopt_code and build_code take `library` (the name #353 gives the class operations' field too); the module is named like the library; an agent needs the grant (`Editing::may_change_draft`). A draft's first module is added to its `library.json`'s `code`. A run builds a stale draft's module first (`build_stale_drafts`). get_code lists the draft (`draft: true`), readable only by those who read the model's own code; get_library gives its folder (`draft`).
+- **Runs:** results store tables version 15: `run_libraries` gains `draft_file` and `draft_hash` (`libraries::draft_hash`, every file but `target/`). run_results gives `drafts`. get_decisions and debugging a stored run are refused once a draft it ran changed or is gone (`same_drafts`). A check with a run on a draft says "met on a library draft" and passes no stage (`stages::Finished::drafts`).
+- **Budget:** 76,500 (from 75,700, about 800 bytes); edit_model's description was shortened again to stay within 10,000.
+- **Performance:** a directory listing per model read (ledger); nothing per event.
+- **Not done (A2b):** publishing a draft as the next version and moving a model's module into a library (the `publish` entry), reading in `code/lib/` and the shared `code/` modules once; a draft's class changes come with #353's class operations; removing a draft, and drafts left when a model is renamed or deleted; the window's marks (F4).
+- **Tests:** `catalogue/tests/library_drafts.rs`, `model/tests/using_libraries.rs`'s draft test, the request entry in `model/tests/code.rs` and `schema.rs`.
+
 ### Building agents' code with a pinned Rust (PR 3b-2)
 
 Built on 2026-12-09 on `claude/user-code-3b-build`, stacked on PR 3b-1 (spec issue 156, PR 3b, as settled with Marcus).

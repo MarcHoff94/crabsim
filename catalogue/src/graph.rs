@@ -61,22 +61,22 @@ pub struct WhichModel {
 }
 
 /// The model's text, and how to name it in a message.
-pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<(String, String), OperationError> {
+pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<(String, String, String), OperationError> {
     match (path, run) {
         (Some(path), None) => {
             let (_, text) = read_file(catalogue, &path)?;
             crate::editing::note_read(catalogue, &path, &text);
-            Ok((format!("`{path}`"), text))
+            Ok((format!("`{path}`"), text, path))
         }
         (None, Some(run)) => {
             let number = run_number(&run)?;
             let store = catalogue.store()?;
-            let text = store
+            let (text, path) = store
                 .connection()
-                .query_row("SELECT model_text FROM runs WHERE number = ?1", [number], |row| row.get::<_, String>(0))
+                .query_row("SELECT model_text, model_path FROM runs WHERE number = ?1", [number], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
                 .optional()?
                 .ok_or_else(|| OperationError::not_found(format!("there is no run `{run}` in the results store")))?;
-            Ok((format!("the model `{run}` ran"), text))
+            Ok((format!("the model `{run}` ran"), text, path))
         }
         _ => Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
     }
@@ -497,8 +497,8 @@ impl Operation for DescribeModel {
     type Output = DescribeModelOutput;
 
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
-        let (_, text) = model_text(catalogue, input.path, input.run)?;
-        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, &text);
+        let (_, text, path) = model_text(catalogue, input.path, input.run)?;
+        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
         Ok(describe(&model, &problems))
     }
 }
@@ -1087,8 +1087,8 @@ impl Operation for QueryModel {
 
     fn run(catalogue: &Catalogue, input: QueryModelInput) -> Result<QueryModelOutput, OperationError> {
         let run = input.run.clone();
-        let (what, text) = model_text(catalogue, input.path, input.run)?;
-        let model = crate::libraries::load(catalogue, &text).map_err(|problems| {
+        let (what, text, path) = model_text(catalogue, input.path, input.run)?;
+        let model = crate::libraries::load(catalogue, Some(&path), &text).map_err(|problems| {
             let mut error = OperationError::invalid_model(&what, &problems);
             error.message += ", so its structure can't be queried: describe_model sums it up anyway";
             error

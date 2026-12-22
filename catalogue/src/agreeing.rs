@@ -163,7 +163,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if others(was) != others(now) {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
-        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone());
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone());
         if content(was) != content(now) || !same_drafts(before, was, after, now) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
@@ -365,11 +365,23 @@ pub struct AnswerRequestOutput {
     /// the model was rewritten, so an agent holding it reads it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_used: Option<crabsim_model::UseLibrary>,
+    /// The library accepting it granted the agent to edit, for a request with `grant`, while it
+    /// holds the model's claim, and where the model's draft of it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<Granted>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Granted {
+    pub library: String,
+    /// The model's draft of it, relative to the models folder, which the model uses in place of
+    /// the version it started from until it is published or removed.
+    pub draft: String,
 }
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const USER_ONLY: bool = true;
@@ -383,7 +395,7 @@ impl Operation for AnswerRequest {
         // The agent holding the file waits for the answer, so it needn't be taken from it.
         let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
         let (file, text) = read_file(catalogue, &input.path)?;
-        let mut model = crate::libraries::load(catalogue, &text).map_err(|problems| {
+        let mut model = crate::libraries::load(catalogue, Some(&input.path), &text).map_err(|problems| {
             let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
             error.message = format!("{}, so its requests can't be answered: fix it first", error.message);
             error
@@ -393,11 +405,28 @@ impl Operation for AnswerRequest {
         // be published leaves the request waiting.
         let publish = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.publish.clone());
         let use_library = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.use_library.clone());
+        let grant = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| Some((request.grant.clone()?, request.agent.clone()?)));
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
         let library_used = match (&use_library, input.answer) {
             (Some(using), Answer::Accept) => {
                 crate::libraries::start_using(catalogue, &mut model, using)?;
                 Some(using.clone())
+            }
+            _ => None,
+        };
+        // A grant goes with the claim of the agent that asked, so it is refused while that agent
+        // doesn't hold the model (ADR 0040).
+        let granted = match (&grant, input.answer) {
+            (Some((grant, agent)), Answer::Accept) => {
+                let key = crate::editing::key_of(catalogue, &input.path)?;
+                if !editing.grant(&key, agent, &grant.library) {
+                    return Err(OperationError::invalid_input(format!(
+                        "no agent of `{agent}` holds `{}`'s claim now, and a grant lasts only while it does: decline the request, and the agent asks again once it holds the model",
+                        input.path
+                    )));
+                }
+                let (draft, _) = crate::libraries::make_draft(catalogue, &mut editing, &input.path, &grant.library)?;
+                Some(Granted { library: grant.library.clone(), draft })
             }
             _ => None,
         };
@@ -432,6 +461,7 @@ impl Operation for AnswerRequest {
             taken_out: agreed_before.into_iter().filter(|id| !agreed_now.contains(id)).collect(),
             published,
             library_used,
+            granted,
         })
     }
 }

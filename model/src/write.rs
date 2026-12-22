@@ -216,6 +216,9 @@ fn request(request: &crate::Request) -> Value {
     if let Some(using) = &request.use_library {
         fields.insert("use_library".into(), json!({ "library": using.library, "version": using.version }));
     }
+    if let Some(grant) = &request.grant {
+        fields.insert("grant".into(), json!({ "library": grant.library }));
+    }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));
     }

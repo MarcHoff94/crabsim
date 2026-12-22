@@ -168,6 +168,10 @@ pub struct Request {
     /// to it from the version in use, which accepting the request does (ADR 0040, spec issue
     /// 339, PR A1).
     pub use_library: Option<UseLibrary>,
+    /// A library the agent asks the right to edit, in its model's draft of it, for as long as
+    /// it holds the model's claim, which accepting the request grants (ADR 0040, spec issue 339,
+    /// PR A2).
+    pub grant: Option<Grant>,
 }
 
 // Publishing a module of a model's own code as a version of a library that every model may
@@ -186,6 +190,13 @@ pub struct Publish {
 pub struct UseLibrary {
     pub library: String,
     pub version: u32,
+}
+
+// The right to edit a library's draft for the model (ADR 0040), held with the agent's claim.
+// Plain comments, as `Publish`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Grant {
+    pub library: String,
 }
 
 /// Whom a waiting request waits for.

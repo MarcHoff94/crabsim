@@ -29,12 +29,36 @@ pub struct LibraryPlaces {
     /// Folders of installed libraries after the models folder's own, each holding
     /// `<name>/v<N>/library.json`.
     pub installed: Vec<PathBuf>,
+    /// The drafts of libraries the model being read uses, by library name, each a folder holding
+    /// a `library.json` of the version it started from (ADR 0040): read in place of that version,
+    /// before any other place.
+    pub drafts: Vec<(String, PathBuf)>,
 }
 
 impl LibraryPlaces {
     /// Looking in the models folder alone.
     pub fn new(models_folder: impl Into<PathBuf>) -> LibraryPlaces {
-        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new() }
+        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new(), drafts: Vec::new() }
+    }
+
+    /// Also reading library `name` from its draft in `folder`, in place of the version the
+    /// draft's `library.json` names, wherever the model or a library it uses asks for that
+    /// version. A draft that isn't there, or names another library, is passed over.
+    pub fn and_draft(mut self, name: impl Into<String>, folder: impl Into<PathBuf>) -> LibraryPlaces {
+        self.drafts.push((name.into(), folder.into()));
+        self
+    }
+
+    /// The draft folder `read` takes for `name` at `version`, if any: one with a `library.json`
+    /// that doesn't plainly name another version, taken even with problems, so `read` reports
+    /// them rather than passing over the draft. A missing or mistyped version, or a file that
+    /// isn't JSON, is such a problem.
+    pub fn draft(&self, name: &str, version: u32) -> Option<&Path> {
+        self.drafts.iter().filter(|(library, _)| library == name).map(|(_, folder)| folder.as_path()).find(|folder| {
+            let Ok(text) = std::fs::read_to_string(folder.join(LIBRARY_FILE)) else { return false };
+            let said = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|file| file.get("version").and_then(serde_json::Value::as_u64));
+            said.is_none_or(|said| said == u64::from(version))
+        })
     }
 
     /// Also looking in `root` after the places before it.
@@ -59,12 +83,18 @@ impl LibraryPlaces {
     /// Reads a version: its `library.json`, or else phase 4's code library of that name and
     /// version, read as a library holding only its code module.
     fn read(&self, name: &str, version: u32) -> Result<(Library, PathBuf), String> {
-        if let Some(folder) = self.find(name, version) {
-            let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|error| format!("library `{name}` version {version} can't be read: {error}"))?;
+        let draft = self.draft(name, version).map(Path::to_path_buf);
+        if let Some(folder) = draft.clone().or_else(|| self.find(name, version)) {
+            // A draft's problems name the draft, not the version it started from.
+            let what = match &draft {
+                Some(folder) => format!("the model's draft of library `{name}` ({})", folder.strip_prefix(&self.models_folder).unwrap_or(folder).display()),
+                None => format!("library `{name}` version {version}"),
+            };
+            let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|error| format!("{what} can't be read: {error}"))?;
             let library = load_library(&text).map_err(|problems| {
                 let first: Vec<String> = problems.iter().take(3).map(|problem| format!("{} at {}", problem.message, if problem.pointer.is_empty() { "/" } else { &problem.pointer })).collect();
                 let more = if problems.len() > 3 { format!(" and {} more", problems.len() - 3) } else { String::new() };
-                format!("library `{name}` version {version} has problems in its {LIBRARY_FILE}: {}{more}", first.join("; "))
+                format!("{what} has problems in its {LIBRARY_FILE}: {}{more}", first.join("; "))
             })?;
             if (library.name.as_str(), library.version) != (name, version) {
                 return Err(format!("the {LIBRARY_FILE} in {} is library `{}` version {}, not `{name}` version {version}", folder.display(), library.name, library.version));

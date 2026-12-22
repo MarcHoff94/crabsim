@@ -116,6 +116,8 @@ The library versions a run's model used (ADR 0040), one row each, those it named
 - `run`, `library`: the library's name
 - `version`: the version it used
 - `needed_by`: the library that builds on it, NULL for one the model names itself
+- `draft_file`: for a run on the model's draft of the library, the draft's `library.json` as it ran, else NULL
+- `draft_hash`: for a run on a draft, a hash of the draft's files as they ran, else NULL: its results are a draft's
 
 ## performance
 

@@ -44,7 +44,7 @@ const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "clas
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-const REQUEST: [&str; 12] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "use_library", "expectations", "accepted"];
+const REQUEST: [&str; 13] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "use_library", "grant", "expectations", "accepted"];
 const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
@@ -519,6 +519,9 @@ impl Reader {
         if let Some(value) = fields.get("use_library") {
             request.use_library = self.use_library(&format!("{pointer}/use_library"), value, name);
         }
+        if let Some(value) = fields.get("grant") {
+            request.grant = self.grant(&format!("{pointer}/grant"), value, name);
+        }
         match fields.get("thread") {
             None => {}
             Some(Value::Array(thread)) => {
@@ -673,6 +676,18 @@ impl Reader {
             (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32 }),
             _ => {
                 self.problem(pointer.to_string(), name, "a use_library entry has `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                None
+            }
+        }
+    }
+
+    /// What library a request asks the right to edit.
+    fn grant(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Grant> {
+        let fields = self.object(value, pointer, name, "a grant entry", &["library"])?;
+        match fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name)) {
+            Some(library) if crate::is_library_name(&library) => Some(crate::Grant { library }),
+            _ => {
+                self.problem(pointer.to_string(), name, "a grant entry has `library`, a name of lowercase letters, digits and underscores");
                 None
             }
         }

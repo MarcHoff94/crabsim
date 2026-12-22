@@ -141,7 +141,7 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     let older = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "use_library": { "library": "conveyors", "version": 1 } }] }));
     assert!(message(&older).contains("uses `conveyors` version 1 already"), "{older}");
     let both = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "module": "routing" }, "use_library": { "library": "conveyors" } }] }));
-    assert!(message(&both).contains("not both"), "{both}");
+    assert!(message(&both).contains("only one of them"), "{both}");
     ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "newest belts", "use_library": { "library": "conveyors" } }] }));
     assert_eq!(ok(&agent, "get_status", json!({ "path": "line.json", "full": true }))["requests"][1]["use_library"]["version"], 2);
     ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));

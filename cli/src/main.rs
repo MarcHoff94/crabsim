@@ -1265,10 +1265,17 @@ fn folder_of(path: &std::path::Path) -> PathBuf {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf()
 }
 
-/// Where a headless run of the model file at `path` finds the libraries it uses (ADR 0040): the
-/// `libraries/` beside it, then those installed in crabsim's home.
+/// Where a headless run of the model file at `path` finds the libraries it uses (ADR 0040): its
+/// drafts of them, then the `libraries/` beside it, then those installed in crabsim's home.
 fn library_places(path: &std::path::Path) -> crabsim_model::LibraryPlaces {
-    crabsim_model::LibraryPlaces::new(folder_of(path)).and_installed(crabsim_catalogue::installed_libraries(&crabsim_catalogue::default_home()))
+    let folder = folder_of(path);
+    let mut places = crabsim_model::LibraryPlaces::new(&folder).and_installed(crabsim_catalogue::installed_libraries(&crabsim_catalogue::default_home()));
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        for (library, draft) in crabsim_catalogue::library_drafts(&folder, name) {
+            places = places.and_draft(library, draft);
+        }
+    }
+    places
 }
 
 /// The model in the file at `path`, with its code from the `code/` folder beside it, or every

@@ -38,7 +38,7 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
     let cause = match renewed.as_slice() {
         [] => String::new(),
         names => format!(
-            ". {} {} removed and added again, so {} a new instance, with a stream of its own, and the agreed lines naming {} changed: move it with move_instance, or change it in place, rather than removing it",
+            ". {} {} removed and added again, so {} a new instance, with a stream of its own, and the agreed lines naming {} changed: move it with move_instances, or change it in place, rather than removing it",
             names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", "),
             if names.len() == 1 { "was" } else { "were" },
             if names.len() == 1 { "it is" } else { "each is" },
@@ -46,13 +46,13 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
         ),
     };
     let instead = match proposal(&before, &after) {
-        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: in an edit_model batch, {change}"),
+        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: add_request {change}"),
         None => String::new(),
     };
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
+            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
             touched.join(", ")
         ),
     ))
@@ -69,9 +69,9 @@ pub(crate) fn next_step(catalogue: &Catalogue, model: &Model) -> Option<String> 
 }
 
 /// `next_step`'s words.
-pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (edit_model add_request, its drafts the lines) for the user to answer before you build on it.";
+pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (add_request, its drafts the lines) for the user to answer before you build on it.";
 
-/// The `add_request` change that would propose the expectations a change from `before` to
+/// The add_request input, but for its `path`, that would propose the expectations a change from `before` to
 /// `after` adds to the agreed ones, as an agent writing expectations into a file is shown it.
 fn proposal(before: &Model, after: &Model) -> Option<String> {
     let added: Vec<&Expectation> = after.expectations.iter().filter(|now| !before.expectations.iter().any(|was| was.id == now.id)).collect();
@@ -94,7 +94,7 @@ fn proposal(before: &Model, after: &Model) -> Option<String> {
             draft
         })
         .collect();
-    Some(serde_json::json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": drafts }).to_string())
+    Some(serde_json::json!({ "reason": "<why the model must do this>", "drafts": drafts }).to_string())
 }
 
 /// The instances an agreed expectation names that are in both `before` and `after` under the same
@@ -398,7 +398,7 @@ impl Operation for AnswerRequest {
     const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AnswerRequestInput;
     type Output = AnswerRequestOutput;
 

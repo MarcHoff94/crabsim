@@ -95,6 +95,8 @@ fn renaming_an_instance_or_a_class_renames_it_in_work_plans_and_detours() {
 #[test]
 fn removing_a_destination_is_refused_while_a_plan_names_it() {
     let setup = setup("remove_destination");
+    // The window's rule, refusing a result with a problem it didn't have (spec issue 353, PR E4).
+    setup.catalogue.set_no_new_problems(true);
     run_line(&setup, "set Housing.work_plan Mill 1, Out");
     let refused = setup.err("run_commands", json!({ "path": "line.json", "commands": "remove Mill 1" }));
     assert!(refused.to_string().contains("nothing is called `Mill 1`"), "{refused}");

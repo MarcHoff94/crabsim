@@ -977,7 +977,7 @@ pub struct ClaimModelOutput {
 
 impl Operation for ClaimModel {
     const NAME: &'static str = "claim_model";
-    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: edit_model, write_model (also for a new file), delete_model and adopt_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
+    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: the change operations, run_commands, write_model (also for a new file), delete_model and adopt_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = ClaimModelInput;
@@ -1162,7 +1162,7 @@ impl Operation for TakeModel {
     const DESCRIPTION: &'static str = "For the user: takes a model file now. An agent's claim on it is paused: its changes are refused until the user releases the file with release_model, which gives the claim back. The user's hold ends when the window or command that took it ends.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = PathInput;
     type Output = HeldOutput;
 
@@ -1197,7 +1197,7 @@ impl Operation for RevokeClaim {
     const DESCRIPTION: &'static str = "For the user: ends an agent's claim on a model file at once, paused or not. The agent may claim it again.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = PathInput;
     type Output = RevokeClaimOutput;
 
@@ -1248,7 +1248,7 @@ impl Operation for BlockAgent {
     const DESCRIPTION: &'static str = "For the user: blocks an agent session from changing models in this folder. Its claims end, and every claim or change it makes is refused as blocked, until unblock_agent or the end of its session.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AgentInput;
     type Output = BlockOutput;
 
@@ -1263,7 +1263,7 @@ impl Operation for UnblockAgent {
     const DESCRIPTION: &'static str = "For the user: lets a blocked agent claim and change models again. It gets back no claim it lost.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AgentInput;
     type Output = BlockOutput;
 

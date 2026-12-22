@@ -63,8 +63,8 @@ pub struct Row {
     /// The base, which the differences are from.
     pub base: bool,
     pub state: RunState,
-    /// The variant's edit_model changes and commands, to send on through edit_model or
-    /// run_commands with a claim when it wins.
+    /// The variant's changes and commands, to send on through run_commands or the change
+    /// operations with a claim when it wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,7 +98,7 @@ pub struct ExperimentTableOutput {
 
 impl Operation for ExperimentTable {
     const NAME: &'static str = "experiment_table";
-    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and whether it meets every agreed line over the experiment's settings, naming those `not_met` or `undecided`. Send the winner's changes on with edit_model.";
+    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and whether it meets every agreed line over the experiment's settings, naming those `not_met` or `undecided`. Send the winner's commands on with run_commands.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ExperimentTableInput;
     type Output = ExperimentTableOutput;

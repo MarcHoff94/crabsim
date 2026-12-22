@@ -732,7 +732,7 @@ impl Operation for UseLibrary {
     const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the models folder's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet. An agent asks for it with a request's `use_library`.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = UseLibraryInput;
     type Output = UseLibraryOutput;
 

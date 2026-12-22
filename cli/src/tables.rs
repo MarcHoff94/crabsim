@@ -215,10 +215,17 @@ pub fn syntax(syntax: &Value) -> String {
     text
 }
 
-/// What `edit_model` did.
-pub fn edited(edited: &Value) -> String {
-    let count = edited["changes"].as_u64().unwrap_or_default();
-    let mut text = format!("{count} change{} applied to {}, now SHA-256 {}\n", if count == 1 { "" } else { "s" }, cell(&edited["path"]), cell(&edited["file_hash"]));
+/// What `run_commands` did.
+pub fn ran(edited: &Value) -> String {
+    let count = edited["commands"].as_u64().unwrap_or_default();
+    let mut text = format!("{count} command{} applied to {}, now SHA-256 {}\n", if count == 1 { "" } else { "s" }, cell(&edited["path"]), cell(&edited["file_hash"]));
+    if edited["valid"] == false {
+        let problems = edited["problems"].as_u64().unwrap_or_default();
+        text += &format!("It has {problems} problem{}: crabsim validate lists them\n", if problems == 1 { "" } else { "s" });
+    }
+    for note in edited["notes"].as_array().into_iter().flatten() {
+        text += &format!("{}\n", cell(note));
+    }
     let also = &edited["also_removed"];
     for (what, key) in [("instances", "instances"), ("classes", "classes")] {
         let names: Vec<String> = also[key].as_array().into_iter().flatten().map(cell).collect();

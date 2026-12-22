@@ -71,7 +71,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
     assert_eq!(model.save().trim_end(), example, "the example is in canonical form");
     assert!(!model.classes.is_empty(), "the example shows a derived class");
     let names: Vec<&str> = format["topics"].as_array().unwrap().iter().map(|topic| topic["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["objects", "classes", "mu_classes", "carriers", "conveyors", "rules", "expectations", "statistics", "code", "changes"]);
+    assert_eq!(names, ["objects", "classes", "mu_classes", "carriers", "conveyors", "rules", "expectations", "statistics", "code"]);
     for name in &names {
         assert!(overview.contains(&format!("`{name}`")), "the overview lists {name}");
     }
@@ -99,7 +99,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
         assert_eq!(std::fs::read_to_string(crabsim.join(format!("format/{name}.md"))).unwrap(), format!("{text}\n"), "{name}'s file is its topic");
         parts.push(text);
     }
-    assert_eq!(parts.len(), 11, "the overview and every topic");
+    assert_eq!(parts.len(), 10, "the overview and every topic");
     let refused = setup.err("model_file_format", json!({ "topic": "belts" }));
     assert!(refused["message"].as_str().unwrap().contains("objects, classes, mu_classes"), "{refused}");
 }
@@ -145,37 +145,19 @@ fn the_code_topic_shows_the_example_module_and_links_to_files_that_exist() {
     }
 }
 
-/// The format took the place of a schema, a text of how objects behave and an example (issue 58):
-/// everything a model file can hold is in it.
-/// A schema's fields as the `changes` topic writes them: `{name, to, position?}`.
-fn fields_of(schema: &Value, leave_out: &str) -> String {
-    let required: Vec<&str> = schema["required"].as_array().map(|names| names.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let fields: Vec<String> = schema["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .filter(|name| *name != leave_out)
-        .map(|name| if required.contains(&name.as_str()) { name.clone() } else { format!("{name}?") })
-        .collect();
-    format!("{{{}}}", fields.join(", "))
-}
-
-/// Issue 58: edit_model's schema gives agents no prose, so the `changes` topic must say every kind
-/// of change with exactly its fields.
+/// The format's `changes` topic is gone (spec issue 353, PR E4): each change operation words its
+/// own fields in its schema, which edit_model's left to the topic.
 #[test]
-fn the_changes_topic_has_every_kind_of_change_with_its_fields() {
+fn each_change_operation_words_its_fields_in_its_schema_rather_than_a_format_topic() {
     let setup = Setup::new("format-changes");
-    let changes = setup.ok("model_file_format", json!({ "topic": "changes" }))["text"].as_str().unwrap().to_string();
-    let schema = &setup.catalogue.operations().find(|o| o.name == "edit_model").unwrap().input_schema;
-    let kinds = schema["$defs"]["Change"]["oneOf"].as_array().unwrap();
-    assert!(kinds.len() >= 28, "{} kinds", kinds.len());
-    for kind in kinds {
-        let name = kind["properties"]["change"]["const"].as_str().unwrap();
-        let line = format!("- `{name} {}`:", fields_of(kind, "change"));
-        assert!(changes.contains(&line), "the changes topic has no line `{line}`");
+    let refused = setup.err("model_file_format", json!({ "topic": "changes" }));
+    assert!(refused["message"].as_str().unwrap().contains("there is no topic `changes`"), "{refused}");
+    for name in crabsim_catalogue::change_operations() {
+        let operation = setup.catalogue.operations().find(|operation| operation.name == name).unwrap();
+        assert!(operation.description.len() > 40, "{name}");
+        let schema = operation.input_schema.to_string();
+        assert!(!schema.contains("edit_model") && !operation.description.contains("edit_model"), "{name} names edit_model");
     }
-    let draft = format!("`{}`", fields_of(&schema["$defs"]["DraftInput"], ""));
-    assert!(changes.contains(&draft), "the changes topic doesn't give a draft as {draft}");
 }
 
 #[test]
@@ -328,6 +310,34 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("take_answers", json!({ "path": "line.json", "agent": "claude-code" })),
         ("get_library", json!({ "path": "line.json", "library": "crabsim" })),
         ("use_library", json!({ "path": "line.json", "library": "robots", "version": 1 })),
+        ("add_instances", json!({ "path": "line.json" })),
+        ("remove_instances", json!({ "path": "line.json", "names": [] })),
+        ("rename_instance", json!({ "path": "line.json", "name": "Mill", "to": "Lathe" })),
+        ("move_instances", json!({ "path": "line.json", "moves": [] })),
+        ("change_class", json!({ "path": "line.json", "instances": [] })),
+        ("set_instance_values", json!({ "path": "line.json" })),
+        ("connect", json!({ "path": "line.json" })),
+        ("disconnect", json!({ "path": "line.json", "connections": [] })),
+        ("set_connection", json!({ "path": "line.json", "from": "In", "to": "Mill" })),
+        ("set_model_description", json!({ "path": "line.json", "description": "" })),
+        ("add_classes", json!({ "path": "line.json" })),
+        ("remove_classes", json!({ "path": "line.json", "names": [] })),
+        ("rename_class", json!({ "path": "line.json", "name": "Mill", "to": "Lathe" })),
+        ("set_parent", json!({ "path": "line.json", "classes": [] })),
+        ("set_class_values", json!({ "path": "line.json" })),
+        ("add_folder", json!({ "path": "line.json", "folder": "Cells" })),
+        ("move_to_folder", json!({ "path": "line.json", "names": [], "folder": "" })),
+        ("add_request", json!({ "path": "line.json" })),
+        ("revise_request", json!({ "path": "line.json", "id": "r1" })),
+        ("withdraw_request", json!({ "path": "line.json", "id": "r1" })),
+        ("add_draft", json!({ "path": "line.json", "request": "r1", "draft": {} })),
+        ("set_draft", json!({ "path": "line.json", "request": "r1", "id": "d1", "draft": {} })),
+        ("remove_draft", json!({ "path": "line.json", "request": "r1", "id": "d1" })),
+        ("set_stage_settings", json!({ "path": "line.json", "stage": "verification" })),
+        ("add_expectations", json!({ "path": "line.json" })),
+        ("set_expectation", json!({ "path": "line.json", "id": "e1" })),
+        ("remove_expectations", json!({ "path": "line.json", "ids": [] })),
+        ("set_stream", json!({ "path": "line.json", "name": "In", "stream": 1 })),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);

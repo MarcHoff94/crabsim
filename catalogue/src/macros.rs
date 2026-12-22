@@ -390,7 +390,7 @@ impl Operation for KeepMacro {
     const NAME: &'static str = "keep_macro";
     const DESCRIPTION: &'static str = "For the user: makes an agent's macro, one in the list or an archived one, one of the user's own, which then stays and agents can't change.";
     const EFFECT: Effect = Effect::Additive;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = KeepMacroInput;
     type Output = Macro;
 

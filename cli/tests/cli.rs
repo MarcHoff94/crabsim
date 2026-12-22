@@ -311,10 +311,14 @@ fn agent(models: &Models) -> crabsim_catalogue::Catalogue {
     agent
 }
 
-const SLOWER: &str = r#"[{ "change": "set_attribute", "target": { "instance": "Station 1" }, "attribute": "process_time", "value": "0:11" }]"#;
+/// Station 1 slower, as a line of commands for `crabsim edit`.
+const SLOWER: &str = "set Station 1.process_time 0:11";
+
+/// The same as set_instance_values' input, but for its `path`.
+const SLOWER_VALUES: &str = r#""values": [{ "name": "Station 1", "attribute": "process_time", "value": "0:11" }]"#;
 
 #[test]
-fn edit_needs_a_file_adopted_then_applies_changes_from_a_file_or_stdin() {
+fn edit_needs_a_file_adopted_then_applies_commands_given_or_from_stdin() {
     let models = Models::new("edit");
     let refused = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], SLOWER);
     assert!(!refused.status.success());
@@ -324,23 +328,28 @@ fn edit_needs_a_file_adopted_then_applies_changes_from_a_file_or_stdin() {
     assert!(adopted.status.success(), "{adopted:?}");
     assert!(stdout(&adopted).contains("demo.json adopted"), "{}", stdout(&adopted));
 
-    let changes = models.0.join("slower.changes");
-    std::fs::write(&changes, SLOWER).unwrap();
-    let edited = crabsim(&["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+    let edited = crabsim(&["edit", "--models", models.arg(), "demo.json", SLOWER]);
     assert!(edited.status.success(), "{edited:?}");
-    assert!(stdout(&edited).contains("1 change applied"), "{}", stdout(&edited));
+    assert!(stdout(&edited).contains("1 command applied"), "{}", stdout(&edited));
     assert!(std::fs::read_to_string(models.0.join("demo.json")).unwrap().contains("00:00:11"));
 
-    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], r#"[{ "change": "move_instance", "name": "Drain", "position": { "x": 40, "y": 0 } }]"#);
+    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], "move Drain to 40 0\nmove Drain by 1 0\n");
     assert!(from_stdin.status.success(), "{from_stdin:?}");
+    assert!(stdout(&from_stdin).contains("2 commands applied"), "{}", stdout(&from_stdin));
+
+    // A line leaving a problem is saved, and says how many it has.
+    let broken = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.process_time soon"]);
+    assert!(broken.status.success(), "{broken:?}");
+    assert!(stdout(&broken).contains("It has 1 problem: crabsim validate lists them"), "{}", stdout(&broken));
+    ok(&["edit", "--models", models.arg(), "demo.json", SLOWER]);
 
     let stale = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-", "--expected-hash", "0000"], SLOWER);
     assert!(!stale.status.success());
     assert!(stderr(&stale).contains("0000"), "{}", stderr(&stale));
 
-    let bad = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], r#"[{ "change": "remove_instance", "name": "Nobody" }]"#);
+    let bad = crabsim(&["edit", "--models", models.arg(), "demo.json", "remove Nobody"]);
     assert!(!bad.status.success());
-    assert!(stderr(&bad).contains("changes/0"), "{}", stderr(&bad));
+    assert!(stderr(&bad).contains("Nobody"), "{}", stderr(&bad));
 }
 
 /// Windows PowerShell 5.1 puts a byte order mark before what it pipes to a program, and its
@@ -349,13 +358,9 @@ fn edit_needs_a_file_adopted_then_applies_changes_from_a_file_or_stdin() {
 fn edit_and_call_read_json_that_begins_with_a_byte_order_mark() {
     let models = Models::new("byte-order-mark");
     ok(&["adopt", "--models", models.arg(), "demo.json"]);
-    let changes = models.0.join("slower.changes");
-    std::fs::write(&changes, format!("\u{feff}{SLOWER}\r\n")).unwrap();
-    let from_file = crabsim(&["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
-    assert!(from_file.status.success(), "{}", stderr(&from_file));
-
-    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], "\u{feff}[{ \"change\": \"move_instance\", \"name\": \"Drain\", \"position\": { \"x\": 40, \"y\": 0 } }]\r\n");
+    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], &format!("\u{feff}{SLOWER}\r\nmove Drain to 40 0\r\n"));
     assert!(from_stdin.status.success(), "{}", stderr(&from_stdin));
+    assert!(stdout(&from_stdin).contains("2 commands applied"), "{}", stdout(&from_stdin));
 
     let called = crabsim_with_stdin(&["call", "--models", models.arg(), "get_status", "-"], "\u{feff}{\"path\": \"demo.json\"}\r\n");
     assert!(called.status.success(), "{}", stdout(&called));
@@ -406,9 +411,9 @@ fn the_user_sees_and_manages_the_agents_claims() {
     let lent = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-", "--take-over"], SLOWER);
     assert!(lent.status.success(), "{lent:?}");
     assert_eq!(editor(), first_id.as_str(), "a take-over is for one command: the agent keeps its claim");
-    let change = serde_json::json!({ "path": "demo.json", "changes": [{ "change": "set_model_description", "description": "agent" }] });
-    assert_eq!(first.call("edit_model", change.clone()).unwrap_err().to_json()["kind"], "model_changed", "the agent reads the model again first");
-    first.call("edit_model", change).unwrap();
+    let change = serde_json::json!({ "path": "demo.json", "description": "agent" });
+    assert_eq!(first.call("set_model_description", change.clone()).unwrap_err().to_json()["kind"], "model_changed", "the agent reads the model again first");
+    first.call("set_model_description", change).unwrap();
 
     assert!(crabsim(&["editors", "revoke", "--models", models.arg(), "demo.json"]).status.success());
     assert_eq!(first.call("get_editors", serde_json::json!({ "path": "demo.json" })).unwrap()["files"], serde_json::json!([]));
@@ -554,12 +559,10 @@ fn export_writes_a_model_into_exports_and_says_where() {
 #[test]
 fn while_a_window_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
     let models = Models::new("ui-holds");
-    std::fs::write(models.0.join("changes.json"), r#"[{ "change": "move_instance", "name": "Drain", "position": { "x": 30, "y": 0 } }]"#).unwrap();
     ok(&["adopt", "--models", models.arg(), "demo.json"]);
     let window = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Ui)).unwrap();
 
-    let changes = models.0.join("changes.json");
-    let edit = crabsim(&["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+    let edit = crabsim(&["edit", "--models", models.arg(), "demo.json", "move Drain to 30 0"]);
     assert!(!edit.status.success());
     assert!(stderr(&edit).contains("window"), "{}", stderr(&edit));
     let revoke = crabsim(&["editors", "revoke", "--models", models.arg(), "demo.json"]);
@@ -572,7 +575,7 @@ fn while_a_window_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
     ok(&["describe", "--models", models.arg(), "--model", "demo.json"]);
 
     drop(window);
-    ok(&["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+    ok(&["edit", "--models", models.arg(), "demo.json", "move Drain to 30 0"]);
 }
 
 #[test]
@@ -651,7 +654,7 @@ fn undo_names_an_agents_change_before_undoing_it_and_needs_a_take_over_past_its_
     let before = std::fs::read_to_string(&file).unwrap();
     let agent = agent(&models);
     agent.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a slower line", "doing": "slowing Station 1" })).unwrap();
-    agent.call("edit_model", serde_json::json!({ "path": "demo.json", "changes": serde_json::from_str::<serde_json::Value>(SLOWER).unwrap() })).unwrap();
+    agent.call("set_instance_values", serde_json::from_str(&format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)).unwrap()).unwrap();
 
     let asked = crabsim(&["undo", "--models", models.arg(), "demo.json"]);
     assert!(!asked.status.success());
@@ -813,13 +816,13 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     };
     assert!(call(None, "adopt_model", r#"{"path": "demo.json"}"#).status.success());
     // An agent through the CLI needs a claim, as over MCP.
-    let propose = r#"{"path": "demo.json", "changes": [{"change": "add_request", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h"}]}]}"#;
-    let refused = call(Some("tester"), "edit_model", propose);
+    let propose = r#"{"path": "demo.json", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h"}]}"#;
+    let refused = call(Some("tester"), "add_request", propose);
     assert!(!refused.status.success());
     assert_eq!(json_out(&refused)["kind"], "not_editor");
     let claimed = call(Some("tester"), "claim_model", r#"{"path": "demo.json", "goal": "try the CLI", "doing": "proposing"}"#);
     let agent = json_out(&claimed)["file"]["claim"]["agent"].clone();
-    let edited = call(Some("tester"), "edit_model", propose);
+    let edited = call(Some("tester"), "add_request", propose);
     assert!(edited.status.success(), "the claim lasts from one command to the next: {edited:?}");
     let editors = json_out(&call(Some("tester"), "get_editors", "{}"));
     assert_eq!(editors["you"], agent, "the same agent");
@@ -827,8 +830,11 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     assert!(!call(Some("tester"), "revoke_claim", r#"{"path": "demo.json"}"#).status.success());
     let answer = call(Some("tester"), "answer_request", r#"{"path": "demo.json", "request": "r1", "answer": "accept"}"#);
     assert!(stdout(&answer).contains("only for the user"), "{answer:?}");
-    let agreed = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
-    assert!(stdout(&agreed).contains("an agent doesn't add an agreed expectation"), "{agreed:?}");
+    let agreed = call(Some("tester"), "add_expectations", r#"{"path": "demo.json", "expectations": [{"text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    assert!(stdout(&agreed).contains("profile names it"), "{agreed:?}");
+    // edit_model is the user's (spec issue 353, PR E4).
+    let batch = call(Some("tester"), "edit_model", r#"{"path": "demo.json", "changes": []}"#);
+    assert!(stdout(&batch).contains("only for the user"), "{batch:?}");
     // Its own change it may undo, in another command.
     let history = json_out(&call(Some("tester"), "get_history", r#"{"path": "demo.json"}"#));
     assert_eq!(history["entries"][0]["yours"], true, "{history:#}");
@@ -845,7 +851,7 @@ fn the_user_sees_the_status_answers_and_checks() {
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_request", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h"}]}]}"#);
+    let proposed = agent("add_request", r#"{"path": "demo.json", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h"}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.starts_with("demo.json: draft"), "{status}");
@@ -857,7 +863,7 @@ fn the_user_sees_the_status_answers_and_checks() {
     assert!(asked.status.success(), "the user answers past the agent's claim: {asked:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.contains("waiting for the agent") && status.contains("user said ask for changes: one an hour"), "{status}");
-    let revised = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    let revised = agent("set_draft", r#"{"path": "demo.json", "request": "r1", "id": "out", "draft": {"text": "model.throughput_per_hour since start >= 1/h"}}"#);
     assert!(revised.status.success(), "the answer doesn't refuse the agent's change: {revised:?}");
     let accepted = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "accept"]);
     assert!(accepted.status.success(), "{accepted:?}");
@@ -876,7 +882,7 @@ fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent("edit_model", r#"{"path": "demo.json", "changes": [{"change": "add_request", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h"}]}]}"#);
+    let proposed = agent("add_request", r#"{"path": "demo.json", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h"}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.contains("it can't be met: at most"), "{status}");
@@ -899,11 +905,9 @@ fn adopted(name: &str) -> Models {
 #[test]
 fn in_an_agents_shell_the_cli_acts_as_that_agent() {
     let models = adopted("shell-agent");
-    let changes = models.0.join("slower.changes");
-    std::fs::write(&changes, SLOWER).unwrap();
     for vars in [&[("CLAUDECODE", "1")][..], &[("CRABSIM_AGENT", "copilot")][..]] {
         // Without a claim, an agent's change is refused where the user's goes through.
-        let edited = in_agents_shell(vars, &["edit", "--models", models.arg(), "demo.json", changes.to_str().unwrap()]);
+        let edited = in_agents_shell(vars, &["edit", "--models", models.arg(), "demo.json", SLOWER]);
         assert!(!edited.status.success(), "{vars:?}: {edited:?}");
         assert!(stderr(&edited).contains("claim"), "{vars:?}: {}", stderr(&edited));
     }
@@ -938,7 +942,7 @@ fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
     mcp.set_client_name("claude-code");
     mcp.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a faster line", "doing": "tuning" })).unwrap();
     // The claim is the MCP process's, and the CLI shares it.
-    let edited = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "edit_model", &format!(r#"{{"path": "demo.json", "changes": {SLOWER}}}"#)]);
+    let edited = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
     assert!(edited.status.success(), "{edited:?}");
     let history = mcp.call("get_history", serde_json::json!({ "path": "demo.json" })).unwrap();
     let authors: Vec<String> = history["entries"].as_array().unwrap().iter().map(|change| change["author"].to_string()).collect();
@@ -949,7 +953,7 @@ fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
     // With two processes of the name, the CLI is an agent of its own, without the claim.
     let second = agent(&models);
     second.set_client_name("claude-code");
-    let refused = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "edit_model", &format!(r#"{{"path": "demo.json", "changes": {SLOWER}}}"#)]);
+    let refused = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
     assert!(!refused.status.success(), "{refused:?}");
     assert_ne!(json_of(&refused)["kind"], "invalid_input", "refused for the claim: {}", stdout(&refused));
 }

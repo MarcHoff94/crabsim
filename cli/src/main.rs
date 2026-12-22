@@ -72,7 +72,7 @@ enum Command {
     /// and what it does. Give an operation's name for all of it as JSON, with its input and
     /// output schemas, or --json for every one in full.
     Operations {
-        /// One operation, such as edit_model.
+        /// One operation, such as add_instances.
         name: Option<String>,
         /// Every operation in full, as JSON.
         #[arg(long)]
@@ -239,16 +239,16 @@ enum Command {
         /// Such as "SELECT id, label, state FROM runs".
         sql: String,
     },
-    /// Changes a model file with a batch of changes, all or nothing, as edit_model does: a JSON
-    /// list such as [{"change": "set_attribute", "target": {"instance": "Mill 1"},
-    /// "attribute": "process_time", "value": "0:45"}].
+    /// Changes a model file with a line of commands, all or nothing, as run_commands does and the
+    /// window's : line, such as "set Mill 1.process_time 0:45; connect Mill 1 > Out", saving it
+    /// even with problems, which it counts (`crabsim validate` lists them).
     Edit {
         #[arg(long)]
         models: PathBuf,
         /// The model file, such as `line.json`.
         path: String,
-        /// A file holding the changes as JSON, or `-` to read them from stdin.
-        changes: String,
+        /// The commands, separated by ;, or `-` to read them from stdin, one a line.
+        commands: String,
         /// The hash of the file as you read it: refused if it changed since.
         #[arg(long)]
         expected_hash: Option<String>,
@@ -693,22 +693,21 @@ fn main() -> ExitCode {
             print!("{}", tables::query(&result));
             Ok(true)
         }),
-        Some(Command::Edit { models, path, changes, expected_hash, take_over }) => catalogue(&models).and_then(|catalogue| {
-            let text = if changes == "-" {
+        Some(Command::Edit { models, path, commands, expected_hash, take_over }) => catalogue(&models).and_then(|catalogue| {
+            let commands = if commands == "-" {
                 let mut text = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text)
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| OperationError::invalid_input(format!("the commands can't be read from stdin: {error}")))?;
+                without_byte_order_mark(&text).lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("; ")
             } else {
-                std::fs::read_to_string(&changes)
-            }
-            .map_err(|error| OperationError::invalid_input(format!("the changes can't be read from `{changes}`: {error}")))?;
-            let changes: Value = serde_json::from_str(without_byte_order_mark(&text)).map_err(|error| OperationError::invalid_input(format!("the changes aren't JSON: {error}")))?;
-            let mut input = json!({ "path": path, "changes": changes });
+                commands
+            };
+            let mut input = json!({ "path": path, "commands": commands });
             if let Some(expected_hash) = expected_hash {
                 input["expected_hash"] = json!(expected_hash);
             }
             catalogue.set_take_over(take_over);
-            let edited = catalogue.call("edit_model", input).map_err(take_over_hint)?;
-            print!("{}", tables::edited(&edited));
+            let ran = catalogue.call("run_commands", input).map_err(take_over_hint)?;
+            print!("{}", tables::ran(&ran));
             Ok(true)
         }),
         Some(Command::Attributes { models, path, name, class }) => catalogue(&models).and_then(|catalogue| {

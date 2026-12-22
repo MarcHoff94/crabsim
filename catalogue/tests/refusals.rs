@@ -1,7 +1,8 @@
 //! Refusals that point and problems grouped (spec issue 258, PR 2), through `call(name, JSON)`:
 //! a refused batch names the change behind each problem and behind touching what the user
 //! agreed, and an agent gets the same problem about many instances as one, unless it asks for
-//! `full`.
+//! `full`. An agent's changes are saved whatever problems they leave (spec issue 353, PR E4), so
+//! refusals for problems are the user's, who keeps *no new problems*.
 
 mod common;
 
@@ -75,28 +76,25 @@ fn an_agent_gets_alike_problems_as_one_with_five_names_and_full_gives_every_one(
 }
 
 #[test]
-fn a_refusal_with_problems_groups_them_for_an_agent_unless_it_asks_for_full() {
-    let folder = Folder::new("refusals-grouped-error");
-    let changes: Vec<Value> = (1..=12)
-        .map(|at| json!({ "change": "add_instance", "name": format!("Mill {at}"), "class": "Station", "attributes": { "process_time": "soon" } }))
-        .collect();
-    let error = folder.agent.call("edit_model", json!({ "path": "line.json", "changes": changes })).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::InvalidModel);
-    let problems = error.to_json()["problems"].clone();
-    let grouped = about_mills(&problems);
-    assert_eq!(grouped.len(), 12, "each Mill was made by a change of its own, so none are alike: {problems:#}");
-    assert!(!error.message.contains("full: true"));
+fn an_agents_changes_are_saved_with_the_problems_they_leave_which_are_counted() {
+    let folder = Folder::new("refusals-saved");
+    let instances: Vec<Value> = (1..=12).map(|at| json!({ "name": format!("Mill {at}"), "class": "Station", "attributes": { "process_time": "soon" } })).collect();
+    let saved = folder.agent.call("add_instances", json!({ "path": "line.json", "instances": instances })).unwrap();
+    assert_eq!((saved["changed"].clone(), saved["valid"].clone(), saved["problems"].clone()), (json!(12), json!(false), json!(12)), "{saved:#}");
+    let validated = folder.agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(about_mills(&validated["problems"]).len(), 12, "validate_model lists them");
 
     // The same problem about many instances, made by no change of a batch, comes as one.
-    let error = folder.agent.call("write_model", json!({ "path": "line.json", "text": many_stations(8), "overwrite": true })).unwrap();
-    assert_eq!(about_mills(&error["problems"])[0]["count"], 8);
+    let written = folder.agent.call("write_model", json!({ "path": "line.json", "text": many_stations(8), "overwrite": true })).unwrap();
+    assert_eq!(about_mills(&written["problems"])[0]["count"], 8);
 }
 
 #[test]
 fn a_refused_batch_names_the_change_behind_each_problem() {
     let folder = Folder::new("refusals-change");
+    folder.user.set_take_over(true);
     let error = folder
-        .agent
+        .user
         .call(
             "edit_model",
             json!({ "path": "line.json", "changes": [
@@ -112,12 +110,19 @@ fn a_refused_batch_names_the_change_behind_each_problem() {
     assert_eq!(problem["name"], "Press B");
     assert!(problem["pointer"].as_str().unwrap().starts_with("/instances/3"), "{problem}");
     assert!(error.to_string().contains("(changes/2 (set_attribute))"), "{error}");
+
+    // The window's change operation names its item.
+    folder.user.set_no_new_problems(true);
+    let error = folder.user.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Press B", "class": "Station", "attributes": { "process_time": "soon" } }] })).unwrap_err();
+    assert_eq!(about_mills(&error.to_json()["problems"])[0]["change"], "instances/0 (Press B)", "{error}");
 }
 
 #[test]
 fn run_commands_names_the_command_behind_each_problem() {
     let folder = Folder::new("refusals-commands");
-    let error = folder.agent.call("run_commands", json!({ "path": "line.json", "commands": "add Station as Press B; set Press B.process_time soon" })).unwrap_err();
+    folder.user.set_take_over(true);
+    folder.user.set_no_new_problems(true);
+    let error = folder.user.call("run_commands", json!({ "path": "line.json", "commands": "add Station as Press B; set Press B.process_time soon" })).unwrap_err();
     let json = error.to_json();
     let problem = about_mills(&json["problems"])[0];
     assert!(problem["change"].as_str().unwrap().starts_with("2nd command"), "{json:#}");
@@ -127,23 +132,11 @@ fn run_commands_names_the_command_behind_each_problem() {
 fn a_batch_refused_for_touching_what_the_user_agreed_names_the_change_that_did() {
     let folder = Folder::new("refusals-agreed");
     folder.user.set_take_over(true);
-    folder
-        .user
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "e1", "text": "Press A.working_share since start >= 10%" }] }))
+    common::edit(&folder.user, json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "e1", "text": "Press A.working_share since start >= 10%" }] }))
         .unwrap();
     folder.user.set_take_over(false);
     folder.agent.call("get_status", json!({ "path": "line.json" })).unwrap();
-    let error = folder
-        .agent
-        .call(
-            "edit_model",
-            json!({ "path": "line.json", "changes": [
-                { "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "7" },
-                { "change": "remove_instance", "name": "Press A" },
-                { "change": "add_instance", "name": "Press A", "class": "Station", "successors": ["Out"] }
-            ] }),
-        )
-        .unwrap_err();
+    let error = folder.agent.call("remove_instances", json!({ "path": "line.json", "names": ["Out", "Press A"] })).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Agreed, "{error}");
-    assert!(error.message.contains("By change: changes/1 (remove_instance) changes the agreed expectation `e1`"), "{error}");
+    assert!(error.message.contains("By change: names/1 (Press A) changes the agreed expectation `e1`"), "{error}");
 }

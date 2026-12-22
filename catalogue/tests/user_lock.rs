@@ -13,11 +13,11 @@ fn open(folder: &TempFolder, source: Source) -> Catalogue {
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"))
+    common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"))
 }
 
 fn err(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    match catalogue.call(name, input.clone()) {
+    match common::call(catalogue, name, input.clone()) {
         Ok(output) => panic!("{name} {input} should fail, but gave {output}"),
         Err(error) => error.to_json(),
     }

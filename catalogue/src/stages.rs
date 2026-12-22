@@ -228,7 +228,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
     let groups = prepared.model.checks_of(stage);
     if groups.is_empty() {
         return Err(OperationError::invalid_input(format!(
-            "`{path}` has no {} expectations to check, agreed or drafts of a waiting request: propose them in a request (edit_model add_request){}",
+            "`{path}` has no {} expectations to check, agreed or drafts of a waiting request: propose them in a request (add_request){}",
             stage.name(),
             if stage == CheckStage::Validation { ", with `stage` validation" } else { "" }
         )));
@@ -844,9 +844,9 @@ fn next_step(
     let waiting: Vec<&RequestStatus> = requests.iter().filter(|request| request.state == Standing::Waiting).collect();
     if expectations.is_empty() && waiting.is_empty() {
         let next = if agent {
-            "agree what the model must achieve: propose a request (edit_model add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (syntax gives the form of a line, with `kind` expectation or entering_mu, and list_figures the figures), and ask the user to answer it".to_string()
+            "agree what the model must achieve: propose a request (add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (syntax gives the form of a line, with `kind` expectation or entering_mu, and list_figures the figures), and ask the user to answer it".to_string()
         } else {
-            "agree what the model must achieve: write expectations (edit_model add_expectation), or tell an agent what you want, and answer the request it proposes".to_string()
+            "agree what the model must achieve: write expectations (add_expectations), or tell an agent what you want, and answer the request it proposes".to_string()
         };
         return (next, NextStep::of(NextKind::Agree, Whose::Anyone));
     }
@@ -884,7 +884,7 @@ fn next_step(
     let for_agent: Vec<&RequestStatus> = waiting.iter().copied().filter(|request| request.waiting_for == Some(WaitingFor::Agent)).collect();
     if agent && let Some(request) = for_agent.iter().find(|request| request.agent.as_deref().is_none_or(|author| author == me)) {
         let asked = model.request(&request.id).and_then(|request| request.changes_asked()).unwrap_or_default();
-        let next = format!("revise {} as the user asked: \"{asked}\" (edit_model set_request, add_draft, set_draft, remove_draft; syntax gives the form of a line); then it waits for the user's answer again", request.id);
+        let next = format!("revise {} as the user asked: \"{asked}\" (revise_request, add_draft, set_draft, remove_draft; syntax gives the form of a line); then it waits for the user's answer again", request.id);
         return (next, NextStep::of(NextKind::Revise, Whose::Agent).by(request.agent.as_deref()).requests(&[request.id.as_str()]));
     }
     let for_user: Vec<&str> = waiting.iter().filter(|request| request.waiting_for == Some(WaitingFor::User)).map(|request| request.id.as_str()).collect();

@@ -162,14 +162,18 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 52, "{listed}");
-    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library"] {
+    assert_eq!(tools.len(), 75, "{listed}");
+    // edit_model is the user's since the change operations (spec issue 353, PR E4).
+    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
+    }
+    for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations"] {
+        assert!(!tools.iter().any(|tool| tool["name"] == given_by_a_profile), "{given_by_a_profile} only where a profile names it");
     }
     for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop"] {
         assert_eq!(tool(read_only)["annotations"]["readOnlyHint"], true, "{read_only}");
     }
-    for destructive in ["write_model", "edit_model", "write_code", "edit_code", "undo_code", "delete_model", "export_model", "forget_run"] {
+    for destructive in ["write_model", "remove_instances", "set_instance_values", "write_code", "edit_code", "undo_code", "delete_model", "export_model", "forget_run"] {
         assert_eq!(tool(destructive)["annotations"]["readOnlyHint"], false, "{destructive}");
         assert_eq!(tool(destructive)["annotations"]["destructiveHint"], true, "{destructive}");
     }
@@ -270,7 +274,7 @@ fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
     user.call("write_model", json!({ "path": "line.json", "text": SMALL.replace(r#""format_version":2"#, r#""format_version":3"#) })).unwrap();
     let mut server = Server::start(&models);
     server.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line does", "doing": "proposing" }));
-    let proposed = server.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep it busy", "drafts": [{ "id": "busy", "text": "Work.working_share since start >= 70%" }] }] }));
+    let proposed = server.call("add_request", json!({ "path": "line.json", "words": "keep it busy", "drafts": [{ "id": "busy", "text": "Work.working_share since start >= 70%" }] }));
     assert!(proposed.get("isError").is_none_or(|error| error == &json!(false)), "{proposed}");
     // The wait, which the client gives up on, as Claude Code does when its user presses Esc.
     let id = server.next_id;
@@ -284,6 +288,40 @@ fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
     std::thread::sleep(Duration::from_millis(1000));
     let status = server.call("get_status", json!({ "path": "line.json" }));
     assert_eq!(status["structuredContent"]["unseen_answers"][0]["answer"], "accept", "{status}");
+}
+
+/// The agreed-lines operations (spec issue 353, PR E4) are offered only to an agent whose profile
+/// or `--operations` names them, beside `all` of everyone's, and then add lines the user agrees
+/// at once; to another agent they are refused, as are the user's own.
+#[test]
+fn the_agreed_lines_operations_are_offered_only_where_named() {
+    let models = Models::new("agreed-group");
+    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    user.call("write_model", json!({ "path": "small.json", "text": SMALL })).unwrap();
+    let names = |server: &mut Server| -> Vec<String> { server.request("tools/list", json!({}))["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect() };
+    let mut plain = Server::start(&models);
+    let offered = names(&mut plain);
+    assert!(!offered.iter().any(|name| name == "add_expectations"));
+    plain.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "trying" }));
+    let refused = plain.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "text": "Work.working_share since start >= 10%" }] }));
+    assert_eq!(refused["isError"], true, "{refused}");
+    plain.call("release_model", json!({ "path": "small.json" }));
+    drop(plain);
+
+    let mut given = Server::spawn_with(&models, &["--operations", "all,add_expectations,set_expectation,remove_expectations"]);
+    given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
+    given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let offered = names(&mut given);
+    assert_eq!(offered.len(), 78, "all of everyone's and the three named: {offered:?}");
+    assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
+    given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
+    let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%" }] }));
+    assert!(added.get("isError").is_none_or(|error| error == &json!(false)), "{added}");
+    let model: Value = serde_json::from_str(&std::fs::read_to_string(models.0.join("small.json")).unwrap()).unwrap();
+    assert_eq!(model["expectations"][0]["id"], "busy", "agreed at once: {model}");
+    // Still not the user's answers (open question 4).
+    let answered = given.call("answer_request", json!({ "path": "small.json", "request": "r1", "answer": "accept" }));
+    assert_eq!(answered["isError"], true, "{answered}");
 }
 
 #[test]
@@ -352,8 +390,11 @@ fn the_tool_lists_size() {
 /// and its library drafts (PR A2) `grant` and the code operations' `library`, about 800 more.
 /// The edit tools (spec issue 353, PR E2) answering query_model on a model with problems and
 /// list_models' `with_problems` added 152 bytes, the budget rising by what they measure, as the
-/// spec says for its PRs. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 76_650;
+/// spec says for its PRs. Its change operations (PR E4) took the list from 76,636 bytes to
+/// 84,974, edit_model's 9,969 leaving it and 24 operations of 18.3 KB coming, against the
+/// ADR's 12 to 15 KB: each brings its own `path`, `expected_hash` and name. Raise them only on
+/// purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 85_000;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

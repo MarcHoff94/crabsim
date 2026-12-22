@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
+use common::TempFolder;
 use crabsim_catalogue::rust;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use serde_json::{json, Value};
@@ -43,13 +43,13 @@ impl Place {
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    let output = catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
-    assert_fits_its_schema(catalogue, name, &output);
+    let output = common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+    common::assert_fits_unless_edited(catalogue, name, &output);
     output
 }
 
 fn refused(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    catalogue.call(name, input).expect_err("should be refused").to_json()
+    common::call(catalogue, name, input).expect_err("should be refused").to_json()
 }
 
 /// The agent writes module `routing` into `line.json`'s own code and proposes it as `library`.

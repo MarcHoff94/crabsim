@@ -12,7 +12,7 @@ A large model, or a long batch of changes, costs context every time you read it 
 Every agent has its own drafts folder in the models folder, `.crabsim/drafts/<your name>/`, your name being the one your claims show; crabsim's instructions give its path. Save there what your script writes, then load it:
 
 - a whole model with `write_model`'s `file`;
-- a batch of changes with `edit_model`'s `file`, a JSON list of changes;
+- a long list for a change operation with its `file`, such as `add_instances`' instances or `connect`'s connections, a JSON list;
 - command lines with `run_commands`'s `file`.
 
 crabsim removes the file once the model is written and keeps it when it refuses, so you can fix it and try again. A whole model written without `expectations`, `requests` and `stages` keeps the file's own, so a script needn't carry what the user agreed. Each instance keeps its random numbers by its name.

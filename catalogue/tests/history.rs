@@ -60,13 +60,13 @@ impl Folder {
 
 impl Who {
     fn ok(&self, name: &str, input: Value) -> Value {
-        let output = self.catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
-        common::assert_fits_its_schema(&self.catalogue, name, &output);
+        let output = common::call(&self.catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+        common::assert_fits_unless_edited(&self.catalogue, name, &output);
         output
     }
 
     fn err(&self, name: &str, input: Value) -> Value {
-        match self.catalogue.call(name, input.clone()) {
+        match common::call(&self.catalogue, name, input.clone()) {
             Ok(output) => panic!("{name} {input} should fail, but gave {output}"),
             Err(error) => error.to_json(),
         }

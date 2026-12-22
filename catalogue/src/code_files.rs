@@ -829,7 +829,7 @@ impl Operation for RemoveLibrary {
     const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, which is always allowed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = RemoveLibraryInput;
     type Output = LibraryRemoved;
 
@@ -918,7 +918,7 @@ impl Operation for AllowRust {
     const NAME: &'static str = "allow_rust";
     const DESCRIPTION: &'static str = "The user's own: allows crabsim to install its pinned Rust, which builds code modules, for this models folder or for good. Installing starts with the next build_code.";
     const EFFECT: Effect = Effect::Additive;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AllowRustInput;
     type Output = RustAllowed;
 

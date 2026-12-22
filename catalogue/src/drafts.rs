@@ -16,6 +16,11 @@ pub(crate) struct Given<T> {
 }
 
 impl<T> Given<T> {
+    /// The value, apart from the draft to remove.
+    pub fn split(self) -> (T, Given<()>) {
+        (self.value, Given { value: (), draft: self.draft })
+    }
+
     /// Removes the draft it came from, if any, now that the model is written. A draft that can't
     /// be removed stays, which harms nothing.
     pub fn written(&self) {

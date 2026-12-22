@@ -149,6 +149,8 @@ How they call each other: the front-ends (the window, the CLI, the MCP server an
 
 Each border has an agent of its own in `.claude/agents/`, and so does the architect over them: `architect`, `frontend`, `agent-interface`, `modelling-language` and `engine`. Each keeps a memory in `.claude/agent-memory/<name>/MEMORY.md`, kept in git: a Direction that only Marcus changes, the decisions settled about its field, and the lessons its sessions learned, written in the same PR as the work that taught them. A session told to work as one of them reads its definition and its memory first.
 
+The architect also owns `user-tests/`, where an agent plays a first-time user who only sees the window (ADR 0042). `simulated-user` in `.claude/agents/` is that agent, not a specialist: it is started only in a round of user tests that Marcus asked for, as `user-tests/CLAUDE.md` says.
+
 **Crossing a border.** When a change touches the folders of a border other than the session's own, by the table above, that border's agent reviews it. This rule is an instruction to use subagents:
 
 1. Start that border's agent as a subagent (the Agent tool, with its name as the type), giving it only the diff in its folders and what the change is for.

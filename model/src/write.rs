@@ -211,7 +211,13 @@ fn request(request: &crate::Request) -> Value {
         fields.insert("thread".into(), Value::Array(request.thread.iter().map(said).collect()));
     }
     if let Some(publish) = &request.publish {
-        fields.insert("publish".into(), json!({ "module": publish.module, "library": publish.library, "version": publish.version }));
+        let mut entry = serde_json::Map::new();
+        if let Some(module) = &publish.module {
+            entry.insert("module".into(), json!(module));
+        }
+        entry.insert("library".into(), json!(publish.library));
+        entry.insert("version".into(), json!(publish.version));
+        fields.insert("publish".into(), Value::Object(entry));
     }
     if let Some(using) = &request.use_library {
         fields.insert("use_library".into(), json!({ "library": using.library, "version": using.version }));

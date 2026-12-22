@@ -94,7 +94,8 @@ fn valid_files() -> Vec<Value> {
         { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] },
         { "id": "r4", "reason": "share the routing", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 1 } },
         { "id": "r5", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } },
-        { "id": "r6", "reason": "faster belts", "agent": "claude-code", "grant": { "library": "conveyors" } }
+        { "id": "r6", "reason": "faster belts", "agent": "claude-code", "grant": { "library": "conveyors" } },
+        { "id": "r7", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } }
     ]);
     everything["expectations"] = json!([
         { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },

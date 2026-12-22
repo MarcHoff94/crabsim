@@ -360,7 +360,7 @@ pub struct AnswerRequestOutput {
     pub taken_out: Vec<String>,
     /// The library version accepting it published, for a request to publish one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published: Option<crate::code_files::Published>,
+    pub published: Option<crate::libraries::Published>,
     /// The library version accepting it made the model use, for a request with `use_library`:
     /// the model was rewritten, so an agent holding it reads it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,7 +381,7 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const USER_ONLY: bool = true;
@@ -431,15 +431,16 @@ impl Operation for AnswerRequest {
             _ => None,
         };
         let published = match (&publish, input.answer) {
-            (Some(publish), Answer::Accept) => Some(crate::code_files::publish(catalogue, &input.path, publish)?),
+            (Some(publish), Answer::Accept) => Some(crate::libraries::publish(catalogue, &input.path, &mut model, publish)?),
             _ => None,
         };
         let edited = model.save();
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
         editing.record(&edited);
-        // Using a library rewrites the model, so it is a change the agent reads (ADR 0040).
-        if library_used.is_none() {
+        // Using a library, or publishing the model's draft of one, which moves the model to the new
+        // version, rewrites the model, so it is a change the agent reads (ADR 0040).
+        if library_used.is_none() && !published.as_ref().is_some_and(|published| published.from_draft) {
             editing.carry_claim(&before_hash, &after_hash);
         }
         let comment = input.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());

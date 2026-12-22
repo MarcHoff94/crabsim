@@ -276,6 +276,165 @@ pub(crate) fn installed_versions(places: &LibraryPlaces, name: &str) -> Vec<u32>
     versions
 }
 
+/// Every version of `name` there is: installed, in the models folder's copies, or phase 4's in
+/// `code/lib/`, each once, in order. A new version takes the next number after them.
+pub(crate) fn known_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
+    let mut versions = installed_versions(places, name);
+    versions.extend(crate::code_files::library_versions(&places.models_folder, name));
+    versions.sort_unstable();
+    versions.dedup();
+    versions
+}
+
+// --- Publishing (ADR 0040, spec issue 339, PR A2b) ---
+
+/// What publishing a library's version did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Published {
+    pub library: String,
+    pub version: u32,
+    /// Whether its code module was built: it is built later, before a run naming it, while Rust
+    /// isn't installed. True for a version without code.
+    pub built: bool,
+    /// For a draft: the model now uses the new version, its draft gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_draft: bool,
+}
+
+/// Publishes what a request's publish entry names, accepted: a module of `model`'s own code as
+/// the library's next version, or without a module `model`'s draft of the library, which the
+/// model then uses in its place, the draft removed. Refused, leaving nothing behind and the model
+/// as it was, if the version is there already, its code doesn't build, it builds on a version
+/// that isn't published, or the model can't use it.
+pub(crate) fn publish(catalogue: &Catalogue, path: &str, model: &mut Model, publish: &crabsim_model::Publish) -> Result<Published, OperationError> {
+    match &publish.module {
+        Some(module) => publish_module(catalogue, path, module, &publish.library, publish.version),
+        None => publish_draft(catalogue, path, model, &publish.library, publish.version),
+    }
+}
+
+fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, version: u32) -> Result<Published, OperationError> {
+    let source = catalogue.folder().subfolder(&format!("{}/{module}", crabsim_model::model_code_folder(path)))?;
+    if !source.join("src").is_dir() {
+        return Err(OperationError::not_found(format!("`{path}` has no module `{module}` to publish any more")));
+    }
+    // The library's newest version gives the rest, its classes and what it builds on.
+    let places = places(catalogue);
+    let mut library = installed_versions(&places, name)
+        .last()
+        .and_then(|newest| places.find(name, *newest))
+        .and_then(|folder| std::fs::read_to_string(folder.join(LIBRARY_FILE)).ok())
+        .and_then(|text| crabsim_model::load_library(&text).ok())
+        .unwrap_or_else(|| crabsim_model::Library { name: name.to_string(), ..crabsim_model::Library::default() });
+    library.version = version;
+    library.moves.clear();
+    if !library.code.iter().any(|code| code == name) {
+        library.code.push(name.to_string());
+    }
+    let built = freeze(catalogue, library, Some(&source), None)?;
+    Ok(Published { library: name.to_string(), version, built, from_draft: false })
+}
+
+fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &str, version: u32) -> Result<Published, OperationError> {
+    let relative = draft_folder(path, name);
+    let folder = catalogue.folder().subfolder(&relative)?;
+    let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|_| OperationError::not_found(format!("`{path}` has no draft of library `{name}` to publish any more")))?;
+    let mut library = crabsim_model::load_library(&text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{relative}`"), &problems))?;
+    let Some(used) = model.library_version(name) else {
+        return Err(OperationError::invalid_input(format!("`{path}` doesn't name library `{name}` in `libraries` any more, so its draft can't take its place")));
+    };
+    if library.version != used {
+        return Err(OperationError::invalid_input(format!("the draft started from `{name}` version {}, but `{path}` uses version {used}: the draft isn't the model's to publish", library.version)));
+    }
+    // A draft builds only on published versions.
+    let places = places(catalogue);
+    for (dependency, at) in &library.libraries {
+        if !known_versions(&places, dependency).contains(at) {
+            return Err(OperationError::invalid_input(format!("the draft builds on `{dependency}` version {at}, which isn't published")));
+        }
+    }
+    library.version = version;
+    library.moves.clear();
+    let sources = folder.join(name);
+    let wasm = folder.join(format!("{name}.wasm"));
+    let built = freeze(catalogue, library, sources.join("Cargo.toml").is_file().then_some(sources.as_path()), wasm.is_file().then_some(wasm.as_path()))?;
+    // The model moves to the new version; refused, the version goes again.
+    let mut changed = model.clone();
+    let moved = match changed.upgrade(name, version, &[], &places) {
+        Ok(()) => crabsim_model::load_with_libraries(&changed.save(), &places).map(|_| ()).map_err(|problems| OperationError::invalid_model(&format!("`{path}` on `{name}` version {version}"), &problems)),
+        Err(crabsim_model::LibraryRefused::Problem(why)) => Err(OperationError::invalid_input(why)),
+        Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
+            let said: Vec<String> = meetings.iter().map(crabsim_model::VersionsMeeting::message).collect();
+            Err(OperationError::invalid_input(format!("versions of a library would meet: {}", said.join("; "))))
+        }
+    };
+    if let Err(mut error) = moved {
+        let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), name, version));
+        let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&installed_root(catalogue.home()), name, version));
+        error.message = format!("publishing `{relative}` as `{name}` version {version}: {}. The request stays waiting", error.message);
+        return Err(error);
+    }
+    *model = changed;
+    std::fs::remove_dir_all(&folder).map_err(|error| OperationError::run_error(format!("the published draft `{relative}` can't be removed: {error}")))?;
+    Ok(Published { library: name.to_string(), version, built, from_draft: true })
+}
+
+/// Freezes `library` as its version: its `library.json`, its code module's `sources` and built
+/// `wasm`, building the module from the sources when no `.wasm` is given or it is older than them
+/// and Rust is installed, into the models folder's `libraries/<name>/v<N>/` and crabsim's home.
+/// Returns whether its module is built. Refused, leaving nothing behind, if the version is there
+/// already or its code doesn't build.
+fn freeze(catalogue: &Catalogue, mut library: crabsim_model::Library, sources: Option<&Path>, wasm: Option<&Path>) -> Result<bool, OperationError> {
+    let (name, version) = (library.name.clone(), library.version);
+    let places = places(catalogue);
+    if known_versions(&places, &name).contains(&version) {
+        return Err(OperationError::new(
+            crate::error::ErrorKind::Conflict,
+            format!("library `{name}` has a version {version} already, published since the request was made: decline it, and the agent proposes the next"),
+        ));
+    }
+    library.crabsim = Some(env!("CARGO_PKG_VERSION").to_string());
+    let target = LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), &name, version);
+    let partial = target.with_file_name(format!(".v{version}.partial"));
+    let _ = std::fs::remove_dir_all(&partial);
+    let failed = |error: std::io::Error| OperationError::run_error(format!("library `{name}` version {version} can't be written: {error}"));
+    let result = (|| {
+        std::fs::create_dir_all(&partial).map_err(failed)?;
+        std::fs::write(partial.join(LIBRARY_FILE), library.save()).map_err(failed)?;
+        let mut built = true;
+        if let Some(sources) = sources {
+            // The module is named like the library, whatever it was called before (ADR 0040).
+            let crate_folder = partial.join(&name);
+            crate::code_files::copy_sources(sources, &crate_folder)?;
+            std::fs::write(crate_folder.join("Cargo.toml"), crate::rust::starting_manifest(&name)).map_err(failed)?;
+            let _ = std::fs::remove_file(crate_folder.join("Cargo.lock"));
+            let stale = wasm.is_none_or(|wasm| crate::rust::stale(sources, wasm));
+            if let (Some(wasm), false) = (wasm, stale) {
+                std::fs::copy(wasm, partial.join(format!("{name}.wasm"))).map_err(failed)?;
+            } else if let Some(toolchain) = crate::rust::Toolchain::installed(catalogue.home()) {
+                let key = format!("{LIBRARIES_FOLDER}/{name}/v{version}/{name}.wasm");
+                crate::code_files::build_library(&toolchain, &crate_folder, &partial.join(format!("{name}.wasm")), key, &name, version)?;
+            } else {
+                built = false;
+            }
+        }
+        std::fs::rename(&partial, &target).map_err(failed)?;
+        Ok(built)
+    })();
+    let built = match result {
+        Ok(built) => built,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err(error);
+        }
+    };
+    let installed = LibraryPlaces::version_folder(&installed_root(catalogue.home()), &name, version);
+    if !installed.exists() {
+        copy_folder(&target, &installed).map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be installed in crabsim's home: {error}")))?;
+    }
+    Ok(built)
+}
+
 /// Versions written for an answer: `1, 2 and 3`, or `none`.
 pub(crate) fn listed(versions: &[u32]) -> String {
     match versions {

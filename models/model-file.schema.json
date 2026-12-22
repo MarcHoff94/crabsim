@@ -1908,7 +1908,7 @@
           "$ref": "#/$defs/RequestStateFile"
         },
         "publish": {
-          "description": "A module of the agent's own model's code to publish as a version of a library, which accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.",
+          "description": "What to publish as a version of a library, which accepting the request does: a module of the agent's own model's code, or without `module` the model's draft of the library, frozen in `libraries/<library>/v<version>/`; publishing the draft moves the model to that version.",
           "$ref": "#/$defs/PublishFile"
         },
         "use_library": {
@@ -2073,11 +2073,11 @@
       ]
     },
     "PublishFile": {
-      "description": "A request's publish entry (spec issue 156): a module of the model's own code to publish as a library's version.",
+      "description": "A request's publish entry: a module of the model's own code (spec issue 156), or without `module` the model's draft of the library (ADR 0040), to publish as the library's version.",
       "type": "object",
       "properties": {
         "module": {
-          "description": "The module, in the model's own code folder.",
+          "description": "The module, in the model's own code folder; left out to publish the model's draft of the library (ADR 0040).",
           "type": "string"
         },
         "library": {
@@ -2094,7 +2094,6 @@
       },
       "additionalProperties": false,
       "required": [
-        "module",
         "library",
         "version"
       ]

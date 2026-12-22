@@ -161,8 +161,9 @@ pub struct Request {
     /// The user's answers and the notes of what changed since, oldest first.
     pub thread: Vec<Said>,
     pub state: RequestState,
-    /// A module of the agent's own model's code the request asks the user to publish as a
-    /// version of a library, which accepting it does (spec issue 156, PR 3b-3).
+    /// What the request asks the user to publish as a version of a library, which accepting it
+    /// does: a module of the agent's own model's code (spec issue 156, PR 3b-3), or the model's
+    /// draft of the library (ADR 0040).
     pub publish: Option<Publish>,
     /// A library version the request asks the user to have the model use, adding it or moving
     /// to it from the version in use, which accepting the request does (ADR 0040, spec issue
@@ -174,12 +175,14 @@ pub struct Request {
     pub grant: Option<Grant>,
 }
 
-// Publishing a module of a model's own code as a version of a library that every model may
-// name (spec issue 156, PR 3b-3): frozen in `code/lib/<library>/v<version>/` once accepted.
-// Plain comments, since its schema is in get_status's tool, whose size is budgeted.
+// Publishing a version of a library that every model may name, frozen once accepted: a module
+// of the model's own code as the library's code (spec issue 156, PR 3b-3), or without `module`
+// the model's draft of the library (ADR 0040, spec issue 339, PR A2b). Plain comments, since its
+// schema is in get_status's tool, whose size is budgeted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Publish {
-    pub module: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     pub library: String,
     pub version: u32,
 }

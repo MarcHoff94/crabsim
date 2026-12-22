@@ -650,18 +650,19 @@ impl Reader {
         (libraries, choices)
     }
 
-    /// What a request asks to publish: a module of its model's own code as a library's version.
+    /// What a request asks to publish as a library's version: a module of its model's own code,
+    /// or without `module` the model's draft of the library (ADR 0040).
     fn publish(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Publish> {
         let fields = self.object(value, pointer, name, "a publish entry", &["module", "library", "version"])?;
-        let module = fields.get("module").and_then(|value| self.text(value, &format!("{pointer}/module"), name));
+        let module = fields.get("module").map(|value| self.text(value, &format!("{pointer}/module"), name));
         let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
         let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
         match (module, library, version) {
-            (Some(module), Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => {
-                Some(crate::Publish { module, library, version: version as u32 })
+            (module @ (None | Some(Some(_))), Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => {
+                Some(crate::Publish { module: module.flatten(), library, version: version as u32 })
             }
             _ => {
-                self.problem(pointer.to_string(), name, "a publish entry has `module`, the model's own module, `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                self.problem(pointer.to_string(), name, "a publish entry has `library`, a name of lowercase letters, digits and underscores, `version`, a whole number from 1, and `module`, the model's own module, unless it publishes the model's draft of the library");
                 None
             }
         }

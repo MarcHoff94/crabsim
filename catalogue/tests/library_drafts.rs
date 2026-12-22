@@ -192,3 +192,77 @@ fn a_check_on_a_library_draft_shows_its_verdicts_and_moves_no_stage() {
     assert_eq!(status["stage"], "draft", "{status:#}");
     assert!(status["verification"]["summary"].as_str().unwrap().starts_with("met on a library draft"), "{status:#}");
 }
+
+#[test]
+fn accepting_a_request_to_publish_a_draft_makes_it_the_next_version_and_moves_the_model_to_it() {
+    let place = Place::new("publish-draft");
+    let agent = place.open(Source::Mcp);
+    let user = place.open(Source::Cli);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "faster belts", "doing": "drafting conveyors" }));
+
+    // Without a draft, there is nothing to publish; and a publish entry names a module or a library.
+    let no_draft = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "library": "conveyors" } }] }));
+    assert!(message(&no_draft).contains("no draft of library `conveyors`"), "{no_draft}");
+    let nothing = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": {} }] }));
+    assert!(message(&nothing).contains("give the `module`"), "{nothing}");
+
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "a speed hook", "grant": "conveyors" }] }));
+    ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
+    ok(&agent, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": LIB, "library": "conveyors" }));
+
+    // The agent proposes publishing its draft: the next version, after those installed.
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "other lines want the hook", "publish": { "library": "conveyors" } }] }));
+    let status = ok(&agent, "get_status", json!({ "path": "line.json", "full": true }));
+    assert_eq!(status["requests"][1]["publish"], json!({ "library": "conveyors", "version": 2 }), "{status}");
+
+    // Accepted, the draft is version 2, in the models folder and crabsim's home, and the model
+    // uses it, its draft gone.
+    let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));
+    assert_eq!(answered["published"], json!({ "library": "conveyors", "version": 2, "built": false, "from_draft": true }), "{answered}");
+    for root in [&place.folder.path, &place.home.path] {
+        let version = root.join("libraries/conveyors/v2");
+        let library: Value = serde_json::from_str(&std::fs::read_to_string(version.join("library.json")).unwrap()).unwrap();
+        assert_eq!((&library["version"], &library["code"]), (&json!(2), &json!(["conveyors"])), "{library}");
+        assert_eq!(library["classes"][0]["name"], "Belt", "{library}");
+        assert_eq!(std::fs::read_to_string(version.join("conveyors/src/lib.rs")).unwrap(), LIB);
+    }
+    assert!(!place.folder.join("libraries/conveyors/drafts/line").exists());
+    let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
+    assert_eq!(model["libraries"], json!({ "conveyors": 2 }), "{model}");
+    ok(&user, "validate_model", json!({ "path": "line.json" }));
+
+    // Version 1 stays as it was, and publishing again takes version 3.
+    let first: Value = serde_json::from_str(&place.home.read("libraries/conveyors/v1/library.json")).unwrap();
+    assert_eq!(first["version"], 1);
+    ok(&agent, "edit_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "edits": [{ "old": "1.0", "new": "2.0" }], "library": "conveyors" }));
+    // Moving the model is a change the agent reads before its next.
+    let again = json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "faster", "publish": { "library": "conveyors" } }] });
+    let unread = refused(&agent, "edit_model", again.clone());
+    assert!(message(&unread).contains("changed since your last change or read"), "{unread}");
+    ok(&agent, "read_model", json!({ "path": "line.json" }));
+    ok(&agent, "edit_model", again);
+    let status = ok(&agent, "get_status", json!({ "path": "line.json", "full": true }));
+    assert_eq!(status["requests"][2]["publish"]["version"], 3, "{status}");
+}
+
+#[test]
+fn a_draft_that_cant_be_read_isnt_published() {
+    let place = Place::new("publish-unpublished");
+    let agent = place.open(Source::Mcp);
+    let user = place.open(Source::Cli);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "drafting conveyors" }));
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "grant": "conveyors" }] }));
+    ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "library": "conveyors" } }] }));
+    let mut draft = conveyors();
+    draft["libraries"] = json!({ "robots": 7 });
+    place.folder.write("libraries/conveyors/drafts/line/library.json", &draft.to_string());
+
+    let refusal = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));
+    assert!(refusal.to_string().contains("`robots` version 7 isn't installed"), "{refusal}");
+    assert!(place.folder.join("libraries/conveyors/drafts/line/library.json").is_file());
+    assert!(!place.folder.join("libraries/conveyors/v2").exists());
+    assert!(!place.home.join("libraries/conveyors/v2").exists());
+    let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
+    assert_eq!(model["libraries"], json!({ "conveyors": 1 }), "{model}");
+}

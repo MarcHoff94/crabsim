@@ -229,7 +229,7 @@ pub enum Change {
     /// is left out for the first free of `r1`, `r2` and so on. It waits for the user, who accepts
     /// it whole, asks for changes or declines it; accepted, its drafts become agreed expectations
     /// with the same ids. crabsim judges drafts in checks, but no stage rests on them until then.
-    /// `publish`: an own module as a library's next version (format topic `code`).
+    /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
     /// you hold the claim.
@@ -429,12 +429,13 @@ impl Change {
     }
 }
 
-/// A module of the model's own code to publish as a library's next version (spec issue 156,
-/// PR 3b-3): `library` defaults to the module's name.
+/// A module of the model's own code, or without `module` the model's draft of `library`, to
+/// publish as the library's next version (spec issue 156, ADR 0040): `library` defaults to the
+/// module's name.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublishInput {
-    pub module: String,
+    pub module: Option<String>,
     pub library: Option<String>,
 }
 
@@ -502,16 +503,31 @@ fn library_classes(model: &crabsim_model::Model) -> Vec<(String, String)> {
 }
 
 impl Draft {
-    /// A request's publish entry: the module must be in the model's own code, and the version is
-    /// the library's next, after those published and those other waiting requests here propose.
+    /// A request's publish entry: a module of the model's own code, or without `module` the
+    /// model's draft of `library` (ADR 0040), of a library the model names; the version is the
+    /// library's next, after those published and those other waiting requests here propose.
     fn publish(&self, publish: PublishInput) -> Result<Value, Refusal> {
-        let library = publish.library.unwrap_or_else(|| publish.module.clone());
+        let Some(library) = publish.library.clone().or_else(|| publish.module.clone()) else {
+            return Err("give the `module` of the model's own code to publish, or the `library` whose draft to publish".to_string());
+        };
         if !crabsim_model::is_library_name(&library) {
             return Err(format!("`{library}` isn't a library's name: lowercase letters, digits and `_`, starting with a letter"));
         }
-        let own = self.folder.join(crabsim_model::model_code_folder(&self.path)).join(&publish.module);
-        if !own.join("src").is_dir() {
-            return Err(format!("the model has no module `{}` of its own to publish: write it with write_code first", publish.module));
+        match &publish.module {
+            Some(module) => {
+                let own = self.folder.join(crabsim_model::model_code_folder(&self.path)).join(module);
+                if !own.join("src").is_dir() {
+                    return Err(format!("the model has no module `{module}` of its own to publish: write it with write_code first"));
+                }
+            }
+            None => {
+                if !self.folder.join(crate::libraries::draft_folder(&self.path, &library)).join(crabsim_model::LIBRARY_FILE).is_file() {
+                    return Err(format!("the model has no draft of library `{library}` to publish: ask for a `grant` to edit it first"));
+                }
+                if self.model["libraries"].get(&library).is_none() {
+                    return Err(format!("the model gets `{library}` only through another library, so publishing its draft isn't possible yet: draft and publish a library the model names in `libraries`"));
+                }
+            }
         }
         let proposed = self.model["requests"]
             .as_array()
@@ -521,8 +537,12 @@ impl Draft {
             .filter_map(|request| request["publish"]["version"].as_u64())
             .max()
             .unwrap_or(0) as u32;
-        let version = crate::code_files::library_versions(&self.folder, &library).last().copied().unwrap_or(0).max(proposed) + 1;
-        Ok(json!({ "module": publish.module, "library": library, "version": version }))
+        let version = crate::libraries::known_versions(&self.places, &library).last().copied().unwrap_or(0).max(proposed) + 1;
+        let mut entry = json!({ "library": library, "version": version });
+        if let Some(module) = publish.module {
+            entry["module"] = json!(module);
+        }
+        Ok(entry)
     }
 
     /// A request's use_library entry: an installed version, the newest if none is named, later

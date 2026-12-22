@@ -37,7 +37,7 @@ fn turned_round(value: &Value, key: &str) -> Value {
                 let (mut known, own): (Vec<_>, Vec<_>) = turned.into_iter().partition(|(key, _)| ["length", "width", "booking_point", "work_plan"].contains(&key.as_str()));
                 known.reverse();
                 turned = own.into_iter().chain(known).collect();
-            } else if !["on_change", "libraries", "uses", "mu_attributes"].contains(&key) {
+            } else if !["on_change", "libraries", "uses", "mu_attributes", "versions"].contains(&key) {
                 turned.reverse();
             }
             Value::Object(turned.into_iter().collect())

@@ -256,22 +256,8 @@ impl ClashAnswer {
         }
     }
 
-    fn from_name(name: &str) -> Option<ClashAnswer> {
+    pub(crate) fn from_name(name: &str) -> Option<ClashAnswer> {
         [ClashAnswer::KeepBoth, ClashAnswer::Replace, ClashAnswer::UseExisting].into_iter().find(|answer| answer.name() == name)
-    }
-}
-
-impl ClashChoice {
-    /// One read from a request's file, or `None`.
-    pub(crate) fn from_value(value: &serde_json::Value) -> Option<ClashChoice> {
-        let fields = value.as_object()?;
-        if fields.keys().any(|key| !["library", "version", "choice"].contains(&key.as_str())) {
-            return None;
-        }
-        let library = fields.get("library")?.as_str().filter(|library| crate::is_library_name(library))?.to_string();
-        let version = fields.get("version")?.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version))? as u32;
-        let choice = ClashAnswer::from_name(fields.get("choice")?.as_str()?)?;
-        Some(ClashChoice { library, version, choice })
     }
 }
 

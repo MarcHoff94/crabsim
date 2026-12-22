@@ -114,6 +114,7 @@ pub struct UseLibraryFile {
     pub version: u32,
     /// Where versions of a library would then meet, which to use, by library name: a version,
     /// or `"keep"` for every one, a kept version's classes named `<library>@<version>/<path>`.
+    #[schemars(extend("propertyNames" = { "pattern": r"^[a-z][a-z0-9_]*$" }))]
     pub versions: Option<std::collections::BTreeMap<String, crate::MeetingChoice>>,
 }
 
@@ -134,8 +135,34 @@ pub struct ImportLibraryFile {
     /// The `.crablib`, or a folder, by its path in the models folder.
     pub file: String,
     /// For each version the import brings that is installed already with other content, what to
-    /// do.
-    pub clashes: Option<Vec<crate::ClashChoice>>,
+    /// do, one choice for each.
+    pub clashes: Option<Vec<ClashChoiceFile>>,
+}
+
+/// A version an import brings that is installed already with other content, and what to do.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClashChoiceFile {
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+    /// The version the import brings.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+    pub choice: ClashAnswerFile,
+}
+
+/// What to do with an imported version installed already with other content.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClashAnswerFile {
+    /// Install the imported one too, as the library's next free version, what the import brings
+    /// naming it there.
+    KeepBoth,
+    /// Install the imported one in place of the installed one.
+    Replace,
+    /// Keep the installed one, and what the import brings uses it.
+    UseExisting,
 }
 
 /// A request's publish entry: a module of the model's own code (spec issue 156), or without

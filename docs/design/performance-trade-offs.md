@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Library imports compare whole folders, and a change with problems is read once more (2026-12-22, ADR 0040 and 0041, spec issues 339 PR A3 and 353 PR E4)
+- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`draft_hash`), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
+- **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.
+- **Decided by** Claude: the first building #339's A3, the second for Marcus's rule that no one may give a Drain a successor.
+
 ### The validated mark worked out when asked (2026-12-22, ADR 0041, spec issue 353 PR E5)
 - **Chosen:** the mark that a model passed validate_model is compared when an agent runs or checks it, by hashing the file's text and every file of its own code and library drafts, rather than cleared by each change, build or draft write, which would need every writer to know of it.
 - **Cost:** per agent's `start_run`, `check_stage` and `validate_model` with a path, reading those files once: nothing for a model without code, a few KB of sources and each module's `.wasm` (tens to hundreds of KB) for one with code. Not measured; nothing on the per-event path.

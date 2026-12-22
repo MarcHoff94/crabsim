@@ -454,3 +454,41 @@ fn a_module_built_before_observers_cant_be_an_observers() {
     file["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.pass" } });
     assert!(load(&file.to_string()).unwrap().to_description_in(&folder, None, Options::default()).is_ok());
 }
+
+#[test]
+fn an_import_library_entry_is_read_written_back_and_refused_at_each_field() {
+    let mut file = every_nth();
+    file["requests"] = json!([{ "id": "r1", "reason": "robots", "agent": "claude-code", "import_library": {
+        "file": "robots-v2.crablib",
+        "clashes": [{ "choice": "replace", "version": 3, "library": "conveyors" }, { "library": "pallets", "version": 1, "choice": "use_existing" }]
+    } }]);
+    let model = load(&file.to_string()).unwrap();
+    let import = model.requests[0].import_library.clone().unwrap();
+    assert_eq!(import.file, "robots-v2.crablib");
+    assert_eq!(import.clashes[0], crabsim_model::ClashChoice { library: "conveyors".into(), version: 3, choice: crabsim_model::ClashAnswer::Replace });
+    assert_eq!(import.clashes[1].choice, crabsim_model::ClashAnswer::UseExisting);
+    let saved = model.save();
+    assert_eq!(load(&saved).unwrap(), model);
+    assert!(saved.contains(r#""library": "conveyors",
+            "version": 3,
+            "choice": "replace""#), "keys in order: {saved}");
+
+    let refused = |entry: serde_json::Value| {
+        let mut file = file.clone();
+        file["requests"][0]["import_library"] = entry;
+        load(&file.to_string()).unwrap_err().into_iter().map(|problem| format!("{} {}", problem.pointer, problem.message)).collect::<Vec<_>>()
+    };
+    let clash = |clash: serde_json::Value| refused(json!({ "file": "robots-v2.crablib", "clashes": [clash] }));
+    let zero = clash(json!({ "library": "conveyors", "version": 0, "choice": "replace" }));
+    assert!(zero.len() == 1 && zero[0].starts_with("/requests/0/import_library/clashes/0/version a clash's `version` is a whole number from 1"), "{zero:?}");
+    let choice = clash(json!({ "library": "conveyors", "version": 3, "choice": "both" }));
+    assert!(choice.len() == 1 && choice[0].starts_with("/requests/0/import_library/clashes/0/choice a clash's `choice` is `keep_both`"), "{choice:?}");
+    let misspelt = clash(json!({ "library": "conveyors", "version": 3, "choise": "replace" }));
+    assert!(misspelt.iter().any(|problem| problem.contains("choise") && problem.contains("choice")), "{misspelt:?}");
+    let twice = refused(json!({ "file": "x.crablib", "clashes": [{ "library": "conveyors", "version": 3, "choice": "replace" }, { "library": "conveyors", "version": 3, "choice": "keep_both" }] }));
+    assert!(twice.len() == 1 && twice[0].contains("`conveyors` version 3 is answered already"), "{twice:?}");
+    let not_a_list = refused(json!({ "file": "x.crablib", "clashes": { "conveyors": "replace" } }));
+    assert!(not_a_list.len() == 1 && not_a_list[0].contains("`clashes` should be a list"), "{not_a_list:?}");
+    let no_file = refused(json!({ "clashes": [] }));
+    assert!(no_file.len() == 1 && no_file[0].contains("an import_library entry has `file`"), "{no_file:?}");
+}

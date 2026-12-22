@@ -26,6 +26,7 @@ pub(crate) const PUBLISH: [&str; 3] = ["module", "library", "version"];
 pub(crate) const USE_LIBRARY: [&str; 3] = ["library", "version", "versions"];
 pub(crate) const GRANT: [&str; 1] = ["library"];
 pub(crate) const IMPORT_LIBRARY: [&str; 2] = ["file", "clashes"];
+pub(crate) const CLASH: [&str; 3] = ["library", "version", "choice"];
 pub(crate) const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
@@ -240,6 +241,11 @@ fn request(value: &mut Value) {
         "publish" => leaf(value, &PUBLISH),
         "use_library" => leaf(value, &USE_LIBRARY),
         "grant" => leaf(value, &GRANT),
+        "import_library" => within(value, &IMPORT_LIBRARY, |key, value| {
+            if key == "clashes" {
+                each(value, |clash| leaf(clash, &CLASH));
+            }
+        }),
         _ => {}
     });
 }

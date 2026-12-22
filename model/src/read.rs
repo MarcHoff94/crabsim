@@ -613,7 +613,11 @@ impl Reader {
             match value.as_object() {
                 Some(answers) => {
                     for (library, choice) in answers {
-                        match crate::MeetingChoice::from_value(choice).filter(|_| crate::is_library_name(library)) {
+                        if !crate::is_library_name(library) {
+                            self.problem(format!("{at}/{}", crate::escape(library)), name, format!("`{library}` isn't a library's name"));
+                            continue;
+                        }
+                        match crate::MeetingChoice::from_value(choice) {
                             Some(choice) => {
                                 versions.insert(library.clone(), choice);
                             }
@@ -657,19 +661,47 @@ impl Reader {
             None => {}
             Some(Value::Array(listed)) => {
                 for (place, value) in listed.iter().enumerate() {
-                    match crate::ClashChoice::from_value(value) {
-                        Some(choice) => clashes.push(choice),
-                        None => self.problem(
-                            format!("{pointer}/clashes/{place}"),
-                            name,
-                            "a clash has `library`, `version` and `choice`: `keep_both`, `replace` or `use_existing`",
-                        ),
+                    let at = format!("{pointer}/clashes/{place}");
+                    let Some(choice) = self.clash(&at, value, name) else { continue };
+                    // Two answers for one version leave it unsaid which holds.
+                    if clashes.iter().any(|other: &crate::ClashChoice| other.library == choice.library && other.version == choice.version) {
+                        self.problem(at, name, format!("`{}` version {} is answered already: one choice for each clash", choice.library, choice.version));
+                        continue;
                     }
+                    clashes.push(choice);
                 }
             }
             Some(_) => self.problem(format!("{pointer}/clashes"), name, "`clashes` should be a list of choices, each with `library`, `version` and `choice`"),
         }
         Some(crate::ImportLibrary { file, clashes })
+    }
+
+    /// One clash of an import_library entry: a library version and what to do with it.
+    fn clash(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::ClashChoice> {
+        let fields = self.object(value, pointer, name, "a clash", &CLASH)?;
+        let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
+        let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
+        let choice = fields.get("choice").and_then(|value| self.text(value, &format!("{pointer}/choice"), name));
+        // A field there but of the wrong type is reported by the readers above; one missing or out
+        // of its range here.
+        let mut sound = true;
+        if !library.as_deref().is_some_and(crate::is_library_name) {
+            if library.is_some() || !fields.contains_key("library") {
+                self.problem(format!("{pointer}/library"), name, "a clash's `library` is a library's name: lowercase letters, digits and underscores, starting with a letter");
+            }
+            sound = false;
+        }
+        if !version.is_some_and(|version| (1..=u64::from(u32::MAX)).contains(&version)) {
+            if version.is_some() || !fields.contains_key("version") {
+                self.problem(format!("{pointer}/version"), name, "a clash's `version` is a whole number from 1");
+            }
+            sound = false;
+        }
+        let answer = choice.as_deref().and_then(crate::ClashAnswer::from_name);
+        if answer.is_none() && (choice.is_some() || !fields.contains_key("choice")) {
+            self.problem(format!("{pointer}/choice"), name, "a clash's `choice` is `keep_both`, `replace` or `use_existing`");
+        }
+        Some(crate::ClashChoice { library: library.filter(|_| sound)?, version: version.filter(|_| sound)? as u32, choice: answer? })
     }
 
     /// One draft line of a request: a line written as an expectation is, possibly naming the

@@ -851,12 +851,17 @@ impl Operation for RemoveLibrary {
         if !installed.is_dir() && !copy.is_dir() && !in_phase_4 {
             return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the models folder")));
         }
+        // A model naming the version may have it only in the home, as one written by hand does
+        // until it runs: the folder keeps a copy for it.
+        let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
+        if used && installed.is_dir() && !copy.is_dir() {
+            crate::libraries::copy_into_folder(catalogue, &library, version)?;
+        }
         let uninstalled = installed.is_dir();
         if uninstalled {
             remove(&installed)?;
             let _ = std::fs::remove_dir(installed_root.join(&library));
         }
-        let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
         let mut removed_from_folder = false;
         let mut kept = None;
         if copy.is_dir() || in_phase_4 {

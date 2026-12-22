@@ -242,6 +242,36 @@ fn an_agent_proposes_an_import_and_the_users_accepting_imports_it() {
 }
 
 #[test]
+fn the_user_accepts_with_other_choices_than_the_agent_proposed() {
+    let (_from, file) = exported("own-choices");
+    let to = Place::new("own-choices-to");
+    to.install(&conveyors(1, "Other belts"), &[]);
+    to.install(&conveyors(2, "Faster belts"), &[]);
+    std::fs::copy(&file, to.folder.join("robots-v1.crablib")).unwrap();
+    let user = to.open(Source::Cli);
+    ok(&user, "use_library", json!({ "path": "line.json", "library": "conveyors", "version": 2 }));
+    let agent = to.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "robots", "doing": "asking for them" }));
+    let keep_both = json!([{ "library": "conveyors", "version": 1, "choice": "keep_both" }]);
+    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "import_library": { "file": "robots-v1.crablib", "clashes": keep_both } }));
+
+    // Choices go with accepting, and only where the request has any.
+    let existing = json!([{ "library": "conveyors", "version": 1, "choice": "use_existing" }]);
+    let declining = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "decline", "comment": "no", "clashes": existing }));
+    assert!(message(&declining).contains("go with `accept`"), "{declining}");
+    let not_asked = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept", "versions": { "conveyors": "keep" } }));
+    assert!(message(&not_asked).contains("`r1` doesn't ask to use a library"), "{not_asked}");
+    let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept", "clashes": existing }));
+    assert_eq!(outcomes(&answered["imported"]), ["robots 1: added", "conveyors 1: used_existing"]);
+    assert_eq!(to.saved()["requests"][0]["import_library"]["clashes"], existing, "the file says what was accepted");
+
+    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "use_library": { "library": "robots", "version": 1, "versions": { "conveyors": "keep" } } }));
+    let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept", "versions": { "conveyors": 2 } }));
+    assert_eq!(answered["library_used"]["versions"], json!({ "conveyors": 2 }), "{answered}");
+    assert_eq!(to.saved()["libraries"], json!({ "conveyors": 2, "robots": { "version": 1, "uses": { "conveyors": 2 } } }));
+}
+
+#[test]
 fn an_agent_answers_where_versions_would_meet_in_its_use_library_request() {
     let place = Place::new("meet");
     place.install(&conveyors(1, "Belts"), &[]);

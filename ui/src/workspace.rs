@@ -17,6 +17,7 @@ pub use crate::flaws::Issue;
 use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
+use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
 use crate::status::{LineEdit, SettingsEdit, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
@@ -24,9 +25,9 @@ use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
-use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, ClashChoice, LibraryRefused, MeetingChoice, Model, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -215,6 +216,16 @@ pub enum DraftRefusal {
     Refused(Refusal),
 }
 
+/// The files the model at `path`'s drafts of the libraries it names have, or would have once one
+/// is made: each one's `library.json` and built module.
+fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<PathBuf> {
+    let files = |(library, _): &(String, u32)| {
+        let folder = catalogue.draft_folder(path, library);
+        [folder.join(crabsim_model::LIBRARY_FILE), folder.join(format!("{library}.wasm"))]
+    };
+    model.libraries.iter().flat_map(files).collect()
+}
+
 /// A refusal of the catalogue's in the window's words.
 fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
     match error.kind {
@@ -281,6 +292,9 @@ struct Read {
     /// The canonical model's hash, as runs of it record it.
     model_hash: Option<String>,
     changed_outside: bool,
+    /// The size and time of the files its drafts of libraries have, or would have: a model
+    /// changes with its drafts, though its own file may not (ADR 0040).
+    drafts: Vec<Option<Stamp>>,
 }
 
 pub struct Workspace {
@@ -547,7 +561,14 @@ impl Workspace {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let read = catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())?;
-        Ok(crate::status::Status::from_json(&read))
+        let mut status = crate::status::Status::from_json(&read);
+        // What a waiting request about a library lets the user choose, worked out from the model.
+        for (line, request) in status.requests.iter_mut().zip(read["requests"].as_array().into_iter().flatten()) {
+            if line.awaits_user() {
+                line.choices = RequestChoices::of(request, |library, version| self.versions_meeting(library, version, &BTreeMap::new()));
+            }
+        }
+        Ok(status)
     }
 
     /// Checks a stage of the open model, `verification` or `validation`, in the background,
@@ -564,13 +585,25 @@ impl Workspace {
     /// through an agent's claim, which the agent keeps, and isn't a change to the model, so the
     /// agent isn't refused for it and a check of the model stays current.
     pub fn answer(&mut self, request: &str, answer: &str, comment: Option<&str>) -> Result<(), Refusal> {
+        self.answer_with(request, answer, comment, &AcceptedWith::default())
+    }
+
+    /// As `answer`, accepting a request about a library with the user's own choices, where they
+    /// changed what its agent proposed (ADR 0040).
+    pub fn answer_with(&mut self, request: &str, answer: &str, comment: Option<&str>, with: &AcceptedWith) -> Result<(), Refusal> {
         let path = self.opened.clone().ok_or(Refusal::NoModel)?;
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         let mut input = json!({ "path": path, "request": request, "answer": answer });
         if let Some(comment) = comment.map(str::trim).filter(|comment| !comment.is_empty()) {
             input["comment"] = json!(comment);
         }
-        catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.message))?;
+        if let Some(versions) = &with.versions {
+            input["versions"] = json!(versions);
+        }
+        if let Some(clashes) = &with.clashes {
+            input["clashes"] = json!(clashes);
+        }
+        catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
         // The chat's card shows it, and its agent is given it if the chat hosts the agent.
         if let Some(chat) = self.chat.as_mut() {
             chat.conversation_mut().answered_elsewhere(&path);
@@ -710,7 +743,8 @@ impl Workspace {
             }
         };
         let text = read["text"].as_str().unwrap_or_default();
-        let known = Read {
+        let mut known = Read {
+            drafts: Vec::new(),
             stamp: stamped,
             hash: read["file_hash"].as_str().unwrap_or_default().to_string(),
             model_hash: read["model_hash"].as_str().map(str::to_owned),
@@ -720,6 +754,7 @@ impl Workspace {
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
         let (model, mut problems) = crabsim_model::load_with_libraries_what_can_be_read(text, &catalogue.library_places(Some(path)));
+        known.drafts = draft_files(catalogue, path, &model).iter().map(|file| stamp_of(file)).collect();
         let not_json = serde_json::from_str::<Value>(text).is_err();
         let mut built = None;
         if problems.is_empty() {
@@ -753,20 +788,23 @@ impl Workspace {
         let file = self.watched_file()?;
         let stamp = stamp_of(&file);
         let code_changed = self.its_code_changed();
+        let drafts: Vec<Option<Stamp>> = self.draft_files().iter().map(|file| stamp_of(file)).collect();
+        let drafts_changed = self.read.as_ref().is_some_and(|read| read.drafts != drafts);
         let read = self.read.as_mut()?;
         // A file gone, said once, waits to come back.
-        if (stamp.is_some() || read.hash.is_empty()) && read.stamp == stamp && !code_changed {
+        if (stamp.is_some() || read.hash.is_empty()) && read.stamp == stamp && !code_changed && !drafts_changed {
             return None;
         }
         read.stamp = stamp;
+        read.drafts = drafts;
         let hash = self.catalogue.as_ref()?.call("read_model", json!({ "path": path })).ok().and_then(|read| read["file_hash"].as_str().map(str::to_string));
-        if !code_changed && hash.as_deref() == Some(self.read.as_ref()?.hash.as_str()) {
+        if !code_changed && !drafts_changed && hash.as_deref() == Some(self.read.as_ref()?.hash.as_str()) {
             return None;
         }
         match self.load(&path) {
             Some((loaded, read)) => {
                 // Its code changed but not what is wrong with it: there is nothing new to draw.
-                let same = code_changed && self.read.as_ref().is_some_and(|known| known.hash == read.hash) && self.latest_flaws() == loaded.flaws.as_ref();
+                let same = code_changed && !drafts_changed && self.read.as_ref().is_some_and(|known| known.hash == read.hash) && self.latest_flaws() == loaded.flaws.as_ref();
                 self.read = Some(read);
                 self.unread = None;
                 if same {
@@ -799,9 +837,21 @@ impl Workspace {
         known.is_some_and(|known| known != now)
     }
 
-    /// The folders of code the window may watch for changes while the open model has problems: a
-    /// module built there can mend one.
-    pub fn watched_code(&self) -> Vec<PathBuf> {
+    /// The files this model's drafts of libraries have, or would have.
+    fn draft_files(&self) -> Vec<PathBuf> {
+        let (Some(catalogue), Some(opened)) = (self.catalogue.as_ref(), self.opened.as_deref()) else { return Vec::new() };
+        draft_files(catalogue, opened, self.latest())
+    }
+
+    /// What the window watches beside the model file: the files of its drafts of libraries and,
+    /// while it has problems, the folders of its code, where a module built can mend one.
+    pub fn watched_beside(&self) -> Vec<PathBuf> {
+        let mut watched = self.draft_files();
+        watched.extend(self.watched_code());
+        watched
+    }
+
+    fn watched_code(&self) -> Vec<PathBuf> {
         let (Some(catalogue), Some(opened), Some(_)) = (self.catalogue.as_ref(), self.opened.as_deref(), self.latest_flaws()) else { return Vec::new() };
         let root = catalogue.folder().root();
         vec![root.join(crabsim_model::CODE_FOLDER), root.join(crabsim_model::model_code_folder(opened))]
@@ -854,12 +904,13 @@ impl Workspace {
     /// Sets an attribute on a class of the model's own, which every instance following it and
     /// not setting it itself then takes.
     pub fn set_class_attribute(&mut self, class: &str, attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_class_values", values_of([(class, attribute, value)]), take_over)
+        let (library, class) = self.placed(class);
+        self.change_in(library, "set_class_values", values_of([(class.as_str(), attribute, value)]), take_over)
     }
 
     /// Takes an attribute set on a class back to what its parent gives.
     pub fn restore_class_attribute(&mut self, class: &str, attribute: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_class_values", values_of([(class, attribute, Value::Null)]), take_over)
+        self.set_class_attribute(class, attribute, Value::Null, take_over)
     }
 
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
@@ -1609,7 +1660,8 @@ impl Workspace {
     /// Derives the class from another one, such as one whose own parent doesn't exist, its own
     /// values staying as they are.
     pub fn set_parent(&mut self, class: &str, parent: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_parent", json!({ "classes": [{ "name": class, "parent": parent }] }), take_over)
+        let (library, class) = self.placed(class);
+        self.change_in(library, "set_parent", json!({ "classes": [{ "name": class, "parent": parent }] }), take_over)
     }
 
     /// Renames the instance, and its connections with it.
@@ -1636,41 +1688,55 @@ impl Workspace {
 
     /// Renames the class, and every class and instance naming it.
     pub fn rename_class(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("rename_class", json!({ "name": name, "to": to }), take_over)
+        self.rename_path(name, to, take_over)
     }
 
     // ---------- Libraries and folders (ADR 0040, spec issue 339, F3) ----------
 
     /// Adds an empty folder for the model's own classes, by its path, which the file keeps.
     pub fn add_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("add_folder", json!({ "folder": folder }), take_over)
+        let (library, folder) = self.placed(folder);
+        self.change_in(library, "add_folder", json!({ "folder": folder }), take_over)
     }
 
     /// Removes a folder of the model's own that nothing is in.
     pub fn remove_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("remove_classes", json!({ "names": [folder] }), take_over)
+        let (library, folder) = self.placed(folder);
+        self.change_in(library, "remove_classes", json!({ "names": [folder] }), take_over)
     }
 
     /// Renames the class to the path `to`, as moving it to another folder is (ADR 0040): every
     /// line naming it follows, and the folder it left stays, though nothing may be in it now.
     pub fn move_class(&mut self, class: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        let mut calls = vec![("rename_class", json!({ "name": class, "to": to }))];
-        if let Some(left) = crabsim_model::folder_of(class) {
-            let below = format!("{left}{}", crabsim_model::PATH_SEPARATOR);
-            let alone = !self.model.own_classes().any(|other| other.name != class && other.name.starts_with(&below));
-            // A kept folder in it names it already.
-            let named = self.model.folders().iter().any(|folder| folder.starts_with(&below)) || to.starts_with(&below);
-            if alone && !named {
-                calls.push(("add_folder", json!({ "folder": left })));
-            }
+        let library = self.placed(class).0;
+        let Some(left) = crabsim_model::folder_of(class).filter(|left| library.as_deref() != Some(*left)) else {
+            return self.rename_path(class, to, take_over);
+        };
+        let below = format!("{left}{}", crabsim_model::PATH_SEPARATOR);
+        let alone = !self.model.classes.iter().any(|other| other.name != class && !other.refines_built_in() && other.name.starts_with(&below));
+        let folders = match &library {
+            None => self.model.folders(),
+            Some(library) => self.model.linked.iter().find(|linked| linked.name_in_model == *library).map_or_else(Vec::new, |linked| linked.library.all_folders().iter().map(|folder| linked.library.path_in_model(folder)).collect()),
+        };
+        // A kept folder in it names it already.
+        let named = folders.iter().any(|folder| folder.starts_with(&below)) || to.starts_with(&below);
+        if !alone || named {
+            return self.rename_path(class, to, take_over);
         }
-        self.together(calls, take_over)
+        if library.is_some() {
+            // A change to a draft goes alone, so the two are grouped into one step of undo.
+            self.begin_group();
+            let done = self.rename_path(class, to, take_over).and_then(|()| self.add_folder(left, take_over));
+            self.end_group();
+            return done;
+        }
+        self.together(vec![("rename_class", json!({ "name": class, "to": to })), ("add_folder", json!({ "folder": left }))], take_over)
     }
 
     /// Renames the folder to the path `to`, with every class and folder in it; the folder it was
     /// in stays.
     pub fn move_folder(&mut self, folder: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("rename_class", json!({ "name": folder, "to": to }), take_over)
+        self.rename_path(folder, to, take_over)
     }
 
     /// Copies a class of a library the model uses into the model, unlinked, with the classes of
@@ -1680,15 +1746,177 @@ impl Workspace {
         self.change("add_classes", json!({ "classes": [{ "name": to, "copy_of": class }] }), take_over)
     }
 
-    /// Moves the model to a later version of a library it uses, the moves the versions recorded
-    /// rewriting what it names (`use_library`).
-    pub fn upgrade_library(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
-        let path = self.opened.clone().ok_or(Refusal::NoModel)?;
-        let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
-        catalogue.set_take_over(take_over);
-        let used = catalogue.call("use_library", json!({ "path": path, "library": library, "version": version }));
-        catalogue.set_take_over(false);
-        used.map(|_| ()).map_err(refusal_of)
+    // ---------- Library dialogs and drafts (ADR 0040, spec issue 339, F4) ----------
+
+    /// The libraries installed in crabsim or copied into the models folder, by name.
+    pub fn installed_libraries(&self) -> Result<Vec<Installed>, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let listed = catalogue.call("list_libraries", json!({})).map_err(|error| error.message)?;
+        Ok(crate::shared_libraries::installed(&listed, |library| self.opened.as_ref().and_then(|_| self.latest().library_version(library))))
+    }
+
+    /// Where versions of a library would meet once the open model used `library` at `version`,
+    /// `answers` answering some of them: tried on a copy of the model, nothing being saved. None
+    /// where nothing meets, and where it can't be used at all, which using it says.
+    fn versions_meeting(&self, library: &str, version: u32, answers: &BTreeMap<String, MeetingChoice>) -> Vec<VersionsMeeting> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
+        let places = catalogue.library_places(None);
+        let using = UseLibrary { library: library.to_string(), version, versions: answers.clone() };
+        let mut tried = self.latest().clone();
+        let done = if tried.library_version(library).is_some() { tried.upgrade(library, version, &using.answers(), &places) } else { tried.use_library(library, version, &using.answers(), &places) };
+        match done {
+            Err(LibraryRefused::Meetings(meetings)) => meetings,
+            _ => Vec::new(),
+        }
+    }
+
+    /// As `versions_meeting`, worded for the dialog, each answered as `answers` has it.
+    pub fn meetings(&self, library: &str, version: u32, answers: &BTreeMap<String, MeetingChoice>) -> Vec<Meeting> {
+        Meeting::of(&self.versions_meeting(library, version, answers), answers)
+    }
+
+    /// Makes the model use a library at `version`, or upgrades it to that version, the moves the
+    /// versions between recorded rewriting what it names; `versions` answers where versions of a
+    /// library then meet.
+    pub fn use_library(&mut self, library: &str, version: u32, versions: &BTreeMap<String, MeetingChoice>, take_over: bool) -> Result<(), Refusal> {
+        self.change("use_library", json!({ "library": library, "version": version, "versions": versions }), take_over)
+    }
+
+    /// Deletes an installed version, saying what became of it: the models folder's copy stays
+    /// while a model or a stored run uses it.
+    pub fn delete_library(&self, library: &str, version: u32) -> Result<String, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let removed = catalogue.call("remove_library", json!({ "library": library, "version": version })).map_err(|error| error.message)?;
+        let done = if removed["uninstalled"] == true { format!("{library} v{version} is deleted from crabsim.") } else { format!("{library} v{version} is deleted.") };
+        Ok(match removed["kept"].as_str() {
+            Some(why) => format!("{done} But {why}."),
+            None => done,
+        })
+    }
+
+    /// Where an export of this version goes unless the user says otherwise, in the models folder.
+    pub fn export_file(&self, library: &str, version: u32) -> String {
+        let root = self.catalogue.as_ref().map(|catalogue| catalogue.folder().root().to_path_buf()).unwrap_or_default();
+        root.join(format!("{library}-v{version}.crablib")).display().to_string()
+    }
+
+    /// The file `file` names, as exporting and importing read it: absolute, or in the models folder.
+    pub fn library_file(&self, file: &str) -> Option<PathBuf> {
+        Some(self.catalogue.as_ref()?.folder().root().join(file.trim()))
+    }
+
+    /// Writes an installed version, with every version it builds on, as one `.crablib`.
+    pub fn export_library(&self, library: &str, version: u32, file: &str) -> Result<String, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let written = catalogue.call("export_library", json!({ "library": library, "version": version, "file": file.trim() })).map_err(|error| error.message)?;
+        let with: Vec<String> = written["libraries"].as_array().into_iter().flatten().skip(1).map(|item| format!("{} v{}", item["library"].as_str().unwrap_or_default(), item["version"])).collect();
+        let with = if with.is_empty() { String::new() } else { format!(", with {}", with.join(", ")) };
+        Ok(format!("{library} v{version} is written to {}{with}.", written["file"].as_str().unwrap_or_default()))
+    }
+
+    /// Installs the libraries of a `.crablib` or a folder into crabsim, `clashes` answering for
+    /// each version installed already with other files. With one unanswered nothing is imported.
+    pub fn import_library(&self, file: &str, clashes: &[ClashChoice]) -> Result<ImportOutcome, String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let imported = catalogue.call("import_library", json!({ "file": file.trim(), "clashes": clashes })).map_err(|error| error.message)?;
+        Ok(ImportOutcome::from_json(&imported))
+    }
+
+    /// The `.crablib` files at the top of the models folder, which the import dialog offers.
+    pub fn crablib_files(&self) -> Vec<String> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
+        let Ok(entries) = std::fs::read_dir(catalogue.folder().root()) else { return Vec::new() };
+        let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(".crablib")).collect();
+        files.sort();
+        files
+    }
+
+    /// Whether agents may list the installed libraries, which the user switches (ADR 0040).
+    pub fn agents_may_list(&self) -> bool {
+        self.catalogue.as_ref().is_some_and(|catalogue| catalogue.switched_on("list_libraries"))
+    }
+
+    pub fn let_agents_list(&self, on: bool) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("switch_operation", json!({ "operation": "list_libraries", "on": on })).map(|_| ()).map_err(|error| error.message)
+    }
+
+    /// The libraries the model the window draws has a draft of and uses it, by name.
+    pub fn drafts(&self) -> BTreeSet<String> {
+        let (Some(catalogue), Some(opened)) = (self.catalogue.as_ref(), self.opened.as_deref()) else { return BTreeSet::new() };
+        self.model.linked.iter().filter(|linked| linked.folder == catalogue.draft_folder(opened, &linked.name_in_model)).map(|linked| linked.name_in_model.clone()).collect()
+    }
+
+    /// The version publishing the model's draft of `library` makes: the next after every one
+    /// installed.
+    pub fn next_version(&self, library: &str) -> u32 {
+        let installed = self.installed_libraries().unwrap_or_default();
+        installed.iter().find(|listed| listed.library == library).and_then(|listed| listed.versions.first().copied()).unwrap_or(0).max(self.model.library_version(library).unwrap_or(0)) + 1
+    }
+
+    /// The version its draft of `library` begins from and the newest installed, where that came out
+    /// since: publishing the draft leaves out what the newer one changed.
+    pub fn overtaken(&self, library: &str) -> Option<(u32, u32)> {
+        let from = self.model.library_version(library)?;
+        let newest = self.next_version(library) - 1;
+        (newest > from).then_some((from, newest))
+    }
+
+    /// Publishes the model's draft of `library` as `version`, which the model then uses: a request
+    /// of the user's own, accepted at once, since publishing is what a request does. One step of
+    /// undo.
+    pub fn publish_draft(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        self.begin_group();
+        let published = self.publish(library, version, take_over);
+        self.end_group();
+        published
+    }
+
+    fn publish(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        let taken = |id: &String| self.latest().requests.iter().any(|request| request.id == *id);
+        let request = (1..).map(|number| format!("r{number}")).find(|id| !taken(id)).expect("a number is free");
+        let words = format!("Publish my changes to {library} as version {version}");
+        self.change("add_request", json!({ "id": request, "words": words, "publish": { "library": library } }), take_over)?;
+        let accepted = self.answer(&request, "accept", None);
+        if accepted.is_err() {
+            // It isn't left waiting for an answer nobody means to give.
+            let _ = self.change("withdraw_request", json!({ "id": request }), take_over);
+        }
+        accepted
+    }
+
+    /// The library the model uses that a class or folder at `path` is in, or that `path` names.
+    pub fn library_at(&self, path: &str) -> Option<String> {
+        let first = path.split(crabsim_model::PATH_SEPARATOR).next()?;
+        self.model.linked.iter().any(|linked| linked.name_in_model == first).then(|| first.to_string())
+    }
+
+    /// Where the class or folder at `path` in the model is changed: in this model's draft of the
+    /// library it is of, by its path there, or in the model file.
+    fn placed(&self, path: &str) -> (Option<String>, String) {
+        match path.split_once(crabsim_model::PATH_SEPARATOR) {
+            Some((library, inside)) if self.model.linked.iter().any(|linked| linked.name_in_model == library) => (Some(library.to_string()), inside.to_string()),
+            _ => (None, path.to_string()),
+        }
+    }
+
+    /// `change`, in this model's draft of `library` when there is one, which the first change
+    /// makes from the version the model uses.
+    fn change_in(&mut self, library: Option<String>, operation: &str, mut input: Value, take_over: bool) -> Result<(), Refusal> {
+        if let Some(library) = library {
+            input["library"] = json!(library);
+        }
+        self.change(operation, input, take_over)
+    }
+
+    /// Renames the class or folder at `from` to the path `to`, both in the model or both in one
+    /// library.
+    fn rename_path(&mut self, from: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
+        let ((library, from), (to_library, to)) = (self.placed(from), self.placed(to));
+        if library != to_library {
+            return Err(Refusal::Invalid("a class or folder moves only within this model or within its own library: to have a library's class here, copy it into this model".into()));
+        }
+        self.change_in(library, "rename_class", json!({ "name": from, "to": to }), take_over)
     }
 
     /// The newest version installed of each library the model itself names, through `get_library`.
@@ -1748,7 +1976,8 @@ impl Workspace {
     /// Removes the class with everything `class_dependents` names, and their connections, in one
     /// change. The window asks first, naming them.
     pub fn remove_class(&mut self, name: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("remove_classes", json!({ "names": [name], "delete_dependents": true }), take_over)
+        let (library, name) = self.placed(name);
+        self.change_in(library, "remove_classes", json!({ "names": [name], "delete_dependents": true }), take_over)
     }
 
     /// Makes a class of the instance's tuned values: a class called `name`, derived from the

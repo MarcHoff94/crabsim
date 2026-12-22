@@ -5,11 +5,17 @@
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_ui::code_window::Listed;
-use crabsim_ui::libraries::{dropped_on, family, names_apart, rows, typed_path, Contents, Folds, Node, Row, RowKind, Whose};
+use crabsim_model::{ClashAnswer, MeetingChoice};
+use crabsim_ui::libraries::{dropped_on, family, names_apart, rows, takes, typed_path, typed_path_in, Contents, Editing, Folds, Node, Row, RowKind, Whose};
+use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, ImportOutcome, Offer, RequestChoices};
+use crabsim_ui::status::StatusTab;
 use crabsim_ui::workspace::{Refusal, Workspace};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+
+/// No library edited.
+static NONE: BTreeSet<String> = BTreeSet::new();
 
 /// Uses robots 1, which builds on conveyors 1, and conveyors 1 itself.
 const LINE: &str = r#"{"format_version":3,"libraries":{"robots":1,"conveyors":1},"classes":[
@@ -126,7 +132,7 @@ fn the_tree_shows_the_models_own_first_then_crabsims_then_each_library_with_what
     let code = [module("weigh", true, None, &["src/lib.rs"]), module("routing", false, None, &["src/lib.rs"])];
     let newest = workspace.newest_libraries();
     assert_eq!(newest, HashMap::from([("conveyors".to_string(), 2), ("robots".to_string(), 1)]));
-    let contents = Contents { model: Some(workspace.model()), code: &code, newest: &newest };
+    let contents = Contents { model: Some(workspace.model()), code: &code, newest: &newest, drafts: &NONE, opened: &NONE };
     let mut folds = Folds::default();
     // The built-in classes aren't what this checks.
     folds.toggle(&Node::BuiltIn);
@@ -169,7 +175,7 @@ fn the_tree_shows_the_models_own_first_then_crabsims_then_each_library_with_what
     assert_eq!(stations[0].kind, RowKind::Class { mu: false, whose: Whose::BuiltIn, set_here: true });
 
     // With no model open only the shared code is there.
-    let nothing = Contents { model: None, code: &code, newest: &newest };
+    let nothing = Contents { model: None, code: &code, newest: &newest, drafts: &NONE, opened: &NONE };
     assert_eq!(drawn(&rows(&nothing, &Folds::default())), vec!["Shared code"]);
 }
 
@@ -181,7 +187,7 @@ fn a_library_only_another_needs_is_under_it_folded() {
     user.call("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })).unwrap();
     let workspace = place.window();
     let newest = workspace.newest_libraries();
-    let contents = Contents { model: Some(workspace.model()), code: &[], newest: &newest };
+    let contents = Contents { model: Some(workspace.model()), code: &[], newest: &newest, drafts: &NONE, opened: &NONE };
     let shown = rows(&contents, &Folds::default());
     let brought = shown.iter().find(|row| row.name == "conveyors").expect("listed");
     assert_eq!((brought.depth, brought.fold.clone()), (1, Some((Node::Library("conveyors".into()), false))));
@@ -299,7 +305,8 @@ fn upgrading_follows_what_the_versions_moved_and_undo_takes_it_back() {
     let text = LINE.replace(r#""robots":1,"#, "").replace("robots/Cells/Robot", "Station");
     user.call("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })).unwrap();
     let mut workspace = place.window();
-    workspace.upgrade_library("conveyors", 2, false).unwrap();
+    assert!(workspace.meetings("conveyors", 2, &BTreeMap::new()).is_empty());
+    workspace.use_library("conveyors", 2, &BTreeMap::new(), false).unwrap();
     again(&mut workspace);
     assert_eq!(workspace.model().instances[1].class, "conveyors/Lines/Belt");
     assert_eq!(workspace.library_words("conveyors/Pallet").as_deref(), Some("conveyors v2"));
@@ -309,12 +316,252 @@ fn upgrading_follows_what_the_versions_moved_and_undo_takes_it_back() {
 }
 
 #[test]
-fn an_upgrade_where_two_versions_would_meet_is_refused_and_says_so() {
+fn an_upgrade_where_two_versions_meet_asks_which_to_use_first() {
     let place = Place::new("meet");
     let mut workspace = place.window();
     let before = place.saved();
-    let refused = workspace.upgrade_library("conveyors", 2, false);
+    let refused = workspace.use_library("conveyors", 2, &BTreeMap::new(), false);
     let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
     assert!(why.contains("would meet"), "{why}");
     assert_eq!(place.saved(), before);
+
+    let mut meetings = workspace.meetings("conveyors", 2, &BTreeMap::new());
+    assert_eq!(meetings.len(), 1);
+    assert_eq!(meetings[0].words(), "Two versions of conveyors meet: this model uses v2, robots uses v1.");
+    let choices = meetings[0].choices();
+    assert_eq!(choices.iter().map(|choice| choice.label.as_str()).collect::<Vec<_>>(), ["Keep both", "Use v2", "Use v1"]);
+    assert!(choices[0].means.contains("the other as conveyors@1/\u{2026}"), "{}", choices[0].means);
+    assert!(choices[1].means.contains("robots, made with v1"), "{}", choices[1].means);
+    assert_eq!(meetings_answered(&meetings), None, "none is chosen for the user");
+
+    // Kept, robots goes on with the version it was made with, beside the model's.
+    meetings[0].chosen = Some(MeetingChoice::KeepAll);
+    let answers = meetings_answered(&meetings).unwrap();
+    assert!(workspace.meetings("conveyors", 2, &answers).is_empty());
+    workspace.use_library("conveyors", 2, &answers, false).unwrap();
+    again(&mut workspace);
+    assert_eq!(workspace.library_words("conveyors/Pallet").as_deref(), Some("conveyors v2"));
+    assert!(workspace.model().class("conveyors@1/Belt").is_some());
+
+    // Undone, and one version for everything instead.
+    workspace.undo(1, false).unwrap();
+    again(&mut workspace);
+    let use_two = BTreeMap::from([("conveyors".to_string(), MeetingChoice::Use(2))]);
+    workspace.use_library("conveyors", 2, &use_two, false).unwrap();
+    again(&mut workspace);
+    assert!(workspace.model().class("conveyors@1/Belt").is_none());
+}
+
+#[test]
+fn installed_libraries_say_what_the_open_model_can_do_with_each_version() {
+    let place = Place::new("installed");
+    let user = Catalogue::open(place.settings(Source::Cli)).unwrap();
+    let bare = r#"{"format_version":3,"instances":[{"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"60"}}],"connections":[]}"#;
+    user.call("write_model", json!({ "path": "bare.json", "text": bare })).unwrap();
+    let mut workspace = place.window();
+    let listed = workspace.installed_libraries().unwrap();
+    assert_eq!(listed.iter().map(|library| (library.library.as_str(), library.versions.clone(), library.used)).collect::<Vec<_>>(), [("conveyors", vec![2, 1], Some(1)), ("robots", vec![1], Some(1))]);
+    assert_eq!(listed[0].description, "Belts and pallets");
+    assert_eq!((listed[0].offer(2), listed[0].offer(1)), (Offer::Upgrade(1), Offer::InUse));
+
+    // A model using none of them is offered each, and adding one brings its classes.
+    assert!(workspace.open_model("bare.json"));
+    assert_eq!(workspace.installed_libraries().unwrap()[0].offer(1), Offer::Add);
+    assert!(workspace.meetings("conveyors", 2, &BTreeMap::new()).is_empty());
+    workspace.use_library("conveyors", 2, &BTreeMap::new(), false).unwrap();
+    assert!(workspace.open_model("bare.json"));
+    assert!(workspace.model().class("conveyors/Lines/Belt").is_some());
+    assert_eq!(workspace.installed_libraries().unwrap()[0].offer(1), Offer::Older(2));
+}
+
+#[test]
+fn a_library_goes_to_another_crabsim_and_a_clash_there_is_the_users_to_settle() {
+    let place = Place::new("export");
+    let workspace = place.window();
+    let file = workspace.export_file("robots", 1);
+    assert!(file.ends_with("robots-v1.crablib"), "{file}");
+    let said = workspace.export_library("robots", 1, &file).unwrap();
+    assert!(said.starts_with("robots v1 is written to ") && said.ends_with(", with conveyors v1."), "{said}");
+    assert!(workspace.library_file(&file).unwrap().is_file());
+    assert_eq!(workspace.crablib_files(), ["robots-v1.crablib"]);
+
+    // Back where it came from, everything is installed already.
+    let same = workspace.import_library("robots-v1.crablib", &[]).unwrap();
+    assert_eq!(same, ImportOutcome::Imported("robots v1 was installed already and conveyors v1 was installed already.".into()));
+
+    // Another crabsim has a conveyors v1 of its own.
+    let other = place.0.join("home/libraries/conveyors/v1/library.json");
+    std::fs::write(&other, conveyors(1).to_string().replace("0:04", "0:09")).unwrap();
+    let ImportOutcome::Clashes(mut clashes) = workspace.import_library("robots-v1.crablib", &[]).unwrap() else { panic!("a clash") };
+    assert_eq!((clashes.len(), clashes[0].words()), (1, "conveyors v1 is installed already, with other files.".to_string()));
+    assert_eq!(clashes_answered(&clashes), None);
+    let choices = clashes[0].choices();
+    assert_eq!(choices.iter().map(|choice| choice.label.as_str()).collect::<Vec<_>>(), ["Keep both", "Replace", "Use the installed one"]);
+    assert!(choices[0].means.contains("next free version"), "{}", choices[0].means);
+    clashes[0].chosen = Some(ClashAnswer::KeepBoth);
+    let ImportOutcome::Imported(said) = workspace.import_library("robots-v1.crablib", &clashes_answered(&clashes).unwrap()).unwrap() else { panic!("answered") };
+    assert!(said.contains("conveyors v1 is installed as v3"), "{said}");
+    assert!(std::fs::read_to_string(other).unwrap().contains("0:09"), "the installed one is untouched");
+
+    let why = workspace.import_library("missing.crablib", &[]).unwrap_err();
+    assert!(why.contains("missing.crablib"), "{why}");
+}
+
+#[test]
+fn deleting_an_installed_version_says_when_the_folder_keeps_its_copy() {
+    let place = Place::new("delete");
+    let mut workspace = place.window();
+    let unused = workspace.delete_library("conveyors", 2).unwrap();
+    assert_eq!(unused, "conveyors v2 is deleted from crabsim.");
+    let used = workspace.delete_library("conveyors", 1).unwrap();
+    assert!(used.starts_with("conveyors v1 is deleted from crabsim. But ") && used.contains("keeps its copy"), "{used}");
+    again(&mut workspace);
+    assert!(workspace.model().class("conveyors/Belt").is_some(), "the model opens from the copy");
+}
+
+fn process_time(workspace: &Workspace) -> Value {
+    let read = workspace.class_attributes("conveyors/Belt").unwrap();
+    read.iter().find(|attribute| attribute.attribute == "process_time").unwrap().value.clone().unwrap()
+}
+
+#[test]
+fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() {
+    let place = Place::new("draft");
+    let user = Catalogue::open(place.settings(Source::Cli)).unwrap();
+    // Without robots, whose conveyors would meet the published version.
+    let text = LINE.replace(r#""robots":1,"#, "").replace("robots/Cells/Robot", "Station");
+    user.call("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })).unwrap();
+    let mut workspace = place.window();
+    let of_conveyors = |workspace: &Workspace, opened: &BTreeSet<String>| {
+        let newest = workspace.newest_libraries();
+        let drafts = workspace.drafts();
+        let contents = Contents { model: Some(workspace.model()), code: &[], newest: &newest, drafts: &drafts, opened };
+        rows(&contents, &Folds::default())
+    };
+    let editing = |rows: &[Row]| rows.iter().find_map(|row| if let RowKind::Library { editing, .. } = &row.kind { Some(*editing) } else { None }).unwrap();
+    assert_eq!(editing(&of_conveyors(&workspace, &NONE)), Editing::Offered);
+    let opened = BTreeSet::from(["conveyors".to_string()]);
+    let shown = of_conveyors(&workspace, &opened);
+    assert_eq!(editing(&shown), Editing::Opened);
+    let belt = shown.iter().find(|row| row.path == "conveyors/Belt").unwrap();
+    assert_eq!(belt.kind, RowKind::Class { mu: false, whose: Whose::Draft, set_here: false });
+    assert!(workspace.drafts().is_empty(), "opening it for editing makes nothing yet");
+
+    // The first change makes the draft, and the window takes it up though the model file is as it
+    // was.
+    let before = place.saved();
+    workspace.set_class_attribute("conveyors/Belt", "process_time", json!("0:07"), false).unwrap();
+    let change = workspace.check();
+    assert!(change.is_some(), "a change to a draft is one to the model");
+    again(&mut workspace);
+    assert_eq!(place.saved()["classes"], before["classes"]);
+    assert_eq!(workspace.drafts(), opened);
+    assert_eq!(process_time(&workspace), json!("00:00:07"));
+    let shown = of_conveyors(&workspace, &NONE);
+    assert_eq!(editing(&shown), Editing::Draft);
+
+    // Its classes are organised as the model's own are, within the library.
+    workspace.add_folder(&typed_path_in("conveyors", Some("conveyors"), "Fast"), false).unwrap();
+    again(&mut workspace);
+    let shown = of_conveyors(&workspace, &NONE);
+    let library = shown.iter().find(|row| matches!(row.kind, RowKind::Library { .. })).unwrap();
+    assert_eq!(takes(library, Some("conveyors")), Some(Some("conveyors")));
+    assert_eq!(takes(library, None), None, "a class of the model's own stays in the model");
+    workspace.move_class("conveyors/Belt", &dropped_on("conveyors/Belt", Some("conveyors/Fast")).unwrap(), false).unwrap();
+    again(&mut workspace);
+    assert!(workspace.model().class("conveyors/Fast/Belt").is_some());
+    assert_eq!(workspace.model().instances[1].class, "conveyors/Fast/Belt", "the model follows the rename");
+    let into_model = workspace.move_class("conveyors/Fast/Belt", "Belt", false);
+    let Err(Refusal::Invalid(why)) = into_model else { panic!("{into_model:?}") };
+    assert!(why.contains("copy it into this model"), "{why}");
+    assert_eq!(typed_path_in("conveyors", Some("conveyors/Fast"), "conveyors/Slow/Belt"), "conveyors/Slow/Belt");
+    assert_eq!(typed_path_in("conveyors", Some("conveyors/Fast"), "Slow/Belt"), "conveyors/Slow/Belt");
+
+    // One undo takes the move back, in the draft and the model.
+    workspace.undo(1, false).unwrap();
+    again(&mut workspace);
+    assert_eq!(workspace.model().instances[1].class, "conveyors/Belt");
+
+    // A run of it says it ran a draft.
+    let catalogue = workspace.catalogue().unwrap();
+    let started = catalogue.call("start_run", json!({ "model": "line.json", "length": "1h", "quick": true })).unwrap();
+    workspace.wait_for_runs();
+    let run = started["run"].as_str().unwrap();
+    assert_eq!(workspace.runs().unwrap().iter().find(|row| row.id == run).unwrap().drafts, "conveyors");
+    assert_eq!(workspace.run_results(run, 1).unwrap().drafts, "conveyors");
+
+    // Version 2 came out since and moved the belt, which the model couldn't follow to a version
+    // made from 1: it is refused with why, and leaves no request waiting.
+    assert_eq!((workspace.next_version("conveyors"), workspace.overtaken("conveyors")), (3, Some((1, 2))));
+    let refused = workspace.publish_draft("conveyors", 3, false);
+    let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
+    assert!(why.contains("Lines/Belt"), "{why}");
+    again(&mut workspace);
+    assert_eq!(workspace.drafts(), opened);
+    assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
+
+    // Published, it is the library's next version, which the model uses instead of the draft.
+    workspace.delete_library("conveyors", 2).unwrap();
+    assert_eq!((workspace.next_version("conveyors"), workspace.overtaken("conveyors")), (2, None));
+    workspace.publish_draft("conveyors", 2, false).unwrap();
+    again(&mut workspace);
+    assert!(workspace.drafts().is_empty());
+    assert_eq!(workspace.library_words("conveyors/Belt").as_deref(), Some("conveyors v2"));
+    assert_eq!(process_time(&workspace), json!("00:00:07"));
+    assert_eq!(workspace.installed_libraries().unwrap()[0].versions, [2, 1]);
+}
+
+#[test]
+fn a_request_to_use_a_library_carries_choices_the_user_may_change() {
+    let place = Place::new("request");
+    let mut workspace = place.window();
+    let agent = Catalogue::open(place.settings(Source::Mcp)).unwrap();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "faster belts", "doing": "asking" })).unwrap();
+    agent.call("add_request", json!({ "path": "line.json", "reason": "faster belts", "use_library": { "library": "conveyors", "version": 2, "versions": { "conveyors": "keep" } } })).unwrap();
+    let status = workspace.status().unwrap();
+    let request = &status.requests[0];
+    assert!(request.library.as_deref().is_some_and(|words| words.contains("conveyors")), "{:?}", request.library);
+    let mut tab = StatusTab::new();
+    let proposed = tab.choices_of(request).expect("versions meet");
+    let RequestChoices::Meetings(meetings) = &proposed else { panic!("{proposed:?}") };
+    assert_eq!(meetings[0].chosen, Some(MeetingChoice::KeepAll), "as its agent proposed");
+    assert_eq!(proposed.accepted_over(&proposed), Some(Default::default()), "accepted as proposed");
+
+    let mut mine = meetings.clone();
+    mine[0].chosen = Some(MeetingChoice::Use(2));
+    tab.choices.insert(request.id.clone(), RequestChoices::Meetings(mine));
+    let with = tab.choices_of(request).unwrap().accepted_over(&proposed).unwrap();
+    assert_eq!(with.versions, Some(BTreeMap::from([("conveyors".to_string(), MeetingChoice::Use(2))])));
+    workspace.answer_with(&request.id, "accept", None, &with).unwrap();
+    again(&mut workspace);
+    assert_eq!(workspace.library_words("conveyors/Pallet").as_deref(), Some("conveyors v2"));
+    assert!(workspace.model().class("conveyors@1/Belt").is_none());
+}
+
+#[test]
+fn the_right_to_edit_a_library_shows_with_the_claim() {
+    let place = Place::new("grant");
+    let mut workspace = place.window();
+    let agent = Catalogue::open(place.settings(Source::Mcp)).unwrap();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "faster belts", "doing": "asking" })).unwrap();
+    agent.call("add_request", json!({ "path": "line.json", "reason": "faster belts", "grant": "conveyors" })).unwrap();
+    workspace.answer("r1", "accept", None).unwrap();
+    let editors = workspace.editors().unwrap();
+    let claim = editors.files[0].claim.as_ref().expect("held");
+    assert_eq!(claim.granted_words().as_deref(), Some("May edit the library conveyors"));
+    assert!(editors.marker("line.json").unwrap().ends_with(". May edit the library conveyors"), "{:?}", editors.marker("line.json"));
+}
+
+#[test]
+fn the_user_lets_agents_list_the_installed_libraries() {
+    let place = Place::new("listing");
+    let workspace = place.window();
+    let agents = || Catalogue::open(place.settings(Source::Mcp)).unwrap().call("list_libraries", json!({}));
+    assert!(!workspace.agents_may_list());
+    assert!(agents().is_err());
+    workspace.let_agents_list(true).unwrap();
+    assert!(workspace.agents_may_list());
+    assert_eq!(agents().unwrap()["libraries"][0]["library"], "conveyors");
+    workspace.let_agents_list(false).unwrap();
+    assert!(!workspace.agents_may_list());
 }

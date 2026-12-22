@@ -540,9 +540,21 @@ Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merge
 - **The tree** (`ui/src/libraries.rs`, `libraries_tree` in `main.rs`): This model, crabsim, each library with its version and the libraries it brings. Code modules sit beside the classes, and the macros under the tree. What derives from what moved to the class window, as links.
 - **Changing:** classes and folders move by dragging or by typing a path; a library's class is derived from or copied in; Upgrade asks first and is one step of undo. In the catalogue: the user-only `use_library`, `get_library`'s `installed` for the user alone, and `edit_model`'s `add_folder`, `remove_folder`, `rename_folder` and `copy_library_class`, left out of the agents' schema until ADR 0041's operations (issue 353) replace them.
 - **Names:** a class by its own name, told apart where two share one (`names_apart`).
-- **Waits:** dragging onto a library's draft, and marking drafts (A2, F4); Export (A3); Add library, choosing where versions meet, and Edit in library (F4). An upgrade where versions would meet is refused, naming them.
+- **Came with F4, below:** drafts, export and import, Add library, choosing where versions meet, and Edit in library.
 - **Known gap:** `get_code` names a kept version's module by the library's name, not `conveyors@3`.
 - **Tests:** `ui/tests/libraries.rs`, `catalogue/tests/library_window.rs`.
+
+### The window's library dialogs, drafts and marks (spec issue 339, PR F4)
+
+Built on 2026-12-22 on `claude/project-thread-ahytx7-f4`, from master with #353's E7 merged, as ADR 0040 settles, with #339's recommendations for its open questions.
+- **Add library…** under the tree lists every installed library and version, to add, upgrade to, export, delete or import; it opens with no model open too. The wording and choices are plain Rust in `ui/src/shared_libraries.rs`, the dialogs `LibraryDialog` in `main.rs`.
+- **Where versions meet,** the dialog asks per library: keep both, or one version for everything. It finds the meetings by trying the change on a copy of the model (`Workspace::meetings`), again after each answer. An import's clashes are asked the same way, and nothing is imported before every one is answered.
+- **Requests** to use or import a library show the agent's proposed choices on the Status card, which the user may change before Accept (`answer_request`'s `versions` and `clashes`). The chat's card shows them in words and leads to Status.
+- **Edit in library** (a class's window, or the library's right-click) opens the library for editing in this model; the first change makes the model's draft. Its classes and folders then change, move and undo as the model's own do, through the class operations' `library`. The window watches the drafts' files beside the model file (`Workspace::watched_beside`).
+- **Publishing** the draft is a request of the user's own, added and accepted at once, one step of undo. The dialog says when a newer version came out since the draft was begun.
+- **Marks:** the library's row says `draft`, and Results, the Runs list and a stored run say `draft of <library>`. An agent's grant shows with its claim. Settings has "Agents may list installed libraries".
+- **Known gaps:** nothing removes a draft but undo or publishing it. A draft begun from a version older than the newest can't be published if a version between moved a class the model uses: the moves between are applied though the draft never had them.
+- **Tests:** `ui/tests/libraries.rs`, `catalogue/tests/library_export.rs`, `catalogue/tests/library_use.rs`.
 
 ### Building agents' code with a pinned Rust (PR 3b-2)
 

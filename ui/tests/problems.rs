@@ -482,7 +482,7 @@ fn a_module_built_mends_the_model_without_its_file_changing() {
     let mut workspace = folder.open("line.json");
     let missing = problems(&workspace);
     assert!(missing.iter().any(|problem| problem.contains("routing")), "{missing:?}");
-    assert!(!workspace.watched_code().is_empty(), "an idle window is woken by its code's folders");
+    assert!(!workspace.watched_beside().is_empty(), "an idle window is woken by its code's folders");
     assert_eq!(workspace.check(), None);
 
     std::fs::create_dir_all(folder.0.join("code")).unwrap();
@@ -578,7 +578,7 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
         }
         // What the window asks of it: panels, windows and the canvas.
         let _ = (workspace.names(), workspace.classes(), workspace.mu_classes(), workspace.drains(), workspace.destinations(), workspace.validate().unwrap());
-        let contents = crabsim_ui::libraries::Contents { model: Some(workspace.model()), code: &[], newest: &Default::default() };
+        let contents = crabsim_ui::libraries::Contents { model: Some(workspace.model()), code: &[], newest: &Default::default(), drafts: &Default::default(), opened: &Default::default() };
         crabsim_ui::libraries::rows(&contents, &Default::default());
         for class in &workspace.model().classes {
             crabsim_ui::libraries::family(workspace.model(), &class.name);

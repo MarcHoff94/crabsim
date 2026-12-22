@@ -1,7 +1,7 @@
 //! Building a model in the window, through the workspace on a real catalogue: new and duplicated
 //! model files, placing an instance from a class, connecting, moving and describing connections,
-//! removing and renaming instances, and the class actions, each one `edit_model` batch. No window,
-//! as in the other UI tests.
+//! removing and renaming instances, and the class actions, each one change and one step of undo.
+//! No window, as in the other UI tests.
 
 use crabsim::Position;
 use crabsim_catalogue::{Catalogue, Settings, Source};

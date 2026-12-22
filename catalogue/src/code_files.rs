@@ -365,7 +365,7 @@ impl Operation for UndoCode {
         let write = |text: &str| code.write(text);
         let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &crate::edit::hash(&current), write, &crate::history::InModelsFolder(catalogue)))?;
         editing.record_at(code.key.clone(), &stepped.text);
-        Ok(CodeStepped { file: code.key, file_hash: crate::edit::hash(&stepped.text), stepped: stepped.entries.iter().map(|row| row.view(agent.as_deref())).collect(), stopped: stepped.stopped })
+        Ok(CodeStepped { file: code.key, file_hash: crate::edit::hash(&stepped.text), stepped: stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), stopped: stepped.stopped })
     }
 }
 

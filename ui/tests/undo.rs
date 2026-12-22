@@ -4,7 +4,7 @@
 //! in the other UI tests.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::history::{summary, touched, Entry, History, Jump, Kind};
+use crabsim_ui::history::{summary, touched, Entry, History, HistoryRow, Jump, Kind};
 use crabsim_ui::workspace::{Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -68,7 +68,12 @@ fn whats(entries: &[Entry]) -> Vec<&str> {
 }
 
 fn entry(number: i64, group: i64, undone: bool, yours: bool) -> Entry {
-    Entry { number, author: if yours { "the user".into() } else { "agent-1 (x)".into() }, at: "2026-11-13T10:00:00Z".into(), what: format!("change {number}"), kind: Kind::Change, group, undone, yours }
+    Entry { number, author: if yours { "the user".into() } else { "agent-1 (x)".into() }, at: "2026-11-13T10:00:00Z".into(), what: format!("change {number}"), kind: Kind::Change, group, undone, yours, doing: None }
+}
+
+/// A change by an agent while its claim said it was doing `doing`.
+fn while_doing(number: i64, doing: &str, undone: bool) -> Entry {
+    Entry { doing: Some(doing.to_string()), at: format!("2026-11-13T10:{number:02}:00Z"), ..entry(number, number, undone, false) }
 }
 
 // ---------- The workspace ----------
@@ -141,6 +146,42 @@ fn the_history_lists_who_changed_what_newest_first() {
     assert!(history.entries[0].asks() && !history.entries[1].asks());
     assert!(!history.more);
     assert_eq!(history.entries[0].line(), format!("connect In > Drill (agent-1 (test-harness), {})", history.entries[0].at));
+}
+
+#[test]
+fn an_agents_changes_fold_under_the_activity_its_claim_named() {
+    let folder = Folder::new("activity");
+    let mut workspace = open(&folder);
+    let agent = folder.agent();
+    let doing = |doing: &str| agent.call("claim_model", json!({ "path": "line.json", "goal": "more output", "doing": doing })).unwrap();
+    doing("adding a second drill");
+    agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Drill 2", "class": "Station" }] })).unwrap();
+    agent.call("connect", json!({ "path": "line.json", "connections": [{ "from": "In", "to": "Drill 2" }] })).unwrap();
+    doing("tuning the mill");
+    agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Mill", "attribute": "process_time", "value": "0:20" }] })).unwrap();
+    pick_up(&mut workspace);
+    workspace.set_attribute("Mill", "process_time", json!("0:30"), true).unwrap();
+
+    let history = workspace.history().unwrap();
+    let rows = history.rows();
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert!(matches!(&rows[0], HistoryRow::Change(entry) if entry.yours && entry.doing.is_none()), "{:?}", rows[0]);
+    // One change alone in its activity stands by itself, its wording saying more than a fold would.
+    assert!(matches!(&rows[1], HistoryRow::Change(entry) if entry.doing.as_deref() == Some("tuning the mill")), "{:?}", rows[1]);
+    let HistoryRow::Activity(drill) = &rows[2] else { panic!("{:?}", rows[2]) };
+    assert_eq!(drill.title(), "Adding a second drill, 2 changes");
+    assert_eq!(drill.entries.iter().map(|entry| entry.what.as_str()).collect::<Vec<_>>(), ["connect In > Drill 2", "add Station as Drill 2"], "newest first, as the panel lists");
+    assert_eq!(drill.id(), history.entries[3].number);
+}
+
+#[test]
+fn undone_changes_of_an_activity_fold_apart_and_its_line_says_the_day_once() {
+    let history = History { entries: vec![while_doing(14, "tidying", true), while_doing(13, "tidying", true), while_doing(12, "tidying", false), while_doing(2, "tidying", false)], more: false };
+    let rows = history.rows();
+    let [HistoryRow::Activity(undone), HistoryRow::Activity(done)] = &rows[..] else { panic!("{rows:#?}") };
+    assert_eq!((undone.title().as_str(), undone.undone()), ("Tidying, 2 changes  (undone)", true));
+    assert_eq!((done.title().as_str(), done.undone()), ("Tidying, 2 changes", false));
+    assert_eq!(done.line(), "agent-1 (x), 2026-11-13 10:02 to 10:12 UTC");
 }
 
 #[test]

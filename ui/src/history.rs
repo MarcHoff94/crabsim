@@ -3,6 +3,7 @@
 //! is asked about first, how far a click on an entry goes, and what a step touched, for selecting
 //! it. Plain Rust with no egui types, so it is tested without a window.
 
+use crate::status::when;
 use crabsim_model::Model;
 use serde_json::Value;
 
@@ -34,6 +35,8 @@ pub struct Entry {
     pub undone: bool,
     /// The user made it.
     pub yours: bool,
+    /// What the agent's claim said it was doing, such as "adding the packing cell".
+    pub doing: Option<String>,
 }
 
 impl Entry {
@@ -66,6 +69,58 @@ pub struct History {
     pub entries: Vec<Entry>,
     /// There are older entries than these.
     pub more: bool,
+}
+
+/// A row of the History panel.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryRow<'h> {
+    /// One change.
+    Change(&'h Entry),
+    /// An agent's changes made one after the other while its claim named one activity, newest
+    /// first, folded under it (spec issue 353, PR E7).
+    Activity(Activity<'h>),
+}
+
+/// The changes of one activity of an agent's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity<'h> {
+    pub doing: &'h str,
+    pub entries: Vec<&'h Entry>,
+}
+
+impl Activity<'_> {
+    /// Names it while the agent goes on: its first change's number.
+    pub fn id(&self) -> i64 {
+        self.entries.last().map_or(0, |entry| entry.number)
+    }
+
+    /// Such as "Adding the packing cell, 12 changes", saying so when they are undone.
+    pub fn title(&self) -> String {
+        let doing = crate::status::capitalised(self.doing);
+        let undone = if self.undone() { "  (undone)" } else { "" };
+        format!("{doing}, {} changes{undone}", self.entries.len())
+    }
+
+    /// Whether its changes are undone: those still in effect are an activity of their own.
+    pub fn undone(&self) -> bool {
+        self.entries.iter().all(|entry| entry.undone)
+    }
+
+    /// Who made them and when, such as "agent-3 (claude-code), 2026-12-22 10:02 to 10:14 UTC".
+    pub fn line(&self) -> String {
+        let (Some(last), Some(first)) = (self.entries.first(), self.entries.last()) else { return String::new() };
+        let (from, to) = (when(&first.at), when(&last.at));
+        if from == to {
+            return format!("{}, {to}", last.author);
+        }
+        let from = from.trim_end_matches(" UTC");
+        // The day is said once.
+        let to = match (from.split_once(' '), to.split_once(' ')) {
+            (Some((day, _)), Some((other, time))) if day == other => time,
+            _ => &to,
+        };
+        format!("{}, {from} to {to}", last.author)
+    }
 }
 
 /// The entries of the first `steps` groups of `entries`, in their order.
@@ -105,9 +160,24 @@ impl History {
                 group: entry["group"].as_i64().unwrap_or_default(),
                 undone: entry["undone"] == true,
                 yours: entry["yours"] == true,
+                doing: entry["doing"].as_str().map(str::to_string),
             })
             .collect();
         History { entries, more: value["more"] == true }
+    }
+
+    /// The panel's rows, newest first: an agent's changes one after the other under one activity
+    /// of its claim are folded together, undone ones apart from those in effect. A change alone in
+    /// its activity, the user's changes and those kept without an activity stand by themselves.
+    pub fn rows(&self) -> Vec<HistoryRow<'_>> {
+        let one = |a: &Entry, b: &Entry| a.doing.is_some() && !a.yours && a.doing == b.doing && a.author == b.author && a.undone == b.undone;
+        self.entries
+            .chunk_by(one)
+            .map(|run| match (run, run[0].doing.as_deref()) {
+                ([_, _, ..], Some(doing)) => HistoryRow::Activity(Activity { doing, entries: run.iter().collect() }),
+                _ => HistoryRow::Change(&run[0]),
+            })
+            .collect()
     }
 
     /// The changes `steps` steps of undo would take back, newest first. A step is every entry of

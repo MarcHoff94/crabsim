@@ -55,6 +55,28 @@ fn runs(workspace: &Workspace) -> String {
 }
 
 #[test]
+fn quick_runs_are_marked_and_can_be_hidden() {
+    let folder = Folder::new("quick");
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    let catalogue = workspace.catalogue().unwrap();
+    catalogue.call("start_run", json!({ "model": "line.json", "length": "1h", "observations": 1, "label": "checked" })).unwrap();
+    let quick = catalogue.call("start_run", json!({ "model": "line.json", "length": "1h", "quick": true, "label": "try" })).unwrap()["run"].as_str().unwrap().to_string();
+    workspace.wait_for_runs();
+
+    let mut runs = Runs { rows: Some(workspace.runs()), ..Runs::default() };
+    let marked = |runs: &Runs| runs.visible(Some("line.json")).iter().map(|run| (run.label.clone().unwrap_or_default(), run.quick)).collect::<Vec<_>>();
+    assert_eq!(marked(&runs), [("try".to_string(), true), ("checked".to_string(), false)]);
+    assert!(runs.any_quick(Some("line.json")) && !runs.any_quick(Some("other.json")), "nothing to hide for another model");
+    assert!(workspace.run_results(&quick, 1).unwrap().quick, "its results say so too");
+    runs.hide_quick = true;
+    assert_eq!(marked(&runs), [("checked".to_string(), false)]);
+    // A link to a quick run lists them again, or the run shown would have no row.
+    runs.go_to(&quick);
+    assert_eq!(marked(&runs).len(), 2);
+}
+
+#[test]
 fn the_runs_list_groups_an_experiments_variants_under_it_newest_first() {
     let folder = Folder::new("list");
     let mut workspace = Workspace::open(&folder.0);

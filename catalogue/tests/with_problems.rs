@@ -379,11 +379,12 @@ fn call_together_makes_several_calls_one_write_and_one_step() {
     let together = setup
         .catalogue
         .call_together("line.json", vec![
-            ("edit_model".to_string(), json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Check", "class": "Station", "position": { "x": 4, "y": 2 } }] })),
+            ("add_instances".to_string(), json!({ "path": "line.json", "instances": [{ "name": "Check", "class": "Station", "position": { "x": 4, "y": 2 } }] })),
             ("run_commands".to_string(), json!({ "path": "line.json", "commands": "disconnect Work > Out; connect Work > Check; connect Check > Out" })),
         ])
         .unwrap();
-    assert_eq!(together["changes"], 4, "{together}");
+    assert_eq!(together["changed"], 4, "{together}");
+    assert_eq!((&together["valid"], &together["problems"]), (&json!(true), &json!(0)), "{together}");
     let history = setup.ok("get_history", json!({ "path": "line.json" }));
     assert_eq!(
         history["entries"].as_array().unwrap().len(),
@@ -404,7 +405,7 @@ fn call_together_makes_several_calls_one_write_and_one_step() {
     let refused = setup
         .catalogue
         .call_together("line.json", vec![
-            ("edit_model".to_string(), json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Check", "class": "Station" }] })),
+            ("add_instances".to_string(), json!({ "path": "line.json", "instances": [{ "name": "Check", "class": "Station" }] })),
             ("run_commands".to_string(), json!({ "path": "line.json", "commands": "connect Nowhere > Out" })),
         ])
         .unwrap_err();
@@ -413,6 +414,23 @@ fn call_together_makes_several_calls_one_write_and_one_step() {
         "{refused}"
     );
     assert_eq!(setup.folder.read("line.json"), before);
+    // A change that can't apply is named by its call and its place in it.
+    let refused = setup
+        .catalogue
+        .call_together("line.json", vec![
+            ("rename_instance".to_string(), json!({ "path": "line.json", "name": "Work", "to": "Mill" })),
+            ("connect".to_string(), json!({ "path": "line.json", "connections": [{ "from": "Mill", "to": "Nowhere" }] })),
+        ])
+        .unwrap_err();
+    assert!(refused.message.contains("calls/1 connections/0 (Mill > Nowhere)"), "{refused}");
+    for (operation, why) in [("read_model", "carries out the change operations"), ("connect", "isn't connect's input")] {
+        let refused = setup.catalogue.call_together("line.json", vec![(operation.to_string(), json!({ "path": "line.json" , "names": [] }))]).unwrap_err();
+        assert!(refused.message.contains(why), "{refused}");
+    }
+    // A draft of a library changes two files, so it goes alone.
+    let refused = setup.catalogue.call_together("line.json", vec![("add_folder".to_string(), json!({ "path": "line.json", "folder": "Cells", "library": "robots" }))]).unwrap_err();
+    assert!(refused.message.contains("goes in a call of its own"), "{refused}");
+    assert_eq!(setup.folder.read("line.json"), before);
     // Only the user's front-ends call it.
     let agent = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
     assert!(
@@ -420,8 +438,8 @@ fn call_together_makes_several_calls_one_write_and_one_step() {
             .call_together(
                 "line.json",
                 vec![(
-                    "edit_model".to_string(),
-                    json!({ "path": "line.json", "changes": [] })
+                    "remove_instances".to_string(),
+                    json!({ "path": "line.json", "names": [] })
                 )]
             )
             .is_err()

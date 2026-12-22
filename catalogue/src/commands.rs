@@ -326,28 +326,29 @@ fn shown(command: &str) -> String {
     if command.chars().count() > 30 { format!("{}…", command.chars().take(29).collect::<String>()) } else { command.to_string() }
 }
 
-/// What a newly placed instance of `class` starts with: changes to make first and values set on
-/// it. A Station works 10 s on each MU to start with: the model's own Station gets it where
-/// nothing in the model is built on Station yet, and otherwise the Station placed does, so earlier
-/// Stations keep their values. Other classes start with nothing.
-pub fn starting_values(model: &Model, class: &str) -> (Vec<Value>, Option<Value>) {
-    let Some((_, built_in)) = model.chain(class) else { return (Vec::new(), None) };
-    let Some(values) = template(built_in) else { return (Vec::new(), None) };
+/// The changes `starting_values` asks for first, its first part, as this language's changes.
+fn first_values(first: Option<(&str, Value)>) -> Vec<Value> {
+    let (built_in, values) = first.unwrap_or(("", Value::Null));
+    values.as_object().into_iter().flatten().map(|(attribute, value)| json!({ "change": "set_attribute", "target": { "class": built_in }, "attribute": attribute, "value": value })).collect()
+}
+
+/// What a newly placed instance of `class` starts with: a built-in class with the values to set
+/// for it in the model first, and values set on the instance itself. A Station works 10 s on each
+/// MU to start with: the model's own Station gets it where nothing in the model is built on Station
+/// yet, and otherwise the Station placed does, so earlier Stations keep their values. Other classes
+/// start with nothing.
+pub fn starting_values(model: &Model, class: &str) -> (Option<(&'static str, Value)>, Option<Value>) {
+    let Some((_, built_in)) = model.chain(class) else { return (None, None) };
+    let Some(values) = template(built_in) else { return (None, None) };
     if model.class(built_in).is_some() {
-        return (Vec::new(), None);
+        return (None, None);
     }
     let built_on = |name: &str| model.chain(name).is_some_and(|(_, root)| root == built_in);
     let in_use = model.instances.iter().any(|instance| built_on(&instance.class)) || model.classes.iter().any(|class| built_on(&class.name));
     if in_use {
-        return (Vec::new(), (class == built_in).then_some(values));
+        return (None, (class == built_in).then_some(values));
     }
-    let changes = values
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(attribute, value)| json!({ "change": "set_attribute", "target": { "class": built_in }, "attribute": attribute, "value": value }))
-        .collect();
-    (changes, None)
+    (Some((built_in, values)), None)
 }
 
 /// The values building on a built-in class starts with: a Station works 10 s on each MU, where
@@ -573,7 +574,8 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
                 (None, Some(beside)) => (beside.x + beside.length / 2.0 + 2.0 + length / 2.0, beside.y),
                 (None, None) => context.at.unwrap_or((0.0, 0.0)),
             };
-            let (mut changes, values) = starting_values(model, &class);
+            let (first, values) = starting_values(model, &class);
+            let mut changes = first_values(first);
             let mut add = json!({ "change": "add_instance", "name": name, "class": class, "position": position(x, y) });
             if let Some(values) = values {
                 add["attributes"] = values;
@@ -680,7 +682,8 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
         "derive" => {
             let (parent, name) = split(rest, "as")?;
             let parent = names.class(&parent)?;
-            let (mut changes, values) = starting_values(model, &parent);
+            let (first, values) = starting_values(model, &parent);
+            let mut changes = first_values(first);
             let mut add = json!({ "change": "add_class", "name": name, "parent": parent });
             if let Some(values) = values {
                 add["attributes"] = values;

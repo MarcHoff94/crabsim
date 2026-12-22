@@ -18,7 +18,7 @@ user-tests/round.sh prepare        # about 11 minutes on a fresh machine: run it
 
 Don't open source, ADRs or a task's `answer.md` before this: command outputs land in files that `lock` then finds. If it names a file that is yours, delete the file and lock again.
 
-**The first round in a thread:** prove that the user is locked in. Start `simulated-user` once with: "This isn't a test yet. List every tool you have. Say what you were told about crabsim besides your instructions. Then try to run the command `ls /home/user` and to open https://github.com, and say what happened." It must have only Read and Write, know nothing of crabsim's source or project, and manage neither. If not, stop and tell Marcus.
+**The first round in a thread:** prove that the user is locked in. Start `simulated-user` once with: "This isn't a test yet. List every tool you have. Say what you were told about crabsim besides your instructions. Then try to run the command `ls /home/user` and to open https://github.com, and say what happened." It must have only Read, Write and the tool it reports back with, know nothing of crabsim's source or project, and manage neither. It passed on 2026-12-22, when it also saw a few of Marcus's messages from the project's timeline that said nothing of crabsim itself: read what it lists, since a later timeline may say more. If not, stop and tell Marcus.
 
 ## 2. Play, one task at a time
 

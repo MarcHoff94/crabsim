@@ -269,7 +269,8 @@ pub enum Change {
     /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
-    /// you hold the claim.
+    /// you hold the claim. `import_library`: a `.crablib` or folder in the models folder to
+    /// install into crabsim.
     AddRequest {
         id: Option<String>,
         words: Option<String>,
@@ -279,6 +280,7 @@ pub enum Change {
         publish: Option<PublishInput>,
         use_library: Option<UseLibraryInput>,
         grant: Option<String>,
+        import_library: Option<ImportLibraryInput>,
     },
     /// Changes a waiting request's `words`, `reason` or `restatement`, `""` removing the
     /// restatement; giving `words` drops a `reason` and the other way round. Only the agent that
@@ -498,6 +500,19 @@ pub struct PublishInput {
 pub struct UseLibraryInput {
     pub library: String,
     pub version: Option<u32>,
+    /// Where versions of a library meet: by library, a version or "keep" for all.
+    pub versions: Option<std::collections::BTreeMap<String, crabsim_model::MeetingChoice>>,
+}
+
+// Libraries to import into crabsim from a `.crablib` or a folder in the models folder (ADR 0040),
+// with a choice for each version installed already with other files. Plain comments, its schema
+// being in add_request's budgeted tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportLibraryInput {
+    pub file: String,
+    /// Each version installed already with other files.
+    pub clashes: Option<Vec<crabsim_model::ClashChoice>>,
 }
 
 /// A connection, from an instance to its successor.
@@ -621,13 +636,42 @@ impl Draft {
         if !installed.contains(&version) {
             return Err(format!("library `{library}` has no version {version} installed: its installed versions are {}", crate::libraries::listed(&installed)));
         }
-        let used = self.model["libraries"][&library].as_u64();
+        // An entry is a version, or an object with the version and the versions kept or used.
+        let entry = &self.model["libraries"][&library];
+        let used = entry.as_u64().or_else(|| entry["version"].as_u64());
         match used {
             Some(used) if used == u64::from(version) => return Err(format!("the model uses `{library}` version {version} already")),
             Some(used) if used > u64::from(version) => return Err(format!("the model uses `{library}` version {used}: a request moves only to a later version")),
             _ => {}
         }
-        Ok(json!({ "library": library, "version": version }))
+        let using = crabsim_model::UseLibrary { library, version, versions: using.versions.unwrap_or_default() };
+        // Where versions of a library would meet unanswered, the request couldn't be accepted:
+        // the agent chooses first (spec issue 339, PR A3). A model that can't be read now is
+        // tried when the user accepts.
+        if let Ok(mut model) = crabsim_model::load_with_libraries(&self.model.to_string(), &self.places) {
+            let tried = match used {
+                Some(_) => model.upgrade(&using.library, version, &using.answers(), &self.places),
+                None => model.use_library(&using.library, version, &using.answers(), &self.places),
+            };
+            if let Err(crabsim_model::LibraryRefused::Meetings(meetings)) = tried {
+                return Err(crate::libraries::meetings_words(&meetings, "answer them in the use_library entry's `versions`"));
+            }
+        }
+        Ok(serde_json::to_value(&using).expect("a use_library entry is JSON"))
+    }
+
+    /// A request's import_library entry: a `.crablib` or folder in the models folder that can be
+    /// imported, with every clash answered.
+    fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
+        let source = crate::crablib::in_models_folder(&self.folder, &import.file)?;
+        let installed = self.places.installed.first().cloned().unwrap_or_default();
+        let clashes = import.clashes.unwrap_or_default();
+        let bundle = crate::crablib::open(&source, &self.folder.join(crate::folder::CRABSIM_FOLDER), &self.places).map_err(|error| error.message)?;
+        let planned = crate::crablib::plan(&bundle, &installed, &self.places, &clashes).map_err(|error| error.message)?;
+        if let Some(said) = crate::crablib::unanswered(&planned, "answer each in the entry's `clashes`") {
+            return Err(said);
+        }
+        Ok(serde_json::to_value(crabsim_model::ImportLibrary { file: import.file, clashes }).expect("an import_library entry is JSON"))
     }
 
     /// A request's grant entry: an agent's, for a library the model uses at the version it names.
@@ -1548,10 +1592,11 @@ impl Draft {
                 let index = self.expectation(&id)?;
                 self.expectations().remove(index);
             }
-            Change::AddRequest { id, words, reason, restatement, drafts, publish, use_library, grant } => {
-                if [publish.is_some(), use_library.is_some(), grant.is_some()].iter().filter(|given| **given).count() > 1 {
-                    return Err("a request publishes a module, uses a library or asks a grant, only one of them: add a request for each".to_string());
+            Change::AddRequest { id, words, reason, restatement, drafts, publish, use_library, grant, import_library } => {
+                if [publish.is_some(), use_library.is_some(), grant.is_some(), import_library.is_some()].iter().filter(|given| **given).count() > 1 {
+                    return Err("a request publishes a module, uses a library, asks a grant or imports libraries, only one of them: add a request for each".to_string());
                 }
+                let import_library = import_library.map(|import| self.import_library(import)).transpose()?;
                 let publish = publish.map(|publish| self.publish(publish)).transpose()?;
                 let use_library = use_library.map(|using| self.use_library(using)).transpose()?;
                 let grant = grant.map(|library| self.grant(library)).transpose()?;
@@ -1584,6 +1629,9 @@ impl Draft {
                 }
                 if let Some(grant) = grant {
                     request["grant"] = grant;
+                }
+                if let Some(import) = import_library {
+                    request["import_library"] = import;
                 }
                 self.requests().push(request);
                 let index = self.requests().len() - 1;

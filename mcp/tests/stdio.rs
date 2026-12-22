@@ -17,11 +17,26 @@ impl Models {
         std::fs::create_dir_all(&path).unwrap();
         Models(path)
     }
+
+    /// crabsim's own folder for the server, beside the models folder, so the user's own
+    /// switches don't reach the tests.
+    fn home(&self) -> std::path::PathBuf {
+        self.0.with_file_name(format!("{}-home", self.0.file_name().unwrap().to_string_lossy()))
+    }
+
+    /// Switches `list_libraries` on for agents, as the user does in Settings.
+    fn switch_on_listing(&self) {
+        let mut settings = crabsim_catalogue::Settings::new(&self.0, crabsim_catalogue::Source::Cli);
+        settings.home = Some(self.home());
+        let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
+        user.call("switch_operation", json!({ "operation": "list_libraries", "on": true })).unwrap();
+    }
 }
 
 impl Drop for Models {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.home());
     }
 }
 
@@ -89,6 +104,7 @@ impl Server {
             .arg("--models")
             .arg(&models.0)
             .args(more)
+            .env("CRABSIM_HOME", models.home())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -347,9 +363,10 @@ fn shown_size(tool: &Value) -> usize {
     json!({ "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"] }).to_string().len()
 }
 
-/// The tool list as a harness gets it, with each tool's size as the model sees it, largest first.
+/// The tool list as a harness gets it, with `list_libraries` switched on, as #339 measures it.
 fn tool_list(name: &str) -> (Value, Vec<(usize, String)>) {
     let models = Models::new(name);
+    models.switch_on_listing();
     let mut server = Server::spawn(&models);
     let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -393,9 +410,11 @@ fn the_tool_lists_size() {
 /// spec says for its PRs. Its change operations (PR E4) took the list from 76,636 bytes to
 /// 84,974, edit_model's 9,969 leaving it and 24 operations of 18.3 KB coming, against the
 /// ADR's 12 to 15 KB: each brings its own `path`, `expected_hash` and name. PR E5's `quick` took it
-/// to 85,031, variants' `changes` leaving the schema. Raise them only on purpose, saying why in
-/// the handoff.
-const WHOLE_LIST_BUDGET: usize = 85_060;
+/// to 85,031, variants' `changes` leaving the schema. Libraries' export and import (spec issue
+/// 339, PR A3) took it to 86,220, measured with `list_libraries` switched on as #339 says: 200
+/// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
+/// 1,000. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 86_250;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.
@@ -407,6 +426,23 @@ fn the_tool_list_stays_within_its_budget() {
     for (bytes, name) in &each {
         assert!(*bytes <= ONE_TOOL_BUDGET, "{name} costs a model {bytes} bytes, over the {ONE_TOOL_BUDGET} any one tool may");
     }
+}
+
+/// `list_libraries` is in an agent's tool list only while the user has switched it on (ADR 0040).
+#[test]
+fn list_libraries_is_listed_only_while_the_user_switched_it_on() {
+    let names = |models: &Models| {
+        let mut server = Server::spawn(models);
+        server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
+        server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let listed = server.request("tools/list", json!({}));
+        listed["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let models = Models::new("listing");
+    let off = names(&models);
+    assert!(!off.contains(&"list_libraries".to_string()) && off.contains(&"get_library".to_string()), "{off:?}");
+    models.switch_on_listing();
+    assert!(names(&models).contains(&"list_libraries".to_string()));
 }
 
 /// An agent profile narrows crabsim's operations and gives its own first message (ADR 0035), and

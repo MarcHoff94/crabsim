@@ -453,6 +453,9 @@ impl Reader {
         if let Some(value) = fields.get("grant") {
             request.grant = self.grant(&format!("{pointer}/grant"), value, name);
         }
+        if let Some(value) = fields.get("import_library") {
+            request.import_library = self.import_library(&format!("{pointer}/import_library"), value, name);
+        }
         match fields.get("thread") {
             None => {}
             Some(Value::Array(thread)) => {
@@ -604,8 +607,25 @@ impl Reader {
         let fields = self.object(value, pointer, name, "a use_library entry", &USE_LIBRARY)?;
         let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
         let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
+        let mut versions = std::collections::BTreeMap::new();
+        if let Some(value) = fields.get("versions") {
+            let at = format!("{pointer}/versions");
+            match value.as_object() {
+                Some(answers) => {
+                    for (library, choice) in answers {
+                        match crate::MeetingChoice::from_value(choice).filter(|_| crate::is_library_name(library)) {
+                            Some(choice) => {
+                                versions.insert(library.clone(), choice);
+                            }
+                            None => self.problem(format!("{at}/{}", crate::escape(library)), name, format!("`versions` answers where versions of a library meet, by library name: a version to use, a whole number from 1, or \"{}\"", crate::KEEP_ALL)),
+                        }
+                    }
+                }
+                None => self.problem(at, name, "`versions` is an object answering where versions of a library meet, by library name"),
+            }
+        }
         match (library, version) {
-            (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32 }),
+            (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32, versions }),
             _ => {
                 self.problem(pointer.to_string(), name, "a use_library entry has `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
                 None
@@ -623,6 +643,33 @@ impl Reader {
                 None
             }
         }
+    }
+
+    /// What libraries a request asks the user to import, with its choice for each clash.
+    fn import_library(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::ImportLibrary> {
+        let fields = self.object(value, pointer, name, "an import_library entry", &IMPORT_LIBRARY)?;
+        let Some(file) = fields.get("file").and_then(|value| self.text(value, &format!("{pointer}/file"), name)) else {
+            self.problem(pointer.to_string(), name, "an import_library entry has `file`, a `.crablib` or a folder in the models folder");
+            return None;
+        };
+        let mut clashes = Vec::new();
+        match fields.get("clashes") {
+            None => {}
+            Some(Value::Array(listed)) => {
+                for (place, value) in listed.iter().enumerate() {
+                    match crate::ClashChoice::from_value(value) {
+                        Some(choice) => clashes.push(choice),
+                        None => self.problem(
+                            format!("{pointer}/clashes/{place}"),
+                            name,
+                            "a clash has `library`, `version` and `choice`: `keep_both`, `replace` or `use_existing`",
+                        ),
+                    }
+                }
+            }
+            Some(_) => self.problem(format!("{pointer}/clashes"), name, "`clashes` should be a list of choices, each with `library`, `version` and `choice`"),
+        }
+        Some(crate::ImportLibrary { file, clashes })
     }
 
     /// One draft line of a request: a line written as an expectation is, possibly naming the

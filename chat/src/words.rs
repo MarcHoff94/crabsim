@@ -99,6 +99,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             Some(class) => same(format!("Read {class} in library {} of {path}", text(input, "library"))),
             None => same(format!("Read library {} of {path}", text(input, "library"))),
         },
+        "list_libraries" => same("Listed the installed libraries".to_string()),
         "get_code" => match (input["module"].as_str(), input["file"].as_str()) {
             (Some(module), Some(file)) => same(format!("Read {module}'s {file}")),
             (Some(module), None) => same(format!("Read code module {module}")),

@@ -206,10 +206,17 @@ fn request(request: &crate::Request) -> Value {
         fields.insert("publish".into(), Value::Object(entry));
     }
     if let Some(using) = &request.use_library {
-        fields.insert("use_library".into(), json!({ "library": using.library, "version": using.version }));
+        let mut entry = json!({ "library": using.library, "version": using.version });
+        if !using.versions.is_empty() {
+            entry["versions"] = json!(using.versions);
+        }
+        fields.insert("use_library".into(), entry);
     }
     if let Some(grant) = &request.grant {
         fields.insert("grant".into(), json!({ "library": grant.library }));
+    }
+    if let Some(import) = &request.import_library {
+        fields.insert("import_library".into(), json!(import));
     }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));

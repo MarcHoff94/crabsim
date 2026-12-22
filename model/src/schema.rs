@@ -112,6 +112,9 @@ pub struct UseLibraryFile {
     /// The version to use.
     #[schemars(range(min = 1))]
     pub version: u32,
+    /// Where versions of a library would then meet, which to use, by library name: a version,
+    /// or `"keep"` for every one, a kept version's classes named `<library>@<version>/<path>`.
+    pub versions: Option<std::collections::BTreeMap<String, crate::MeetingChoice>>,
 }
 
 /// A request's grant entry (ADR 0040): a library the agent asks the right to edit in the model's
@@ -122,6 +125,17 @@ pub struct GrantFile {
     /// The library's name.
     #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
     pub library: String,
+}
+
+/// A request's import_library entry (ADR 0040).
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportLibraryFile {
+    /// The `.crablib`, or a folder, by its path in the models folder.
+    pub file: String,
+    /// For each version the import brings that is installed already with other content, what to
+    /// do.
+    pub clashes: Option<Vec<crate::ClashChoice>>,
 }
 
 /// A request's publish entry: a module of the model's own code (spec issue 156), or without
@@ -264,6 +278,10 @@ pub struct RequestFile {
     /// A library the agent asks the right to edit, in the model's draft of it, while it holds
     /// the model's claim, which accepting the request grants.
     pub grant: Option<GrantFile>,
+    /// Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which
+    /// accepting the request does, with a choice for each version installed already with other
+    /// content.
+    pub import_library: Option<ImportLibraryFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]

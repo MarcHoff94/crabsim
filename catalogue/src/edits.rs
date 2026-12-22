@@ -6,7 +6,7 @@
 //! problems* (`Catalogue::set_no_new_problems`).
 
 use crate::drafts::Given;
-use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, DraftInput, NotRenamedOutput, Position, PublishInput, Target, UseLibraryInput};
+use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, DraftInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -957,12 +957,14 @@ pub struct AddRequestInput {
     pub use_library: Option<UseLibraryInput>,
     /// A library to edit, in its draft, while you hold the claim.
     pub grant: Option<String>,
+    /// A `.crablib` or folder in the models folder to install into crabsim.
+    pub import_library: Option<ImportLibraryInput>,
     pub expected_hash: Option<String>,
 }
 
 impl Operation for AddRequest {
     const NAME: &'static str = "add_request";
-    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, a library to use or publish, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its drafts become agreed lines with their ids, which crabsim judges after every run.";
+    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its drafts become agreed lines with their ids, which crabsim judges after every run.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = AddRequestInput;
@@ -984,6 +986,7 @@ impl Asks for AddRequest {
             publish: input.publish.clone(),
             use_library: input.use_library.clone(),
             grant: input.grant.clone(),
+            import_library: input.import_library.clone(),
         };
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }

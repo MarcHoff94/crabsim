@@ -148,24 +148,32 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
         { "id": "r1", "reason": "share it", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 3 } },
         { "id": "r2", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } },
         { "id": "r3", "reason": "faster belts", "agent": "claude-code", "grant": { "library": "conveyors" } },
-        { "id": "r4", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } }
+        { "id": "r4", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } },
+        { "id": "r5", "reason": "robots, with both pallets", "agent": "claude-code", "use_library": { "library": "robots", "version": 2, "versions": { "conveyors": "keep", "pallets": 3 } } }
     ]);
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.library_version("sorting"), Some(2));
     assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: Some("routing".into()), library: "sorting".into(), version: 3 }));
-    assert_eq!(model.requests[1].use_library, Some(crabsim_model::UseLibrary { library: "conveyors".into(), version: 4 }));
+    assert_eq!(model.requests[1].use_library, Some(crabsim_model::UseLibrary::new("conveyors", 4)));
     assert_eq!(model.requests[2].grant, Some(crabsim_model::Grant { library: "conveyors".into() }));
     assert_eq!(model.requests[3].publish, Some(crabsim_model::Publish { module: None, library: "conveyors".into(), version: 5 }), "a draft's publishing names no module");
+    let mut answered = crabsim_model::UseLibrary::new("robots", 2);
+    answered.versions.insert("conveyors".into(), crabsim_model::MeetingChoice::KeepAll);
+    answered.versions.insert("pallets".into(), crabsim_model::MeetingChoice::Use(3));
+    assert_eq!(model.requests[4].use_library, Some(answered), "a use_library entry answers where versions meet");
     let saved = model.save();
     assert_eq!(load(&saved).unwrap(), model);
     assert!(saved.contains("\"libraries\""), "{saved}");
+    assert!(saved.contains("\"versions\": {\n"), "{saved}");
 
     file["libraries"] = json!({ "Sorting": 1, "fine": 0 });
     file["requests"][0]["publish"]["version"] = json!(0);
     file["requests"][1]["use_library"]["version"] = json!(0);
     file["requests"][2]["grant"]["library"] = json!("Conveyors");
+    file["requests"][4]["use_library"]["versions"] = json!({ "conveyors": "both" });
     let problems = messages(&load(&file.to_string()).unwrap_err());
-    assert_eq!(problems.len(), 5, "{problems:?}");
+    assert_eq!(problems.len(), 6, "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("`versions` answers where versions of a library meet")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("a grant entry has")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("a use_library entry has")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("`Sorting` isn't a library's name")), "{problems:?}");
@@ -177,6 +185,7 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     file["requests"][0]["publish"]["version"] = json!(3);
     file["requests"][1]["use_library"] = json!({ "library": "Conveyors", "version": 4 });
     file["requests"][2]["grant"]["library"] = json!("conveyors");
+    file["requests"][4]["use_library"]["versions"] = json!({ "conveyors": 3 });
     let problems = messages(&load(&file.to_string()).unwrap_err());
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("a use_library entry has"), "{problems:?}");

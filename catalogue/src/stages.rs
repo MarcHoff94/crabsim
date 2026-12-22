@@ -409,6 +409,10 @@ pub struct RequestStatus {
     /// The library the agent asks the right to edit, in the model's draft of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<crabsim_model::Grant>,
+    /// The `.crablib` or folder whose libraries the agent asks the user to import, with its
+    /// choice for each clash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_library: Option<crabsim_model::ImportLibrary>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
     /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
     /// not_met_yet otherwise.
@@ -609,6 +613,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 publish: request.publish.clone(),
                 use_library: request.use_library.clone(),
                 grant: request.grant.clone(),
+                import_library: request.import_library.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),

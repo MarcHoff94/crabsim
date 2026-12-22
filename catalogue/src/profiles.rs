@@ -50,9 +50,13 @@ impl Operations {
     pub fn gives(&self, name: &str, audience: crate::Audience) -> bool {
         match (self, audience) {
             (_, crate::Audience::User) => false,
-            (Operations::All, audience) => audience == crate::Audience::Everyone,
+            (Operations::All, crate::Audience::Everyone) => true,
+            (Operations::All, crate::Audience::Profile) => false,
             (Operations::Named(names), crate::Audience::Everyone) => names.iter().any(|named| named == name || named == "all"),
             (Operations::Named(names), crate::Audience::Profile) => names.iter().any(|named| named == name),
+            // Whether the user switched it on is the front-end's to ask (`Catalogue::switched_on`).
+            (Operations::All, crate::Audience::Switched) => true,
+            (Operations::Named(names), crate::Audience::Switched) => names.iter().any(|named| named == name || named == "all"),
         }
     }
 }

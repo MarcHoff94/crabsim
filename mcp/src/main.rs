@@ -136,6 +136,8 @@ impl Server {
         let tools: Vec<Tool> = catalogue
             .operations()
             .filter(|operation| allowed.gives(operation.name, operation.audience))
+            // One the user switches for agents only while it is on (ADR 0040), as the server starts.
+            .filter(|operation| operation.audience != crabsim_catalogue::Audience::Switched || catalogue.switched_on(operation.name))
             .map(|operation| {
                 let annotations = match operation.effect {
                     Effect::ReadOnly => ToolAnnotations::new().read_only(true).open_world(false),

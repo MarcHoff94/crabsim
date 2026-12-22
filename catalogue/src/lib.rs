@@ -51,6 +51,8 @@ pub mod rust;
 mod stages;
 mod store;
 mod syntax;
+mod crablib;
+mod switches;
 mod validated;
 
 pub use crate::edit::word_change;
@@ -174,6 +176,10 @@ pub enum Audience {
     Profile,
     /// Only the user.
     User,
+    /// The user, and every agent while the user has switched it on for agents
+    /// (`switch_operation`): `list_libraries` (ADR 0040, spec issue 339, PR A3). Off, a front-end
+    /// for agents leaves it out, and the catalogue refuses an agent's call.
+    Switched,
 }
 
 /// What an operation does to what's already there.
@@ -569,6 +575,9 @@ impl Catalogue {
         if entry.info.user_only && !self.source.is_user() {
             return Err(OperationError::invalid_input(format!("`{name}` is only for the user, through the UI or the CLI")));
         }
+        if entry.info.audience == Audience::Switched && !self.source.is_user() && !self.switched_on(name) {
+            return Err(OperationError::new(ErrorKind::NotAllowed, format!("`{name}` is switched off for agents: only the user switches it on, in Settings")));
+        }
         if entry.info.audience == Audience::Profile && !self.source.is_user() && !self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|given| given == name) {
             return Err(OperationError::new(
                 ErrorKind::NotAllowed,
@@ -658,6 +667,12 @@ impl Catalogue {
         {
             process::note_given(&self.folder.crabsim_folder(), id, &given);
         }
+    }
+
+    /// Whether the user has switched the operation `name` on for agents (`Audience::Switched`),
+    /// for every models folder: a file in crabsim's home, `switched-on/<name>`.
+    pub fn switched_on(&self, name: &str) -> bool {
+        switches::is_on(&self.home, name)
     }
 
     /// Whether the agent has been given `name` by its profile.

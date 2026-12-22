@@ -1919,6 +1919,10 @@
           "description": "A library the agent asks the right to edit, in the model's draft of it, while it holds the model's claim, which accepting the request grants.",
           "$ref": "#/$defs/GrantFile"
         },
+        "import_library": {
+          "description": "Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which accepting the request does, with a choice for each version installed already with other content.",
+          "$ref": "#/$defs/ImportLibraryFile"
+        },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
@@ -2112,12 +2116,30 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 1
+        },
+        "versions": {
+          "description": "Where versions of a library would then meet, which to use, by library name: a version, or `\"keep\"` for every one, a kept version's classes named `<library>@<version>/<path>`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/MeetingChoice"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
         "library",
         "version"
+      ]
+    },
+    "MeetingChoice": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "const": "keep"
+        }
       ]
     },
     "GrantFile": {
@@ -2133,6 +2155,57 @@
       "additionalProperties": false,
       "required": [
         "library"
+      ]
+    },
+    "ImportLibraryFile": {
+      "description": "A request's import_library entry (ADR 0040).",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The `.crablib`, or a folder, by its path in the models folder.",
+          "type": "string"
+        },
+        "clashes": {
+          "description": "For each version the import brings that is installed already with other content, what to do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClashChoice"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "ClashChoice": {
+      "type": "object",
+      "properties": {
+        "library": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "choice": {
+          "$ref": "#/$defs/ClashAnswer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library",
+        "version",
+        "choice"
+      ]
+    },
+    "ClashAnswer": {
+      "type": "string",
+      "enum": [
+        "keep_both",
+        "replace",
+        "use_existing"
       ]
     },
     "ExpectationFile": {

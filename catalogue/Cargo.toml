@@ -23,6 +23,8 @@ crabsim-code = { path = "../code-host" }
 # fetched over HTTPS and unpacked, and crabsim's own folder found.
 ureq = "3"
 flate2 = "1"
+# A library exported as one `.crablib` file, a zip, and imported again (ADR 0040).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", default-features = false }
 dirs = "6"
 
@@ -31,3 +33,5 @@ jsonschema = { version = "0.60", default-features = false }
 # Reading exports back in their tests.
 csv = "1"
 roxmltree = "0.20"
+# Writing a `.crablib` that names a file outside itself.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

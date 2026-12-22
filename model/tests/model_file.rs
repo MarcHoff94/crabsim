@@ -162,7 +162,7 @@ fn copies_of_the_demo(copies: usize) -> Model {
     let mut model =
         Model { description: Some(format!("{copies} copies of the demo model")), classes: demo.classes.clone(), ..Model::default() };
     for copy in 0..copies {
-        let rename = |name: &str| format!("Copy {copy} / {name}");
+        let rename = |name: &str| format!("Copy {copy}: {name}");
         for instance in &demo.instances {
             let mut instance: Instance = instance.clone();
             instance.name = rename(&instance.name);

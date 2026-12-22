@@ -108,7 +108,14 @@ impl ModelsFolder {
         if !relative.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
             return Err(OperationError::invalid_input(format!("`{path}` isn't a model file: model files end in .json")));
         }
-        self.inside(path, &relative)
+        let full = self.inside(path, &relative)?;
+        // As given and after following links, as `.crabsim` is.
+        let real = self.nearest_real(path, &full)?;
+        let first = |path: &Path| path.components().next().is_some_and(|first| is_libraries_folder(first.as_os_str()));
+        if first(&relative) || real.strip_prefix(&self.root).is_ok_and(first) {
+            return Err(in_libraries(path));
+        }
+        Ok(full)
     }
 
     /// The subfolder at `path` inside the folder, or the folder itself for an empty path.
@@ -221,6 +228,19 @@ fn is_exports_folder(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().eq_ignore_ascii_case(EXPORTS_FOLDER)
 }
 
+/// Whether a name is the models folder's copies of library versions (ADR 0040), which only
+/// crabsim writes.
+fn is_libraries_folder(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().eq_ignore_ascii_case(crabsim_model::LIBRARIES_FOLDER)
+}
+
+fn in_libraries(path: &str) -> OperationError {
+    OperationError::invalid_input(format!(
+        "`{path}` is in `{}/`, which holds the library versions the models use, as crabsim copies them: a model file can't be there. Read a library with get_library",
+        crabsim_model::LIBRARIES_FOLDER
+    ))
+}
+
 fn outside(path: &str) -> OperationError {
     OperationError::new(
         ErrorKind::OutsideModelsFolder,
@@ -229,7 +249,8 @@ fn outside(path: &str) -> OperationError {
 }
 
 /// The first sign of source code in `folder`: a `Cargo.toml`, a `.git` or a `.rs` file at any
-/// depth, but in its `code/` folder, where code modules' sources belong. Links aren't followed, so
+/// depth, but in its `code/` folder, where code modules' sources belong, and its `libraries/`,
+/// where library versions keep theirs (ADR 0040). Links aren't followed, so
 /// a link can't make the search loop.
 fn source_code_in(folder: &Path) -> Option<PathBuf> {
     let root = folder.to_path_buf();
@@ -244,7 +265,7 @@ fn source_code_in(folder: &Path) -> Option<PathBuf> {
             }
             // A code module's sources may sit beside it in `code/` (spec issue 156), which
             // crabsim reads only for its `.wasm` files.
-            if folder == root && name == crabsim_model::CODE_FOLDER {
+            if folder == root && (name == crabsim_model::CODE_FOLDER || name == crabsim_model::LIBRARIES_FOLDER) {
                 continue;
             }
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) && name != CRABSIM_FOLDER {

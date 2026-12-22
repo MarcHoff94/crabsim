@@ -91,6 +91,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "debug_step" => same("Stepped the debugged run on".to_string()),
         "debug_try" => same(format!("Tried {} at the stop", input["function"].as_str().unwrap_or("other values"))),
         "debug_stop" => same("Stopped debugging".to_string()),
+        "get_library" => match input["class"].as_str() {
+            Some(class) => same(format!("Read {class} in library {} of {path}", text(input, "library"))),
+            None => same(format!("Read library {} of {path}", text(input, "library"))),
+        },
         "get_code" => match (input["module"].as_str(), input["file"].as_str()) {
             (Some(module), Some(file)) => same(format!("Read {module}'s {file}")),
             (Some(module), None) => same(format!("Read code module {module}")),

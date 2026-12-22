@@ -20,10 +20,17 @@ use serde_json::Value;
 #[schemars(extend("pattern" = r"^\s*((\d+\.?\d*|\.\d+)\s*(s|min|h|d)|\d+\s*d(\s*((\d+:)?\d+:)?\d+(\.\d+)?)?|((\d+:)?\d+:)?\d+(\.\d+)?)\s*$"))]
 pub struct Time(pub String);
 
-/// A name: not empty, and with no spaces at either end.
+/// An instance's name: not empty, no spaces at either end, and holding neither `/`, which joins
+/// folders and names in a class's path, nor `@`, kept for a library's kept version (ADR 0040).
 #[derive(JsonSchema)]
-#[schemars(extend("pattern" = r"^\S(.*\S)?$"))]
-pub struct Name(pub String);
+#[schemars(extend("pattern" = r"^[^/@\s]([^/@]*[^/@\s])?$"))]
+pub struct PlacedName(pub String);
+
+/// A class's or folder's path (ADR 0040): its folders and its own name joined by `/`, such as
+/// `Welding/Robot cell`, each part a name with no spaces at either end, and none holding `@`.
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^[^/@\s]([^/@]*[^/@\s])?(/[^/@\s]([^/@]*[^/@\s])?)*$"))]
+pub struct Path(pub String);
 
 /// A crabsim model file. It holds the model only: a run's seed, length and warm-up are not part
 /// of it.
@@ -45,6 +52,9 @@ pub struct ModelFile {
     /// The model's own classes, in any order. Each derives from a built-in class (Source,
     /// Station, Buffer, Drain, Conveyor, or MU for an MU class) or from another class here.
     pub classes: Option<Vec<ClassFile>>,
+    /// Folders the model keeps that no class's path names, such as a new folder still empty, each
+    /// a path (ADR 0040). The folders classes' paths name need no entry.
+    pub folders: Option<Vec<Path>>,
     /// The material-flow objects, in the order a run initialises them.
     pub instances: Vec<InstanceFile>,
     /// The ways MUs pass from one instance to another, in any order: each says its own place in
@@ -52,11 +62,14 @@ pub struct ModelFile {
     pub connections: Option<Vec<ConnectionFile>>,
     /// The model's hooks around crabsim's own Init and Reset, each running user code (ADR 0029).
     pub hooks: Option<ModelHooksFile>,
-    /// The libraries the model's hooks may call, each with the version it uses, such as
-    /// `{"sorting": 2}`, which lets a hook call `sorting.<function>` from
-    /// `code/lib/sorting/v2.wasm`. A library and a module of the model's own code can't share a
+    /// The libraries the model uses, each with the version it uses, such as `{"robots": 2}`
+    /// (ADR 0040): their classes are named `robots/<path>`, and hooks call `robots.<function>`.
+    /// Where two versions of a library meet, an entry says which: `{"version": 4, "kept": [3]}`
+    /// keeps version 3 beside 4, its classes named `conveyors@3/<path>`, and `{"version": 2,
+    /// "uses": {"conveyors": 4}}` has the library, and every library it brings, use version 4 in
+    /// place of the one they pin. A library and a module of the model's own code can't share a
     /// name.
-    pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+    pub libraries: Option<std::collections::BTreeMap<String, LibraryUse>>,
     /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
     /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
     pub stages: Option<StagesFile>,
@@ -89,6 +102,18 @@ pub struct RunSettingsFile {
     pub observations: Option<u32>,
 }
 
+/// A request's use_library entry (ADR 0040): a library at a version for the model to use.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseLibraryFile {
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+    /// The version to use.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+}
+
 /// A request's publish entry (spec issue 156): a module of the model's own code to publish as a
 /// library's version.
 #[derive(JsonSchema)]
@@ -108,6 +133,85 @@ pub struct PublishFile {
 #[derive(JsonSchema)]
 #[schemars(transparent)]
 pub struct LibraryVersion(#[schemars(range(min = 1))] pub u32);
+
+/// How a model uses a library: the version alone, or with the choices made where two versions
+/// of a library meet (ADR 0040).
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum LibraryUse {
+    /// The version the model uses.
+    Version(LibraryVersion),
+    /// The version with the choices made where versions meet.
+    Choices(LibraryChoices),
+}
+
+/// A library's version the model uses with the choices made where two versions of a library
+/// meet.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryChoices {
+    /// The version the model uses, whose classes are named `<library>/<path>`.
+    pub version: LibraryVersion,
+    /// Versions kept beside it, each a separate set of classes named `<library>@<version>/<path>`
+    /// and a code module `<library>@<version>`.
+    pub kept: Option<Vec<LibraryVersion>>,
+    /// The versions this library, and every library it brings, uses in place of those they pin,
+    /// such as `{"conveyors": 4}`.
+    pub uses: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+}
+
+/// A library's or code module's name: lowercase letters, digits and `_`, starting with a letter,
+/// at most 64 characters.
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^[a-z][a-z0-9_]{0,63}$"))]
+pub struct LibraryName(pub String);
+
+/// A crabsim library file, `library.json` (ADR 0040): a named, versioned tree of folders holding
+/// classes, MU classes and code modules, which models use at a pinned version.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "crabsim library file")]
+pub struct LibraryFile {
+    /// Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.
+    #[serde(rename = "$schema")]
+    pub schema: Option<String>,
+    /// The library file format's version, 1.
+    #[schemars(extend("enum" = [1]))]
+    pub format_version: u64,
+    /// The library's name, which a model names it by and puts before its classes' paths, such as
+    /// `conveyors/Pallet`.
+    pub name: LibraryName,
+    /// Its version, a whole number from 1, frozen once published.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+    /// What the library is for.
+    pub description: Option<String>,
+    /// The crabsim version that published it.
+    pub crabsim: Option<String>,
+    /// The libraries it builds on, each with the version it uses, such as `{"conveyors": 3}`. Its
+    /// classes derive from theirs by path, `conveyors/Pallet`.
+    pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+    /// Folders it keeps that no class's path names, each a path.
+    pub folders: Option<Vec<Path>>,
+    /// Its classes and MU classes, in exactly the form of a model file's, each named by its path
+    /// in the library. A library never refines a built-in class.
+    pub classes: Option<Vec<ClassFile>>,
+    /// Its code modules, whose sources and built modules sit beside the file.
+    pub code: Option<Vec<LibraryName>>,
+    /// The classes moved or renamed since the version before, so upgrading a model rewrites the
+    /// lines naming them.
+    pub moves: Option<Vec<MoveFile>>,
+}
+
+/// A class moved to another folder or renamed since a library's version before.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveFile {
+    /// Its path in the version before.
+    pub from: Path,
+    /// Its path in this version.
+    pub to: Path,
+}
 
 /// A request (ADR 0030): what the user or an agent wants from the model, with the draft lines
 /// that would check it, which become agreed expectations only once the user accepts it.
@@ -141,6 +245,10 @@ pub struct RequestFile {
     /// A module of the agent's own model's code to publish as a version of a library, which
     /// accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.
     pub publish: Option<PublishFile>,
+    /// A library version the request asks the model to use (ADR 0040), which accepting the
+    /// request does: added to `libraries`, or upgraded to from the version in use, the moves it
+    /// recorded rewriting the model's lines.
+    pub use_library: Option<UseLibraryFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]
@@ -421,9 +529,10 @@ pub struct ExitsFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassFile {
-    /// Unique among classes. Source, Station, Buffer, Drain, Conveyor or MU makes it this model's
-    /// own values for that built-in class.
-    pub name: Name,
+    /// Unique among classes, and its path (ADR 0040): its folders and its own name joined by `/`,
+    /// such as `Welding/Robot cell`. A built-in class's bare name at the root, such as `Station`,
+    /// makes it this model's own values for that built-in class.
+    pub name: Path,
     /// The class it derives from: Source, Station, Buffer, Drain, Conveyor, MU or another class in
     /// the file.
     /// Left out only on a class named like a built-in class, and required on every other.
@@ -436,8 +545,8 @@ pub struct ClassFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceFile {
-    /// Unique among instances.
-    pub name: Name,
+    /// Unique among instances, holding neither `/` nor `@`.
+    pub name: PlacedName,
     /// Source, Station, Buffer, Drain, Conveyor or a class in the file derived from one: not an MU
     /// class.
     pub class: String,
@@ -1305,6 +1414,22 @@ fn tidy(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(tidy),
         _ => {}
     }
+}
+
+/// The JSON Schema of a library file (ADR 0040).
+pub fn library_schema() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<LibraryFile>()).expect("a schema always serialises");
+    tidy(&mut schema);
+    schema
+}
+
+/// The library file's JSON Schema as the committed file `models/library-file.schema.json` holds
+/// it.
+pub fn library_schema_text() -> String {
+    let mut text = serde_json::to_string_pretty(&library_schema()).expect("a schema always serialises");
+    text.push('\n');
+    text
 }
 
 /// The JSON Schema as the committed file `models/model-file.schema.json` holds it.

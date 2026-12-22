@@ -144,7 +144,7 @@ impl Operation for GetDecisions {
         let end = warm_up + SimTime::from_secs_f64(length);
         let until = time("to", &input.to)?.map_or(end, |to| to.min(end));
 
-        let model = crabsim_model::load(&model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+        let model = crate::libraries::load(catalogue, &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
         let object = match &input.object {
             None => None,
             Some(name) => Some(

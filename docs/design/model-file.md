@@ -27,10 +27,11 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `format_version` is required, and is 3. Version 2 is read too, its requests and expectations converted (see "Requests, agreeing and stages"), and saved as version 3 on its next change. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
 - `description` is optional, for the model as a whole.
 - `classes` is optional.
+- `folders` is optional: folders the model keeps that no class's path names, such as a new folder still empty, each a path, `["Welding/Robots"]` (ADR 0040, see "Folders and paths" below). Saving lists only those, sorted.
 - `instances` is in Init order: ids follow it.
 - `connections` is optional, and its order means nothing.
 - `hooks` is optional: the model's hooks around crabsim's own Init and Reset, `before_init`, `after_init`, `before_reset` and `after_reset`, each `{"code": {"function": "<module>.<function>", "with": {…}}}` (ADR 0029, see "User code" below).
-- `libraries` is optional: each library the model's hooks may call, with the version it uses, such as `{"sorting": 2}`, which lets a hook call `sorting.<function>` from `code/lib/sorting/v2.wasm` (spec issue 156, PR 3b-3). A library can't share its name with a module of the model's own code. A request may carry `publish` (`module`, `library`, `version`): accepted, the module of the model's own code becomes that version of the library.
+- `libraries` is optional: each library the model uses, with the version it uses, such as `{"robots": 2}`, or where two versions of a library meet an object saying which, `{"version": 4, "kept": [3]}` or `{"version": 2, "uses": {"conveyors": 4}}` (ADR 0040, see "Using libraries" and "Versions meeting and kept versions" below). Its classes are named with the library's name in front, `robots/Welding/Robot cell`, and its code module is called `robots.<function>`. A library holding only code is phase 4's code library (spec issue 156, PR 3b-3), whose hook calls `sorting.<function>` from `code/lib/sorting/v2.wasm`. A library can't share its name with a module of the model's own code. A request may carry `publish` (`module`, `library`, `version`): accepted, the module of the model's own code becomes that version of the library. A request may carry `use_library` (`library`, `version`), written by crabsim from an agent's `add_request` (spec issue 339, PR A1): accepted, the model uses that version of the library, or moves to it from an earlier one.
 - `expectations` is optional: what the model must achieve, checks crabsim judges on its own after a run (ADR 0030, see "Expectations" below).
 - `requests` and `stages` are optional: what the user or an agent proposed, with the draft lines and the user's answers, and how each stage's checks run (ADR 0030, see "Requests, agreeing and stages" below).
 
@@ -79,6 +80,51 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - Classes can appear in any order. A cycle in the class tree is a validation error.
 - A class writes only the attributes it changes from its parent, the same way an instance does.
 - A class's attributes must suit the built-in class at the root of its chain, as an instance's must, and are checked the same way, with problems reported on the class.
+
+### Folders and paths
+
+A model's classes sit in folders that only organise them (ADR 0040, spec issue 339, PR M1). A class's name is its **path**: its folders and its own name joined by `/`.
+
+```json
+{ "name": "Welding/Robots/Robot cell", "parent": "Station" }
+```
+
+- Every place that names a class names it by its path: `parent`, an instance's `class`, `mu_class`, work plans' `at`, detours, exits, parts and unloading, rules (`when class = Parts/Frame then 30s`), expectations (`every Welding/Robots/Robot cell.working_share since start >= 60%`, `Parts/Frame.mus always <= 20`) and needed lines. A class at the root has no folder, so every file from before folders means what it did.
+- Each part of a path is a name: not empty and with no spaces at either end, so `Welding//Robot`, `/Robot` and `Welding /Robot` are problems. Two folders may each hold a class of the same own name, `Welding/Robot` and `Painting/Robot`.
+- A class and a folder can't share a path: with `Welding/Robot` a class, `Welding` can't be one.
+- A class refines a built-in only by the built-in's bare name at the root (`Station`, ADR 0015): `Welding/Station` with no parent is a problem saying it needs one, and with a parent it is a class like any other.
+- A folder at the root can't be named like a library the model uses (`libraries`), since paths are resolved against libraries by their first part once models use libraries' classes (spec issue 339, PR M3).
+- The folders a class names need no entry. `folders` keeps the ones nothing names, so a new folder survives saving: saving leaves out a folder a class or a kept folder below it names, and repeats. `Model::folders` gives every folder, named or kept, sorted.
+- `crabsim_model::own_name` gives a class's own name, the last part of its path, which the window shows and an instance placed takes (`Robot cell 3`); `folder_of` gives its folder.
+- **Moving is renaming.** `edit_model`'s `rename_class` to another path moves a class to another folder, renaming it wherever it is named, as any rename does.
+
+### Using libraries
+
+A model uses a library at a pinned version (ADR 0040, spec issue 339, PR M3); the library file's format is in `library-file.md`.
+
+- **Where versions are found.** `LibraryPlaces` says where to look, in order: the models folder's copies, `libraries/<name>/v<N>/library.json` (`LIBRARIES_FOLDER`, beside `code/`, so a folder zipped or kept in git carries them, #339 question 2), then each installed root given after it, such as crabsim's home (the catalogue's, PR A1), then phase 4's `code/lib/<name>/v<N>.wasm` or its sources, read as a library holding only its code module.
+- **Loading.** `load_with_libraries(text, places)` reads the model, then each version `libraries` names and, depth first, each version those build on, once each. It links their classes into the model's `classes` after its own, each named with its library's name in front and every name in it of its own library's classes too (`when class = robots/Welding/Fixture pallet then 50s`); names of a library it builds on are already written that way. A class's `library` says whose it is, and `Model::linked` holds the libraries with their folders. Everything else, the checks, the build and every analysis, then treats them as the model's own classes, so a run pays nothing for them. Saving writes only the model's own classes.
+- **Problems.** A version found nowhere, a `library.json` with problems, a cycle (`robots → conveyors → robots`) and two versions of one library meeting unanswered (below) are each a problem at the model's `libraries` entry that brings it. A library class's problem in the model, such as a rule naming an MU class the model doesn't have, points there too, saying the library, version, class and where in its file.
+- **What a model may change.** A model derives its own classes from a library's and sets values on its instances; a library class changes only in its library (refused by the catalogue, PR A1). Observer rows add up along library classes as along the model's own.
+- **Upgrading.** `Model::upgrade(name, version, answers, places)` applies the moves recorded by each version after the one used, and by each library it builds on whose version changes with it, renaming every name the model gives their classes (`Model::rename_class`), then names the new version and links again.
+- **Copy into this model.** `Model::copy_into_model(class)` copies a library class, named as the model names it, with the classes of its library it derives from, into the model's own classes at their paths in the library (`robots/Welding/Fast cell` becomes `Welding/Fast cell`), refused where a path is taken. The model's instances and classes keep naming the linked class until changed.
+- **Code.** `load_code` loads each linked library's module, named like the library, from `<name>.wasm` in its version's folder, or phase 4's `code/lib/<name>/v<N>.wasm`, a library it builds on's too.
+
+### Versions meeting and kept versions
+
+Two versions of one library meet when the model uses `conveyors` 4 and `robots` 2 builds on `conveyors` 3, or two libraries build on different versions of one (ADR 0040, spec issue 339, PR M4). crabsim never picks: the model's `libraries` entry for a library may be an object holding the answer.
+
+```json
+"libraries": {
+  "conveyors": { "version": 4, "kept": [3] },
+  "robots": { "version": 2, "uses": { "conveyors": 4 } }
+}
+```
+
+- **Keep both.** `kept` lists versions kept beside the one the model uses. A kept version is a separate set of classes named with its version, `conveyors@3/Pallet` (#339 question 1, `@` reserved in names since PR M1), and a code module of its own, `conveyors@3`, which the code host loads under that name and its log lines and the Performance window show. A library building on version 3 has its names of conveyors' classes and calls of `conveyors.<function>` given the kept version's name when linked; the model may name a kept version's classes itself. With all kept, the version the model names keeps the plain name, or the latest if it names none, which adds an entry for it.
+- **Use one.** `uses` gives the versions an entry, and every library it brings, uses in place of those they pin: `robots` with `"uses": {"conveyors": 4}` links conveyors 4 only. Using one the model names itself changes its own `version`. A `uses` naming a library the entry doesn't bring is a problem.
+- **Unanswered.** Loading gives a problem at the entry bringing the other version, saying who uses which version and how the file writes each choice, and `Model::meetings` gives each meeting as data (`VersionsMeeting`: the library, each version and who uses it, through which entry). `Model::use_library` and `upgrade` take answers (`MeetingAnswer`: the library and `KeepAll` or `Use(version)`) and are refused with the meetings unanswered (`LibraryRefused::Meetings`), the model unchanged; `answer_meetings` answers a loaded model's. The catalogue turns the meetings into a dialog or a request's choices (PRs A3, F4).
+- **The warning.** Where a Source makes MUs built on one version and, following connections, they reach an object whose rules, parts list or other named MU classes name a class of another version and none of their own, or an expectation does, `Model::warnings` warns at that place: an MU of `conveyors/Pallet` never matches a line naming `conveyors@3/Pallet`.
 
 ## Where a value comes from
 
@@ -290,7 +336,7 @@ An MU class alike another in every value still gets an MU kind of its own once a
 ## Names
 
 - Instance names and class names are each unique, compared exactly (case-sensitive).
-- A name can't be empty or have spaces at either end, and may otherwise contain anything.
+- A name can't be empty or have spaces at either end, and may otherwise contain anything but two reserved characters (ADR 0040): `/`, which joins a class's folders and own name in its path, and `@`, kept for naming a library's kept version (`conveyors@3/Pallet`, spec issue 339, question 1). An instance's name holding either is a problem at its place, offering a name with `-` instead (`Weld/1` → `Weld-1`); a class's or folder's path holds `/` only between its parts, and never `@`. Library names were already lowercase letters, digits and underscores.
 - Instances and classes are separate namespaces. A class takes a built-in's name only as the model's own values for it, with no parent.
 
 ## Validation

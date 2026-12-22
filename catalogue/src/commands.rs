@@ -1141,8 +1141,10 @@ fn target_name(target: &Value) -> &str {
     target["instance"].as_str().or_else(|| target["class"].as_str()).unwrap_or_default()
 }
 
-/// "Mill 3", one more than the highest "Mill n" so far.
+/// "Mill 3", one more than the highest "Mill n" so far, by the class's own name: an instance of
+/// `Machining/Mill` is "Mill 3" too, since `/` can't be in an instance's name (ADR 0040).
 fn next_name(class: &str, names: &Names) -> String {
+    let class = crabsim_model::own_name(class);
     let prefix = format!("{class} ");
     let highest = names.instances.iter().filter_map(|placed| placed.name.strip_prefix(&prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
     format!("{class} {}", highest + 1)
@@ -1436,7 +1438,7 @@ fn commands_of_draft(text: &str) -> String {
 /// `run_commands` on the line `commands`.
 fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> Result<RunCommandsOutput, OperationError> {
     let (_, text) = read_file(catalogue, &input.path)?;
-    let model = crabsim_model::load(&text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
+    let model = crate::libraries::load(catalogue, &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
     let macros = crate::macros::Held::open(catalogue)?.macros.iter().map(|r#macro| (r#macro.name.clone(), r#macro.commands.clone())).collect();
     let context = Context { selected: input.selected, at: input.at.map(|[x, y]| (x, y)), macros };
     let planned = match parse(commands, &model, &context).map_err(OperationError::invalid_input)? {

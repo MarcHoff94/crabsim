@@ -135,6 +135,7 @@ impl Model {
         warnings.extend(self.request_warnings());
         warnings.extend(self.reference_warnings());
         warnings.extend(self.expectation_bounds());
+        warnings.extend(self.kept_version_warnings());
         warnings
     }
 

@@ -13,8 +13,9 @@ use crabsim::{Dimensions, SimTime};
 use std::collections::{HashMap, VecDeque};
 
 pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
-    let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new() };
+    let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new(), in_library: false };
     checker.class_names();
+    checker.folders();
     for index in 0..model.classes.len() {
         checker.class(index);
     }
@@ -38,7 +39,22 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     checker.problems
 }
 
+/// What can be wrong with a library's classes and folders on their own (ADR 0040, spec issue 339,
+/// PR M2), `model` holding them with the libraries it builds on as its `libraries`. A class
+/// deriving from a class of one of those is left to where a model uses the library, which has it.
+pub(crate) fn check_library_classes(model: &Model, broken: &Broken) -> Vec<Problem> {
+    let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new(), in_library: true };
+    checker.class_names();
+    checker.folders();
+    for index in 0..model.classes.len() {
+        checker.class(index);
+    }
+    checker.problems
+}
+
 struct Checker<'m> {
+    /// Checking a library's classes, whose `libraries` are those it builds on.
+    in_library: bool,
     model: &'m Model,
     broken: &'m Broken,
     problems: Vec<Problem>,
@@ -117,7 +133,18 @@ impl<'m> Checker<'m> {
             if self.broken.class_names.contains(&index) {
                 continue;
             }
-            self.name_problems(Owner::Class(index), &class.name);
+            if class.library.is_some() {
+                // A library's class, named by the library: its path was checked in the library.
+            } else if class.name.is_empty() {
+                self.name_problems(Owner::Class(index), &class.name);
+            } else if let Some(message) = crate::path_problem(&class.name) {
+                self.problem(Owner::Class(index), "/name", message);
+            } else if let Some(library) = self.library_named_by(&class.name) {
+                let message = self.library_clash(library);
+                self.problem(Owner::Class(index), "/name", format!("{message}: put the class in a folder of another name"));
+            } else if model.own_classes().any(|other| other.name.strip_prefix(class.name.as_str()).is_some_and(|rest| rest.starts_with(crate::PATH_SEPARATOR))) {
+                self.problem(Owner::Class(index), "/name", format!("`{}` is a folder too, holding classes: a class and a folder can't share a path", class.name));
+            }
             if let Some(&first) = seen.get(class.name.as_str()) {
                 self.problem(Owner::Class(index), "/name", format!("class {first} already has this name"));
             } else {
@@ -137,6 +164,8 @@ impl<'m> Checker<'m> {
                 }
             } else if class.parent == class.name {
                 self.problem(owner, "/parent", "a class can't derive from itself");
+            } else if self.in_library && model.class(&class.parent).is_none() && self.library_named_by(&class.parent).is_some() {
+                // A class of a library it builds on: checked where a model uses both.
             } else if !BUILT_IN_CLASSES.contains(&class.parent.as_str()) && model.class(&class.parent).is_none() {
                 let message = self.unknown_class(&class.parent);
                 self.problem(owner, "/parent", message);
@@ -174,6 +203,47 @@ impl<'m> Checker<'m> {
         None
     }
 
+    /// The library the model uses that a path's first folder is named like, if any (ADR 0040): a
+    /// model's top-level folder can't share a used library's name, since paths are resolved
+    /// against libraries by their first part.
+    fn library_named_by(&self, path: &str) -> Option<&'m str> {
+        let (first, _) = path.split_once(crate::PATH_SEPARATOR)?;
+        let linked = self.model.linked.iter().map(|linked| linked.name_in_model.as_str());
+        self.model.libraries.iter().map(|(library, _)| library.as_str()).chain(linked).find(|library| *library == first)
+    }
+
+    /// Why a folder at the root can't be named like `library`.
+    fn library_clash(&self, library: &str) -> String {
+        let user = if self.in_library { "this library builds on" } else { "the model uses" };
+        format!("{user} the library `{library}`, so none of its own folders at the root can be called that")
+    }
+
+    /// The folders a model keeps (ADR 0040): each a sound path, not a class's, and not at a used
+    /// library's name.
+    fn folders(&mut self) {
+        let model = self.model;
+        for (index, folder) in model.folders.iter().enumerate() {
+            if self.broken.folders.contains(&index) {
+                continue;
+            }
+            let pointer = format!("/folders/{index}");
+            let message = if folder.is_empty() {
+                Some("a folder's name can't be empty".to_string())
+            } else if let Some(message) = crate::path_problem(folder) {
+                Some(message)
+            } else if let Some(library) = self.library_named_by(&format!("{folder}{}", crate::PATH_SEPARATOR)) {
+                Some(self.library_clash(library))
+            } else if model.class(folder).is_some() {
+                Some(format!("`{folder}` is a class: a class and a folder can't share a path"))
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                self.problems.push(Problem { pointer, name: None, message });
+            }
+        }
+    }
+
     // ---------- Instances ----------
 
     fn instance_names(&mut self) {
@@ -184,6 +254,11 @@ impl<'m> Checker<'m> {
             }
             let name = instance.name.as_str();
             self.name_problems(Owner::Instance(index), name);
+            if let Some(reserved) = name.chars().find(|&c| c == crate::PATH_SEPARATOR || c == crate::VERSION_MARK) {
+                let what = if reserved == crate::PATH_SEPARATOR { "joins folders and names in a class's path" } else { "is kept for naming a library's kept version" };
+                let offered: String = name.chars().map(|c| if c == crate::PATH_SEPARATOR || c == crate::VERSION_MARK { '-' } else { c }).collect();
+                self.problem(Owner::Instance(index), "/name", format!("`{reserved}` {what}, so an instance's name can't hold it: rename it, such as to `{offered}`"));
+            }
             match self.by_name.get(name) {
                 Some(&first) => self.problem(Owner::Instance(index), "/name", format!("instance {first} already has this name")),
                 None => {
@@ -563,6 +638,10 @@ impl<'m> Checker<'m> {
         if model.destination_members(name).is_some() {
             return true;
         }
+        if self.in_library && self.library_named_by(name).is_some() {
+            // A class of a library this one builds on: checked where a model uses both.
+            return true;
+        }
         let message = if model.is_mu_class(name) {
             format!("`{name}` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
         } else {
@@ -610,7 +689,7 @@ impl<'m> Checker<'m> {
     /// A Source's MU class is the built-in MU or a class derived from it.
     fn mu_class(&mut self, owner: Owner, class: &str) {
         let model = self.model;
-        if model.is_mu_class(class) {
+        if model.is_mu_class(class) || (self.in_library && model.class(class).is_none() && self.library_named_by(class).is_some()) {
             return;
         }
         let message = if crate::BUILT_IN_CLASSES.contains(&class) || model.class(class).is_some() {

@@ -1,0 +1,1670 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "crabsim library file",
+  "description": "A crabsim library file, `library.json` (ADR 0040): a named, versioned tree of folders holding classes, MU classes and code modules, which models use at a pinned version.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.",
+      "type": "string"
+    },
+    "format_version": {
+      "description": "The library file format's version, 1.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "enum": [
+        1
+      ]
+    },
+    "name": {
+      "description": "The library's name, which a model names it by and puts before its classes' paths, such as `conveyors/Pallet`.",
+      "$ref": "#/$defs/LibraryName"
+    },
+    "version": {
+      "description": "Its version, a whole number from 1, frozen once published.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "description": {
+      "description": "What the library is for.",
+      "type": "string"
+    },
+    "crabsim": {
+      "description": "The crabsim version that published it.",
+      "type": "string"
+    },
+    "libraries": {
+      "description": "The libraries it builds on, each with the version it uses, such as `{\"conveyors\": 3}`. Its classes derive from theirs by path, `conveyors/Pallet`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/LibraryVersion"
+      }
+    },
+    "folders": {
+      "description": "Folders it keeps that no class's path names, each a path.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Path"
+      }
+    },
+    "classes": {
+      "description": "Its classes and MU classes, in exactly the form of a model file's, each named by its path in the library. A library never refines a built-in class.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ClassFile"
+      }
+    },
+    "code": {
+      "description": "Its code modules, whose sources and built modules sit beside the file.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LibraryName"
+      }
+    },
+    "moves": {
+      "description": "The classes moved or renamed since the version before, so upgrading a model rewrites the lines naming them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MoveFile"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "name",
+    "version"
+  ],
+  "$defs": {
+    "LibraryName": {
+      "description": "A library's or code module's name: lowercase letters, digits and `_`, starting with a letter, at most 64 characters.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "LibraryVersion": {
+      "description": "A library's version a model uses, a whole number from 1.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "Path": {
+      "description": "A class's or folder's path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`, each part a name with no spaces at either end, and none holding `@`.",
+      "type": "string",
+      "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?(/[^/@\\s]([^/@]*[^/@\\s])?)*$"
+    },
+    "ClassFile": {
+      "description": "A class of the model's own, or, named like a built-in class and with no parent, this model's own values for that built-in class, which every class and instance built on it inherits.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Unique among classes, and its path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`. A built-in class's bare name at the root, such as `Station`, makes it this model's own values for that built-in class.",
+          "$ref": "#/$defs/Path"
+        },
+        "parent": {
+          "description": "The class it derives from: Source, Station, Buffer, Drain, Conveyor, MU or another class in the file. Left out only on a class named like a built-in class, and required on every other.",
+          "type": "string"
+        },
+        "attributes": {
+          "description": "Only the values this class changes from its parent.",
+          "$ref": "#/$defs/AttributesFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "AttributesFile": {
+      "description": "The values a class or instance sets. Each applies to some built-in classes only, and anything left out is inherited.",
+      "type": "object",
+      "properties": {
+        "interval": {
+          "description": "Source: the time between creating an MU and offering it on. 0 by default, which creates the next MU as soon as one leaves.",
+          "$ref": "#/$defs/Time"
+        },
+        "process_time": {
+          "description": "Station: the time it works on each MU, or a time by MU as when/then lines with the Station's own time as `default`. 0 by default, a dummy Station that takes no time.",
+          "$ref": "#/$defs/ProcessTimeFile"
+        },
+        "failures": {
+          "description": "Any object: random failures. Left out, it never fails.",
+          "$ref": "#/$defs/FailuresValue"
+        },
+        "starting_mus": {
+          "description": "Station, Buffer: how many MUs it holds from the start of a run, at most its capacity, in the order they count as having entered. 0 by default.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "capacity": {
+          "description": "Station, Buffer: how many MUs it holds. A Station's is a whole number from 1 to 10,000, and 1 by default: one machine working on that many MUs at once. A Buffer's is unlimited by default. MU class: as a carrier, how many MUs each of its MUs carries, `{\"x\": 2, \"y\": 2, \"z\": 1}` places along each axis (ADR 0036). x·y·z MUs; the axes only arrange the drawing. Left out, its MUs carry nothing.",
+          "$ref": "#/$defs/CapacityFile"
+        },
+        "start": {
+          "description": "Station: when it begins work on its MUs. Individual by default. AssemblyStation: `all_parts`, its work beginning once every part is on the main MU, or `each_part`, each part worked as it is loaded. all_parts by default.",
+          "$ref": "#/$defs/StartFile"
+        },
+        "limit": {
+          "description": "Source: how many MUs it makes in a run before it stops, such as the carriers of a loop. No limit by default.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mu_attributes": {
+          "description": "MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a default, such as `{\"order\": {\"type\": \"int\"}, \"colour\": {\"type\": \"text\", \"default\": \"red\"}}`. A derived class has its parent's and its own. Left out, its MUs have none.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/MuAttributeFile"
+          }
+        },
+        "main": {
+          "description": "AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying them, by entrance or by MU class (ADR 0036).",
+          "$ref": "#/$defs/ChooseFile"
+        },
+        "parts": {
+          "description": "AssemblyStation: the parts loaded onto each main MU, each entry by entrance or by MU class, with how many, in order. Parts wait in front until the main MU is in.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartFile"
+          },
+          "minItems": 1
+        },
+        "parts_time": {
+          "description": "AssemblyStation with start all_parts: `station`, its own process time once all parts are on, or `sum`, that and each part entry's process time for each of its parts. station by default.",
+          "$ref": "#/$defs/PartsTimeFile"
+        },
+        "unload": {
+          "description": "DisassemblyStation: what it takes off each MU it works on and the exit each leaves by (ADR 0036), in order. Parts leave first, the carrier last, by an exit no entry names.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnloadFile"
+          },
+          "minItems": 1
+        },
+        "load_time": {
+          "description": "Station of capacity 1: how long it takes to load each MU it takes in, before its work. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "unload_time": {
+          "description": "Station of capacity 1: how long it takes to unload each finished MU once a successor takes it, the successor receiving it meanwhile. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "places": {
+          "description": "IndexingTable: its places, from place 1, moving on together at each index, each with its own process time. Four places of 0 s by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TablePlaceFile"
+          },
+          "minItems": 1,
+          "maxItems": 65535
+        },
+        "load_place": {
+          "description": "IndexingTable: the place it loads MUs at, counted from 1. 1 by default.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "unload_place": {
+          "description": "IndexingTable: the place it unloads MUs at, counted from 1, which may be the load place. The last by default.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "index_time": {
+          "description": "IndexingTable: how long it takes to move its places on together. 2 s by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "dwelling_time": {
+          "description": "Buffer: how long each MU stays before it may leave, counted from its own entry. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "exit_strategy": {
+          "description": "Buffer: which of the MUs whose dwelling time is over it passes on next. First in, first out by default.",
+          "$ref": "#/$defs/ExitStrategyFile"
+        },
+        "histogram_bar_width": {
+          "description": "Buffer: how many MUs each of its fill histogram's 64 bars covers, from 1. Left out, it is automatic: one each, doubling whenever more MUs come than the bars reach. Set, the last bar collects everything beyond, such as 315 or more with a width of 5.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "stop_freezes_dwelling": {
+          "description": "Buffer: whether an interruption freezes the dwelling time of the MUs dwelling in it, so they become ready later by its length. False by default: their dwelling time runs on.",
+          "type": "boolean"
+        },
+        "dimensions": {
+          "description": "Any object: its size in metres and rotation in degrees. Visual only.",
+          "$ref": "#/$defs/DimensionsFile"
+        },
+        "description": {
+          "description": "Any object: free text saying what it is. Visual only.",
+          "type": "string"
+        },
+        "state_notes": {
+          "description": "Any object: the model's own note on what a state means for it, by state, shown beside crabsim's definition of the state. Only states its built-in class can be in, each note not empty. Inherited as a whole. Visual only.",
+          "$ref": "#/$defs/StateNotesFile"
+        },
+        "distribution": {
+          "description": "Source, Station, Buffer, Conveyor: which successor receives the MU it passes on (ADR 0016). Round robin by default. Inherited as a whole.",
+          "$ref": "#/$defs/DistributionFile"
+        },
+        "mu_class": {
+          "description": "Source: the MU class whose MUs it makes, `MU` or a class derived from it. `MU` by default.",
+          "type": "string"
+        },
+        "mu_values": {
+          "description": "Source: its own values for the MUs it makes, changing its MU class's. Inherited as a whole.",
+          "$ref": "#/$defs/MuValuesFile"
+        },
+        "length": {
+          "description": "MU class: its footprint's length along the way it travels, in metres. 0.6 by default. CrossConveyor: its length along its own x axis, from its back to its front, 0.6 by default.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "width": {
+          "description": "MU class: its footprint's width across the way it travels, in metres, 0.4 by default. Conveyor: how wide it is, in metres, 0.6 by default: an MU wider than this doesn't fit. CrossConveyor: its width from its right side to its left, 0.6 by default.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "booking_point": {
+          "description": "MU class: where its booking point is, as a share of its length from its front, 0 at the front and 1 at the rear. Where it is decides when it passes from one object to the next. 0.5 by default, its centre.",
+          "type": "number",
+          "format": "double",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "path": {
+          "description": "Conveyor: the line its MUs follow (ADR 0024), as segments from its position, heading along its rotation, each starting where the one before ends. Lengths are in plan, and the conveyor's length counts each in 3D, rise included. One straight of 5 m by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SegmentFile"
+          },
+          "minItems": 1
+        },
+        "speed": {
+          "description": "Conveyor, CrossConveyor: how fast it moves its MUs, in metres per second, above 0. 0.5 by default.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "gap": {
+          "description": "Conveyor: the least space between two MUs on it, in metres, 0 or more. 0 by default.",
+          "type": "number",
+          "format": "double",
+          "minimum": 0
+        },
+        "accumulating": {
+          "description": "Conveyor: whether MUs behind a stopped one close up and stop while the rest still move, true by default, or every MU stops as a whole when the first can't leave and they all start again together.",
+          "type": "boolean"
+        },
+        "direction": {
+          "description": "Conveyor: which way its MUs travel along its path, \"forward\", from its first segment to its last, the default, or \"backward\". Its start, where MUs enter, is then the path's last point.",
+          "$ref": "#/$defs/DirectionFile"
+        },
+        "min_radius": {
+          "description": "Conveyor: the tightest bend its path may have, as a radius in metres. Unset by default: then only half its width, inside which its inner edge would fold.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "max_incline": {
+          "description": "Conveyor: the steepest its path may climb or fall, in degrees. 30 by default.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 90
+        },
+        "work_plan": {
+          "description": "MU class: the steps its MUs follow (ADR 0026), each a destination and an optional process time. An MU entering a Station its next step names is worked on for the step's time, or the Station's own without one, and moves on to its next step. None by default. Inherited as a whole.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkStepFile"
+          }
+        },
+        "detour": {
+          "description": "Station: where every MU it works on goes before carrying on with its plan, such as Rework: an instance, or a class standing for any of its instances (ADR 0025). None by default.",
+          "type": "string"
+        },
+        "switch_time": {
+          "description": "CrossConveyor: how long an MU turning there stands at its centre, such as a lift raising it onto cross rollers. 2 s by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "release_time": {
+          "description": "CrossConveyor: how long it takes no MU after one that turned has left, such as its lift going back down. 0 by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "exits": {
+          "description": "CrossConveyor: each exit side's destinations. An MU whose next destination one of them stands for leaves by that side, turning at the centre, unless the side straight across takes it too; every other MU goes straight through. None by default. Inherited as a whole.",
+          "$ref": "#/$defs/ExitsFile"
+        },
+        "turns": {
+          "description": "CrossConveyor: the exit sides that turn an MU that would leave by them crosswise, so it leaves lengthwise, after any switch. None by default. Inherited as a whole.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SideFile"
+          },
+          "uniqueItems": true
+        },
+        "turn_time": {
+          "description": "CrossConveyor: how long turning an MU takes. 2 s by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "on_entry": {
+          "description": "Any type: user code run as an MU comes in (ADR 0029). None by default. Inherited as a whole.",
+          "$ref": "#/$defs/CodeHookFile"
+        },
+        "on_exit": {
+          "description": "Any type but Drain: user code run as an MU leaves, after it has moved on. None by default. Inherited as a whole.",
+          "$ref": "#/$defs/CodeHookFile"
+        },
+        "on_change": {
+          "description": "Any type and MU classes: an observer (ADR 0038 amended), a table from each attribute it observes to the function called at every change of it with the old and new value, such as {\"failed\": {\"function\": \"lines.down_or_up\", \"with\": {}}}. An object observes `state`, each state as yes/no (`failed`, `blocked`, ...), `mus` and a Station's `process_time`; an MU class its declared attributes. Rows add up along the classes: a row replaces a class's on the same attribute, and \"off\" switches it off.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ObserverRowFile"
+          },
+          "minProperties": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Time": {
+      "description": "A time: a number with its unit, s, min, h or d, such as \"300s\", \"5min\", \"1.5h\" or \"2d\"; a bare number of seconds, such as \"300\"; or as crabsim's UI shows time: minutes and seconds, or hours, minutes and seconds, with days in front and a fraction of a second at the end, such as \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"0:00:12.5\". crabsim saves it as the UI shows it, \"300s\" as \"00:05:00\".",
+      "type": "string",
+      "pattern": "^\\s*((\\d+\\.?\\d*|\\.\\d+)\\s*(s|min|h|d)|\\d+\\s*d(\\s*((\\d+:)?\\d+:)?\\d+(\\.\\d+)?)?|((\\d+:)?\\d+:)?\\d+(\\.\\d+)?)\\s*$"
+    },
+    "ProcessTimeFile": {
+      "description": "A Station's process time: one time for every MU, or a time by MU.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/ProcessTimeRulesFile"
+        }
+      ]
+    },
+    "ProcessTimeRulesFile": {
+      "description": "A Station's process time by MU (ADR 0030), as when/then lines read in order as an MU enters, the first that holds giving its time. A work plan step's own time wins for an MU on plan.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "The lines, such as `when class = Frame then 30s`, `when step = Deburr, Grind then 1:20` or `otherwise default`. Conditions as a distribution's rules have them, without `destination`, and `step = <class or instance>`, the MU's current step: `class = <MU class>`, `step = <class or instance>`, `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. A line's time has its unit, such as `30s`, `2min` or `1:30`, or is `default`, the Station's own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "default": {
+          "description": "The Station's own time: what `default` means, what applies when no line holds, and what an intervention changes and a weighted strategy weighs.",
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rules",
+        "default"
+      ]
+    },
+    "FailuresValue": {
+      "description": "Failure profiles: a list of named ones, which are independent of each other, or, as older files have it, a single unnamed one, read as a list of one named \"Failures\".",
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FailureProfileFile"
+          }
+        },
+        {
+          "$ref": "#/$defs/FailuresFile"
+        }
+      ]
+    },
+    "FailureProfileFile": {
+      "description": "One named failure profile.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Unique among the object's profiles.",
+          "type": "string",
+          "minLength": 1
+        },
+        "stream": {
+          "description": "Its random-number stream within the object, 0 or more, unique there. Without one, its place in the list from 0.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "time_basis": {
+          "description": "What counts down to its next failure. Simulation time by default.",
+          "$ref": "#/$defs/TimeBasisFile"
+        },
+        "availability": {
+          "description": "The share of time available, above 0 and below 1. Left out when `time_between_failures` is given whole, with its mean, which sets it.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "repair_time": {
+          "$ref": "#/$defs/TimeDistributionFile"
+        },
+        "time_between_failures": {
+          "description": "How the time from a repair to the next failure is drawn: exponential by default.",
+          "$ref": "#/$defs/TimeBetweenFailuresFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "repair_time"
+      ]
+    },
+    "TimeBasisFile": {
+      "description": "The kind of time that counts down to a failure profile's next failure.",
+      "oneOf": [
+        {
+          "description": "All time counts, whatever the object is doing.",
+          "type": "string",
+          "const": "simulation"
+        },
+        {
+          "description": "All time but paused, idle and blocked included.",
+          "type": "string",
+          "const": "working"
+        },
+        {
+          "description": "Only time busy, once however many MUs are in work: a Station or Source only.",
+          "type": "string",
+          "const": "processing"
+        }
+      ]
+    },
+    "TimeDistributionFile": {
+      "description": "How long a repair, or the time between failures, takes: exactly one of these.",
+      "oneOf": [
+        {
+          "description": "Always the same time, above 0.",
+          "type": "object",
+          "properties": {
+            "constant": {
+              "$ref": "#/$defs/Time"
+            }
+          },
+          "required": [
+            "constant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Evenly spread between `min` and `max`.",
+          "type": "object",
+          "properties": {
+            "uniform": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "$ref": "#/$defs/Time"
+                },
+                "max": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "min",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "uniform"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Normally distributed with this mean and standard deviation.",
+          "type": "object",
+          "properties": {
+            "normal": {
+              "type": "object",
+              "properties": {
+                "mean": {
+                  "$ref": "#/$defs/Time"
+                },
+                "std": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "mean",
+                "std"
+              ]
+            }
+          },
+          "required": [
+            "normal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Erlang distributed with this mean and shape `k`.",
+          "type": "object",
+          "properties": {
+            "erlang": {
+              "type": "object",
+              "properties": {
+                "mean": {
+                  "$ref": "#/$defs/Time"
+                },
+                "k": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "mean",
+                "k"
+              ]
+            }
+          },
+          "required": [
+            "erlang"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Exponentially distributed with this mean.",
+          "type": "object",
+          "properties": {
+            "exponential": {
+              "type": "object",
+              "properties": {
+                "mean": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "mean"
+              ]
+            }
+          },
+          "required": [
+            "exponential"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TimeBetweenFailuresFile": {
+      "description": "How the time from a repair to the next failure is drawn.",
+      "anyOf": [
+        {
+          "description": "A shape, its mean following from the availability and the mean repair time.",
+          "$ref": "#/$defs/ShapeFile"
+        },
+        {
+          "description": "Erlang with `k` phases, its mean following from the availability and the mean repair time.",
+          "$ref": "#/$defs/ErlangShapeFile"
+        },
+        {
+          "description": "A distribution given whole, with its mean, in place of `availability`.",
+          "$ref": "#/$defs/TimeDistributionFile"
+        }
+      ]
+    },
+    "ShapeFile": {
+      "description": "A shape for the time between failures that takes no value.",
+      "oneOf": [
+        {
+          "description": "Exponential: the default.",
+          "type": "string",
+          "const": "exponential"
+        },
+        {
+          "description": "Always the same time.",
+          "type": "string",
+          "const": "constant"
+        }
+      ]
+    },
+    "ErlangShapeFile": {
+      "description": "Erlang with `k` phases, its mean following from the availability.",
+      "type": "object",
+      "properties": {
+        "erlang": {
+          "$ref": "#/$defs/ErlangKFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "erlang"
+      ]
+    },
+    "ErlangKFile": {
+      "description": "The phases of an Erlang shape.",
+      "type": "object",
+      "properties": {
+        "k": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "k"
+      ]
+    },
+    "FailuresFile": {
+      "description": "Random failures. The time between failures follows from the availability and the repair time.",
+      "type": "object",
+      "properties": {
+        "availability": {
+          "description": "The share of time available, above 0 and below 1.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "repair_time": {
+          "$ref": "#/$defs/TimeDistributionFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "availability",
+        "repair_time"
+      ]
+    },
+    "CapacityFile": {
+      "description": "A whole number from 1, or `\"unlimited\"`: it then takes every MU and grows as far as it's filled. -1 is read as unlimited too, and saved as `\"unlimited\"`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FromOne"
+        },
+        {
+          "$ref": "#/$defs/UnlimitedFile"
+        },
+        {
+          "$ref": "#/$defs/MinusOne"
+        },
+        {
+          "$ref": "#/$defs/CarrierFile"
+        }
+      ]
+    },
+    "FromOne": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1
+    },
+    "UnlimitedFile": {
+      "type": "string",
+      "enum": [
+        "unlimited"
+      ]
+    },
+    "MinusOne": {
+      "type": "integer",
+      "format": "int64",
+      "const": -1
+    },
+    "CarrierFile": {
+      "description": "A carrier's places along each axis, each from 1, 1 where left out.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "y": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "z": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "StartFile": {
+      "oneOf": [
+        {
+          "description": "Each MU starts on entry, with its own process time.",
+          "type": "string",
+          "const": "individual"
+        },
+        {
+          "description": "Work begins when the Station is full, and its entrance stays closed until it is empty.",
+          "type": "string",
+          "const": "batch"
+        },
+        {
+          "description": "AssemblyStation: work begins once every part is on the main MU.",
+          "type": "string",
+          "const": "all_parts"
+        },
+        {
+          "description": "AssemblyStation: each part is worked as it is loaded.",
+          "type": "string",
+          "const": "each_part"
+        }
+      ]
+    },
+    "MuAttributeFile": {
+      "description": "An MU attribute an MU class declares.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/MuAttributeTypeFile"
+        },
+        "default": {
+          "description": "Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s or no text by default.",
+          "$ref": "#/$defs/MuValueFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "MuAttributeTypeFile": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "float",
+            "bool",
+            "time"
+          ]
+        },
+        {
+          "description": "A whole number.",
+          "type": "string",
+          "const": "int"
+        },
+        {
+          "description": "A text, one of those the model names.",
+          "type": "string",
+          "const": "text"
+        }
+      ]
+    },
+    "MuValueFile": {
+      "description": "An MU attribute's value: a number for an int or a float, true or false for a bool, a time for a time, as text or a number of seconds, and text for a text.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ChooseFile": {
+      "description": "The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance, counted from 1, or those of an MU class and the classes derived from it. One of the two.",
+      "type": "object",
+      "properties": {
+        "entrance": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "class": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartFile": {
+      "description": "One of an Assembly station's part entries.",
+      "type": "object",
+      "properties": {
+        "entrance": {
+          "description": "Parts coming in by this entrance, counted from 1. Or `class`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "class": {
+          "description": "Parts of this MU class or one derived from it. Or `entrance`.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many: a number, 1 by default, or `\"mu.<attribute>\"`, the main MU's value of an int attribute.",
+          "$ref": "#/$defs/PartCountFile"
+        },
+        "process_time": {
+          "description": "Each part's own process time: with start each_part worked as it is loaded, with all_parts added to the station's when its time is sum. None by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "match": {
+          "description": "An attribute each part must share with the main MU, such as `order`. A part that doesn't waits in front, and a Buffer in front offers the next that does.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartCountFile": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^mu\\.[A-Za-z][A-Za-z0-9_]*$"
+        }
+      ]
+    },
+    "PartsTimeFile": {
+      "oneOf": [
+        {
+          "description": "The station's own process time alone.",
+          "type": "string",
+          "const": "station"
+        },
+        {
+          "description": "The station's own process time and each part entry's for each of its parts.",
+          "type": "string",
+          "const": "sum"
+        }
+      ]
+    },
+    "UnloadFile": {
+      "description": "One of a Disassembly station's unload entries.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "MUs of this MU class or one derived from it, at any depth of the load. Or `where`.",
+          "type": "string"
+        },
+        "where": {
+          "description": "MUs whose attribute has this value, at any depth of the load. Or `class`.",
+          "$ref": "#/$defs/UnloadWhereFile"
+        },
+        "count": {
+          "description": "1, `\"up to <n>\"` or `\"all\"`, all by default.",
+          "$ref": "#/$defs/UnloadCountFile"
+        },
+        "exit": {
+          "description": "The exit they leave by, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exit"
+      ]
+    },
+    "UnloadWhereFile": {
+      "type": "object",
+      "properties": {
+        "attribute": {
+          "type": "string"
+        },
+        "equals": {
+          "$ref": "#/$defs/MuValueFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attribute",
+        "equals"
+      ]
+    },
+    "UnloadCountFile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneFile"
+        },
+        {
+          "type": "string",
+          "pattern": "^(all|up to [1-9][0-9]*)$"
+        }
+      ]
+    },
+    "OneFile": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "const": 1
+    },
+    "TablePlaceFile": {
+      "description": "One of an Indexing table's places.",
+      "type": "object",
+      "properties": {
+        "process_time": {
+          "description": "How long an MU on this place is worked on, \"0\" for a place that only carries.",
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "process_time"
+      ]
+    },
+    "ExitStrategyFile": {
+      "oneOf": [
+        {
+          "description": "The MU that came in first.",
+          "type": "string",
+          "const": "first_in_first_out"
+        },
+        {
+          "description": "The MU that came in last, as from a stack.",
+          "type": "string",
+          "const": "last_in_first_out"
+        }
+      ]
+    },
+    "DimensionsFile": {
+      "description": "An object's size and rotation.",
+      "type": "object",
+      "properties": {
+        "length": {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "width": {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "rotation_degrees": {
+          "description": "Around the vertical axis, 0 if left out.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "length",
+        "width",
+        "height"
+      ]
+    },
+    "StateNotesFile": {
+      "description": "A note per state, each left out if there is nothing to say.",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "description": "Source, Station.",
+          "type": "string",
+          "minLength": 1
+        },
+        "holding": {
+          "description": "Buffer: it has MUs in it, none of which is kept from leaving.",
+          "type": "string",
+          "minLength": 1
+        },
+        "blocked": {
+          "description": "Source, Station, Buffer.",
+          "type": "string",
+          "minLength": 1
+        },
+        "idle": {
+          "description": "Station, Buffer, Drain.",
+          "type": "string",
+          "minLength": 1
+        },
+        "failed": {
+          "description": "Any object.",
+          "type": "string",
+          "minLength": 1
+        },
+        "stopped": {
+          "description": "Any object: interrupted by hand.",
+          "type": "string",
+          "minLength": 1
+        },
+        "forced_failure": {
+          "description": "Any object: Stopped's name before ADR 0020, still read.",
+          "type": "string",
+          "minLength": 1
+        },
+        "paused": {
+          "description": "Any object.",
+          "type": "string",
+          "minLength": 1
+        },
+        "receiving": {
+          "description": "Station, Buffer, Drain: a place reserved for an MU a conveyor or a Station unloading is handing over.",
+          "type": "string",
+          "minLength": 1
+        },
+        "loading": {
+          "description": "Station: taking an MU in, for its load time.",
+          "type": "string",
+          "minLength": 1
+        },
+        "unloading": {
+          "description": "Station: handing a finished MU over, for its unload time.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "DistributionFile": {
+      "description": "`\"round_robin\"`, each successor in turn, weighted: the best-ranked successor that can take the MU, those ranking equal taking turns, or by destination: only the successors from which the MU's next destination can be reached, and among them `then`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoundRobinFile"
+        },
+        {
+          "$ref": "#/$defs/WeightedFile"
+        },
+        {
+          "$ref": "#/$defs/ByDestinationFile"
+        },
+        {
+          "$ref": "#/$defs/CodeDistributionFile"
+        },
+        {
+          "$ref": "#/$defs/RulesDistributionFile"
+        }
+      ]
+    },
+    "RoundRobinFile": {
+      "type": "string",
+      "enum": [
+        "round_robin"
+      ]
+    },
+    "WeightedFile": {
+      "type": "object",
+      "properties": {
+        "weighted": {
+          "$ref": "#/$defs/WeightedFields"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "weighted"
+      ]
+    },
+    "WeightedFields": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "description": "What each object is weighed by, resolved through inheritance. An object without it weighs 0, such as a Drain for process_time.",
+          "$ref": "#/$defs/WeighByFile"
+        },
+        "order": {
+          "description": "Which totals rank first: smallest by default.",
+          "$ref": "#/$defs/OrderFile"
+        },
+        "rank": {
+          "description": "What a successor is ranked by: `route`, its best route onward to a Drain with itself included, by default, or `successor`, its own weight only.",
+          "$ref": "#/$defs/RankFile"
+        },
+        "drains": {
+          "description": "The Drains a route may end in. Left out, every Drain counts. A name that isn't a Drain is ignored, and validate_model warns about it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by"
+      ]
+    },
+    "WeighByFile": {
+      "type": "string",
+      "enum": [
+        "process_time",
+        "interval",
+        "starting_mus",
+        "capacity"
+      ]
+    },
+    "OrderFile": {
+      "type": "string",
+      "enum": [
+        "smallest",
+        "largest"
+      ]
+    },
+    "RankFile": {
+      "type": "string",
+      "enum": [
+        "route",
+        "successor"
+      ]
+    },
+    "ByDestinationFile": {
+      "type": "object",
+      "properties": {
+        "by_destination": {
+          "$ref": "#/$defs/ByDestinationFields"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by_destination"
+      ]
+    },
+    "ByDestinationFields": {
+      "type": "object",
+      "properties": {
+        "then": {
+          "description": "Round robin or weighted. Round robin when left out.",
+          "$ref": "#/$defs/ThenFile"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThenFile": {
+      "description": "The strategy that chooses among the successors that reach the MU's destination.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoundRobinFile"
+        },
+        {
+          "$ref": "#/$defs/WeightedFile"
+        }
+      ]
+    },
+    "CodeDistributionFile": {
+      "description": "A distribution user code chooses: one successor, which the MU then waits for alone, hold, or its default strategy.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CodeCallFile"
+        },
+        "default": {
+          "description": "The strategy that chooses when the code answers default. Round robin when left out.",
+          "$ref": "#/$defs/CodeDefaultFile"
+        },
+        "asked_on_entry": {
+          "description": "Asks the code as the MU comes in, at this trigger point, rather than when it wants to leave, at the user's own risk. Not for a CrossConveyor.",
+          "$ref": "#/$defs/TriggerPointFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "CodeCallFile": {
+      "description": "A call of user code: a module's function and its parameters' values.",
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the models folder.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+$"
+        },
+        "with": {
+          "description": "Each parameter's value by name, as the function declares them: a number, true or false, a time as text such as \"300s\" or \"1:30\", or an instance's name.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "function"
+      ]
+    },
+    "CodeDefaultFile": {
+      "description": "Round robin, weighted or by destination.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoundRobinFile"
+        },
+        {
+          "$ref": "#/$defs/WeightedFile"
+        },
+        {
+          "$ref": "#/$defs/ByDestinationFile"
+        }
+      ]
+    },
+    "TriggerPointFile": {
+      "type": "string",
+      "enum": [
+        "front",
+        "booking_point",
+        "rear"
+      ]
+    },
+    "RulesDistributionFile": {
+      "description": "A distribution by when/then rules (ADR 0030), read in order, the first that holds deciding: `when <conditions> then <action>`, or `otherwise <action>` for one that always holds.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "The lines, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, `when time of day >= 22:00 then to Night shift` or `otherwise default`. Conditions: `class = <MU class>`, `destination = <destination>`, `step = <class or instance>` (the MU's current step), `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. Actions: `to <successor>`, `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, `round robin [among <successors>]`, `weighted among <successors>` or `default`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "default": {
+          "description": "The strategy `default` means, and that decides when no line holds. Round robin when left out.",
+          "$ref": "#/$defs/CodeDefaultFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rules"
+      ]
+    },
+    "MuValuesFile": {
+      "description": "A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key is one of the MU class's own attributes (ADR 0036), with a value of its type or `{\"from\": \"sequence\"}` for an int counting 1, 2, 3 and on.",
+      "type": "object",
+      "properties": {
+        "length": {
+          "description": "In metres, above 0.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "width": {
+          "description": "In metres, above 0.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "booking_point": {
+          "description": "A share of its length from its front, from 0 to 1.",
+          "type": "number",
+          "format": "double",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "work_plan": {
+          "description": "Its own work plan for the MUs it makes, in place of its MU class's (ADR 0026).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkStepFile"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/SourceMuValueFile"
+      }
+    },
+    "WorkStepFile": {
+      "description": "One step of a work plan.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Where the MU goes: an instance, or a class standing for any of its instances (ADR 0025).",
+          "type": "string"
+        },
+        "process_time": {
+          "description": "How long a Station there works on it. Only for a step that can be a Station. Without it, the Station's own process time.",
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ]
+    },
+    "SourceMuValueFile": {
+      "description": "A value a Source gives an MU attribute: one for every MU, or a sequence.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MuValueFile"
+        },
+        {
+          "$ref": "#/$defs/SequenceFile"
+        }
+      ]
+    },
+    "SequenceFile": {
+      "description": "1 for the Source's first MU, 2 for its second and on: only for an int attribute.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/SequenceFromFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from"
+      ]
+    },
+    "SequenceFromFile": {
+      "type": "string",
+      "enum": [
+        "sequence"
+      ]
+    },
+    "SegmentFile": {
+      "description": "One piece of a conveyor's path: exactly one of a straight, an arc, a transition curve and a helix. Angles and turns are positive to the left, the way rotation turns, and negative to the right. A `rise` is the change in height over the segment in metres, negative falling.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StraightSegmentFile"
+        },
+        {
+          "$ref": "#/$defs/ArcSegmentFile"
+        },
+        {
+          "$ref": "#/$defs/TransitionSegmentFile"
+        },
+        {
+          "$ref": "#/$defs/HelixSegmentFile"
+        }
+      ]
+    },
+    "StraightSegmentFile": {
+      "type": "object",
+      "properties": {
+        "straight": {
+          "description": "Straight on: its length in metres, or its length and rise.",
+          "$ref": "#/$defs/StraightFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "straight"
+      ]
+    },
+    "StraightFile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Metres"
+        },
+        {
+          "$ref": "#/$defs/RisingStraightFile"
+        }
+      ]
+    },
+    "Metres": {
+      "description": "Metres, above 0.",
+      "type": "number",
+      "format": "double",
+      "exclusiveMinimum": 0
+    },
+    "RisingStraightFile": {
+      "type": "object",
+      "properties": {
+        "length": {
+          "description": "Its length in plan, in metres.",
+          "$ref": "#/$defs/Metres"
+        },
+        "rise": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "length"
+      ]
+    },
+    "ArcSegmentFile": {
+      "type": "object",
+      "properties": {
+        "arc": {
+          "$ref": "#/$defs/ArcFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "arc"
+      ]
+    },
+    "ArcFile": {
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Its radius in plan, in metres, more than half the conveyor's width.",
+          "$ref": "#/$defs/Metres"
+        },
+        "angle": {
+          "description": "How far it turns, in degrees, not 0: positive to the left.",
+          "type": "number",
+          "format": "double"
+        },
+        "rise": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "radius",
+        "angle"
+      ]
+    },
+    "TransitionSegmentFile": {
+      "type": "object",
+      "properties": {
+        "transition": {
+          "description": "A clothoid, its bend changing evenly from the bend the segment before ended with, or straight for the first, to `to_radius`.",
+          "$ref": "#/$defs/TransitionFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "transition"
+      ]
+    },
+    "TransitionFile": {
+      "type": "object",
+      "properties": {
+        "length": {
+          "description": "Its length in plan, in metres.",
+          "$ref": "#/$defs/Metres"
+        },
+        "to_radius": {
+          "description": "The radius it eases to in metres, positive to the left, or \"straight\".",
+          "$ref": "#/$defs/ToRadiusFile"
+        },
+        "rise": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "length",
+        "to_radius"
+      ]
+    },
+    "ToRadiusFile": {
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "$ref": "#/$defs/StraightWordFile"
+        }
+      ]
+    },
+    "StraightWordFile": {
+      "type": "string",
+      "enum": [
+        "straight"
+      ]
+    },
+    "HelixSegmentFile": {
+      "type": "object",
+      "properties": {
+        "helix": {
+          "$ref": "#/$defs/HelixFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "helix"
+      ]
+    },
+    "HelixFile": {
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Its radius in plan, in metres.",
+          "$ref": "#/$defs/Metres"
+        },
+        "turns": {
+          "description": "How many times it turns, not 0: positive to the left.",
+          "type": "number",
+          "format": "double"
+        },
+        "rise": {
+          "description": "How far it climbs over its turns, in metres, not 0: negative falling. A flat turn is an arc.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "radius",
+        "turns",
+        "rise"
+      ]
+    },
+    "DirectionFile": {
+      "oneOf": [
+        {
+          "description": "From the path's first segment to its last.",
+          "type": "string",
+          "const": "forward"
+        },
+        {
+          "description": "From the path's last segment to its first.",
+          "type": "string",
+          "const": "backward"
+        }
+      ]
+    },
+    "ExitsFile": {
+      "description": "A cross conveyor's exit sides, each with the destinations it takes: instances, or classes standing for any of their instances.",
+      "type": "object",
+      "properties": {
+        "front": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "back": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "right": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SideFile": {
+      "description": "One of a cross conveyor's four sides: front, where its own x axis points, back, left, 90° counter-clockwise from the front, and right.",
+      "type": "string",
+      "enum": [
+        "front",
+        "back",
+        "left",
+        "right"
+      ]
+    },
+    "CodeHookFile": {
+      "description": "A hook on entry or on exit: user code run at each trigger point it names.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CodeCallFile"
+        },
+        "at": {
+          "description": "Where along the MU it runs, each once: its front, its booking point or its rear. The booking point alone by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TriggerPointFile"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "ObserverRowFile": {
+      "description": "One row of an observer (ADR 0038 amended): the function called at every change of its attribute, given the old and new value, or \"off\" to switch off a class's row on it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CodeCallFile"
+        },
+        {
+          "$ref": "#/$defs/OffFile"
+        }
+      ]
+    },
+    "OffFile": {
+      "description": "Switches off the row a class above has on this attribute.",
+      "type": "string",
+      "enum": [
+        "off"
+      ]
+    },
+    "MoveFile": {
+      "description": "A class moved to another folder or renamed since a library's version before.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "Its path in the version before.",
+          "$ref": "#/$defs/Path"
+        },
+        "to": {
+          "description": "Its path in this version.",
+          "$ref": "#/$defs/Path"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ]
+    }
+  }
+}

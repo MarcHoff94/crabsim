@@ -29,6 +29,13 @@
         "$ref": "#/$defs/ClassFile"
       }
     },
+    "folders": {
+      "description": "Folders the model keeps that no class's path names, such as a new folder still empty, each a path (ADR 0040). The folders classes' paths name need no entry.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Path"
+      }
+    },
     "instances": {
       "description": "The material-flow objects, in the order a run initialises them.",
       "type": "array",
@@ -48,10 +55,10 @@
       "$ref": "#/$defs/ModelHooksFile"
     },
     "libraries": {
-      "description": "The libraries the model's hooks may call, each with the version it uses, such as `{\"sorting\": 2}`, which lets a hook call `sorting.<function>` from `code/lib/sorting/v2.wasm`. A library and a module of the model's own code can't share a name.",
+      "description": "The libraries the model uses, each with the version it uses, such as `{\"robots\": 2}` (ADR 0040): their classes are named `robots/<path>`, and hooks call `robots.<function>`. Where two versions of a library meet, an entry says which: `{\"version\": 4, \"kept\": [3]}` keeps version 3 beside 4, its classes named `conveyors@3/<path>`, and `{\"version\": 2, \"uses\": {\"conveyors\": 4}}` has the library, and every library it brings, use version 4 in place of the one they pin. A library and a module of the model's own code can't share a name.",
       "type": "object",
       "additionalProperties": {
-        "$ref": "#/$defs/LibraryVersion"
+        "$ref": "#/$defs/LibraryUse"
       }
     },
     "stages": {
@@ -84,8 +91,8 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Unique among classes. Source, Station, Buffer, Drain, Conveyor or MU makes it this model's own values for that built-in class.",
-          "$ref": "#/$defs/Name"
+          "description": "Unique among classes, and its path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`. A built-in class's bare name at the root, such as `Station`, makes it this model's own values for that built-in class.",
+          "$ref": "#/$defs/Path"
         },
         "parent": {
           "description": "The class it derives from: Source, Station, Buffer, Drain, Conveyor, MU or another class in the file. Left out only on a class named like a built-in class, and required on every other.",
@@ -101,10 +108,10 @@
         "name"
       ]
     },
-    "Name": {
-      "description": "A name: not empty, and with no spaces at either end.",
+    "Path": {
+      "description": "A class's or folder's path (ADR 0040): its folders and its own name joined by `/`, such as `Welding/Robot cell`, each part a name with no spaces at either end, and none holding `@`.",
       "type": "string",
-      "pattern": "^\\S(.*\\S)?$"
+      "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?(/[^/@\\s]([^/@]*[^/@\\s])?)*$"
     },
     "AttributesFile": {
       "description": "The values a class or instance sets. Each applies to some built-in classes only, and anything left out is inherited.",
@@ -1642,8 +1649,8 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Unique among instances.",
-          "$ref": "#/$defs/Name"
+          "description": "Unique among instances, holding neither `/` nor `@`.",
+          "$ref": "#/$defs/PlacedName"
         },
         "class": {
           "description": "Source, Station, Buffer, Drain, Conveyor or a class in the file derived from one: not an MU class.",
@@ -1669,6 +1676,11 @@
         "name",
         "class"
       ]
+    },
+    "PlacedName": {
+      "description": "An instance's name: not empty, no spaces at either end, and holding neither `/`, which joins folders and names in a class's path, nor `@`, kept for a library's kept version (ADR 0040).",
+      "type": "string",
+      "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?$"
     },
     "PositionFile": {
       "description": "A position in metres.",
@@ -1770,11 +1782,52 @@
         "code"
       ]
     },
+    "LibraryUse": {
+      "description": "How a model uses a library: the version alone, or with the choices made where two versions of a library meet (ADR 0040).",
+      "anyOf": [
+        {
+          "description": "The version the model uses.",
+          "$ref": "#/$defs/LibraryVersion"
+        },
+        {
+          "description": "The version with the choices made where versions meet.",
+          "$ref": "#/$defs/LibraryChoices"
+        }
+      ]
+    },
     "LibraryVersion": {
       "description": "A library's version a model uses, a whole number from 1.",
       "type": "integer",
       "format": "uint32",
       "minimum": 1
+    },
+    "LibraryChoices": {
+      "description": "A library's version the model uses with the choices made where two versions of a library meet.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "The version the model uses, whose classes are named `<library>/<path>`.",
+          "$ref": "#/$defs/LibraryVersion"
+        },
+        "kept": {
+          "description": "Versions kept beside it, each a separate set of classes named `<library>@<version>/<path>` and a code module `<library>@<version>`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LibraryVersion"
+          }
+        },
+        "uses": {
+          "description": "The versions this library, and every library it brings, uses in place of those they pin, such as `{\"conveyors\": 4}`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/LibraryVersion"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version"
+      ]
     },
     "StagesFile": {
       "description": "Each stage's run settings.",
@@ -1857,6 +1910,10 @@
         "publish": {
           "description": "A module of the agent's own model's code to publish as a version of a library, which accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.",
           "$ref": "#/$defs/PublishFile"
+        },
+        "use_library": {
+          "description": "A library version the request asks the model to use (ADR 0040), which accepting the request does: added to `libraries`, or upgraded to from the version in use, the moves it recorded rewriting the model's lines.",
+          "$ref": "#/$defs/UseLibraryFile"
         },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
@@ -2034,6 +2091,28 @@
       "additionalProperties": false,
       "required": [
         "module",
+        "library",
+        "version"
+      ]
+    },
+    "UseLibraryFile": {
+      "description": "A request's use_library entry (ADR 0040): a library at a version for the model to use.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "version": {
+          "description": "The version to use.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
         "library",
         "version"
       ]

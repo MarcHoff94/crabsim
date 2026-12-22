@@ -349,7 +349,7 @@ impl Operation for DebugStart {
                     return Err(OperationError::invalid_input("`observation` goes with `run`"));
                 }
                 let (_, text) = crate::model_files::read_file(catalogue, path)?;
-                if let Ok(model) = crabsim_model::load(&text) {
+                if let Ok(model) = crate::libraries::load(catalogue, &text) {
                     own_code(catalogue, path, &model)?;
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
@@ -375,7 +375,7 @@ impl Operation for DebugStart {
                 if observation == 0 || observation > observations {
                     return Err(OperationError::invalid_input(format!("`{id}` has observations 1 to {observations}, not {observation}")));
                 }
-                let model = crabsim_model::load(&model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+                let model = crate::libraries::load(catalogue, &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
                 own_code(catalogue, &model_path, &model)?;
                 notes.push("The run's model runs with its code as it is in `code/` now.".to_string());
                 let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;
@@ -546,11 +546,20 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
     let mut sources = Vec::new();
     for module in library.modules().iter().filter(|module| !module.is_native()) {
         let name = module.name();
-        let (wasm, folder, ours) = match model.library_version(name) {
-            Some(version) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
-            None if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
-            None => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
+        // A library's module is named as the model names the library, `conveyors@3` for a kept
+        // version (ADR 0040), and its crate as the library.
+        let linked = model.linked.iter().find(|linked| linked.name_in_model == name);
+        let (wasm, folder, ours) = match (linked, model.library_version(name)) {
+            (Some(linked), _) => {
+                let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+                let sources = if phase_4 { linked.folder.join(format!("v{}", linked.library.version)) } else { linked.folder.join(&linked.library.name) };
+                (linked.wasm(), sources, true)
+            }
+            (None, Some(version)) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
+            (None, None) if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
+            (None, None) => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
         };
+        let crate_name = linked.map_or(name, |linked| linked.library.name.as_str());
         sources.push((name.to_string(), folder.clone()));
         if Library::has_debug_information(&std::fs::read(&wasm).unwrap_or_default()) {
             continue;
@@ -565,7 +574,7 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
             notes.push(format!("Rust isn't installed, so code module `{name}` can't be built with debug information and doesn't stop at lines: build_code asks the user to allow it."));
             continue;
         };
-        match crate::rust::build_for_debugging(toolchain, &folder, name) {
+        match crate::rust::build_for_debugging(toolchain, &folder, crate_name) {
             Ok(crate::rust::Built { wasm: Some(wasm), .. }) => builds.push((name.to_string(), wasm)),
             Ok(_) => notes.push(format!("Code module `{name}` doesn't build with debug information, so it doesn't stop at lines.")),
             Err(message) => notes.push(format!("Code module `{name}` can't be built with debug information, so it doesn't stop at lines: {message}")),

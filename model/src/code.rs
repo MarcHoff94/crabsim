@@ -109,15 +109,31 @@ impl Model {
         let own = model.map(|model| models_folder.join(model_code_folder(model)));
         let mut library = Library::new();
         let mut problems = Vec::new();
-        for (name, version) in &self.libraries {
-            let pointer = format!("/libraries/{}", escape(name));
+        // The libraries the model names at their versions, and with libraries linked (ADR 0040)
+        // the ones they build on and kept versions, each the module named like it in the model,
+        // `conveyors@3` for a kept version.
+        let mut wanted: Vec<(String, u32, Option<std::path::PathBuf>, String)> =
+            self.libraries.iter().map(|(name, version)| (name.clone(), *version, None, name.clone())).collect();
+        for linked in &self.linked {
+            let name = &linked.name_in_model;
+            let brought_by = self.brought_by(name);
+            match wanted.iter_mut().find(|(library, ..)| library == name) {
+                Some(entry) => entry.2 = Some(linked.wasm()),
+                None => wanted.push((name.clone(), linked.library.version, Some(linked.wasm()), brought_by)),
+            }
+            if linked.library.code.is_empty() {
+                wanted.retain(|(library, ..)| library != name);
+            }
+        }
+        for (name, version, wasm, brought_by) in &wanted {
+            let pointer = format!("/libraries/{}", escape(brought_by));
             if let Some(own) = &own
                 && (own.join(format!("{name}.wasm")).is_file() || own.join(name).is_dir())
             {
                 problems.push(Problem { pointer, name: None, message: format!("the model's own code has a module `{name}` too, so `{name}.…` would be ambiguous: rename one") });
                 continue;
             }
-            let path = models_folder.join(library_wasm(name, *version));
+            let path = wasm.clone().unwrap_or_else(|| models_folder.join(library_wasm(name, *version)));
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     if let Err(message) = library.load_wasm(name, &bytes) {
@@ -125,8 +141,10 @@ impl Model {
                     }
                 }
                 Err(_) => {
-                    let message = if models_folder.join(library_folder(name)).join(format!("v{version}")).is_dir() {
+                    let message = if wasm.is_none() && models_folder.join(library_folder(name)).join(format!("v{version}")).is_dir() {
                         format!("library `{name}` version {version} isn't built yet: building the model's code builds it")
+                    } else if wasm.is_some() {
+                        format!("library `{name}` version {version} has no built code module at {}", path.display())
                     } else {
                         format!("there is no library `{name}` version {version} in {}", library_folder(name))
                     };
@@ -136,7 +154,7 @@ impl Model {
         }
         let calls = self.code_calls();
         for module in self.code_modules() {
-            if self.library_version(&module).is_some() {
+            if self.library_version(&module).is_some() || self.linked.iter().any(|linked| linked.name_in_model == module) {
                 continue;
             }
             let folder = match &own {

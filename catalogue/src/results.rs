@@ -437,7 +437,7 @@ impl Operation for RunResults {
             }
             if class.is_empty() {
                 // A chosen object with no figures, as when every observation failed.
-                let model = crabsim_model::load(&model_text).ok();
+                let model = crate::libraries::load(catalogue, &model_text).ok();
                 if let Some(index) = model.as_ref().and_then(|model| model.instances.iter().position(|instance| &instance.name == name)) {
                     let model = model.as_ref().expect("loaded above");
                     class = model.instances[index].class.clone();
@@ -509,8 +509,8 @@ pub(crate) fn choose_objects(
     classes: Option<&[String]>,
 ) -> Result<Vec<(String, Why)>, OperationError> {
     let mut chosen: Vec<(String, Why)> = Vec::new();
-    let read_back = || crabsim_model::load(model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
-    let instances = crabsim_model::load(model_text).map_or(0, |model| model.instances.len());
+    let read_back = || crate::libraries::load_ran(connection, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
+    let instances = crate::libraries::load_ran(connection, model_text).map_or(0, |model| model.instances.len());
     if objects.is_none() && classes.is_none() && instances <= SMALL_MODEL {
         chosen.extend(read_back()?.instances.iter().map(|instance| (instance.name.clone(), Why::All)));
     } else if objects.is_none() && classes.is_none() {
@@ -586,9 +586,8 @@ fn clearly_most_failed(connection: &rusqlite::Connection, run: &str) -> Result<V
 
 /// Each instance's place in the model, by name.
 fn model_order(model_text: &str) -> HashMap<String, usize> {
-    crabsim_model::load(model_text)
-        .map(|model| model.instances.iter().enumerate().map(|(index, instance)| (instance.name.clone(), index)).collect())
-        .unwrap_or_default()
+    // Only its instances are wanted, which reading gives whatever the libraries it uses.
+    crabsim_model::load_what_can_be_read(model_text).0.instances.iter().enumerate().map(|(index, instance)| (instance.name.clone(), index)).collect()
 }
 
 /// Refuses an agent a change to a run the user started: agents may read the user's runs, but
@@ -702,7 +701,7 @@ impl Operation for ForgetRun {
         transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
-        for table in ["expectation_values", "violations", "code_modules", "performance", "log_lines", "findings"] {
+        for table in ["expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
             transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
         }
         transaction.commit()?;

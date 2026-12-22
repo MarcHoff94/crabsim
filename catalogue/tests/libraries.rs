@@ -1,7 +1,8 @@
 //! Libraries (spec issue 156, PR 3b-3): an agent proposes publishing a module of its model's own
 //! code as a request, the user's acceptance freezes its sources as the library's next version in
-//! `code/lib/<library>/v<N>/` and builds it, any model names a version in `libraries`, and only
-//! the user removes a version no model names.
+//! `code/lib/<library>/v<N>/` and builds it, a model uses a version in `libraries`, which only the
+//! user changes (ADR 0040), and only the user removes a version, the models folder keeping its
+//! copy while a model names it.
 
 mod common;
 
@@ -99,28 +100,43 @@ fn accepting_a_request_to_publish_freezes_the_module_as_the_next_version() {
     assert!(taken["message"].as_str().unwrap().contains("has a version 2 already"), "{taken}");
     assert_eq!(request_of(&user, "r2")["state"], "waiting");
 
-    // Every agent reads the libraries, with their versions.
-    let other = place.open(Source::Mcp);
-    let code = ok(&other, "get_code", json!({}));
-    let library = code["modules"].as_array().unwrap().iter().find(|module| module["module"] == "sorting" && module["version"] == 1).cloned().unwrap_or_else(|| panic!("{code}"));
-    assert!(library["problem"].as_str().unwrap().contains("not built yet"), "{library}");
-    let source = ok(&other, "get_code", json!({ "module": "sorting", "version": 1, "file": "src/lib.rs" }));
-    assert_eq!(source["source"]["text"], ROUTING);
-
     // A model naming a version that isn't built yet, or isn't there, has a problem saying so.
-    let naming = LINE.replacen("{\"format_version\":3,", "{\"format_version\":3,\"libraries\":{\"sorting\":1,\"nothing\":3},", 1);
+    let missing = LINE.replacen("{\"format_version\":3,", "{\"format_version\":3,\"libraries\":{\"nothing\":3},", 1);
+    ok(&user, "write_model", json!({ "path": "other.json", "text": missing, "overwrite": true }));
+    let problems = ok(&user, "validate_model", json!({ "path": "other.json" }));
+    assert!(problems.to_string().contains("library `nothing` version 3 isn't installed"), "{problems}");
+    let naming = LINE.replacen("{\"format_version\":3,", "{\"format_version\":3,\"libraries\":{\"sorting\":1},", 1);
     ok(&user, "write_model", json!({ "path": "other.json", "text": naming, "overwrite": true }));
     let problems = ok(&user, "validate_model", json!({ "path": "other.json" }));
-    let text = problems.to_string();
-    assert!(text.contains("isn't built yet") && text.contains("no library `nothing` version 3"), "{problems}");
+    assert!(problems.to_string().contains("has no built code module"), "{problems}");
 
-    // Only the user removes a version, and not while a model names it.
+    // Every agent reads the libraries a model uses, with their versions, and only those (ADR 0040).
+    let other = place.open(Source::Mcp);
+    let code = ok(&other, "get_code", json!({ "path": "other.json", "module": "sorting" }));
+    let library = code["modules"].as_array().unwrap().iter().find(|module| module["module"] == "sorting" && module["version"] == 1).cloned().unwrap_or_else(|| panic!("{code}"));
+    assert!(library["problem"].as_str().unwrap().contains("not built yet"), "{library}");
+    let source = ok(&other, "get_code", json!({ "path": "other.json", "module": "sorting", "version": 1, "file": "src/lib.rs" }));
+    assert_eq!(source["source"]["text"], ROUTING);
+    let nowhere = ok(&other, "get_code", json!({}));
+    assert!(!nowhere.to_string().contains("sorting"), "{nowhere}");
+
+    // Only the user removes a version, and the models folder keeps it while a model names it.
     let by_agent = refused(&other, "remove_library", json!({ "library": "sorting", "version": 1 }));
     assert!(by_agent["message"].as_str().unwrap().contains("only for the user"), "{by_agent}");
-    let named = refused(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
-    assert!(named["message"].as_str().unwrap().contains("`other.json` names `sorting` version 1"), "{named}");
+    let named = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
+    assert_eq!(named["removed_from_folder"], false, "{named}");
+    assert!(named["kept"].as_str().unwrap().contains("uses `sorting` version 1"), "{named}");
+    assert!(place.folder.join("code/lib/sorting/v1").exists());
+    // A version kept beside another, or used in place of one, is named too (ADR 0040, PR M4).
+    for libraries in ["{\"sorting\":{\"version\":2,\"kept\":[1]}}", "{\"sorting\":2,\"tools\":{\"version\":1,\"uses\":{\"sorting\":1}}}"] {
+        let naming = LINE.replacen("{\"format_version\":3,", &format!("{{\"format_version\":3,\"libraries\":{libraries},"), 1);
+        ok(&user, "write_model", json!({ "path": "other.json", "text": naming, "overwrite": true }));
+        let named = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
+        assert_eq!(named["removed_from_folder"], false, "{libraries}: {named}");
+    }
     ok(&user, "write_model", json!({ "path": "other.json", "text": LINE, "overwrite": true }));
     let removed = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
+    assert_eq!(removed["removed_from_folder"], true, "{removed}");
     assert_eq!(removed["left"], json!([2]));
     assert!(!place.folder.join("code/lib/sorting/v1").exists());
 }
@@ -167,17 +183,18 @@ fn a_published_library_is_built_and_another_model_runs_with_it() {
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["published"]["built"], true, "{answered}");
     assert!(place.folder.join("code/lib/sorting/v1.wasm").is_file());
-    let code = ok(&agent, "get_code", json!({ "module": "sorting" }));
-    assert_eq!(code["modules"][0]["functions"][0]["function"], "sorting.pass", "{code}");
 
-    // Another agent's model names it and runs with it.
-    let other = place.open(Source::Mcp);
-    ok(&other, "claim_model", json!({ "path": "other.json", "goal": "route", "doing": "using sorting" }));
+    // Another model uses it, which the user writes (an agent proposes it by a request), and an
+    // agent runs it.
     let naming = LINE.replacen("{\"format_version\":3,", "{\"format_version\":3,\"libraries\":{\"sorting\":1},", 1).replace(
         r#""process_time":"5"}"#,
         r#""process_time":"5","distribution":{"code":{"function":"sorting.pass","with":{"every":2}},"default":"round_robin"}}"#,
     );
-    ok(&other, "write_model", json!({ "path": "other.json", "text": naming, "overwrite": true }));
+    ok(&user, "write_model", json!({ "path": "other.json", "text": naming, "overwrite": true }));
+    let code = ok(&agent, "get_code", json!({ "path": "other.json", "module": "sorting" }));
+    assert_eq!(code["modules"][0]["functions"][0]["function"], "sorting.pass", "{code}");
+    let other = place.open(Source::Mcp);
+    ok(&other, "claim_model", json!({ "path": "other.json", "goal": "route", "doing": "using sorting" }));
     let run = ok(&other, "start_run", json!({ "model": "other.json", "length": "1h" }));
     assert!(run["run"].is_string());
     other.wait_for_runs();

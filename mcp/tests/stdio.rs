@@ -350,8 +350,10 @@ fn the_tool_lists_size() {
 /// (PR 3c-2) to 74,500. Libraries (spec issue 339, PR A1) added `get_library` and add_request's
 /// `use_library`, about 1,200 bytes, as #339 says the budget rises by what the new tools measure,
 /// and its library drafts (PR A2) `grant` and the code operations' `library`, about 800 more.
-/// Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 76_500;
+/// The edit tools (spec issue 353, PR E2) answering query_model on a model with problems and
+/// list_models' `with_problems` added 152 bytes, the budget rising by what they measure, as the
+/// spec says for its PRs. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 76_650;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

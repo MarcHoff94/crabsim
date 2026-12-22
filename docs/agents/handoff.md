@@ -440,6 +440,22 @@ Built on 2026-12-22, stacked on A2b.
 - **Not done:** removing a draft by an operation; drafts of a deleted model; the window's code listing still shows what stays shared.
 - **Tests:** `catalogue/tests/library_read_in.rs`; the copy test in `library_drafts.rs`.
 
+### Changing and reading a model with problems (spec issue 353, PR E2)
+
+Built on 2026-12-22, stacked on E1 (ADR 0041), with #353's recommendations for its open questions (Q1: the window keeps "no new problems"; Q3: query_model answers a model with problems from what can be read).
+- **Where a batch starts** (`edit::start_of`, `Start`): a valid file as before, in canonical form; a file with problems as its JSON, with its problems and what can be read of it. Refused, naming write_model, only when it isn't JSON, isn't in format version 3, or a part changes work on hasn't the shape of a model's (`misshapen`, which looks at the whole file, stricter than the part a batch changes). `edit_model`, `run_commands` and `answer_request` start there.
+- **No new problems:** a result with problems is saved when every problem is one the file had, compared by what it is about and its message (pointers move); a refusal gives only the new ones and how many the file keeps. A change that can't apply names only problems the other changes add. The result is written in E1's fixed form (`crabsim_model::fixed_form`), each instance without a stream given the next one (`assign_streams`), and a waiting request's thread notes the change while the requests read.
+- **Renames** in a file with problems go through `crabsim_model::rename_in_file`; the lines it couldn't reach come back as edit_model's `not_renamed` (pointer and text).
+- **Agreed lines:** still compared by identity. Removing what a line names is refused for the new problem it makes. A name the line holds that named nothing before (the user removed it) may be added back, kept literal in `by_identity` (`same_check`'s `mended`).
+- **answer_request:** answers a file with problems, unless the problems are in its requests or expectations; accepting a `use_library` or a draft's `publish`, which rewrite the model, waits for it to be valid. Only the requests and expectations are written into the file.
+- **Reading:** get_attributes answers what has a sound chain of classes, else says which class is missing (`missing_in_chain`); query_model answers a structure question from what can be read with `model_problems`, refusing distribution, mix and paths with mu_class; list_models takes `with_problems` and gives each model's count without marking any validated (the window's, instead of validating every file).
+- **call_together** (`Catalogue::call_together`, user only): `edit_model` and `run_commands` calls on one file as one write and one history step, all or none, a later call's commands reading the model the earlier ones leave; the window's gestures use it in E3.
+- **Every operation taking a path** has chosen its row on a file with problems in `catalogue/tests/with_problems.rs`, which compares the table with the catalogue, so a new operation must choose too: works, may be refused but never for the problems (edit_code, adopt_code, build_code, adopt_model), or refused with them (start_run, check_stage, debug_start, export_model).
+- **Budget:** 76,650 (from 76,500): query_model's and list_models' words, 152 bytes, the budget rising by what they measure as #353 says.
+- **Performance:** none on runs. A file with problems is read twice per batch (as it is and as far as it can be); a valid one as before.
+- **Not done:** saving any (E4), quick runs and the mark (E5), the window (E3).
+- **Tests:** `catalogue/tests/with_problems.rs`; `graph.rs`'s query on a model with problems now answers.
+
 ### Building agents' code with a pinned Rust (PR 3b-2)
 
 Built on 2026-12-09 on `claude/user-code-3b-build`, stacked on PR 3b-1 (spec issue 156, PR 3b, as settled with Marcus).

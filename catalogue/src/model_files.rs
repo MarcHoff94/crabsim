@@ -153,6 +153,16 @@ pub struct ListModels;
 pub struct ListModelsInput {
     /// A subfolder of the models folder to list, such as `plant`. Left out, the whole folder.
     pub folder: Option<String>,
+    /// Also count each one's problems.
+    #[serde(default)]
+    pub with_problems: bool,
+}
+
+// How many problems a model file has.
+#[derive(Serialize, JsonSchema)]
+pub struct ProblemCount {
+    pub path: String,
+    pub problems: usize,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -160,6 +170,9 @@ pub struct ListModelsOutput {
     /// The paths of the model files, relative to the models folder, sorted, including those in
     /// subfolders.
     pub models: Vec<String>,
+    /// With `with_problems`: each model's count, in the same order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<ProblemCount>>,
 }
 
 impl Operation for ListModels {
@@ -177,7 +190,17 @@ impl Operation for ListModels {
         if !start.is_dir() {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
-        Ok(ListModelsOutput { models: model_paths(catalogue, start)? })
+        let models = model_paths(catalogue, start)?;
+        let problems = input.with_problems.then(|| {
+            models
+                .iter()
+                .map(|path| {
+                    let text = catalogue.folder().model_file(path).ok().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+                    ProblemCount { path: path.clone(), problems: crate::libraries::load(catalogue, Some(path), &text).err().map_or(0, |problems| problems.len()) }
+                })
+                .collect()
+        });
+        Ok(ListModelsOutput { models, problems })
     }
 }
 

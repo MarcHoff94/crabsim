@@ -15,6 +15,7 @@ use crabsim_model::expect::{Check, CheckSubject};
 use crabsim_model::{Answer, Draft, Expectation, Model, Request, RequestState, Said};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<AnswerRequest>()]
@@ -226,15 +227,25 @@ fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectatio
     let (Ok(old), Ok(new)) = (Check::parse(&was.text), Check::parse(&now.text)) else {
         return was.text == now.text;
     };
-    by_identity(old, before, after, "before") == by_identity(new, after, before, "after")
+    // A name the line held that named nothing before, its subject removed by the user, may name
+    // something again: adding it back mends the line rather than changing it (spec issue 353).
+    let names = |name: &str| old.renamed(name, "\0", false).is_some() || old.renamed(name, "\0", true).is_some() || old.renamed_mu_class(name, "\0").is_some();
+    let mended: Vec<String> = after
+        .instances
+        .iter()
+        .map(|instance| instance.name.clone())
+        .chain(after.classes.iter().map(|class| class.name.clone()))
+        .filter(|name| before.instances.iter().all(|instance| &instance.name != name) && before.class(name).is_none() && names(name))
+        .collect();
+    by_identity(old.clone(), before, after, "before", &[]) == by_identity(new, after, before, "after", &mended)
 }
 
 /// `check` with every instance of `model` it names written as its stream, and every class of
 /// `model` that `other` hasn't as its place among those, so lines before and after a change compare the
 /// same exactly when they check the same things. `side` keeps an instance without a stream from
-/// ever being the same as one.
-fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str) -> Check {
-    for instance in &model.instances {
+/// ever being the same as one. Names in `mended` stay as they are written.
+fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str, mended: &[String]) -> Check {
+    for instance in model.instances.iter().filter(|instance| !mended.contains(&instance.name)) {
         let identity = match instance.stream {
             Some(stream) => format!("\0instance {stream}"),
             None => format!("\0instance {side} {}", instance.name),
@@ -244,7 +255,7 @@ fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str) -> Ch
         }
     }
     // A rename keeps a class's place in the list, so the nth class gone pairs with the nth one new.
-    for (place, class) in model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate() {
+    for (place, class) in model.classes.iter().filter(|class| other.class(&class.name).is_none() && !mended.contains(&class.name)).enumerate() {
         let identity = format!("\0class renamed {place}");
         if let Some(renamed) = check.renamed(&class.name, &identity, true) {
             check = renamed;
@@ -398,11 +409,16 @@ impl Operation for AnswerRequest {
         // The agent holding the file waits for the answer, so it needn't be taken from it.
         let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
         let (file, text) = read_file(catalogue, &input.path)?;
-        let mut model = crate::libraries::load(catalogue, Some(&input.path), &text).map_err(|problems| {
-            let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
-            error.message = format!("{}, so its requests can't be answered: fix it first", error.message);
-            error
-        })?;
+        // A file with problems is answered too (spec issue 353): the answer changes its requests
+        // and expectations, which must read, and the rest stays as it is.
+        let start = crate::edit::start_of(catalogue, &input.path, &text, "answer_request")?;
+        if let Some(problem) = start.problems.iter().find(|problem| problem.pointer.starts_with("/requests") || problem.pointer.starts_with("/expectations")) {
+            let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &start.problems);
+            error.message = format!("{}, among them in its requests or expectations ({}), so its requests can't be answered: fix it first", error.message, problem.pointer);
+            return Err(error);
+        }
+        let with_problems = !start.problems.is_empty();
+        let mut model = start.read.clone();
         let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         // Accepting a request to publish publishes before the file is saved, so a version that can't
         // be published leaves the request waiting.
@@ -410,6 +426,14 @@ impl Operation for AnswerRequest {
         let use_library = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.use_library.clone());
         let grant = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| Some((request.grant.clone()?, request.agent.clone()?)));
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
+        // Using a library, or publishing the model's draft of one, rewrites the model, which
+        // needs it valid: the request stays waiting.
+        let rewrites = input.answer == Answer::Accept && (use_library.is_some() || publish.as_ref().is_some_and(|publish| publish.module.is_none()));
+        if with_problems && rewrites {
+            let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &start.problems);
+            error.message = format!("{}, and accepting this request rewrites the model, which needs it valid: fix it first. The request stays waiting", error.message);
+            return Err(error);
+        }
         let library_used = match (&use_library, input.answer) {
             (Some(using), Answer::Accept) => {
                 crate::libraries::start_using(catalogue, &mut model, using)?;
@@ -437,7 +461,22 @@ impl Operation for AnswerRequest {
             (Some(publish), Answer::Accept) => Some(crate::libraries::publish(catalogue, &input.path, &mut model, publish)?),
             _ => None,
         };
-        let edited = model.save();
+        let edited = if with_problems {
+            // Only the requests and expectations change, written into the file as it is.
+            let saved: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
+            let mut json = start.json;
+            for part in ["requests", "expectations"] {
+                match saved.get(part) {
+                    Some(value) => json[part] = value.clone(),
+                    None => {
+                        json.as_object_mut().map(|fields| fields.remove(part));
+                    }
+                }
+            }
+            crabsim_model::fixed_form(json)
+        } else {
+            model.save()
+        };
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
         editing.record(&edited);

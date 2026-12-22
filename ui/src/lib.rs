@@ -11,6 +11,7 @@ pub mod decisions;
 pub mod dock;
 pub mod editing;
 pub mod fetch;
+pub mod flaws;
 pub mod groups;
 pub mod help;
 pub mod history;

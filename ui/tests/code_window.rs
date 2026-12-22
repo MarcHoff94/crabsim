@@ -259,7 +259,8 @@ mod through_the_catalogue {
     fn the_window_lists_the_models_own_code_first_and_reads_a_whole_file_past_one_reading() {
         let folder = folder("listing");
         let mut workspace = Workspace::open(&folder.0);
-        assert!(workspace.open_model("line.json"), "{:?}", workspace.problems());
+        assert!(workspace.open_model("line.json"), "{:?}", workspace.take_unread());
+        assert_eq!(workspace.flaws(), None);
         let listed = workspace.code_listing().unwrap();
         assert_eq!(listed.iter().map(|module| (module.module.as_str(), module.own)).collect::<Vec<_>>(), vec![("marry", true), ("routing", false)]);
         assert_eq!(listed[0].files(), vec!["src/lib.rs", "Cargo.toml"]);

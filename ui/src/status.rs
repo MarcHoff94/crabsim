@@ -980,6 +980,8 @@ pub struct StatusTab {
     /// The field a pencil opened is to take the keyboard, once: a draft's by its request and id, a
     /// line's by its id, a stage's settings by the stage.
     field_wanted: Option<String>,
+    /// How many problems the model has: with any, nothing can be checked until they are fixed.
+    pub problems: usize,
     /// One of its controls had the keyboard on the last frame.
     pub had_keyboard: bool,
     /// What is typed on each waiting request's card, by its id.

@@ -78,7 +78,8 @@ impl Place {
     /// The window's workspace with `line.json` open.
     fn window(&self) -> Workspace {
         let mut workspace = Workspace::open_with(self.settings(Source::Ui));
-        assert!(workspace.open_model("line.json"), "{:?}", workspace.problems());
+        assert!(workspace.open_model("line.json"), "{:?}", workspace.take_unread());
+        assert_eq!(workspace.flaws(), None);
         workspace
     }
 
@@ -95,7 +96,8 @@ impl Drop for Place {
 
 /// The window takes a saved file up on its next frame; here at once.
 fn again(workspace: &mut Workspace) {
-    assert!(workspace.open_model("line.json"), "{:?}", workspace.problems());
+    assert!(workspace.open_model("line.json"), "{:?}", workspace.take_unread());
+    assert_eq!(workspace.flaws(), None);
 }
 
 /// Each row as its depth in dots, its name, and what it is.

@@ -30,7 +30,7 @@ use crabsim_ui::logo;
 use crabsim_ui::theme::{self, Theme};
 use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, SPINNER_FRAME};
 use crabsim_ui::view::{
-    Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MAX_SPEED,
+    Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MarkedOn, MAX_SPEED,
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
     wall_time_roughly,
 };
@@ -52,9 +52,10 @@ use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, Next
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
-use crabsim_model::{folder_of, own_name};
+use crabsim_model::{folder_of, own_name, NoKind};
 use crabsim_ui::libraries::{self, RowKind, Whose};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
+use crabsim_ui::flaws::{fix_first, placeholder_label, why_placeholder, Issue};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1137,7 +1138,7 @@ struct Ui {
     /// Which groups of the values several selected objects share are open.
     several_folds: Folds,
     /// What Validate found in the open model, shown until closed.
-    validation: Option<Result<Vec<crabsim_ui::workspace::Issue>, String>>,
+    validation: Option<Result<Vec<Issue>, String>>,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
@@ -1348,6 +1349,10 @@ enum Building {
     /// An instance of the class at this point on the floor.
     AddInstance { class: String, at: crabsim::Position },
     RenameInstance { name: String, to: String },
+    /// Another class for an instance whose own can't be worked out.
+    SetClass { name: String, class: String },
+    /// Another parent for a class whose own can't be worked out.
+    SetParent { name: String, parent: String },
     RemoveInstance { name: String },
     RemoveInstances { names: Vec<String> },
     SetAttributeOnAll { names: Vec<String>, attribute: String, value: serde_json::Value },
@@ -1388,6 +1393,8 @@ impl Building {
         match self {
             Building::AddInstance { class, .. } => format!("Placing a {}", own_name(class)),
             Building::RenameInstance { name, to } => format!("Renaming {name} to {to}"),
+            Building::SetClass { name, class } => format!("Making {name} a {}", own_name(class)),
+            Building::SetParent { name, parent } => format!("Deriving {} from {}", own_name(name), own_name(parent)),
             Building::RemoveInstance { name } => format!("Removing {name}"),
             Building::RemoveInstances { names } => format!("Removing {} objects", names.len()),
             Building::SetAttributeOnAll { names, attribute, .. } => format!("Setting the {} of {} objects", attribute_label(attribute).to_lowercase(), names.len()),
@@ -1429,6 +1436,8 @@ impl Building {
             Building::DescribeConnection { from, to, description } => {
                 workspace.describe_connection(from, to, description, take_over).map(|()| None)
             }
+            Building::SetClass { name, class } => workspace.set_class(name, class, take_over).map(|()| Some(name.clone())),
+            Building::SetParent { name, parent } => workspace.set_parent(name, parent, take_over).map(|()| None),
             Building::DeriveClass { parent, name } => workspace.derive_class(parent, name, take_over).map(|()| None),
             Building::DuplicateClass { name, to } => workspace.duplicate_class(name, to, take_over).map(|()| None),
             Building::RenameClass { name, to } => workspace.move_class(name, to, take_over).map(|()| None),
@@ -1561,6 +1570,8 @@ enum GoingBack {
 const HANDLE_PIXELS: f64 = 9.0;
 /// How close to a connection's line a click must be to select it, in logical pixels.
 const CLICK_PIXELS: f64 = 6.0;
+/// The dashed outline of an object whose class can't be worked out.
+const PLACEHOLDER: Color = Color::srgba(0.85, 0.87, 0.95, 0.8);
 const HANDLE_COLOUR: Color = Color::srgb(0.45, 0.75, 1.0);
 /// Objects matching a search.
 const SEARCHED: Color = Color::srgb(0.95, 0.85, 0.3);
@@ -1631,13 +1642,15 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         // The open code windows' files too, so one changed by an agent shows at once (spec issue
         // 339, F2).
         let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).collect();
+        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_code()).collect();
         let mut watching = watched.0.lock().expect("the watched paths' lock is never poisoned");
         if *watching != files {
             *watching = files;
         }
     }
-    match ui.workspace.check() {
+    let change = ui.workspace.check();
+    let changed = change.is_some();
+    match change {
         Some(ModelChange::Changed) if ui.view.reloads_now() => {
             // What an agent's change touched lights up for a moment (spec issue 174, PR 2).
             let touched = ui.workspace.apply_pending();
@@ -1660,11 +1673,16 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
             ui.history = None;
             ui.view.commanded(wall);
         }
-        Some(ModelChange::NowHasProblems) => {
+        Some(ModelChange::CantBeRead) => {
             ui.history = None;
+            say_unread(ui);
             ui.view.commanded(wall);
         }
         None => {}
+    }
+    // The Validate window follows the file while it is open.
+    if changed && ui.validation.is_some() {
+        ui.validation = Some(ui.workspace.validate());
     }
 }
 
@@ -1768,7 +1786,9 @@ fn spawn_objects(
                 }
             };
             let transform = Transform::from_xyz(object.centre.x as f32, object.centre.y as f32, 0.0).with_rotation(Quat::from_rotation_z((rotation as f32).to_radians()));
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(materials[&Shade::Unknown].clone()), transform)).id()
+            // One whose class can't be worked out is only an outline (`draw_connections`).
+            let shows = if view.placeholder(object.id).is_some() { Visibility::Hidden } else { Visibility::Inherited };
+            commands.spawn((Mesh3d(mesh), MeshMaterial3d(materials[&Shade::Unknown].clone()), transform, shows)).id()
         })
         .collect()
 }
@@ -2198,6 +2218,12 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     for (start, end) in ui.view.side_arrows() {
         let tip = (((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() * 0.6) as f32;
         gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(tip);
+    }
+    // An object whose class can't be worked out, as a dashed outline.
+    for &(id, _) in ui.view.placeholders() {
+        for (start, end) in ui.view.objects()[id as usize].dashed_outline() {
+            gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), PLACEHOLDER);
+        }
     }
     for connection in ui.view.connections() {
         let start = Vec3::new(connection.start.x as f32, connection.start.y as f32, 0.0);
@@ -2724,7 +2750,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let mut open = true;
         egui::Window::new("Selected connection").id(egui::Id::new("connection window")).default_pos(at).default_width(WINDOW_WIDTH).open(&mut open).show(&ctx, |window| {
             match ui.workspace.connection(&names.0, &names.1) {
-                Some(view) => connection_asked = connection_view(window, &view, &mut ui.description_text.1, editable),
+                Some(view) => {
+                    if let Some(flaws) = ui.workspace.flaws() {
+                        problem_lines(window, &flaws.of_connection(from, to));
+                    }
+                    connection_asked = connection_view(window, &view, &mut ui.description_text.1, editable);
+                }
                 None => {
                     window.label("This connection isn't in the model file any more.");
                 }
@@ -2984,17 +3015,19 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     palette_window(&ctx, ui);
     ui.over_egui = ctx.is_pointer_over_egui();
     if let Some(issue) = validation_window(&ctx, ui) {
-        // Clicking a problem or warning selects what it's about.
-        if let Some(id) = issue.instance.filter(|&id| (id as usize) < ui.view.objects().len()) {
-            ui.view.select(Some(id));
-            ui.class_selected = None;
-        } else if let Some(class) = issue.class {
-            show_class(ui, class);
-        }
+        go_to_issue(&ctx, ui, issue);
         ui.view.commanded(wall);
     }
 
     let request = request.or(key_request);
+    // Nothing runs a model with problems, however it was asked: a key, a command line or a macro.
+    let request = match (request, ui.view.fix_first()) {
+        (Some(Request::Control(_) | Request::GoTo(_) | Request::RaceTo(_) | Request::LocateStepBack), Some(why)) => {
+            ui.key_note = Some(why);
+            None
+        }
+        (request, _) => request,
+    };
     // Going back past interventions drops them, so it asks first. Stepping back may first have to
     // ask the session where it goes, and decides once the answer is in.
     let request = match request {
@@ -3121,7 +3154,16 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model"))).image(wordmark.id(), place, uv, egui::Color32::WHITE);
     }
-    if !ui.view.has_model() && canvas.height() > 60.0 {
+    // A file that isn't JSON has nothing to draw: its problem stands where the model would.
+    let not_json = ui.workspace.flaws().filter(|flaws| flaws.not_json).and_then(|flaws| flaws.issues.first());
+    if let Some(issue) = not_json
+        && canvas.height() > 60.0
+    {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model")));
+        let words = format!("{} can't be drawn: {}", ui.workspace.opened().unwrap_or("The model"), issue.message);
+        let words = painter.layout(words, egui::FontId::proportional(18.0), egui::Color32::from_gray(190), (canvas.width() - 60.0).clamp(80.0, 640.0));
+        painter.galley(canvas.center() - words.size() / 2.0, words, egui::Color32::from_gray(190));
+    } else if !ui.view.has_model() && canvas.height() > 60.0 {
         let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
             (false, _) => "No models folder is open",
             (true, false) => "Choose a model from the Models panel or the model menu",
@@ -3138,7 +3180,17 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if let Some((camera, size)) = ui.camera.and_then(|camera| Some((camera, label_size(&camera)?))) {
         labels(&ctx, &ui.view, &camera, canvas, size as f32, ui.labels);
         paths_labels(&ctx, ui, &camera, canvas, size as f32);
-        // A maximized dock covers the canvas, and its badges with it.
+        // A maximized dock covers the canvas, and its marks and badges with it.
+        if !ui.bottom.maximized()
+            && let Some(on) = problem_marks(&ctx, ui, &camera, canvas)
+        {
+            match on {
+                MarkedOn::Object(id) => ui.view.select(Some(id)),
+                MarkedOn::Connection(from, to) => ui.view.select_connection(Some((from, to))),
+            }
+            ui.class_selected = None;
+            ui.view.commanded(wall);
+        }
         if ui.verdicts.on()
             && !ui.bottom.maximized()
             && let Some(line) = verdict_badges(&ctx, ui, &camera, canvas)
@@ -3183,6 +3235,18 @@ enum Request {
 fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
     if ui.workspace.open_model(path) {
         replace_session(ui, session, true, wall);
+        if ui.validation.is_some() {
+            ui.validation = Some(ui.workspace.validate());
+        }
+    } else {
+        say_unread(ui);
+    }
+}
+
+/// Says why a model file couldn't be read, the model drawn staying as it was.
+fn say_unread(ui: &mut Ui) {
+    if let Some(unread) = ui.workspace.take_unread() {
+        ui.build_error = Some(format!("{} can't be read: {}", unread.path, unread.why));
     }
 }
 
@@ -3204,6 +3268,9 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.status = None;
     let mut view = ViewState::with_settings_of(ui.workspace.description(), &ui.view);
     view.set_shapes(ui.workspace.shapes());
+    if let Some(flaws) = ui.workspace.flaws() {
+        view.set_flaws(flaws);
+    }
     view.set_exit_lists(ui.workspace.exit_lists());
     view.set_end_fits(ui.workspace.end_fits());
     // The same model, reloaded or with another seed, keeps the object selected, found by its name.
@@ -3257,7 +3324,9 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
             ui.class_selected = values.is_ok().then_some((class, values));
         }
         // A class gone, as by undoing what added it, takes its window with it.
-        let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none());
+        // One whose chain of classes is broken is still there, to be mended.
+        let model = ui.workspace.model();
+        let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none() && model.class(&window.class).is_none());
         ui.class_window.take_if(|_| gone);
         if let Some(window) = ui.class_window.as_mut() {
             window.values = None;
@@ -3351,8 +3420,7 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
 }
 
 /// The folder's model files, each marked with how many problems it has, whether the one open was
-/// changed outside crabsim, and why the one last chosen can't run. Returns the model clicked, if
-/// any, and an error to show.
+/// changed outside crabsim. Returns the model clicked, if any, and an error to show.
 fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, asked: &mut Option<ModelsAsk>) -> (Option<String>, Option<String>) {
     let mut chosen = None;
     let mut error = None;
@@ -3376,9 +3444,9 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
         let open = workspace.opened() == Some(entry.path.as_str());
         let label = if entry.problems > 0 { format!("⚠ {}  ({})", entry.path, entry.problems) } else { entry.path.clone() };
         let clicked = ui.selectable_label(open, label).on_hover_text(if entry.problems > 0 {
-            format!("{} problem{}: it can't run until they are fixed. Right-click to duplicate it", entry.problems, plural(entry.problems))
+            format!("{} problem{}: it can be opened and changed, and runs once they are fixed. Right-click to duplicate it", entry.problems, plural(entry.problems))
         } else {
-            "Click to run it, right-click to duplicate it".to_string()
+            "Click to open it, right-click to duplicate it".to_string()
         });
         if clicked.clicked() && !open {
             chosen = Some(entry.path.clone());
@@ -3401,22 +3469,6 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
         ui.label(egui::RichText::new("It was written past crabsim, or crabsim never saved it, so neither you nor agents can change it through crabsim until it's adopted. It runs all the same.").weak());
         if ui.button("Adopt").on_hover_text("Accept the file as it is").clicked() {
             error = workspace.adopt().err();
-        }
-    }
-    if let Some(report) = workspace.problems().cloned() {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.label(egui::RichText::new(format!("{} can't run", report.path)).strong().color(c32(pal().problem)));
-        for line in &report.summary {
-            ui.label(egui::RichText::new(line).weak());
-        }
-        ui.add_space(4.0);
-        ui.label(format!("{} problem{}:", report.problems.len(), plural(report.problems.len())));
-        for problem in &report.problems {
-            ui.label(format!("•  {problem}"));
-        }
-        if ui.small_button("Close").clicked() {
-            workspace.dismiss_problems();
         }
     }
     (chosen, error)
@@ -3459,6 +3511,8 @@ enum ClassWindowAsk {
     /// Another class's window, from a link.
     Open(String),
     Derive,
+    /// Another parent, for a class whose own can't be worked out.
+    SetParent(String),
     CopyIntoModel,
 }
 
@@ -3558,7 +3612,7 @@ fn several_view(
     let (built_in, folds) = grouping;
     for (group, views) in crabsim_ui::groups::grouped(&several.1, built_in) {
         let open = folds.is_open(group);
-        if group_header(ui, group, built_in, &views, open, "several ").clicked() {
+        if group_header(ui, group, built_in, &views, open, 0, "several ").clicked() {
             folds.toggle(group);
         }
         if !open {
@@ -4079,6 +4133,10 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
     let window = ui.class_window.as_mut()?;
+    let problems = ui.workspace.flaws().map(|flaws| flaws.of_class(&window.class)).unwrap_or_default();
+    // Its chain of classes is broken, so what it can be derived from instead is offered.
+    let broken = ui.workspace.built_in_of(&window.class).is_none();
+    let classes = if broken { ui.workspace.classes() } else { Vec::new() };
     let library = ui.workspace.library_words(&window.class);
     let (parent, derived) = libraries::family(ui.workspace.model(), &window.class);
     if let Some(field) = window.focus.take() {
@@ -4118,7 +4176,17 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 if !derived.is_empty() {
                     asked = links(inside, "Classes derived from it", &derived).or(asked.take());
                 }
-                class_reach(inside, entry.as_ref());
+                problem_lines(inside, &problems.iter().copied().filter(|problem| problem.attribute().is_none()).collect::<Vec<_>>());
+                if broken {
+                    inside.horizontal(|row| {
+                        row.label("Derive it from");
+                        if let Some(parent) = class_choice(row, "class parent", &classes, building, |_| true) {
+                            asked = Some(ClassWindowAsk::SetParent(parent));
+                        }
+                    });
+                } else {
+                    class_reach(inside, entry.as_ref());
+                }
                 if library.is_some() {
                     inside.add_space(4.0);
                     inside.horizontal_wrapped(|row| {
@@ -4135,7 +4203,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 let read_only = library.as_ref().map(|library| format!("Read-only here: it comes from the library {library}, and changes only with its next version."));
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
-                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, window.refused.as_ref(), "class ", None)
+                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, window.refused.as_ref(), "class ", None)
                 {
                     asked = Some(ClassWindowAsk::Change(change, take_over));
                 }
@@ -4153,6 +4221,10 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
     let (change, take_over) = match asked {
         ClassWindowAsk::Open(class) => {
             show_class(ui, class);
+            return ui.view.commanded(wall);
+        }
+        ClassWindowAsk::SetParent(parent) => {
+            build(ui, Building::SetParent { name: class, parent }, false);
             return ui.view.commanded(wall);
         }
         ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
@@ -4203,6 +4275,13 @@ fn name_field(ui: &mut egui::Ui, name: &str, text: &mut String, editable: bool, 
         }
     });
     renamed
+}
+
+/// Problems, each on a line of its own in the problem colour.
+fn problem_lines(ui: &mut egui::Ui, problems: &[&Issue]) {
+    for problem in problems {
+        prose_in(ui, &problem.message, c32(pal().problem));
+    }
 }
 
 /// The selected connection: its ends, its place among its object's exits and among its
@@ -4411,6 +4490,10 @@ fn build(ui: &mut Ui, building: Building, take_over: bool) {
         Ok(select) => {
             ui.history = None;
             ui.select_name = select;
+            let missed = ui.workspace.take_not_renamed();
+            if !missed.is_empty() {
+                ui.key_note = Some(format!("Renamed, but not in what can't be read: {}", missed.join("; ")));
+            }
             // A class renamed, moved or added stays, or becomes, the one shown.
             let shown = match &building {
                 Building::RenameClass { to, .. } | Building::DuplicateClass { to, .. } => Some(to.clone()),
@@ -4711,6 +4794,20 @@ fn top_bar(
                 request = Some(Request::Validate);
             }
         });
+        // How many problems the file has as it is now, a click opening Validate on them.
+        let problems = workspace.problem_count();
+        if problems > 0 {
+            let words = format!("\u{26a0} {problems} problem{}", plural(problems));
+            let hint = if view.problems() == 0 {
+                "The model file has problems now. The run goes on with the model it started with. Click to see them."
+            } else {
+                "What stops the model running. Click to see them, and where each is."
+            };
+            let button = egui::Button::new(egui::RichText::new(words).strong().color(c32(pal().problem))).min_size(egui::vec2(0.0, 30.0));
+            if row.add(button).on_hover_text(hint).clicked() {
+                request = Some(Request::Validate);
+            }
+        }
         // Everything else from the right, so the search field takes what is left between.
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             let chat = if chat_shown { "Chat \u{25b8}" } else { "Chat \u{25c2}" };
@@ -4758,9 +4855,10 @@ fn top_bar(
                     focus_if_wanted(line, &field, "goto");
                     let target = view.jump_target(jump_text);
                     let go = line.add_enabled(target.is_ok(), egui::Button::new("Go")).on_disabled_hover_text(match target {
-                        Err(JumpProblem::NotInitialised) => "Init first to go back, or type a later time",
-                        Err(JumpProblem::NotATime) => "Type a time such as 300s, 2h, 1:30, 02:00:00 or 1d 06:00:00",
-                        Ok(_) => "",
+                        Err(JumpProblem::HasProblems) => view.fix_first().unwrap_or_default(),
+                        Err(JumpProblem::NotInitialised) => "Init first to go back, or type a later time".to_string(),
+                        Err(JumpProblem::NotATime) => "Type a time such as 300s, 2h, 1:30, 02:00:00 or 1d 06:00:00".to_string(),
+                        Ok(_) => String::new(),
                     });
                     let entered = field.lost_focus() && line.input(|input| input.key_pressed(egui::Key::Enter));
                     if let (true, Ok(to)) = (go.clicked() || entered, target) {
@@ -4773,7 +4871,8 @@ fn top_bar(
             row.add_space(6.0);
             // The run controls, from the right: Reset, step forward, Start or Halt, step back, Init.
             let mut control = |control: Control, response: egui::Response| {
-                if response.on_hover_text(control_hint(control)).on_disabled_hover_text(control_hint(control)).clicked() {
+                let why_not = view.fix_first().unwrap_or_else(|| control_hint(control).to_string());
+                if response.on_hover_text(control_hint(control)).on_disabled_hover_text(why_not).clicked() {
                     request = Some(Request::Control(control));
                 }
             };
@@ -5015,7 +5114,11 @@ fn control_hint(control: Control) -> &'static str {
     }
 }
 
-/// The name and state of the object under the pointer on the canvas, beside the pointer.
+/// How wide a problem gets beside the pointer before it wraps.
+const HOVER_WIDTH: f32 = 360.0;
+
+/// The name and state of the object under the pointer on the canvas, beside the pointer, with its
+/// first problem.
 fn hover_tooltip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
     let (Some(pointer), Some(camera)) = (ctx.pointer_hover_pos(), ui.camera) else { return };
     // An object's menu, once open, isn't covered by its name.
@@ -5041,6 +5144,10 @@ fn hover_tooltip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
                 });
                 if let Some(what) = &what {
                     frame.label(egui::RichText::new(what).weak());
+                }
+                if let Some(mark) = ui.view.problem_mark_of(id) {
+                    frame.set_max_width(HOVER_WIDTH);
+                    prose_in(frame, &mark.hover(), c32(pal().problem));
                 }
                 if let Some(class) = class.filter(|class| own_name(class) != *class) {
                     frame.label(egui::RichText::new(class).weak().small());
@@ -5071,6 +5178,8 @@ enum WindowAsk {
     Rename(String),
     Remove,
     MakeClass,
+    /// Another class, for an instance whose own can't be worked out.
+    SetClass(String),
     /// Halt, or no longer halt, when user code is called at this object.
     Breakpoint(bool),
     /// Halt, or no longer halt, when its observer's row on this attribute is called.
@@ -5185,6 +5294,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // engine's kind would call an Assembly or Disassembly station or an Indexing table a Station.
         let class = workspace.model().instances.get(id as usize).map(|instance| instance.class.clone());
         let built_in = class.as_deref().and_then(|class| workspace.built_in_of(class)).unwrap_or(help::built_in(object.kind));
+        let placeholder = view.placeholder(id);
+        let problems = workspace.flaws().map(|flaws| flaws.of_instance(id)).unwrap_or_default();
+        let classes = if placeholder.is_some() { workspace.classes() } else { Vec::new() };
         inspector.read(workspace, &object.name, built_in);
         let inspection = view.inspection_of(id);
         // The decisions of the MU clicked in its list, while it holds the MU.
@@ -5216,8 +5328,8 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // The title row stays put while the rest scrolls under it, so close and Maximize are
         // always in reach.
         let shown = window.resizable(!inspector.maximized).vscroll(false).show(ctx, |window| {
-            close = object_window_title(window, &name, built_in, inspector);
-            let what = WhatItIs { class: class.as_deref(), built_in };
+            close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
+            let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
                 for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut()) {
                     asked.push((id, stream, ask));
@@ -5279,6 +5391,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                     }
                 }
             }
+            WindowAsk::SetClass(class) => build(ui, Building::SetClass { name, class }, false),
             WindowAsk::Rename(to) => build(ui, Building::RenameInstance { name, to }, false),
             WindowAsk::Line(text) => build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) }, false),
             WindowAsk::Remove => {
@@ -5295,7 +5408,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
 
 /// An object window's title row: its name, and from the right close, Maximize or Restore, and ?,
 /// which shows what the object is under it (spec issue 297, PR 7). Says whether close was clicked.
-fn object_window_title(window: &mut egui::Ui, name: &str, built_in: &str, inspector: &mut crabsim_ui::inspector::Inspector) -> bool {
+fn object_window_title(window: &mut egui::Ui, name: &str, built_in: Option<&str>, inspector: &mut crabsim_ui::inspector::Inspector) -> bool {
     let mut close = false;
     window.horizontal(|row| {
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
@@ -5304,7 +5417,7 @@ fn object_window_title(window: &mut egui::Ui, name: &str, built_in: &str, inspec
             if row.small_button(words).on_hover_text(hint).clicked() {
                 inspector.maximized = !inspector.maximized;
             }
-            if row.selectable_label(inspector.explained, "?").on_hover_text("What this is").clicked() {
+            if built_in.is_some() && row.selectable_label(inspector.explained, "?").on_hover_text("What this is").clicked() {
                 inspector.explained = !inspector.explained;
             }
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
@@ -5312,7 +5425,7 @@ fn object_window_title(window: &mut egui::Ui, name: &str, built_in: &str, inspec
             });
         });
     });
-    if inspector.explained {
+    if let Some(built_in) = built_in.filter(|_| inspector.explained) {
         window.label(egui::RichText::new(help::about(built_in)).weak());
     }
     window.separator();
@@ -5326,6 +5439,12 @@ struct WhatItIs<'a> {
     /// `None` while the instance isn't in the model file the window has read.
     class: Option<&'a str>,
     built_in: &'a str,
+    /// Why its class can't be worked out, for one drawn as a placeholder.
+    placeholder: Option<&'a NoKind>,
+    /// The problems it has.
+    problems: &'a [&'a Issue],
+    /// The classes it could be made one of instead, for a placeholder.
+    classes: &'a [ClassEntry],
 }
 
 /// What an object window shows, in its sections, in order. Returns what it was asked for.
@@ -5347,6 +5466,9 @@ fn object_window_contents(
         window.label("This object isn't in the model any more.");
         return asked;
     };
+    if let Some(why) = what.placeholder {
+        return placeholder_contents(window, stream, inspector, inspection, (why, what), editable, running);
+    }
     // Its class, a link to the class's window, and what that is made from.
     window.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing.x = 0.0;
@@ -5372,6 +5494,8 @@ fn object_window_contents(
         row.label("State");
         row.label(egui::RichText::new(inspection.state).strong());
     });
+    // What is wrong with it besides its attributes, whose problems stand under each.
+    problem_lines(window, &what.problems.iter().copied().filter(|problem| problem.attribute().is_none()).collect::<Vec<_>>());
     // How a conveyor's ends sit against its neighbours: information, never a warning, with
     // Attach where they don't meet.
     for fit in &inspection.ends {
@@ -5573,7 +5697,7 @@ fn object_window_contents(
         let Inspector { attributes, forms, refused, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), refused.as_ref(), &salt, breaks.as_deref_mut())
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, refused.as_ref(), &salt, breaks.as_deref_mut())
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -5586,6 +5710,13 @@ fn object_window_contents(
         asked.push(WindowAsk::RowBreakpoint(attribute, on));
     }
 
+    asked.extend(actions_section(window, stream, inspector, inspection, editable, running));
+    asked
+}
+
+/// The Actions section of an object window: its name, Remove and Make a class.
+fn actions_section(window: &mut egui::Ui, stream: u64, inspector: &mut Inspector, inspection: &Inspection, editable: bool, running: bool) -> Vec<WindowAsk> {
+    let mut asked = Vec::new();
     let open = inspector.is_open(Section::Actions, running);
     let name = inspection.name.clone();
     let toggled = {
@@ -5595,7 +5726,7 @@ fn object_window_contents(
                 section.label("Rename, Remove and Make a class are available before Init or after Reset.");
                 return;
             }
-            if let Some(renamed) = name_field(section, &name, typed, editable, &salt) {
+            if let Some(renamed) = name_field(section, &name, typed, editable, &format!("{stream}:")) {
                 asked.push(WindowAsk::Rename(renamed));
             }
             match instance_actions(section, editable) {
@@ -5609,6 +5740,49 @@ fn object_window_contents(
         inspector.set_open(Section::Actions, !open);
     }
     asked
+}
+
+/// What the window of an object whose class can't be worked out shows: why, its problems, the
+/// classes it could be made one of instead, and its actions. It has no state, statistics or
+/// attributes to show until then.
+fn placeholder_contents(window: &mut egui::Ui, stream: u64, inspector: &mut Inspector, inspection: &Inspection, (why, what): (&NoKind, WhatItIs), editable: bool, running: bool) -> Vec<WindowAsk> {
+    let mut asked = Vec::new();
+    window.colored_label(c32(pal().problem), why_placeholder(why));
+    // The problem that says the same isn't said twice.
+    let others: Vec<&Issue> = what.problems.iter().copied().filter(|problem| !problem.pointer.ends_with("/class")).collect();
+    problem_lines(window, &others);
+    window.add_space(6.0);
+    window.horizontal(|row| {
+        row.label("Make it a");
+        if let Some(class) = class_choice(row, ("placeholder class", stream), what.classes, editable, |entry| !entry.mu) {
+            asked.push(WindowAsk::SetClass(class));
+        }
+    });
+    window.label(egui::RichText::new("Its values stay as they are in the file, and show here once it has a class that exists.").weak());
+    window.add_space(6.0);
+    inspector.sync_name(&inspection.name);
+    asked.extend(actions_section(window, stream, inspector, inspection, editable, running));
+    asked
+}
+
+/// A menu of the model's classes that `offers` takes, giving the one chosen.
+fn class_choice(row: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, classes: &[ClassEntry], editable: bool, offers: impl Fn(&ClassEntry) -> bool) -> Option<String> {
+    let mut chosen = None;
+    row.add_enabled_ui(editable, |row| {
+        egui::ComboBox::from_id_salt(salt).selected_text("Choose a class").show_ui(row, |menu| {
+            for entry in classes.iter().filter(|entry| offers(entry)) {
+                let shown = if entry.built_in { help::in_words(&entry.name) } else { own_name(&entry.name) };
+                menu.horizontal(|line| {
+                    line.add_space(TREE_INDENT * entry.depth as f32);
+                    if line.selectable_label(false, shown).on_hover_text(&entry.name).clicked() {
+                        chosen = Some(entry.name.clone());
+                        line.close();
+                    }
+                });
+            }
+        });
+    });
+    chosen
 }
 
 fn plural(count: usize) -> &'static str {
@@ -6465,8 +6639,14 @@ fn prose_in(ui: &mut egui::Ui, text: &str, colour: egui::Color32) -> egui::Respo
 
 /// crabsim's text in `colour`, what its backticks mark drawn as code.
 fn marked(ui: &egui::Ui, text: &str, colour: egui::Color32) -> egui::text::LayoutJob {
-    let style = ui.style();
     let mut job = egui::text::LayoutJob::default();
+    marked_after(ui, &mut job, text, 0.0, colour);
+    job
+}
+
+/// The same after what `job` holds already, `space` points from it.
+fn marked_after(ui: &egui::Ui, job: &mut egui::text::LayoutJob, text: &str, mut space: f32, colour: egui::Color32) {
+    let style = ui.style();
     for span in crabsim_ui::markdown::spans(text) {
         let format = egui::TextFormat {
             font_id: if span.code { egui::TextStyle::Monospace.resolve(style) } else { egui::TextStyle::Body.resolve(style) },
@@ -6474,9 +6654,8 @@ fn marked(ui: &egui::Ui, text: &str, colour: egui::Color32) -> egui::text::Layou
             background: if span.code { ui.visuals().code_bg_color } else { egui::Color32::TRANSPARENT },
             ..Default::default()
         };
-        job.append(&span.text, 0.0, format);
+        job.append(&span.text, std::mem::take(&mut space), format);
     }
-    job
 }
 
 /// A line drawn as code, each object it names a link that selects it on the canvas: the name
@@ -6660,7 +6839,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             } else {
                 "Runs an experiment with randomness and judges the validation lines by their 95% intervals"
             };
-            let button = row.add_enabled(status.has_stage(stage) && check.running.is_empty(), egui::Button::new(check_label)).on_hover_text(hint).on_disabled_hover_text(if check.running.is_empty() {
+            let button = row.add_enabled(state.problems == 0 && status.has_stage(stage) && check.running.is_empty(), egui::Button::new(check_label)).on_hover_text(hint).on_disabled_hover_text(if state.problems > 0 {
+                fix_first(state.problems, "check")
+            } else if check.running.is_empty() {
                 format!("The model has no {stage} lines yet")
             } else {
                 "A check is running".to_string()
@@ -7459,11 +7640,13 @@ fn attributes_section(
     forms: &mut HashMap<String, Form>,
     grouping: (&str, &mut Folds),
     locked: Option<&str>,
+    problems: &[&Issue],
     refused: Option<&(String, Refusal, Option<AttributeChange>)>,
     salt: &str,
     mut breaks: Option<&mut RowBreaks>,
 ) -> Option<(AttributeChange, bool)> {
     let editable = locked.is_none();
+    let of_attribute = |attribute: &str| problems.iter().copied().filter(|problem| problem.attribute().as_deref() == Some(attribute)).collect::<Vec<_>>();
     let attributes = match attributes {
         Ok(attributes) => attributes,
         Err(error) => {
@@ -7500,12 +7683,22 @@ fn attributes_section(
         ui.label(egui::RichText::new(why).weak());
     }
     let mut asked = None;
+    // What the file gives it that its class doesn't have, which no group shows.
+    let mut strays: Vec<String> = problems.iter().filter_map(|problem| problem.attribute()).filter(|name| !attributes.iter().any(|view| view.attribute == *name)).collect();
+    strays.dedup();
+    for stray in strays {
+        problem_lines(ui, &of_attribute(&stray));
+        if editable && ui.small_button(format!("Take {stray} off")).on_hover_text("Removes it from the model file").clicked() {
+            asked = Some((AttributeChange::Restore(stray), false));
+        }
+    }
     // A conveyor's width and limits, which its path's rows are checked against.
     let number_of = |name: &str| attributes.iter().find(|view| view.attribute == name).and_then(|view| view.value.as_ref()).and_then(serde_json::Value::as_f64);
     let limits = (number_of("width").unwrap_or(0.6), number_of("min_radius"), number_of("max_incline").unwrap_or(30.0));
     for (group, views) in &groups {
         let open = folds.is_open(*group);
-        let header = group_header(ui, *group, built_in, views, open, salt);
+        let wrong = views.iter().map(|view| of_attribute(&view.attribute).len()).sum();
+        let header = group_header(ui, *group, built_in, views, open, wrong, salt);
         if folds.take_focus(*group) {
             header.request_focus();
             header.scroll_to_me(Some(egui::Align::Center));
@@ -7528,6 +7721,7 @@ fn attributes_section(
                         observer_rows_shown(ui, table, breaks.as_deref_mut());
                         continue;
                     }
+                    problem_lines(ui, &of_attribute(&view.attribute));
                     let Some(value) = &view.value else { continue };
                     ui.horizontal_wrapped(|row| {
                         row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
@@ -7539,7 +7733,10 @@ fn attributes_section(
             }
             for view in views {
                 ui.add_space(4.0);
+                let wrong = of_attribute(&view.attribute);
                 let from = match &view.from {
+                    // What it is set to can't be read, so the value shown is the one it would have.
+                    ValueFrom::Class(_) | ValueFrom::BuiltIn | ValueFrom::NotSet if !wrong.is_empty() => "set here, but can't be read".to_string(),
                     ValueFrom::Instance => "set here".to_string(),
                     ValueFrom::Class(class) => format!("from class {}", own_name(class)),
                     ValueFrom::BuiltIn => "built in".to_string(),
@@ -7553,7 +7750,7 @@ fn attributes_section(
                     {
                         from.on_hover_text(class);
                     }
-                    if view.from == ValueFrom::Instance {
+                    if view.from == ValueFrom::Instance || !wrong.is_empty() {
                         let hover = if view.attribute == "on_change" { "Take every row of its own away, so only its classes' rows apply" } else { "Take this attribute alone back to its class's value" };
                         let restore = row.small_button("Restore").on_hover_text(hover);
                         if restore.clicked() {
@@ -7679,6 +7876,7 @@ fn attributes_section(
                         }
                     }
                 }
+                problem_lines(ui, &wrong);
                 // A row of an observer is refused as `on_change.<attribute>`.
                 let refused_here = |attribute: &str| attribute == view.attribute || attribute.strip_prefix("on_change.").is_some() && view.attribute == "on_change";
                 if let Some((_, refusal, again)) = refused.filter(|(attribute, _, _)| refused_here(attribute)) {
@@ -7702,8 +7900,8 @@ fn attributes_section(
 }
 
 /// A group's header in an attributes section: its title, and while folded what is set in it,
-/// marked when the instance sets a value of its own there. A click opens or folds it.
-fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&AttributeView], open: bool, salt: &str) -> egui::Response {
+/// marked when the instance sets a value of its own there and with how many problems its values have. A click opens or folds it.
+fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&AttributeView], open: bool, problems: usize, salt: &str) -> egui::Response {
     let mut job = egui::text::LayoutJob::default();
     let body = egui::TextStyle::Body.resolve(ui.style());
     let strong = ui.visuals().strong_text_color();
@@ -7715,6 +7913,9 @@ fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&Attri
     let set_here = crabsim_ui::groups::set_here(views);
     if set_here {
         job.append("\u{2022}", 6.0, egui::TextFormat::simple(body.clone(), c32(pal().accent)));
+    }
+    if problems > 0 {
+        job.append(&format!("\u{26a0} {problems}"), 8.0, egui::TextFormat::simple(body.clone(), c32(pal().problem)));
     }
     if !open {
         let small = egui::TextStyle::Small.resolve(ui.style());
@@ -8173,6 +8374,8 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 ui.camera_moved = true;
             }
         }
+        // A model with problems doesn't run, and the note says what to do about it.
+        Command::StartOrHalt | Command::StepForward(_) | Command::StepBack(_) if ui.view.problems() > 0 => ui.key_note = ui.view.fix_first(),
         Command::StartOrHalt => {
             if ui.view.allows(Control::Halt) {
                 return Some(Request::Control(Control::Halt));
@@ -9749,14 +9952,46 @@ fn canvas_menu(ctx: &egui::Context, ui: &mut Ui) {
     }
 }
 
+/// Shows what a problem or warning is about: selects its object or connection, opens its window at
+/// the attribute it names, its class's window, or the agreed line or request in the dock.
+fn go_to_issue(ctx: &egui::Context, ui: &mut Ui, issue: Issue) {
+    let editable = ui.view.reloads_now();
+    let attribute = issue.attribute();
+    if issue.connection.is_some() {
+        ui.view.select_connection(issue.connection);
+        ui.class_selected = None;
+    } else if let Some(id) = issue.instance.filter(|&id| (id as usize) < ui.view.objects().len()) {
+        ui.view.select(Some(id));
+        ui.class_selected = None;
+        if let Some(attribute) = attribute.filter(|_| editable) {
+            open_window_at(ctx, ui, id, &attribute);
+        }
+    } else if let Some(class) = issue.class {
+        show_class(ui, class);
+        if let Some(window) = ui.class_window.as_mut() {
+            window.focus = attribute;
+        }
+    } else if let Some(line) = issue.line {
+        open_status(ui);
+        ui.status_tab.open_at_line(&line);
+    } else if let Some(request) = issue.request {
+        open_status(ui);
+        ui.status_tab.open_at(&request);
+    }
+}
+
 /// What Validate found, until closed: each problem and warning on a line, which selects its
 /// instance or class when clicked. Returns the one clicked.
-fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<crabsim_ui::workspace::Issue> {
+fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     let found = ui.validation.as_ref()?;
     let mut open = true;
     let mut clicked = None;
     let title = format!("Validate {}", ui.workspace.opened().unwrap_or("the model"));
-    egui::Window::new(title).id(egui::Id::new("validation")).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
+    // Under the Paths bar, so the count that opened it and the model's name stay in sight.
+    let screen = ctx.content_rect();
+    let at = ui.canvas.map_or(egui::pos2(16.0, 110.0), |canvas| canvas.min + egui::vec2(10.0, 56.0));
+    let below = egui::Rect::from_min_max(egui::pos2(screen.min.x, at.y), screen.max);
+    egui::Window::new(title).id(egui::Id::new("validation")).default_pos(at).constrain_to(below).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
         Err(error) => {
             window.colored_label(c32(pal().problem), error);
         }
@@ -9766,25 +10001,24 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<crabsim_ui::wor
         Ok(issues) => {
             let problems = issues.iter().filter(|issue| !issue.warning).count();
             let warnings = issues.len() - problems;
-            window.label(format!(
-                "{problems} problem{}, which stop the model running, and {warnings} warning{}: what can run but is probably a mistake. Click one to select what it's about.",
-                plural(problems),
-                plural(warnings)
-            ));
+            let problems = format!("{problems} problem{}, which stop{} the model running", plural(problems), if problems == 1 { "s" } else { "" });
+            let warnings = match warnings {
+                0 => String::new(),
+                _ => format!(", and {warnings} warning{}: what can run but is probably a mistake", plural(warnings)),
+            };
+            window.label(format!("{problems}{warnings}. Click one to see what it's about."));
             window.separator();
             egui::ScrollArea::vertical().max_height(320.0).show(window, |list| {
                 for issue in issues {
                     let (kind, colour) =
                         if issue.warning { ("Warning", c32(pal().note)) } else { ("Problem", c32(pal().problem)) };
-                    list.horizontal_wrapped(|row| {
-                        row.label(egui::RichText::new(kind).color(colour).strong());
-                        let what = issue.name.as_deref().map_or(String::new(), |name| format!("{name}: "));
-                        let job = marked(row, &format!("{what}{}", issue.message), row.visuals().text_color());
-                        let line = row.add(egui::Label::new(job).sense(egui::Sense::click())).on_hover_text(&issue.pointer);
-                        if line.clicked() {
-                            clicked = Some(issue.clone());
-                        }
-                    });
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(kind, 0.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(list.style()), colour));
+                    marked_after(list, &mut job, &issue.words(), 8.0, list.visuals().text_color());
+                    let line = list.add(egui::Label::new(job).wrap().sense(egui::Sense::click())).on_hover_text(&issue.pointer);
+                    if line.clicked() {
+                        clicked = Some(issue.clone());
+                    }
                 }
             });
         }
@@ -10189,6 +10423,17 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
         painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), egui::Color32::from_rgb(150, 200, 230));
+    }
+    // In the outline of an object whose class can't be worked out, that class's name, cut to fit.
+    for (id, why) in view.placeholders() {
+        let object = &view.objects()[*id as usize];
+        let at = camera.to_screen(object.centre, size);
+        let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
+        let room = (object.half_extent().x * 2.0 * camera.pixels_per_metre) as f32 - 6.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(own_name(placeholder_label(why)).to_string(), egui::FontId::proportional(text_size * 0.85), egui::Color32::LIGHT_GRAY);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(text_size));
+        let words = painter.layout_job(job);
+        painter.galley(at - words.size() / 2.0, words, egui::Color32::LIGHT_GRAY);
     }
     // Where MUs can't be followed, each holder shows how many it holds, in its middle.
     for (id, count) in view.counts(camera) {
@@ -12353,6 +12598,7 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
             DockTab::MustDo => {
                 let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
                 let status = ui.status.as_ref().map(|(status, _)| status);
+                ui.status_tab.problems = ui.workspace.problem_count();
                 status_ask = status_in_dock(dock, ui.workspace.opened(), status, &mut ui.status_tab, (ui.workspace.model(), ui.workspace.file_hash()), &names);
             }
             DockTab::Results => {
@@ -12557,6 +12803,38 @@ fn badge_role(badge: &Badge) -> theme::Rgb {
 fn badge_colour(badge: &Badge) -> egui::Color32 {
     let colour = c32(badge_role(badge));
     if badge.stale() { colour.gamma_multiply(0.45) } else { colour }
+}
+
+/// The marks of a model's problems (spec issue 353, PR E3): a triangle in the problem colour at the
+/// top left of each object, and in the middle of each connection, that a problem is about.
+/// Hovering over one says its first problem, and a click gives what it is on, to select.
+fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect) -> Option<MarkedOn> {
+    const SIZE: f32 = 20.0;
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
+    let mut clicked = None;
+    for (at, mark) in ui.view.problem_marks() {
+        let at = camera.to_screen(at, size);
+        let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
+        if !canvas.contains(at) {
+            continue;
+        }
+        let area = egui::Area::new(egui::Id::new(("problem mark", mark.on))).fixed_pos(at - egui::Vec2::splat(SIZE / 2.0)).constrain(false).order(egui::Order::Middle).show(ctx, |area| {
+            let (rect, response) = area.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
+            let points = vec![rect.center_top() + egui::vec2(0.0, 1.0), rect.right_bottom() - egui::vec2(0.0, 2.0), rect.left_bottom() - egui::vec2(0.0, 2.0)];
+            area.painter().add(egui::Shape::convex_polygon(points, c32(pal().problem), egui::Stroke::new(1.5, c32(theme::CANVAS))));
+            let ink = c32(theme::ink_on(pal().problem));
+            area.painter().text(rect.center() + egui::vec2(0.0, 2.5), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(13.0), ink);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, mark.hover()));
+            response.on_hover_ui(|hover| {
+                hover.set_max_width(HOVER_WIDTH);
+                prose(hover, &mark.hover());
+            })
+        });
+        if area.inner.clicked() {
+            clicked = Some(mark.on);
+        }
+    }
+    clicked
 }
 
 /// The verdict badges (spec issue 297, after its stack): a round mark with its count of lines at

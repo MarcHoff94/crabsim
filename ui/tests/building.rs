@@ -457,7 +457,7 @@ fn a_buffer_is_placed_from_the_classes_panel_with_no_limit_and_takes_its_values(
     // It can be connected and the model still runs.
     workspace.connect("Station 1", &shelf, false).unwrap();
     workspace.connect(&shelf, "Out", false).unwrap();
-    assert!(workspace.problems().is_none(), "the model has no problems");
+    assert_eq!(workspace.flaws(), None, "the model has no problems");
 }
 
 // ---------- MU classes (ADR 0021) ----------

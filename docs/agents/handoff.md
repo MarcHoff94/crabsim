@@ -456,6 +456,17 @@ Built on 2026-12-22, stacked on E1 (ADR 0041), with #353's recommendations for i
 - **Not done:** saving any (E4), quick runs and the mark (E5), the window (E3).
 - **Tests:** `catalogue/tests/with_problems.rs`; `graph.rs`'s query on a model with problems now answers.
 
+### A model with problems in the window (spec issue 353, PR E3)
+
+Built on 2026-12-22 on `claude/project-thread-v6v2xy`, stacked on the branch joining E2 with the Libraries panel, with #353's recommendations for its open questions (Q1: a hand edit may not leave a new problem).
+- **Loading:** `Workspace::load` keeps a model's sketch and its problems (`ui/src/flaws.rs`, `Flaws`) where it kept the last valid model. Its live session is on an empty model, so nothing about sessions had to know. `ModelChange::NowHasProblems` is gone: a file that now has problems is a change like any other, and `CantBeRead` is left for a file gone or unreadable. A file caught half written gets one more look 20 ms later.
+- **Drawing:** placeholders, marks and counts come from the view state (`ViewState::set_flaws`, `problem_marks`, `placeholders`); `main.rs` draws them. The list, the top bar and Validate count the same problems, the code's included.
+- **Running:** `ViewState::allows` and `jump_target` say no, and one place in `panels` drops any other request to run, such as a `:goto` line's.
+- **Editing:** every gesture was one batch already, so each is one step of undo on a model with problems too; none needed `call_together`. New in the window: another class for an object whose own is missing, another parent for a class, taking off a value the class has no attribute for.
+- **Performance:** none on runs. Opening the folder reads each file once through `list_models` rather than `validate_model`; a model with problems is read once more as a sketch.
+- **Not done:** edits while the file isn't JSON or is in an older format version (refused, naming why); the window on the new operations (E7).
+- **Tests:** `ui/tests/problems.rs`, among them one that breaks a model in every place, in several ways each, and asks everything the window asks of it.
+
 ### The Libraries panel (spec issue 339, PR F3)
 
 Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merged, as ADR 0040 settles, with #339's recommendations for its open questions.

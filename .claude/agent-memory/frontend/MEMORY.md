@@ -26,7 +26,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 ## Lessons
 
-- Window gestures are each one `edit_model` batch, which is also the unit undo steps through, and the window loads only models that build (`Workspace::load`). Any change to atomicity or to whether a model must be valid hits both (review of ADR 0041, 2026-12-21).
+- Window gestures are each one `edit_model` batch, which is also the unit undo steps through, and any change to its atomicity hits it (review of ADR 0041, 2026-12-21). Since #353's E3 (2026-12-22) the window also draws models that don't build: anything new that asks the model something (a panel, a label, a chain of classes) must answer for a class that is missing or derives from itself, which the test in `ui/tests/problems.rs` that breaks a model everywhere checks once it is added to it.
 - `ui/src/main.rs` held 10,857 lines and 181 functions on 2026-12-11: every window, tab, dialog and the chat's drawing. Logic that lives in the plain-Rust modules can be tested without a window; drawing in `main.rs` can't.
 - The UI isn't built in CI, and clippy had errors in it that predate CI (2026-12-08). Building it in a cloud session needs `apt-get update` and then `libasound2-dev libudev-dev`.
 - The trial recordings are in the project's files under `trials/`, each with its chat log (`chat-*.acp`) and models. They mainly tested agents: Marcus watched and corrected in chat there, which says little about how he builds by hand, so don't read his whole workflow from them.

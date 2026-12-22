@@ -471,6 +471,20 @@ Built on 2026-12-22 on the joining branch of E2 and F3, as ADR 0041 settles, wit
 - **Not done:** `connect` with exits and entrances given applies its list in order, so a list copied from a file whose entrance 2 comes before entrance 1 is refused (leave the numbers out); quick runs, the mark and variants by commands (E5).
 - **Tests:** `catalogue/tests/edits.rs`; the tests that used edit_model as an agent go through `common::edit`, which sends each change to its operation.
 
+### The validated mark and quick runs (spec issue 353, PR E5)
+
+Built on 2026-12-22, stacked on E4.
+- **The mark** (`catalogue/src/validated.rs`, `Mark`): per model file in the edit state's `validated`, the SHA-256 of its text and one over the files of its own code modules (`code/models/<model>/`, sources and `.wasm`, a `target` folder left out) and its library drafts. Compared when asked for, so any change to the file, a source, a build or a draft leaves it behind; a deleted file's goes (`Editing::forget`). Shared modules still in `code/` aren't in it.
+- **Set** only by `validate_model` with a `path`, whoever calls it, on a valid model, after building stale code as start_run does (`build_stale`; a module that doesn't build is a problem). Listing and validating a text don't.
+- **Carried** over the user's answers and draft changes in `Editing::carry_claim`, so not over a `use_library` or a draft's publish, which rewrite the model.
+- **Needed** by an agent's `start_run` (unless `quick`) and a new `check_stage` (a running or current check is given as it is), refused as `not_validated` naming validate_model and `quick` (`validated::needed`). The user is never refused; verification at a release needs only a valid model. `get_status`'s next step is `validate` where it would be `check` for an agent with an unmarked model.
+- **Quick runs:** `start_run` `quick: true` skips the mark, still refuses a model with problems, runs 1 observation unless told, starts no verification, its variants quick too; `runs.quick` (tables version 16), shown by `run_status` and `run_results`; never a stage's check.
+- **Variants** take `commands` only: `changes` is refused naming them and left out of the schema; an older run's stored `changes` still read in experiment_table.
+- **Texts:** the first message (within its 2,048 characters), agree-and-check and scripted-models say when to validate and what a quick run is for.
+- **Budget:** 85,060 (from 85,000): `quick` 57 bytes more, variants' `changes` leaving the schema.
+- **Tests:** `catalogue/tests/validated.rs`. `common::call`, which `Setup::ok` and the others use, validates before an agent's `start_run` or `check_stage`, as an agent does, so the tests of runs read as before.
+- **Not done:** the window still calls validate_model on every file as it opens the folder, which marks them (E3 or E7 moves it to list_models); quick runs in the Runs list (E7).
+
 ### The Libraries panel (spec issue 339, PR F3)
 
 Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merged, as ADR 0040 settles, with #339's recommendations for its open questions.

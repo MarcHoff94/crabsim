@@ -51,6 +51,7 @@ pub mod rust;
 mod stages;
 mod store;
 mod syntax;
+mod validated;
 
 pub use crate::edit::word_change;
 pub use crate::edits::{change_operations, word_call};

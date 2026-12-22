@@ -392,9 +392,10 @@ fn the_tool_lists_size() {
 /// list_models' `with_problems` added 152 bytes, the budget rising by what they measure, as the
 /// spec says for its PRs. Its change operations (PR E4) took the list from 76,636 bytes to
 /// 84,974, edit_model's 9,969 leaving it and 24 operations of 18.3 KB coming, against the
-/// ADR's 12 to 15 KB: each brings its own `path`, `expected_hash` and name. Raise them only on
-/// purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 85_000;
+/// ADR's 12 to 15 KB: each brings its own `path`, `expected_hash` and name. PR E5's `quick` took it
+/// to 85,031, variants' `changes` leaving the schema. Raise them only on purpose, saying why in
+/// the handoff.
+const WHOLE_LIST_BUDGET: usize = 85_060;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

@@ -697,6 +697,11 @@ pub struct StartRunInput {
     /// 1, such as `Buffer 1.capacity 1..10`. Every combination is a variant, labelled by its values.
     #[serde(default)]
     pub sweep: Vec<String>,
+    /// A quick try of a model changed since validate_model last found it valid: still refused
+    /// with its problems, 1 observation unless told otherwise, no verification, and never a
+    /// stage's check (spec issue 353, PR E5). Its variants are quick too.
+    #[serde(default)]
+    pub quick: bool,
     /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
     #[serde(default)]
     #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
@@ -773,9 +778,9 @@ fn sweep_variants(lines: &[String], allowed: u64, observations: u32) -> Result<V
 pub struct VariantInput {
     /// Its name in the experiment's table, such as "two more mills".
     pub label: String,
-    /// Changes in the window's edit_model form, such as {"change": "set_attribute", ...},
-    /// applied in order: `commands` say the same and are what agents give (spec issue 353).
+    /// No longer read: refused, naming `commands`, which say the same (spec issue 353, PR E5).
     #[serde(default)]
+    #[schemars(skip)]
     pub changes: Vec<serde_json::Value>,
     /// Commands as run_commands reads them, such as `set Buffer 1.capacity 5; set Mill.process_time 50s`,
     /// applied after `changes`.
@@ -818,16 +823,10 @@ pub struct StartRunOutput {
 /// or a change to what was agreed: variants are compared on the same lines.
 pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput, places: &crabsim_model::LibraryPlaces) -> Result<crabsim_model::Model, OperationError> {
     let named = |why: String| OperationError::invalid_input(format!("variants/{place} ({}): {why}", variant.label));
-    let mut changes = Vec::new();
-    for (at, change) in variant.changes.iter().enumerate() {
-        let change: crate::edit::Change = serde_json::from_value(change.clone()).map_err(|error| named(format!("changes/{at} isn't a change edit_model reads: {error}")))?;
-        changes.push(change);
+    if !variant.changes.is_empty() {
+        return Err(named("a variant takes `commands` as run_commands reads them, such as `set Mill.process_time 50s; add Buffer 2`, not `changes`".to_string()));
     }
-    let rename = |mut error: OperationError| {
-        error.message = format!("variants/{place} ({}): {}", variant.label, error.message);
-        error
-    };
-    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None, (places, String::new())).map_err(rename)?.0 };
+    let mut model = base.clone();
     if let Some(commands) = &variant.commands {
         let changes = crate::commands::changes_of(commands, &model).map_err(|why| named(format!("commands: {why}")))?;
         model = crate::edit::apply(&model, changes, true, None, (places, String::new())).map_err(|mut error| {
@@ -912,6 +911,9 @@ pub(crate) struct Launch {
     /// JSON.
     pub experiment: Option<String>,
     pub variant: Option<String>,
+    /// A quick run, started without the mark that validate_model found the model valid (spec
+    /// issue 353, PR E5): never a stage's check.
+    pub quick: bool,
 }
 
 /// Records a run of a prepared model in the store and queues its observations, giving its id.
@@ -934,8 +936,8 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         }
     };
     store.connection().execute(
-        "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, stage, check_number, checked_change, expectations, experiment, variant)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, stage, check_number, checked_change, expectations, experiment, variant, quick)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             path,
             prepared.canonical,
@@ -957,6 +959,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
             judged,
             launch.experiment,
             launch.variant,
+            launch.quick,
         ],
     )?;
     let number = store.connection().last_insert_rowid();
@@ -1015,7 +1018,7 @@ impl Operation for StartRun {
             return Err(OperationError::invalid_input("`length` must be longer than 0"));
         }
         let warm_up = input.warm_up.as_deref().map(|typed| time_input("warm_up", typed)).transpose()?.unwrap_or(SimTime::ZERO);
-        let observations = input.observations.unwrap_or(if input.deterministic { 1 } else { 10 });
+        let observations = input.observations.unwrap_or(if input.deterministic || input.quick { 1 } else { 10 });
         if !(1..=MAX_OBSERVATIONS).contains(&observations) {
             return Err(OperationError::invalid_input(format!("`observations` must be from 1 to {MAX_OBSERVATIONS}")));
         }
@@ -1024,6 +1027,11 @@ impl Operation for StartRun {
         }
         let (_, text) = read_file(catalogue, &input.model)?;
         let prepared = prepare(catalogue, &input.model, &text)?;
+        // An agent runs a model validate_model found valid since its last change, or runs it quick
+        // (spec issue 353, PR E5).
+        if !input.quick {
+            crate::validated::needed(catalogue, &input.model, &text, "running it")?;
+        }
         let mut input = input;
         if !input.sweep.is_empty() {
             // What is left for the sweep's variants beside the base and those given.
@@ -1049,7 +1057,8 @@ impl Operation for StartRun {
             variants.push(prepare_model(catalogue, &input.model, &what, model, prepared.changed_outside)?);
         }
         // An experiment is verified first, unless its model already is as it is now (ADR 0030).
-        let verification = if input.deterministic { Vec::new() } else { crate::stages::verify_if_unchecked(catalogue, &input.model, &prepared)? };
+        // A quick run starts no verification of its own.
+        let verification = if input.deterministic || input.quick { Vec::new() } else { crate::stages::verify_if_unchecked(catalogue, &input.model, &prepared)? };
         let launch = Launch {
             seed: input.seed,
             length,
@@ -1061,6 +1070,7 @@ impl Operation for StartRun {
             code_log: input.code_log,
             experiment: None,
             variant: None,
+            quick: input.quick,
         };
         let id = launch_run(catalogue, &input.model, &prepared, launch)?;
         let mut runs = Vec::new();
@@ -1069,7 +1079,7 @@ impl Operation for StartRun {
             store.connection().execute("UPDATE runs SET experiment = ?1 WHERE number = ?2", params![id, run_number(&id)?])?;
             drop(store);
             for (variant, prepared) in input.variants.iter().zip(&variants) {
-                let changes = serde_json::json!({ "changes": variant.changes, "commands": variant.commands });
+                let changes = serde_json::json!({ "commands": variant.commands });
                 let launch = Launch {
                     seed: input.seed,
                     length,
@@ -1081,6 +1091,7 @@ impl Operation for StartRun {
                     code_log: input.code_log,
                     experiment: Some(id.clone()),
                     variant: Some(changes.to_string()),
+                    quick: input.quick,
                 };
                 runs.push(VariantRun { label: variant.label.clone(), run: launch_run(catalogue, &input.model, prepared, launch)? });
             }
@@ -1145,6 +1156,9 @@ pub struct RunStatusOutput {
     /// 0 to 1: get_performance says which function where.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_share: Option<f64>,
+    /// A quick run, of a model not validated since its last change (start_run's `quick`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
 }
 
 impl Operation for RunStatus {
@@ -1166,13 +1180,13 @@ fn status(catalogue: &Catalogue, id: &str, progress: Option<Progress>) -> Result
     let stored = store
         .connection()
         .query_row(
-            "SELECT state, observations, (SELECT count(*) FROM observations WHERE run = ?2), (SELECT count(*) FROM observations WHERE run = ?2 AND error IS NOT NULL)
+            "SELECT state, observations, (SELECT count(*) FROM observations WHERE run = ?2), (SELECT count(*) FROM observations WHERE run = ?2 AND error IS NOT NULL), quick
              FROM runs WHERE number = ?1",
             params![number, id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?, row.get::<_, bool>(4)?)),
         )
         .optional()?;
-    let Some((state, observations, ended, failed)) = stored else {
+    let Some((state, observations, ended, failed, quick)) = stored else {
         return Err(OperationError::not_found(format!("there is no run `{id}` in the results store")));
     };
     let code_share = store
@@ -1197,8 +1211,9 @@ fn status(catalogue: &Catalogue, id: &str, progress: Option<Progress>) -> Result
             running: progress.running.iter().map(|&(k, time)| RunningObservation { observation: k, reached: format_time_exact(time) }).collect(),
             here: true,
             code_share,
+            quick,
         },
-        None => RunStatusOutput { run: id.to_string(), state: RunState::from_name(&state), observations, ended, failed, running: Vec::new(), here: false, code_share },
+        None => RunStatusOutput { run: id.to_string(), state: RunState::from_name(&state), observations, ended, failed, running: Vec::new(), here: false, code_share, quick },
     })
 }
 

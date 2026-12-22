@@ -86,6 +86,9 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     assert!(next.contains("propose a request whose drafts replace or remove it"), "fast is still agreed until the user answers r2: {next}");
     user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" })).unwrap();
     let next = status(&agent)["next"].as_str().unwrap().to_string();
+    assert!(next.starts_with("validate the model"), "an agent validates before it checks (spec issue 353, PR E5): {next}");
+    agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
+    let next = status(&agent)["next"].as_str().unwrap().to_string();
     assert!(next.starts_with("check the verification stage"), "{next}");
 }
 

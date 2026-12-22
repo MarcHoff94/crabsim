@@ -248,6 +248,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
             code_log: false,
             experiment: None,
             variant: None,
+            quick: false,
         };
         let id = launch_run(catalogue, &key, prepared, launch)?;
         number = number.or_else(|| crate::jobs::run_number(&id).ok());
@@ -618,7 +619,9 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
             }
         })
         .collect();
-    let (next, next_step) = next_step(catalogue, path, &model, problems.len(), &verification, &validation, &requests, &expectations);
+    // An agent checks a model validate_model found valid since its last change (spec issue 353, PR E5).
+    let validated = catalogue.source().is_user() || problems.is_empty() && crate::validated::is_marked(catalogue, path, &text)?;
+    let (next, next_step) = next_step(catalogue, path, &model, problems.len(), validated, &verification, &validation, &requests, &expectations);
     let mut status = GetStatusOutput {
         path: path.to_string(),
         stage,
@@ -744,6 +747,9 @@ pub enum NextKind {
     Answer,
     /// A check of `stage` is going.
     WaitForCheck,
+    /// Validate the model before checking `stage`: it changed since validate_model last found it
+    /// valid (spec issue 353, PR E5).
+    Validate,
     /// Check `stage`: it wasn't checked as the model is now.
     Check,
     /// `lines` of `stage` are undecided: run more observations.
@@ -828,6 +834,7 @@ fn next_step(
     path: &str,
     model: &Model,
     problems: usize,
+    validated: bool,
     verification: &StageCheck,
     validation: &StageCheck,
     requests: &[RequestStatus],
@@ -913,6 +920,10 @@ fn next_step(
         if !check.running.is_empty() {
             let next = format!("wait for the {} runs {} to end (run_status), then read get_status again", stage.name(), check.running.join(", "));
             return Some((next, NextStep::of(NextKind::WaitForCheck, Whose::Crabsim).at(stage)));
+        }
+        if !check.current && !validated {
+            let next = format!("validate the model: validate_model with its `path` checks it and its code whole, as it changed since it was last found valid; then check the {} stage with check_stage", stage.name());
+            return Some((next, NextStep::of(NextKind::Validate, Whose::Anyone).at(stage)));
         }
         if !check.current {
             let next = format!("check the {} stage: check_stage with `stage` {}", stage.name(), stage.name());
@@ -1018,6 +1029,9 @@ impl Operation for CheckStageOperation {
         } else if let Some(finished) = checks.finished.filter(|finished| finished.current_for(&prepared.model, &part, stage)) {
             (finished.runs, false)
         } else {
+            // A new check is of a model validate_model found valid since its last change (spec
+            // issue 353, PR E5); one running or current is given as it is.
+            crate::validated::needed(catalogue, &input.path, &text, "checking it")?;
             (start_check(catalogue, &input.path, &prepared, stage)?, true)
         };
         if let Some(wait) = input.wait {

@@ -63,8 +63,8 @@ pub struct Row {
     /// The base, which the differences are from.
     pub base: bool,
     pub state: RunState,
-    /// The variant's changes and commands, to send on through run_commands or the change
-    /// operations with a claim when it wins.
+    /// For a run before variants took commands only, its changes; to send on through the
+    /// change operations with a claim when it wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

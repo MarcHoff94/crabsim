@@ -40,7 +40,7 @@ impl Place {
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    let output = catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+    let output = common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
     assert_fits_its_schema(catalogue, name, &output);
     output
 }

@@ -37,14 +37,14 @@ fn while_nothing_is_agreed_an_agents_changes_and_runs_say_to_propose_a_request()
     assert!(next_of(&edited).is_some(), "{edited}");
     let ran = agent.call("run_commands", json!({ "path": "line.json", "commands": "move Out by 1 0" })).unwrap();
     assert!(next_of(&ran).is_some(), "{ran}");
-    let started = agent.call("start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
+    let started = common::call(&agent, "start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
     assert!(next_of(&started).is_some(), "{started}");
 
     // Once a request waits for the user, nothing is added.
     let proposed = common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "the press must keep up", "drafts": [{ "text": "Press A.working_share since start <= 90%" }] }] }))
         .unwrap();
     assert_eq!(next_of(&proposed), None, "{proposed}");
-    let started = agent.call("start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
+    let started = common::call(&agent, "start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
     assert_eq!(next_of(&started), None, "{started}");
     agent.wait_for_runs();
 }

@@ -90,6 +90,10 @@ struct State {
     /// agent's next session isn't given again what its last one was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     seen: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
+    /// Each model file as validate_model last found it valid, by its path (spec issue 353, PR
+    /// E5), compared when an agent runs it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    validated: BTreeMap<String, crate::validated::Mark>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -269,6 +273,22 @@ pub(crate) struct Editing {
     key: Option<String>,
     /// The user changes past an agent's claim, for one command.
     take_over: bool,
+}
+
+impl Editing {
+    /// Marks the model file at `path` as validate_model found it valid (spec issue 353, PR E5).
+    pub(crate) fn set_mark(&mut self, catalogue: &Catalogue, path: &str, mark: crate::validated::Mark) -> Result<(), OperationError> {
+        let key = key(catalogue, path)?;
+        if self.held.state.validated.get(&key) != Some(&mark) {
+            self.state().validated.insert(key, mark);
+        }
+        Ok(())
+    }
+
+    /// The model file at `path`'s mark, if validate_model found it valid once.
+    pub(crate) fn mark(&self, catalogue: &Catalogue, path: &str) -> Result<Option<crate::validated::Mark>, OperationError> {
+        Ok(self.held.state.validated.get(&key(catalogue, path)?).cloned())
+    }
 }
 
 impl Catalogue {
@@ -711,6 +731,10 @@ impl Editing {
     /// `after`, so its next change isn't refused with model_changed.
     pub(crate) fn carry_claim(&mut self, before: &str, after: &str) {
         let key = self.key.clone().expect("a change names its file");
+        // The mark that validate_model found it valid goes with it (spec issue 353, PR E5).
+        if self.held.state.validated.get(&key).is_some_and(|mark| mark.file == before) {
+            self.state().validated.get_mut(&key).expect("just found").file = after.to_string();
+        }
         let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
         if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
             claim.carried.push(before.to_string());
@@ -793,6 +817,7 @@ impl Editing {
             claim.sees(None);
         }
         self.state().records.remove(&key);
+        self.state().validated.remove(&key);
     }
 }
 

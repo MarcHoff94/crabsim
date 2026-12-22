@@ -30,7 +30,7 @@ fn line() -> String {
 }
 
 fn faster(label: &str, time: &str) -> Value {
-    json!({ "label": label, "changes": [{ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": time }] })
+    json!({ "label": label, "commands": format!("set Mill.process_time {time}") })
 }
 
 fn setup(name: &str) -> Setup {
@@ -84,7 +84,7 @@ fn the_table_gives_each_variant_s_figures_differences_and_whether_it_meets_the_l
     assert_eq!(rows.len(), 3);
     assert_eq!((rows[0]["base"].clone(), rows[0]["label"].clone()), (json!(true), json!("as it is")));
     assert_eq!(rows[2]["commands"], "set Mill.process_time 6");
-    assert_eq!(rows[1]["changes"][0]["value"], "8");
+    assert_eq!(rows[1]["commands"], "set Mill.process_time 8");
     for row in rows {
         assert_eq!(row["state"], "done");
     }
@@ -115,10 +115,11 @@ fn a_variant_that_cant_apply_is_refused_naming_it_and_nothing_runs() {
     let refused = |variants: Value| setup.error("start_run", json!({ "model": "line.json", "length": "1h", "variants": variants })).message;
     let wrong = refused(json!([faster("ok", "8"), { "label": "lathe", "commands": "set Lathe.process_time 6" }]));
     assert!(wrong.contains("variants/1 (lathe)") && wrong.contains("Lathe"), "{wrong}");
-    let change = refused(json!([{ "label": "odd", "changes": [{ "change": "fly" }] }]));
-    assert!(change.contains("variants/0 (odd): changes/0"), "{change}");
-    let lines = refused(json!([{ "label": "easier", "changes": [{ "change": "set_expectation", "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h" }] }]));
-    assert!(lines.contains("not its expectations"), "{lines}");
+    // Variants take commands only since spec issue 353's PR E5.
+    let change = refused(json!([{ "label": "odd", "changes": [{ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "process_time", "value": "8" }] }]));
+    assert!(change.contains("variants/0 (odd)") && change.contains("`commands`"), "{change}");
+    let odd = refused(json!([{ "label": "odd", "commands": "fly Mill" }]));
+    assert!(odd.contains("variants/0 (odd): commands"), "{odd}");
     let twice = refused(json!([faster("same", "8"), faster("same", "7")]));
     assert!(twice.contains("labelled `same` too"), "{twice}");
     // Capped at 10,000 observations in all.

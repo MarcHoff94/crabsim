@@ -29,7 +29,8 @@ One row per run.
 - `checked_change`: the number of the newest change in the model file's history it checked
 - `expectations`: a JSON list of the ids of the expectations it judged, NULL for all
 - `experiment`: for a run of an experiment with variants (start_run's `variants`), the id of its base run, the base's own included; NULL otherwise
-- `variant`: for a variant, its changes and commands as JSON, `{"changes": [...], "commands": "..."}`; its `label` is the variant's
+- `variant`: for a variant, its commands as JSON, `{"commands": "..."}`, and for one started before variants took commands only its `changes` too; its `label` is the variant's
+- `quick`: 1 for a quick run (start_run's `quick`), of a model not validated since its last change; never a stage's check
 
 ## observations
 

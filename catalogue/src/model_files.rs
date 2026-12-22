@@ -155,7 +155,22 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (problems, warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
+        // A file's own code modules and library drafts changed since they were built are built
+        // first, as start_run builds them, so the mark holds for the run (spec issue 353, PR E5);
+        // one that doesn't build is one of its problems.
+        let built = match &checked_path {
+            Some(path) => crate::code_files::build_stale(catalogue, path).err(),
+            None => None,
+        };
+        let (mut problems, mut warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
+        if let Some(error) = built {
+            problems.push(ModelProblem { pointer: String::new(), name: None, message: error.message, change: None, count: None, names: Vec::new() });
+            warnings.clear();
+        }
+        // Only validate_model with a path marks a model, and only a valid one: listing doesn't.
+        if let Some(path) = checked_path.as_deref().filter(|_| problems.is_empty()) {
+            crate::validated::mark(catalogue, path, &text)?;
+        }
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
     }
 }

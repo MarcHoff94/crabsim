@@ -23,11 +23,11 @@ Before the user answers, read `get_status`: its `cannot_be_met` says which lines
 
 ## 2. Build without randomness
 
-Build the model with no failures first, so a check says whether its logic does what was agreed.
+Build the model with no failures first, so a check says whether its logic does what was agreed. Each change saves it even with problems and counts them, so a model can be built over several calls; `start_run` with `quick: true` tries it as it is, one observation, without counting towards a stage.
 
 ## 3. Verify
 
-`check_stage` with stage `verification` runs the model deterministically and judges the verification lines, drafts too, though only agreed lines count. crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, `get_decisions` says what its rules or code read and answered.
+Call `validate_model` with the model's `path` once it is built: it checks the model and its code whole, building changed code, and marks it valid, which `check_stage` and `start_run` need after every change. `check_stage` with stage `verification` runs the model deterministically and judges the verification lines, drafts too, though only agreed lines count. crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, `get_decisions` says what its rules or code read and answered.
 
 ## 4. Add randomness
 

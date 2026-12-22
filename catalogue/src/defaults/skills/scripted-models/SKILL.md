@@ -21,7 +21,7 @@ Read the model file format first (`.crabsim/format/index.md` and the topic you n
 
 ## Run in this models folder
 
-Run experiments with `start_run` in this models folder, never in a scratch copy, so the user sees them and their results stay in the results store. Compare runs with `compare_runs` and read them with `run_results` or `query_results`.
+Run experiments with `start_run` in this models folder, never in a scratch copy, so the user sees them and their results stay in the results store. Call `validate_model` with the model's `path` after your script's last change: a run needs it, or `quick: true` for a try of one observation. A variant in `variants` is a label and `commands`, the same lines `run_commands` takes. Compare runs with `compare_runs` and read them with `run_results` or `query_results`.
 
 ## User code that stays fast
 

@@ -96,21 +96,21 @@ impl Setup {
     /// Calls an operation that must succeed, and checks its output against the operation's own
     /// output schema, which an MCP client checks too and throws away a result that breaks it.
     pub fn ok(&self, name: &str, input: Value) -> Value {
-        let output = self.catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+        let output = call(&self.catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
         assert_fits_its_schema(&self.catalogue, name, &output);
         output
     }
 
     /// Calls an operation that must fail, giving its error as JSON, as an agent sees it.
     pub fn err(&self, name: &str, input: Value) -> Value {
-        match self.catalogue.call(name, input.clone()) {
+        match call(&self.catalogue, name, input.clone()) {
             Ok(output) => panic!("{name} {input} should fail, but gave {output}"),
             Err(error) => error.to_json(),
         }
     }
 
     pub fn error(&self, name: &str, input: Value) -> OperationError {
-        self.catalogue.call(name, input).expect_err("should fail")
+        call(&self.catalogue, name, input).expect_err("should fail")
     }
 
     /// Makes edit_model's batch `input`, which must go through, as `edit` does.
@@ -316,10 +316,17 @@ pub fn long_line() -> String {
     ))
 }
 
-/// Calls `name` as `catalogue.call` does, but edit_model's batch as `edit` makes it.
+/// Calls `name` as `catalogue.call` does, but edit_model's batch as `edit` makes it, and an
+/// agent's run or check of a model as an agent makes it: after validate_model, which marks the
+/// model (spec issue 353, PR E5), unless it is quick. `tests/validated.rs` tests the refusal.
 pub fn call(catalogue: &Catalogue, name: &str, input: Value) -> Result<Value, OperationError> {
     match name {
         "edit_model" => edit(catalogue, input),
+        "start_run" | "check_stage" if !catalogue.source().is_user() && input["quick"] != json!(true) => {
+            let path = input.get("model").or_else(|| input.get("path")).cloned().unwrap_or_default();
+            let _ = catalogue.call("validate_model", json!({ "path": path }));
+            catalogue.call(name, input)
+        }
         name => catalogue.call(name, input),
     }
 }

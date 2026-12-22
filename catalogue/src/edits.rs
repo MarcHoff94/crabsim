@@ -127,7 +127,7 @@ pub struct ChangeOutput {
 /// What a call of a change operation asks for.
 pub(crate) struct Asked {
     path: String,
-    pub(crate) expected_hash: Option<String>,
+    expected_hash: Option<String>,
     /// The changes, each labelled with the item it came from for a refusal, such as
     /// `instances/2 (Mill)`.
     pub(crate) labelled: Vec<(String, Change)>,

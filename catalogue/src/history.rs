@@ -166,6 +166,12 @@ impl Row {
         self.process.as_deref() == agent
     }
 
+    /// The entry as an undo or redo answers it: without what its agent was doing, which get_history
+    /// gives, since an answer repeating it for every entry only costs an agent context.
+    pub(crate) fn stepped_view(&self, agent: Option<&str>) -> EntryView {
+        EntryView { doing: None, ..self.view(agent) }
+    }
+
     pub(crate) fn view(&self, agent: Option<&str>) -> EntryView {
         EntryView {
             number: self.id,
@@ -752,7 +758,7 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
     };
     let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &InModelsFolder(catalogue)))?;
     editing.record(&stepped.text);
-    Ok((stepped.entries.iter().map(|row| row.view(agent.as_deref())).collect(), crate::edit::hash(&stepped.text), stepped.stopped))
+    Ok((stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), crate::edit::hash(&stepped.text), stepped.stopped))
 }
 
 /// Other files in the models folder, by their paths there.

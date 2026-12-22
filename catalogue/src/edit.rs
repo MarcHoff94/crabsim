@@ -2184,8 +2184,8 @@ impl Catalogue {
                 let now = if labelled.is_empty() {
                     start.read.clone()
                 } else {
-                    let applied = apply_labelled(&start, labelled.clone(), true, None, (&places, path.to_string())).map_err(|error| named(error.message))?;
-                    applied.model.unwrap_or_else(|_| crabsim_model::load_what_can_be_read(&applied.json.to_string()).0)
+                    let applied = apply_labelled(&start, labelled.clone(), true, None, (&places, path.to_string()))?;
+                    applied.model.unwrap_or_else(|_| crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places).0)
                 };
                 let more = crate::commands::changes_of(&commands, &now).map_err(named)?;
                 words.push(commands);

@@ -333,9 +333,10 @@ fn first_values(first: Option<(&str, Value)>) -> Vec<Value> {
 }
 
 /// What a newly placed instance of `class` starts with: a built-in class with the values to set
-/// for it in the model first, and values set on the instance itself. A Station works 10 s on each MU to start with: the model's own Station gets it where
-/// nothing in the model is built on Station yet, and otherwise the Station placed does, so earlier
-/// Stations keep their values. Other classes start with nothing.
+/// for it in the model first, and values set on the instance itself. A Station works 10 s on each
+/// MU to start with: the model's own Station gets it where nothing in the model is built on Station
+/// yet, and otherwise the Station placed does, so earlier Stations keep their values. Other classes
+/// start with nothing.
 pub fn starting_values(model: &Model, class: &str) -> (Option<(&'static str, Value)>, Option<Value>) {
     let Some((_, built_in)) = model.chain(class) else { return (None, None) };
     let Some(values) = template(built_in) else { return (None, None) };

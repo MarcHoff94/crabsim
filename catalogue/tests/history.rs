@@ -374,6 +374,8 @@ fn an_agents_changes_say_what_its_claim_was_doing_and_an_older_history_goes_on_w
     agent.describe("again");
     let doing: Vec<Value> = agent.history().iter().map(|entry| entry["doing"].clone()).collect();
     assert_eq!(doing, [json!("describing it"), json!("changing the line"), Value::Null], "the user claims nothing");
+    // An undo's answer goes without it: it would only repeat the agent's own words.
+    assert_eq!(agent.ok("undo_model", json!({ "path": "line.json" }))["undone"][0].get("doing"), None);
 }
 
 #[test]

@@ -504,7 +504,7 @@ Built on 2026-12-22 on `claude/project-thread-ahytx7`, with E6 merged in, as #35
 - **call_together** takes every change operation beside `run_commands`, no longer `edit_model`, answers what a change operation answers (`ChangeOutput`), and names an item that can't apply by its call and its place there (`calls/1 connections/0 (Mill > Out)`). A call with `library` goes alone, since it changes two files.
 - **The history by activity:** an entry keeps what its agent's claim said it was doing (`entries.doing`, added to an older history as it opens; `get_history`'s `doing`), and the History panel folds an agent's changes made one after the other under one activity into a row naming it. A change alone in its activity stands by itself.
 - **Quick runs** are marked in the Runs list and in their results, and a Quick runs tick hides them, there only while the list has any.
-- **Performance:** none on runs. An entry of the history is a few words longer.
+- **Performance:** none on runs. An entry of the history is a few words longer: a `get_history` answer of six entries, five by an agent, went from 1,281 to 1,499 characters. An undo's or redo's answer leaves the activity out.
 - **Tests:** `ui/tests/undo.rs`, `ui/tests/runs.rs`, `catalogue/tests/with_problems.rs`, `catalogue/tests/history.rs`; the window's building tests hold every gesture as one step.
 
 ### Exporting and importing libraries (spec issue 339, PR A3)

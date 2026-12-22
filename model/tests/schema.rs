@@ -91,7 +91,9 @@ fn valid_files() -> Vec<Value> {
         { "id": "r2", "reason": "the Store fills", "agent": "claude-code",
           "drafts": [{ "id": "store", "text": "S.mus always <= 4", "stage": "validation", "replaces": "busy" }, { "removes": "out" }],
           "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "less" }, { "at": "2026-11-28T11:05:00Z", "by": "claude-code", "comment": "changed store" }] },
-        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] }
+        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] },
+        { "id": "r4", "reason": "share the routing", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 1 } },
+        { "id": "r5", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } }
     ]);
     everything["expectations"] = json!([
         { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },

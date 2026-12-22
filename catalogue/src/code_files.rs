@@ -525,20 +525,6 @@ pub(crate) fn library_versions(folder: &std::path::Path, library: &str) -> Vec<u
     versions
 }
 
-/// The libraries in a models folder, by name.
-pub(crate) fn libraries(folder: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(folder.join(crabsim_model::CODE_FOLDER).join(crabsim_model::LIBRARIES))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|name| crabsim_model::is_library_name(name))
-        .collect();
-    names.sort();
-    names
-}
-
 /// What publishing a library's version did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Published {
@@ -667,7 +653,7 @@ impl Operation for BuildCode {
             }
             None => own_modules(catalogue, &input.path)?.1,
         };
-        let names_libraries = std::fs::read_to_string(catalogue.folder().model_file(&input.path)?).ok().and_then(|text| crabsim_model::load(&text).ok()).is_some_and(|model| !model.libraries.is_empty());
+        let names_libraries = std::fs::read_to_string(catalogue.folder().model_file(&input.path)?).ok().and_then(|text| crate::libraries::load(catalogue, &text).ok()).is_some_and(|model| !model.libraries.is_empty());
         if modules.is_empty() && !names_libraries {
             return Err(OperationError::new(ErrorKind::NotFound, format!("`{}` has no code of its own to build: write a module with write_code first", input.path)));
         }
@@ -726,7 +712,7 @@ pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), Oper
 fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
     let root = catalogue.folder().root();
     let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
-    let Ok(read) = crabsim_model::load(&text) else { return Ok(()) };
+    let Ok(read) = crate::libraries::load(catalogue, &text) else { return Ok(()) };
     let named = read.named_library_versions();
     let unbuilt: Vec<&(String, u32)> = named
         .iter()
@@ -760,13 +746,21 @@ pub struct RemoveLibraryInput {
 pub struct LibraryRemoved {
     pub library: String,
     pub version: u32,
-    /// The library's versions left.
+    /// Whether it was taken out of crabsim's home, where it was installed.
+    pub uninstalled: bool,
+    /// Whether the models folder's copy was taken away too: it stays while a model or a stored
+    /// run uses it.
+    pub removed_from_folder: bool,
+    /// Why the models folder's copy stays, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+    /// The library's versions still there, installed or in the models folder.
     pub left: Vec<u32>,
 }
 
 impl Operation for RemoveLibrary {
     const NAME: &'static str = "remove_library";
-    const DESCRIPTION: &'static str = "For the user: removes a version of a library from `code/lib/`, its sources and its module. Refused while a model file names that version in its `libraries`.";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, which is always allowed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const USER_ONLY: bool = true;
@@ -782,40 +776,53 @@ impl Operation for RemoveLibrary {
             return Err(OperationError::invalid_input(format!("`{library}` isn't a library's name")));
         }
         let root = catalogue.folder().root().to_path_buf();
-        if !library_versions(&root, &library).contains(&version) {
-            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}")));
+        let remove = |folder: &std::path::Path| std::fs::remove_dir_all(folder).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", folder.display())));
+        let installed_root = crate::libraries::installed_root(catalogue.home());
+        let installed = crabsim_model::LibraryPlaces::version_folder(&installed_root, &library, version);
+        let copy = crabsim_model::LibraryPlaces::version_folder(&root.join(crabsim_model::LIBRARIES_FOLDER), &library, version);
+        let phase_4 = root.join(crabsim_model::library_folder(&library));
+        let in_phase_4 = library_versions(&root, &library).contains(&version);
+        if !installed.is_dir() && !copy.is_dir() && !in_phase_4 {
+            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the models folder")));
         }
-        let models = crate::model_files::ListModels::run(catalogue, crate::model_files::ListModelsInput { folder: None })?.models;
-        let naming: Vec<String> = models
-            .into_iter()
-            .filter(|model| {
-                let Ok(path) = catalogue.folder().model_file(model) else { return false };
-                let Ok(text) = std::fs::read_to_string(path) else { return false };
-                // Read through the model crate, so a version kept or used in place of another
-                // (ADR 0040) counts, and a model with problems still names what it names.
-                crabsim_model::load_what_can_be_read(&text).0.named_library_versions().contains(&(library.clone(), version))
-            })
-            .collect();
-        if !naming.is_empty() {
-            return Err(OperationError::new(
-                ErrorKind::Conflict,
-                format!("{} names `{library}` version {version}: change it to another version first", naming.iter().map(|model| format!("`{model}`")).collect::<Vec<_>>().join(", ")),
-            ));
+        let uninstalled = installed.is_dir();
+        if uninstalled {
+            remove(&installed)?;
+            let _ = std::fs::remove_dir(installed_root.join(&library));
         }
-        let folder = catalogue.folder().subfolder(&crabsim_model::library_folder(&library))?;
-        let sources = folder.join(format!("v{version}"));
-        if sources.is_dir() {
-            std::fs::remove_dir_all(&sources).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", sources.display())))?;
+        let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
+        let mut removed_from_folder = false;
+        let mut kept = None;
+        if copy.is_dir() || in_phase_4 {
+            if used {
+                kept = Some(format!("a model file or a stored run uses `{library}` version {version}, so the models folder keeps its copy: forget those runs and move those models to another version first"));
+            } else {
+                if copy.is_dir() {
+                    remove(&copy)?;
+                    let _ = std::fs::remove_dir(copy.parent().expect("a version folder has a parent"));
+                }
+                if in_phase_4 {
+                    let sources = phase_4.join(format!("v{version}"));
+                    if sources.is_dir() {
+                        remove(&sources)?;
+                    }
+                    let wasm = phase_4.join(format!("v{version}.wasm"));
+                    if wasm.is_file() {
+                        std::fs::remove_file(&wasm).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", wasm.display())))?;
+                    }
+                    if library_versions(&root, &library).is_empty() {
+                        let _ = std::fs::remove_dir(&phase_4);
+                    }
+                }
+                removed_from_folder = true;
+            }
         }
-        let wasm = folder.join(format!("v{version}.wasm"));
-        if wasm.is_file() {
-            std::fs::remove_file(&wasm).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", wasm.display())))?;
-        }
-        let left = library_versions(&root, &library);
-        if left.is_empty() {
-            let _ = std::fs::remove_dir(&folder);
-        }
-        Ok(LibraryRemoved { library, version, left })
+        let places = crate::libraries::places(catalogue);
+        let mut left = crate::libraries::installed_versions(&places, &library);
+        left.extend(library_versions(&root, &library));
+        left.sort_unstable();
+        left.dedup();
+        Ok(LibraryRemoved { library, version, uninstalled, removed_from_folder, kept, left })
     }
 }
 

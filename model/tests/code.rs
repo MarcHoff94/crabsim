@@ -144,21 +144,35 @@ fn a_model_without_code_builds_as_ever() {
 fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     let mut file = every_nth();
     file["libraries"] = json!({ "sorting": 2, "routing_v": 1 });
-    file["requests"] = json!([{ "id": "r1", "reason": "share it", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 3 } }]);
+    file["requests"] = json!([
+        { "id": "r1", "reason": "share it", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 3 } },
+        { "id": "r2", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } }
+    ]);
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.library_version("sorting"), Some(2));
     assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: "routing".into(), library: "sorting".into(), version: 3 }));
+    assert_eq!(model.requests[1].use_library, Some(crabsim_model::UseLibrary { library: "conveyors".into(), version: 4 }));
     let saved = model.save();
     assert_eq!(load(&saved).unwrap(), model);
     assert!(saved.contains("\"libraries\""), "{saved}");
 
     file["libraries"] = json!({ "Sorting": 1, "fine": 0 });
     file["requests"][0]["publish"]["version"] = json!(0);
+    file["requests"][1]["use_library"]["version"] = json!(0);
     let problems = messages(&load(&file.to_string()).unwrap_err());
-    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("a use_library entry has")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("`Sorting` isn't a library's name")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("library `fine` needs the version")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("a publish entry has")), "{problems:?}");
+
+    // A use_library entry names a library by its name, as `libraries` does.
+    file["libraries"] = json!({ "sorting": 2 });
+    file["requests"][0]["publish"]["version"] = json!(3);
+    file["requests"][1]["use_library"] = json!({ "library": "Conveyors", "version": 4 });
+    let problems = messages(&load(&file.to_string()).unwrap_err());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("a use_library entry has"), "{problems:?}");
 }
 
 #[test]

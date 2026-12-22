@@ -878,8 +878,8 @@ impl Operation for AdoptModel {
             }
             None => crate::history::forget(catalogue, &input.path),
         }
-        let problems = crabsim_model::load(&text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
-        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash: crate::edit::model_hash(&text), problems })
+        let problems = crate::libraries::load(catalogue, &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
+        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash: crate::edit::model_hash(catalogue, &text), problems })
     }
 }
 

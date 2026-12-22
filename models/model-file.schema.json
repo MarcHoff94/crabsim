@@ -1911,6 +1911,10 @@
           "description": "A module of the agent's own model's code to publish as a version of a library, which accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.",
           "$ref": "#/$defs/PublishFile"
         },
+        "use_library": {
+          "description": "A library version the request asks the model to use (ADR 0040), which accepting the request does: added to `libraries`, or upgraded to from the version in use, the moves it recorded rewriting the model's lines.",
+          "$ref": "#/$defs/UseLibraryFile"
+        },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
@@ -2087,6 +2091,28 @@
       "additionalProperties": false,
       "required": [
         "module",
+        "library",
+        "version"
+      ]
+    },
+    "UseLibraryFile": {
+      "description": "A request's use_library entry (ADR 0040): a library at a version for the model to use.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "version": {
+          "description": "The version to use.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
         "library",
         "version"
       ]

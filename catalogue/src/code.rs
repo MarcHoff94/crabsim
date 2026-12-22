@@ -38,7 +38,7 @@ pub struct GetCodeInput {
     pub file: Option<String>,
     /// With `file`, the first line to give, from 1.
     pub from_line: Option<usize>,
-    /// A library's.
+    /// A library's, with `path`: one the model uses.
     pub version: Option<u32>,
 }
 
@@ -101,7 +101,7 @@ pub struct GetCodeOutput {
 
 impl Operation for GetCode {
     const NAME: &'static str = "get_code";
-    const DESCRIPTION: &'static str = "Gives the user code in `code/`: each WebAssembly module with its SHA-256, its hook functions with their parameters, why crabsim can't run it if so, and its source files. With `module` and `file`, a source file's text, 64 KB at a time from `from_line`. With `path`, a model file, its own code first (`own`), read only by the user and the agent holding its claim. Libraries (`code/lib/`) come last with their `version`, read by all. Writing it: model_file_format topic `code`.";
+    const DESCRIPTION: &'static str = "Gives the user code in `code/`: each WebAssembly module with its SHA-256, its hook functions with their parameters, why crabsim can't run it if so, and its source files. With `module` and `file`, a source file's text, 64 KB at a time from `from_line`. With `path`, a model file, its own code first (`own`), read only by the user and the agent holding its claim, and the code of the libraries it uses last, with their `version`. Writing it: model_file_format topic `code`.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetCodeInput;
     type Output = GetCodeOutput;
@@ -112,44 +112,64 @@ impl Operation for GetCode {
             plain_name(module)?;
         }
         // The model's own code, which only its claim's holder and the user read.
+        let mut not_yours: Option<OperationError> = None;
         let own = match &input.path {
-            Some(path) => {
-                crate::code_files::may_read(catalogue, path)?;
-                let relative = crabsim_model::model_code_folder(path);
-                Some((catalogue.folder().subfolder(&relative)?, relative))
-            }
+            Some(path) => match crate::code_files::may_read(catalogue, path) {
+                Ok(()) => {
+                    let relative = crabsim_model::model_code_folder(path);
+                    Some((catalogue.folder().subfolder(&relative)?, relative))
+                }
+                Err(error) => {
+                    not_yours = Some(error);
+                    None
+                }
+            },
             None => None,
         };
         let own_names = own.as_ref().map_or_else(Vec::new, |(own, _)| module_names(own, false));
+        // The libraries the model uses that hold code, and only those (ADR 0040).
+        let libraries = match &input.path {
+            Some(path) => used_libraries(catalogue, path)?,
+            None => Vec::new(),
+        };
+        // Without the claim, an agent reads only a library the model uses, which is everyone's.
+        if let Some(error) = not_yours
+            && !input.module.as_ref().is_some_and(|module| libraries.iter().any(|library| library.name == *module))
+        {
+            return Err(error);
+        }
         if let Some(file) = &input.file {
             let Some(module) = &input.module else {
                 return Err(OperationError::invalid_input("give the `module` whose source `file` is"));
             };
-            let place = match (&own, input.version) {
-                (_, Some(version)) => format!("{}/v{version}", crabsim_model::library_folder(module)),
-                (Some((_, relative)), None) if own_names.contains(module) => relative.clone(),
-                _ => CODE_FOLDER.to_string(),
-            };
-            if input.version.is_some() {
-                let place = place.rsplit_once('/').map_or(place.clone(), |(folder, _)| folder.to_string());
-                let version = format!("v{}", input.version.unwrap_or_default());
-                let mut text = source_text(catalogue, &place, &version, file, input.from_line.unwrap_or(1))?;
+            if let Some(library) = libraries.iter().find(|library| library.name == *module && input.version.is_none_or(|asked| asked == library.version)) {
+                let (place, folder) = library.sources();
+                let mut text = source_text(catalogue, &place, &folder, file, input.from_line.unwrap_or(1))?;
                 text.module = module.clone();
                 return Ok(GetCodeOutput { modules: Vec::new(), source: Some(text) });
             }
+            if let Some(version) = input.version {
+                return Err(OperationError::not_found(format!("the model uses no library `{module}` version {version}: give the model's `path`, and get_code lists the libraries it uses")));
+            }
+            let place = match &own {
+                Some((_, relative)) if own_names.contains(module) => relative.clone(),
+                _ => CODE_FOLDER.to_string(),
+            };
             return Ok(GetCodeOutput { modules: Vec::new(), source: Some(source_text(catalogue, &place, module, file, input.from_line.unwrap_or(1))?) });
         }
-        let root = catalogue.folder().root();
         let mut names: Vec<(String, bool)> = own_names.iter().map(|name| (name.clone(), true)).collect();
         names.extend(module_names(&folder, true).into_iter().filter(|name| !own_names.contains(name)).map(|name| (name, false)));
-        let mut libraries: Vec<(String, u32)> =
-            crate::code_files::libraries(root).into_iter().flat_map(|library| crate::code_files::library_versions(root, &library).into_iter().map(move |version| (library.clone(), version))).collect();
+        let mut libraries = libraries;
         if let Some(module) = &input.module {
             names.retain(|(name, _)| name == module && input.version.is_none());
-            libraries.retain(|(library, version)| library == module && input.version.is_none_or(|asked| asked == *version));
+            libraries.retain(|library| library.name == *module && input.version.is_none_or(|asked| asked == library.version));
             if names.is_empty() && libraries.is_empty() {
-                let all: Vec<String> = own_names.iter().cloned().chain(module_names(&folder, true)).chain(crate::code_files::libraries(root)).collect();
-                return Err(OperationError::not_found(format!("there is no module or library `{module}`{}: {}", input.version.map(|version| format!(" version {version}")).unwrap_or_default(), listed(&all))));
+                let all: Vec<String> = own_names.iter().cloned().chain(module_names(&folder, true)).collect();
+                return Err(OperationError::not_found(format!(
+                    "there is no module `{module}`{}, nor a library of that name the model uses: {}",
+                    input.version.map(|version| format!(" version {version}")).unwrap_or_default(),
+                    listed(&all)
+                )));
             }
         }
         let mut modules: Vec<CodeModule> = names
@@ -159,9 +179,45 @@ impl Operation for GetCode {
                 CodeModule { own: *mine, ..describe_module(at, name) }
             })
             .collect();
-        modules.extend(libraries.iter().map(|(library, version)| describe_library(root, library, *version)));
+        let root = catalogue.folder().root();
+        modules.extend(libraries.iter().map(|library| describe_library(root, library)));
         Ok(GetCodeOutput { modules, source: None })
     }
+}
+
+/// A library version a model uses that holds code, and where it is.
+struct UsedLibrary {
+    name: String,
+    version: u32,
+    /// Its version folder, relative to the models folder: `libraries/<name>/v<N>`, or phase 4's
+    /// `code/lib/<name>`, which holds `v<N>.wasm` and the sources in `v<N>/`.
+    place: String,
+    phase_4: bool,
+}
+
+impl UsedLibrary {
+    /// The folder its sources are in, as `source_text` takes it: a place and a folder in it.
+    fn sources(&self) -> (String, String) {
+        if self.phase_4 { (self.place.clone(), format!("v{}", self.version)) } else { (self.place.clone(), self.name.clone()) }
+    }
+}
+
+/// The libraries holding code that the model at `path` uses, and those they build on.
+fn used_libraries(catalogue: &Catalogue, path: &str) -> Result<Vec<UsedLibrary>, OperationError> {
+    let (_, text) = crate::model_files::read_file(catalogue, path)?;
+    let (model, _) = crate::libraries::load_what_can_be_read(catalogue, &text);
+    let root = catalogue.folder().root();
+    Ok(model
+        .linked
+        .iter()
+        .filter(|linked| !linked.library.code.is_empty())
+        .filter_map(|linked| {
+            let place = linked.folder.strip_prefix(root).ok()?;
+            let place = place.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+            let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+            Some(UsedLibrary { name: linked.library.name.clone(), version: linked.library.version, place, phase_4 })
+        })
+        .collect())
 }
 
 /// Refuses a module name that isn't one plain name.
@@ -200,18 +256,18 @@ fn module_names(folder: &Path, shared: bool) -> Vec<String> {
 }
 
 /// A library's version, as a module named as the library.
-fn describe_library(root: &Path, library: &str, version: u32) -> CodeModule {
-    let folder = root.join(crabsim_model::library_folder(library));
-    let mut described = describe_module(&folder, &format!("v{version}"));
-    described.module = library.to_string();
-    described.version = Some(version);
+fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
+    let (place, folder) = library.sources();
+    let mut described = describe_module(&root.join(&place), &folder);
+    described.module = library.name.clone();
+    described.version = Some(library.version);
     for function in &mut described.functions {
         if let Some((_, name)) = function.function.split_once('.') {
-            function.function = format!("{library}.{name}");
+            function.function = format!("{}.{name}", library.name);
         }
     }
-    if described.hash.is_none() {
-        described.problem = Some(format!("not built yet: building the code of a model naming it builds it ({})", crabsim_model::library_wasm(library, version)));
+    if described.hash.is_none() && described.problem.is_some() {
+        described.problem = Some(format!("not built yet: building the code of a model using it builds it ({place})"));
     }
     described
 }

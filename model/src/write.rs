@@ -213,6 +213,9 @@ fn request(request: &crate::Request) -> Value {
     if let Some(publish) = &request.publish {
         fields.insert("publish".into(), json!({ "module": publish.module, "library": publish.library, "version": publish.version }));
     }
+    if let Some(using) = &request.use_library {
+        fields.insert("use_library".into(), json!({ "library": using.library, "version": using.version }));
+    }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));
     }

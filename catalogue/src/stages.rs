@@ -115,7 +115,7 @@ fn checks(catalogue: &Catalogue, key: &str, stage: CheckStage) -> Result<Checks,
         }
         let first = check[0];
         let at = check.iter().filter_map(|row| row.8.clone()).max();
-        checks.finished = Some(Finished { runs: check.iter().map(|row| row.0.clone()).collect(), model: crabsim_model::load(&first.3).ok(), change: first.7, at, verdicts, judged_by });
+        checks.finished = Some(Finished { runs: check.iter().map(|row| row.0.clone()).collect(), model: crate::libraries::load(catalogue, &first.3).ok(), change: first.7, at, verdicts, judged_by });
     }
     Ok(checks)
 }
@@ -381,6 +381,8 @@ pub struct RequestStatus {
     pub restatement: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<crabsim_model::Publish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_library: Option<crabsim_model::UseLibrary>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
     /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
     /// not_met_yet otherwise.
@@ -463,9 +465,9 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
     let (_, text) = read_file(catalogue, path)?;
     crate::editing::note_read(catalogue, path, &text);
     let key = crate::editing::key_of(catalogue, path)?;
-    let (model, problems) = crabsim_model::load_what_can_be_read(&text);
+    let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, &text);
     check_show(&model, path, show)?;
-    let hash = crate::edit::model_hash(&text);
+    let hash = crate::edit::model_hash(catalogue, &text);
     let part = problems.is_empty().then(|| model_part(&model));
     let mut stages = Vec::new();
     for stage in [CheckStage::Verification, CheckStage::Validation] {
@@ -579,6 +581,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 agent: request.agent.clone(),
                 restatement: request.restatement.clone(),
                 publish: request.publish.clone(),
+                use_library: request.use_library.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),

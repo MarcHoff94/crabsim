@@ -164,6 +164,10 @@ pub struct Request {
     /// A module of the agent's own model's code the request asks the user to publish as a
     /// version of a library, which accepting it does (spec issue 156, PR 3b-3).
     pub publish: Option<Publish>,
+    /// A library version the request asks the user to have the model use, adding it or moving
+    /// to it from the version in use, which accepting the request does (ADR 0040, spec issue
+    /// 339, PR A1).
+    pub use_library: Option<UseLibrary>,
 }
 
 // Publishing a module of a model's own code as a version of a library that every model may
@@ -172,6 +176,14 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Publish {
     pub module: String,
+    pub library: String,
+    pub version: u32,
+}
+
+// Using a library at a version (ADR 0040): added to the model's `libraries`, or upgraded to from
+// the version it uses, its recorded moves rewriting the model. Plain comments, as `Publish`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct UseLibrary {
     pub library: String,
     pub version: u32,
 }

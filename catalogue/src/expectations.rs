@@ -206,7 +206,7 @@ const FEW: usize = 10;
 
 /// Every expectation of the model a run used, judged on the observations that ran to their end.
 pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, deterministic: bool, length: SimTime) -> Result<Vec<ExpectationResults>, OperationError> {
-    let Ok(model) = crabsim_model::load(model_text) else {
+    let Ok(model) = crate::libraries::load_ran(connection, model_text) else {
         return Ok(Vec::new());
     };
     if model.lines().is_empty() {

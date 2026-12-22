@@ -1264,12 +1264,18 @@ fn folder_of(path: &std::path::Path) -> PathBuf {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf()
 }
 
+/// Where a headless run of the model file at `path` finds the libraries it uses (ADR 0040): the
+/// `libraries/` beside it, then those installed in crabsim's home.
+fn library_places(path: &std::path::Path) -> crabsim_model::LibraryPlaces {
+    crabsim_model::LibraryPlaces::new(folder_of(path)).and_installed(crabsim_catalogue::installed_libraries(&crabsim_catalogue::default_home()))
+}
+
 /// The model in the file at `path`, with its code from the `code/` folder beside it, or every
 /// problem with reading it.
 fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Model, ModelDescription), Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("it can't be read: {error}")])?;
     let say = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let model = crabsim_model::load(&text).map_err(say)?;
+    let model = crabsim_model::load_with_libraries(&text, &library_places(path)).map_err(say)?;
     let mut options = crabsim_model::crabsim_code::Options::default();
     if let Some(log) = log {
         options.log = Some(std::sync::Arc::new(move |line: &crabsim_model::crabsim_code::LogLine| {
@@ -1283,7 +1289,7 @@ fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Mo
 
 /// The code modules the model at `path` names, with their hashes, for the record of what ran.
 fn model_code(path: &std::path::Path) -> Vec<(String, String)> {
-    let Some(model) = std::fs::read_to_string(path).ok().and_then(|text| crabsim_model::load(&text).ok()) else { return Vec::new() };
+    let Some(model) = std::fs::read_to_string(path).ok().and_then(|text| crabsim_model::load_with_libraries(&text, &library_places(path)).ok()) else { return Vec::new() };
     let (library, _) = model.load_code(&folder_of(path), file_name_of(path).as_deref());
     library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect()
 }

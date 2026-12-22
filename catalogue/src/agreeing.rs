@@ -163,7 +163,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if others(was) != others(now) {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
-        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone());
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone());
         if content(was) != content(now) || !same_drafts(before, was, after, now) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
@@ -182,6 +182,11 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if now.thread.iter().any(|said| said.by != me || said.answer.is_some()) {
             touched.push(format!("writes what the user said into the thread of `{}`", now.id));
         }
+    }
+    // Which libraries a model uses, and at which versions, changes only by the user's accepting a
+    // request (ADR 0040), since an upgrade rewrites the model.
+    if before.libraries != after.libraries {
+        touched.push("changes the libraries the model uses, which only the user's accepting a request with `use_library` does".to_string());
     }
     touched
 }
@@ -356,11 +361,15 @@ pub struct AnswerRequestOutput {
     /// The library version accepting it published, for a request to publish one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<crate::code_files::Published>,
+    /// The library version accepting it made the model use, for a request with `use_library`:
+    /// the model was rewritten, so an agent holding it reads it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_used: Option<crabsim_model::UseLibrary>,
 }
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const USER_ONLY: bool = true;
@@ -374,7 +383,7 @@ impl Operation for AnswerRequest {
         // The agent holding the file waits for the answer, so it needn't be taken from it.
         let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
         let (file, text) = read_file(catalogue, &input.path)?;
-        let mut model = crabsim_model::load(&text).map_err(|problems| {
+        let mut model = crate::libraries::load(catalogue, &text).map_err(|problems| {
             let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &problems);
             error.message = format!("{}, so its requests can't be answered: fix it first", error.message);
             error
@@ -383,7 +392,15 @@ impl Operation for AnswerRequest {
         // Accepting a request to publish publishes before the file is saved, so a version that can't
         // be published leaves the request waiting.
         let publish = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.publish.clone());
+        let use_library = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.use_library.clone());
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
+        let library_used = match (&use_library, input.answer) {
+            (Some(using), Answer::Accept) => {
+                crate::libraries::start_using(catalogue, &mut model, using)?;
+                Some(using.clone())
+            }
+            _ => None,
+        };
         let published = match (&publish, input.answer) {
             (Some(publish), Answer::Accept) => Some(crate::code_files::publish(catalogue, &input.path, publish)?),
             _ => None,
@@ -392,7 +409,10 @@ impl Operation for AnswerRequest {
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
         editing.record(&edited);
-        editing.carry_claim(&before_hash, &after_hash);
+        // Using a library rewrites the model, so it is a change the agent reads (ADR 0040).
+        if library_used.is_none() {
+            editing.carry_claim(&before_hash, &after_hash);
+        }
         let comment = input.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());
         let wording = match (input.answer, comment) {
             (Answer::Accept, _) => format!("accept the request {}", input.request),
@@ -411,6 +431,7 @@ impl Operation for AnswerRequest {
             agreed: request.lines().map(|line| line.id.clone()).filter(|id| request.state == RequestState::Accepted && agreed_now.contains(id)).collect(),
             taken_out: agreed_before.into_iter().filter(|id| !agreed_now.contains(id)).collect(),
             published,
+            library_used,
         })
     }
 }

@@ -162,7 +162,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 51, "{listed}");
+    assert_eq!(tools.len(), 52, "{listed}");
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
@@ -347,8 +347,10 @@ fn the_tool_lists_size() {
 /// 62.1 KB of 2026-12-09, after specs 251 and 258 added drafts, `full` and `all`, which make
 /// answers smaller but the list larger. The stacks merged on 2026-12-09 took it to 72,000, and
 /// spec issue 156's debugging tools (PR 3c-1) to 73,700, about 1,700 bytes more, as Marcus agreed, and its line breakpoints
-/// (PR 3c-2) to 74,500. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 74_500;
+/// (PR 3c-2) to 74,500. Libraries (spec issue 339, PR A1) added `get_library` and add_request's
+/// `use_library`, about 1,200 bytes, as #339 says the budget rises by what the new tools measure.
+/// Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 75_700;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

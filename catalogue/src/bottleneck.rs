@@ -224,7 +224,7 @@ pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text:
                 shares.working_full = shares.working;
             }
         }
-        let connections: Vec<(String, String)> = crabsim_model::load(model_text)
+        let connections: Vec<(String, String)> = crate::libraries::load_ran(connection, model_text)
             .map(|model| {
                 model.instances.iter().flat_map(|instance| model.successors(&instance.name).into_iter().map(|to| (instance.name.clone(), to.to_string()))).collect()
             })

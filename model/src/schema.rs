@@ -102,6 +102,18 @@ pub struct RunSettingsFile {
     pub observations: Option<u32>,
 }
 
+/// A request's use_library entry (ADR 0040): a library at a version for the model to use.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseLibraryFile {
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+    /// The version to use.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+}
+
 /// A request's publish entry (spec issue 156): a module of the model's own code to publish as a
 /// library's version.
 #[derive(JsonSchema)]
@@ -233,6 +245,10 @@ pub struct RequestFile {
     /// A module of the agent's own model's code to publish as a version of a library, which
     /// accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.
     pub publish: Option<PublishFile>,
+    /// A library version the request asks the model to use (ADR 0040), which accepting the
+    /// request does: added to `libraries`, or upgraded to from the version in use, the moves it
+    /// recorded rewriting the model's lines.
+    pub use_library: Option<UseLibraryFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]

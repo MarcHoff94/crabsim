@@ -21,7 +21,7 @@ pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIB
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
+pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;

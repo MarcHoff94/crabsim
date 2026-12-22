@@ -44,7 +44,7 @@ const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "clas
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-const REQUEST: [&str; 11] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "expectations", "accepted"];
+const REQUEST: [&str; 12] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "use_library", "expectations", "accepted"];
 const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
@@ -516,6 +516,9 @@ impl Reader {
         if let Some(value) = fields.get("publish") {
             request.publish = self.publish(&format!("{pointer}/publish"), value, name);
         }
+        if let Some(value) = fields.get("use_library") {
+            request.use_library = self.use_library(&format!("{pointer}/use_library"), value, name);
+        }
         match fields.get("thread") {
             None => {}
             Some(Value::Array(thread)) => {
@@ -656,6 +659,20 @@ impl Reader {
             }
             _ => {
                 self.problem(pointer.to_string(), name, "a publish entry has `module`, the model's own module, `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                None
+            }
+        }
+    }
+
+    /// What library version a request asks the model to use.
+    fn use_library(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::UseLibrary> {
+        let fields = self.object(value, pointer, name, "a use_library entry", &["library", "version"])?;
+        let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
+        let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
+        match (library, version) {
+            (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32 }),
+            _ => {
+                self.problem(pointer.to_string(), name, "a use_library entry has `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
                 None
             }
         }

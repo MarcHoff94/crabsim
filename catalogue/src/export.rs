@@ -490,7 +490,7 @@ impl Operation for ExportModel {
             _ => return Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
         };
         let (what, text) = model_text(catalogue, input.path, input.run)?;
-        let model = crabsim_model::load(&text).map_err(|problems| {
+        let model = crate::libraries::load(catalogue, &text).map_err(|problems| {
             let mut error = OperationError::invalid_model(&what, &problems);
             error.message += ", so it can't be exported: fix it first";
             error

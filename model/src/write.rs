@@ -16,8 +16,13 @@ pub(crate) fn write(model: &Model) -> String {
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
     }
-    if !model.classes.is_empty() {
-        file.insert("classes".into(), Value::Array(model.classes.iter().map(class).collect()));
+    // A library's classes are the library's: the file names the library in `libraries`.
+    if model.own_classes().next().is_some() {
+        file.insert("classes".into(), Value::Array(model.own_classes().map(class).collect()));
+    }
+    let folders = model.kept_folders();
+    if !folders.is_empty() {
+        file.insert("folders".into(), json!(folders));
     }
     file.insert("instances".into(), Value::Array(model.instances.iter().map(instance).collect()));
     if !model.connections.is_empty() {
@@ -44,7 +49,24 @@ pub(crate) fn write(model: &Model) -> String {
         file.insert("hooks".into(), Value::Object(hooks));
     }
     if !model.libraries.is_empty() {
-        file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
+        let choices = &model.version_choices;
+        let entry = |name: &String, version: &u32| {
+            let kept = choices.kept.iter().find(|(library, _)| library == name).map(|(_, kept)| kept);
+            let uses = choices.uses.iter().find(|(library, _)| library == name).map(|(_, uses)| uses);
+            if kept.is_none() && uses.is_none() {
+                return json!(version);
+            }
+            let mut fields = Map::new();
+            fields.insert("version".into(), json!(version));
+            if let Some(kept) = kept {
+                fields.insert("kept".into(), json!(kept));
+            }
+            if let Some(uses) = uses {
+                fields.insert("uses".into(), Value::Object(uses.iter().map(|(library, version)| (library.clone(), json!(version))).collect()));
+            }
+            Value::Object(fields)
+        };
+        file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), entry(name, version))).collect()));
     }
     if !model.stages.is_empty() {
         let mut stages = Map::new();
@@ -65,6 +87,43 @@ pub(crate) fn write(model: &Model) -> String {
         file.insert("expectations".into(), Value::Array(model.expectations.iter().map(expectation).collect()));
     }
     let mut text = serde_json::to_string_pretty(&Value::Object(file)).expect("a model always serialises");
+    text.push('\n');
+    text
+}
+
+/// A library file in its one canonical form (ADR 0040, spec issue 339, PR M2): its fields in the
+/// order the format lists them, empty lists left out, classes as a model file writes them.
+pub(crate) fn write_library(library: &crate::Library) -> String {
+    let mut file = Map::new();
+    if let Some(schema) = &library.schema {
+        file.insert("$schema".into(), json!(schema));
+    }
+    file.insert("format_version".into(), json!(crate::LIBRARY_FORMAT_VERSION));
+    file.insert("name".into(), json!(library.name));
+    file.insert("version".into(), json!(library.version));
+    if let Some(description) = &library.description {
+        file.insert("description".into(), json!(description));
+    }
+    if let Some(crabsim) = &library.crabsim {
+        file.insert("crabsim".into(), json!(crabsim));
+    }
+    if !library.libraries.is_empty() {
+        file.insert("libraries".into(), Value::Object(library.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
+    }
+    let folders = library.kept_folders();
+    if !folders.is_empty() {
+        file.insert("folders".into(), json!(folders));
+    }
+    if !library.classes.is_empty() {
+        file.insert("classes".into(), Value::Array(library.classes.iter().map(class).collect()));
+    }
+    if !library.code.is_empty() {
+        file.insert("code".into(), json!(library.code));
+    }
+    if !library.moves.is_empty() {
+        file.insert("moves".into(), Value::Array(library.moves.iter().map(|step| json!({ "from": step.from, "to": step.to })).collect()));
+    }
+    let mut text = serde_json::to_string_pretty(&Value::Object(file)).expect("a library always serialises");
     text.push('\n');
     text
 }
@@ -153,6 +212,9 @@ fn request(request: &crate::Request) -> Value {
     }
     if let Some(publish) = &request.publish {
         fields.insert("publish".into(), json!({ "module": publish.module, "library": publish.library, "version": publish.version }));
+    }
+    if let Some(using) = &request.use_library {
+        fields.insert("use_library".into(), json!({ "library": using.library, "version": using.version }));
     }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));
@@ -555,14 +617,20 @@ pub(crate) fn code_hook(hook: &crate::CodeHook) -> Value {
     Value::Object(fields)
 }
 
-/// An observer (ADR 0038), its entries canonical.
+/// An observer (ADR 0038 amended): its rows in their order, each a call or `"off"`.
 pub(crate) fn change_hook(hook: &crate::ChangeHook) -> Value {
-    let mut fields = Map::new();
-    fields.insert("code".into(), code_call(&hook.code));
-    if let Some(when) = &hook.when {
-        fields.insert("when".into(), json!(when.iter().map(crate::observe::Entry::text).collect::<Vec<_>>()));
-    }
-    Value::Object(fields)
+    Value::Object(
+        hook.rows
+            .iter()
+            .map(|row| {
+                let value = match &row.call {
+                    crate::RowCall::Code(call) => code_call(call),
+                    crate::RowCall::Off => Value::String("off".into()),
+                };
+                (row.attribute.clone(), value)
+            })
+            .collect(),
+    )
 }
 
 fn time_distribution(distribution: &TimeDistribution) -> Value {

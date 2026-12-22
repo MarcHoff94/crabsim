@@ -498,7 +498,7 @@ impl Operation for DescribeModel {
 
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
         let (_, text) = model_text(catalogue, input.path, input.run)?;
-        let (model, problems) = crabsim_model::load_what_can_be_read(&text);
+        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, &text);
         Ok(describe(&model, &problems))
     }
 }
@@ -1088,7 +1088,7 @@ impl Operation for QueryModel {
     fn run(catalogue: &Catalogue, input: QueryModelInput) -> Result<QueryModelOutput, OperationError> {
         let run = input.run.clone();
         let (what, text) = model_text(catalogue, input.path, input.run)?;
-        let model = crabsim_model::load(&text).map_err(|problems| {
+        let model = crate::libraries::load(catalogue, &text).map_err(|problems| {
             let mut error = OperationError::invalid_model(&what, &problems);
             error.message += ", so its structure can't be queried: describe_model sums it up anyway";
             error

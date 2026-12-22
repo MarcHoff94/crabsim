@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 13;
+const TABLES_VERSION: i64 = 14;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -120,6 +120,13 @@ CREATE TABLE IF NOT EXISTS code_modules (
     hash TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS code_modules_by_run ON code_modules (run);
+CREATE TABLE IF NOT EXISTS run_libraries (
+    run TEXT NOT NULL,
+    library TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    needed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS run_libraries_by_run ON run_libraries (run);
 CREATE TABLE IF NOT EXISTS performance (
     run TEXT NOT NULL,
     observation INTEGER NOT NULL,
@@ -274,6 +281,14 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Every library version a stored run used (ADR 0040), each once: the models folder keeps
+    /// their copies.
+    pub(crate) fn run_libraries(&self) -> rusqlite::Result<Vec<(String, u32)>> {
+        let mut statement = self.connection.prepare("SELECT DISTINCT library, version FROM run_libraries ORDER BY library, version")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)))?;
+        rows.collect()
     }
 
     pub fn connection(&self) -> &Connection {

@@ -32,14 +32,19 @@ pub(crate) struct Broken {
     pub class_parents: HashSet<usize>,
     /// Attributes of classes that were there but couldn't be read.
     pub class_attributes: HashSet<(usize, &'static str)>,
+    /// Folders, by index, that weren't text.
+    pub folders: HashSet<usize>,
+    /// A library's code modules and moves, by index, that couldn't be read.
+    pub code: HashSet<usize>,
+    pub moves: HashSet<usize>,
 }
 
-const TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "description", "classes", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
+const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
 /// An agreed line's fields, and `state` and `question`, which files written before requests held
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-const REQUEST: [&str; 11] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "expectations", "accepted"];
+const REQUEST: [&str; 12] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "use_library", "expectations", "accepted"];
 const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
@@ -96,10 +101,37 @@ const ATTRIBUTES: [&str; 48] = [
     "on_exit",
     "on_change",
 ];
+/// Why an observer in the first form, `{"code": …, "when": […]}`, isn't read: the table it would
+/// be, with its own function on the attributes it watched.
+fn first_form_message(fields: &Map<String, Value>) -> String {
+    let call = fields.get("code").cloned().unwrap_or_else(|| serde_json::json!({ "function": "<module>.<function>", "with": {} }));
+    let rows: Map<String, Value> = crate::observe::first_form_attributes(fields.get("when")).into_iter().map(|attribute| (attribute, call.clone())).collect();
+    format!(
+        "this observer is in its first form, `code` with `when`, which crabsim no longer reads: `on_change` is a table from each attribute it observes to the function it calls, such as {}. Each row calls at every change of its attribute, giving the function the old and new value as a `Change<T>` parameter; a state is an attribute of its own, yes or no (`failed`, `blocked`), and conditions such as `mus >= 3` are compared in the function. syntax on_change shows the form",
+        Value::Object(rows)
+    )
+}
+
 /// The kinds of segment a path has (ADR 0024).
 const SEGMENTS: [&str; 4] = ["straight", "arc", "transition", "helix"];
 /// The values a Source can change for the MUs it makes.
 const MU_VALUES: [&str; 4] = ["length", "width", "booking_point", "work_plan"];
+
+/// A library file's fields (ADR 0040, spec issue 339, PR M2).
+const LIBRARY_TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "folders", "classes", "code", "moves"];
+
+/// Reads a library file as far as it can, with every problem in its shape.
+pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>, Broken) {
+    let mut reader = Reader::default();
+    let library = match serde_json::from_str::<Value>(text) {
+        Ok(value) => reader.library(&value),
+        Err(error) => {
+            reader.problem(String::new(), None, format!("this isn't JSON: {error}"));
+            crate::library::Library::default()
+        }
+    };
+    (library, reader.problems, reader.broken)
+}
 
 pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
     let mut reader = Reader::default();
@@ -207,12 +239,135 @@ impl Reader {
         for key in fields.keys().filter(|key| !known.contains(&key.as_str())) {
             let guess = crate::suggest::did_you_mean(key, known.iter().copied());
             let message = match what {
-                "attributes" => format!("unknown attribute `{key}`{guess}"),
+                "attributes" => crate::observe::read_only_problem(key).unwrap_or_else(|| format!("unknown attribute `{key}`{guess}")),
                 _ => format!("unknown field `{key}` in {what}{guess}"),
             };
             self.problem(format!("{pointer}/{}", escape(key)), name, message);
         }
         Some(fields)
+    }
+
+    /// The folders a file keeps (ADR 0040), each a path; one that isn't text left empty and noted.
+    fn folders(&mut self, value: Option<&Value>) -> Vec<String> {
+        match value {
+            None => Vec::new(),
+            Some(Value::Array(folders)) => folders
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    self.text(value, &format!("/folders/{index}"), None).unwrap_or_else(|| {
+                        self.broken.folders.insert(index);
+                        String::new()
+                    })
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/folders".into(), None, "`folders` should be a list of folders' paths, such as [\"Welding/Robots\"]");
+                Vec::new()
+            }
+        }
+    }
+
+    /// A library file (ADR 0040, spec issue 339, PR M2): its classes read as a model file's are.
+    fn library(&mut self, value: &Value) -> crate::library::Library {
+        use crate::library::{Library, Move, LIBRARY_FORMAT_VERSION};
+        let mut library = Library::default();
+        let Some(fields) = self.object(value, "", None, "a library file", &LIBRARY_TOP_LEVEL) else {
+            return library;
+        };
+        match fields.get("format_version") {
+            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads library files of version {LIBRARY_FORMAT_VERSION}")),
+            Some(version) if version.as_u64() == Some(LIBRARY_FORMAT_VERSION) => {}
+            Some(version) => self.problem(
+                "/format_version".into(),
+                None,
+                format!("library file format version {version} isn't supported: this crabsim reads version {LIBRARY_FORMAT_VERSION}"),
+            ),
+        }
+        library.schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
+        match fields.get("name").map(Value::as_str) {
+            None => self.problem(String::new(), None, "`name` is missing: the library's name, such as \"conveyors\""),
+            Some(Some(name)) if crate::is_library_name(name) => library.name = name.to_owned(),
+            Some(_) => self.problem("/name".into(), None, "a library's name is lowercase letters, digits and underscores, starting with a letter, such as \"conveyors\""),
+        }
+        match fields.get("version") {
+            None => self.problem(String::new(), None, "`version` is missing: the library's version, a whole number from 1"),
+            Some(version) => match version.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)) {
+                Some(version) => library.version = version as u32,
+                None => self.problem("/version".into(), None, "a library's version is a whole number from 1"),
+            },
+        }
+        library.description = fields.get("description").and_then(|value| self.text(value, "/description", None));
+        library.crabsim = fields.get("crabsim").and_then(|value| self.text(value, "/crabsim", None));
+        if let Some(value) = fields.get("libraries") {
+            library.libraries = self.libraries(value, false).0;
+        }
+        library.folders = self.folders(fields.get("folders"));
+        library.classes = match fields.get("classes") {
+            None => Vec::new(),
+            Some(Value::Array(classes)) => classes.iter().enumerate().map(|(index, value)| self.class(index, value)).collect(),
+            Some(_) => {
+                self.problem("/classes".into(), None, "`classes` should be a list");
+                Vec::new()
+            }
+        };
+        library.code = match fields.get("code") {
+            None => Vec::new(),
+            Some(Value::Array(modules)) => modules
+                .iter()
+                .enumerate()
+                .map(|(index, value)| match value.as_str() {
+                    Some(module) if crate::is_library_name(module) => module.to_owned(),
+                    _ => {
+                        self.problem(format!("/code/{index}"), None, "a code module's name is lowercase letters, digits and `_`, starting with a letter, such as \"routing\"");
+                        self.broken.code.insert(index);
+                        String::new()
+                    }
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/code".into(), None, "`code` should be a list of the library's code modules, such as [\"routing\"]");
+                Vec::new()
+            }
+        };
+        library.moves = match fields.get("moves") {
+            None => Vec::new(),
+            Some(Value::Array(moves)) => moves
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let pointer = format!("/moves/{index}");
+                    let Some(fields) = self.object(value, &pointer, None, "a move", &["from", "to"]) else {
+                        self.broken.moves.insert(index);
+                        return Move::default();
+                    };
+                    let mut end = |key: &str| match fields.get(key).map(Value::as_str) {
+                        Some(Some(path)) => Some(path.to_owned()),
+                        Some(None) => {
+                            self.problem(format!("{pointer}/{key}"), None, "this should be a class's path");
+                            None
+                        }
+                        None => {
+                            self.problem(pointer.clone(), None, format!("`{key}` is missing: a move says the class's path `from` the version before and `to` in this one"));
+                            None
+                        }
+                    };
+                    let (from, to) = (end("from"), end("to"));
+                    match (from, to) {
+                        (Some(from), Some(to)) => Move { from, to },
+                        _ => {
+                            self.broken.moves.insert(index);
+                            Move::default()
+                        }
+                    }
+                })
+                .collect(),
+            Some(_) => {
+                self.problem("/moves".into(), None, "`moves` should be a list of the classes moved or renamed since the version before, such as [{\"from\": \"Arm\", \"to\": \"Robots/Arm\"}]");
+                Vec::new()
+            }
+        };
+        library
     }
 
     fn model(&mut self, value: &Value) -> Model {
@@ -250,6 +405,7 @@ impl Reader {
                 Vec::new()
             }
         };
+        let folders = self.folders(fields.get("folders"));
         let instances = match fields.get("instances") {
             None => {
                 self.problem(String::new(), None, "`instances` is missing");
@@ -302,11 +458,11 @@ impl Reader {
                     }
                 }
             }
-        let libraries = match fields.get("libraries") {
-            None => Vec::new(),
-            Some(value) => self.libraries(value),
+        let (libraries, version_choices) = match fields.get("libraries") {
+            None => Default::default(),
+            Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, classes, instances, connections, hooks, libraries, expectations, requests, stages }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, linked: Vec::new(), version_choices, meetings: Vec::new() }
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -359,6 +515,9 @@ impl Reader {
         }
         if let Some(value) = fields.get("publish") {
             request.publish = self.publish(&format!("{pointer}/publish"), value, name);
+        }
+        if let Some(value) = fields.get("use_library") {
+            request.use_library = self.use_library(&format!("{pointer}/use_library"), value, name);
         }
         match fields.get("thread") {
             None => {}
@@ -415,25 +574,77 @@ impl Reader {
         (request, older)
     }
 
-    /// The libraries a model names, each with the version it uses (spec issue 156, PR 3b-3).
-    fn libraries(&mut self, value: &Value) -> Vec<(String, u32)> {
+    /// The libraries a model or library names, each with the version it uses (spec issue 156, PR
+    /// 3b-3). A model's entry may be an object instead (ADR 0040, spec issue 339, PR M4): its
+    /// `version`, the versions it keeps beside it in `kept`, and in `uses` the versions it, and
+    /// every library it brings, uses in place of those they pin. A library pins one version of
+    /// each library it builds on, so its entries are numbers.
+    fn libraries(&mut self, value: &Value, in_model: bool) -> (Vec<(String, u32)>, crate::using::VersionChoices) {
+        let mut choices = crate::using::VersionChoices::default();
         let Some(fields) = value.as_object() else {
-            self.problem("/libraries".into(), None, "`libraries` names each library the model's hooks use with its version, such as {\"sorting\": 2}");
-            return Vec::new();
+            let what = if in_model { "the model's hooks and classes use" } else { "this library builds on" };
+            self.problem("/libraries".into(), None, format!("`libraries` names each library {what} with its version, such as {{\"sorting\": 2}}"));
+            return (Vec::new(), choices);
         };
         let mut libraries = Vec::new();
-        for (library, version) in fields {
+        for (library, entry) in fields {
             let pointer = format!("/libraries/{}", escape(library));
             if !crate::is_library_name(library) {
                 self.problem(pointer.clone(), None, format!("`{library}` isn't a library's name: lowercase letters, digits and underscores, starting with a letter"));
                 continue;
             }
-            match version.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)) {
-                Some(version) => libraries.push((library.clone(), version as u32)),
-                None => self.problem(pointer, None, format!("library `{library}` needs the version the model uses, a whole number from 1")),
+            let version_of = |value: &Value| value.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)).map(|version| version as u32);
+            let (version, at) = match entry {
+                Value::Object(_) if in_model => {
+                    let Some(choice) = self.object(entry, &pointer, None, "a library's entry", &["version", "kept", "uses"]) else { continue };
+                    (choice.get("version").and_then(version_of), format!("{pointer}/version"))
+                }
+                Value::Object(_) => {
+                    self.problem(pointer, None, format!("a library pins one version of each library it builds on, such as {{\"{library}\": 3}}: keeping or using other versions is a model's choice"));
+                    continue;
+                }
+                _ => (version_of(entry), pointer.clone()),
+            };
+            let Some(version) = version else {
+                let message = if entry.is_object() { format!("`version` is missing or isn't a whole number from 1: the version of `{library}` the model uses") } else { format!("library `{library}` needs the version {} uses, a whole number from 1", if in_model { "the model" } else { "this library" }) };
+                self.problem(if entry.get("version").is_some() { at } else { pointer }, None, message);
+                continue;
+            };
+            libraries.push((library.clone(), version));
+            let Some(choice) = entry.as_object() else { continue };
+            if let Some(kept) = choice.get("kept") {
+                let at = format!("{pointer}/kept");
+                let listed: Option<Vec<u32>> = kept.as_array().and_then(|kept| kept.iter().map(version_of).collect());
+                match listed {
+                    None => self.problem(at, None, format!("`kept` lists the versions of `{library}` kept beside version {version}, each a whole number from 1, such as [3]")),
+                    Some(listed) if listed.contains(&version) => self.problem(at, None, format!("version {version} is the one the model uses, so it can't be kept beside itself")),
+                    Some(listed) if (1..listed.len()).any(|i| listed[..i].contains(&listed[i])) => self.problem(at, None, "`kept` lists a version twice"),
+                    Some(listed) if listed.is_empty() => self.problem(at, None, format!("`kept` is empty: leave it out, or write `\"{library}\": {version}`")),
+                    Some(listed) => choices.kept.push((library.clone(), listed)),
+                }
+            }
+            if let Some(uses) = choice.get("uses") {
+                let at = format!("{pointer}/uses");
+                let Some(uses) = uses.as_object().filter(|uses| !uses.is_empty()) else {
+                    self.problem(at, None, format!("`uses` names each library `{library}` brings with the version it uses in place of the one pinned, such as {{\"conveyors\": 4}}"));
+                    continue;
+                };
+                let mut used = Vec::new();
+                for (other, other_version) in uses {
+                    let at = format!("{at}/{}", escape(other));
+                    match version_of(other_version) {
+                        _ if !crate::is_library_name(other) => self.problem(at, None, format!("`{other}` isn't a library's name")),
+                        _ if other == library => self.problem(at, None, format!("`{library}` is the library this entry names: its version is `version`")),
+                        Some(other_version) => used.push((other.clone(), other_version)),
+                        None => self.problem(at, None, format!("the version of `{other}` that `{library}` uses is a whole number from 1")),
+                    }
+                }
+                if !used.is_empty() {
+                    choices.uses.push((library.clone(), used));
+                }
             }
         }
-        libraries
+        (libraries, choices)
     }
 
     /// What a request asks to publish: a module of its model's own code as a library's version.
@@ -448,6 +659,20 @@ impl Reader {
             }
             _ => {
                 self.problem(pointer.to_string(), name, "a publish entry has `module`, the model's own module, `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                None
+            }
+        }
+    }
+
+    /// What library version a request asks the model to use.
+    fn use_library(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::UseLibrary> {
+        let fields = self.object(value, pointer, name, "a use_library entry", &["library", "version"])?;
+        let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
+        let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
+        match (library, version) {
+            (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32 }),
+            _ => {
+                self.problem(pointer.to_string(), name, "a use_library entry has `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
                 None
             }
         }
@@ -753,6 +978,11 @@ impl Reader {
                 None if key == "parent" && BUILT_IN_CLASSES.contains(&class.name.as_str()) => {
                     class.parent = class.name.clone();
                     continue;
+                }
+                // `Welding/Station` is a class in a folder, never the model's values for Station.
+                None if key == "parent" && BUILT_IN_CLASSES.contains(&crate::own_name(&class.name)) && crate::folder_of(&class.name).is_some() => {
+                    let built_in = crate::own_name(&class.name);
+                    (pointer.clone(), format!("`parent` is missing: a class in a folder never refines the built-in class `{built_in}`, which only `{built_in}` at a model's root does, so `{}` needs a parent", class.name))
                 }
                 None => (pointer.clone(), format!("`{key}` is missing")),
             };
@@ -1551,45 +1781,37 @@ impl Reader {
         Some(crate::CodeHook { code: code?, at: at? })
     }
 
-    /// An observer, `{"code": {…}, "when": ["state in failed, blocked", "mus"]}`, `when` optional
-    /// (ADR 0038): each entry read here, and checked against what it observes with the model.
+    /// An observer (ADR 0038 amended): a table from each attribute it observes to the function it
+    /// calls, `{"failed": {"function": …, "with": {…}}, "mus": "off"}`, each row read here and
+    /// checked against what it is on with the model. The first form, `code` with a `when` list,
+    /// is refused, its message showing the table.
     fn change_hook(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::ChangeHook> {
-        let fields = self.object(value, pointer, name, "an observer", &["code", "when"])?;
-        let code = match fields.get("code") {
-            None => {
-                self.problem(pointer.to_owned(), name, "`code` is missing: an observer is {\"code\": {\"function\": \"<module>.<function>\"}, \"when\": [\"state in failed, blocked\"]}");
-                None
-            }
-            Some(code) => self.code_call(code, &format!("{pointer}/code"), name),
+        let Some(fields) = value.as_object() else {
+            self.problem(pointer.to_owned(), name, "`on_change` is a table from each attribute it observes to the function it calls, such as {\"failed\": {\"function\": \"<module>.<function>\", \"with\": {}}}");
+            return None;
         };
-        let when = match fields.get("when") {
-            None => Some(None),
-            Some(Value::Array(entries)) if !entries.is_empty() => {
-                let mut read = Vec::new();
-                for (index, entry) in entries.iter().enumerate() {
-                    let at = format!("{pointer}/when/{index}");
-                    match entry.as_str().map(crate::observe::Entry::parse) {
-                        Some(Ok(entry)) => read.push(entry),
-                        // An entry that doesn't read keeps its place, empty, so the others are
-                        // still checked where they are; the model isn't loaded with it.
-                        Some(Err(message)) => {
-                            self.problem(at, name, message);
-                            read.push(crate::observe::Entry::Every(String::new()));
-                        }
-                        None => {
-                            self.problem(at, name, "an entry of `when` is a line of text, such as \"state in failed, blocked\" or \"mus\"");
-                            read.push(crate::observe::Entry::Every(String::new()));
-                        }
-                    }
+        if fields.get("code").is_some_and(|code| code.get("function").is_some()) || fields.contains_key("when") {
+            self.problem(pointer.to_owned(), name, first_form_message(fields));
+            return None;
+        }
+        let mut hook = crate::ChangeHook::default();
+        let mut sound = true;
+        for (attribute, row) in fields {
+            let at = format!("{pointer}/{}", escape(attribute));
+            let call = match row {
+                Value::String(off) if off == "off" => Some(crate::RowCall::Off),
+                Value::Object(_) => self.code_call(row, &at, name).map(crate::RowCall::Code),
+                _ => {
+                    self.problem(at, name, format!("a row is the function `{attribute}` calls, such as {{\"function\": \"<module>.<function>\", \"with\": {{}}}}, or \"off\" to switch off a class's row on it"));
+                    None
                 }
-                Some(Some(read))
+            };
+            match call {
+                Some(call) => hook.rows.push(crate::ObserverRow { attribute: attribute.clone(), call }),
+                None => sound = false,
             }
-            Some(_) => {
-                self.problem(format!("{pointer}/when"), name, "`when` is a list of what the observer watches, such as [\"state in failed, blocked\", \"mus >= 3\"]; leave it out to watch every value");
-                None
-            }
-        };
-        Some(crate::ChangeHook { code: code?, when: when? })
+        }
+        sound.then_some(hook)
     }
 
     /// `{"code": {…}, "default": <strategy>, "asked_on_entry": "booking_point"}`, the last two

@@ -54,11 +54,11 @@ hook! {
         Answer::Successor(this.successor(turn % count).expect("within its successors"))
     }
 
-    /// An observer (`on_change`): logs which value changed, by which `when` entry, and for a
-    /// condition whether it turned true, rather than asking on a timer.
-    fn watch(call: Call) {
-        if let CallKind::Changed { entry, value, holds } = call.kind {
-            log!("{} {value:?} changed (entry {entry:?}, holds {holds:?})", call.this().name());
+    /// An observer's function (`on_change`), for a row on a yes/no state such as `failed` or
+    /// `blocked`: logs the state turning on or off, rather than asking on a timer.
+    fn watch(call: Call, change: Change<Bool>) {
+        if let CallKind::Changed { attribute } = call.kind {
+            log!("{} {attribute:?} turned from {} to {}", call.this().name(), change.old, change.new);
         }
     }
 

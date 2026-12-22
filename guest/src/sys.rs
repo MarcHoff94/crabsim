@@ -26,6 +26,9 @@ mod imports {
         pub fn param_int(i: i32) -> i64;
         pub fn param_float(i: i32) -> f64;
         pub fn param_text(i: i32, ptr: i32, cap: i32) -> i32;
+        pub fn change_int(new: i32) -> i64;
+        pub fn change_float(new: i32) -> f64;
+        pub fn change_text(new: i32, ptr: i32, cap: i32) -> i32;
         pub fn random(o: i32) -> f64;
         pub fn move_mu(mu: i32, to: i32) -> i32;
         pub fn place_mu(mu: i32, to: i32, at: f64, point: i32) -> i32;
@@ -102,6 +105,8 @@ numbers! {
     mu_left_source(mu: i32) -> i64;
     param_int(i: i32) -> i64;
     param_float(i: i32) -> f64;
+    change_int(new: i32) -> i64;
+    change_float(new: i32) -> f64;
     random(o: i32) -> f64;
     move_mu(mu: i32, to: i32) -> i32;
     place_mu(mu: i32, to: i32, at: f64, point: i32) -> i32;
@@ -144,6 +149,11 @@ pub fn param_text(i: i32) -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn change_text(new: i32) -> String {
+    text(|ptr, cap| unsafe { imports::change_text(new, ptr, cap) }).unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn refusal() -> String {
     text(|ptr, cap| unsafe { imports::refusal(ptr, cap) }).unwrap_or_default()
 }
@@ -160,7 +170,7 @@ pub fn fail(message: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal};
+pub use native::{change_text, find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal};
 
 /// Native mode: the same functions on the host of the call in progress.
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,6 +247,15 @@ mod native {
     }
     pub fn param_text(i: i32) -> String {
         with_host(|host| host.param_text(i as u32).to_string())
+    }
+    pub fn change_int(new: i32) -> i64 {
+        with_host(|host| host.change_int(new != 0))
+    }
+    pub fn change_float(new: i32) -> f64 {
+        with_host(|host| host.change_float(new != 0))
+    }
+    pub fn change_text(new: i32) -> String {
+        with_host(|host| host.change_text(new != 0).to_string())
     }
     pub fn random(o: i32) -> f64 {
         with_host(|host| host.random(id(o)))

@@ -19,19 +19,25 @@ pub mod ends;
 pub use ends::EndFit;
 pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIBRARIES, MODELS_CODE};
 pub mod decisions;
-pub use decisions::{DecisionNames, DecisionWords};
+pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, WaitingFor};
+pub use agree::{Answer, Draft, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
 pub mod needed;
 pub mod observe;
+pub use observe::{AppliedRow, Applies, ChangeHook, ObserverRow, RowCall};
 pub mod path;
 mod read;
 mod routes;
 pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
+pub mod library;
+mod rename;
+pub mod using;
+pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, VersionsMeeting, LIBRARIES_FOLDER};
+pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod schema;
 mod overlap;
@@ -110,6 +116,46 @@ pub type Exits = std::collections::BTreeMap<Side, Vec<String>>;
 /// unless given another.
 pub const BUILT_IN_MU_CLASS: &str = "MU";
 
+/// What joins a class's folders and its own name in its path (ADR 0040): `Welding/Robot cell`.
+/// No name of a class, MU class, folder, library or instance holds it otherwise.
+pub const PATH_SEPARATOR: char = '/';
+
+/// What names a version of a library kept beside another, as in `conveyors@3/Pallet` (ADR 0040,
+/// spec issue 339, question 1): reserved in every name together with `/`, so no file that uses it
+/// today breaks when kept versions come.
+pub const VERSION_MARK: char = '@';
+
+/// A class's own name, the last part of its path: `Robot cell` for `Welding/Robot cell`. The
+/// window shows it, and an instance placed takes it (`Robot cell 3`).
+pub fn own_name(path: &str) -> &str {
+    path.rsplit_once(PATH_SEPARATOR).map_or(path, |(_, name)| name)
+}
+
+/// The folder a class's path puts it in, `Welding` for `Welding/Robot cell`, or `None` at the root.
+pub fn folder_of(path: &str) -> Option<&str> {
+    path.rsplit_once(PATH_SEPARATOR).map(|(folder, _)| folder)
+}
+
+/// What is wrong with a path of folders and a name, each part as a name: none empty, none with
+/// spaces at either end, none holding the reserved `@`. `None` when it is sound.
+pub fn path_problem(path: &str) -> Option<String> {
+    if path.contains(VERSION_MARK) {
+        return Some(format!("`{VERSION_MARK}` is kept for naming a library's kept version, so no name can hold it"));
+    }
+    let parts: Vec<&str> = path.split(PATH_SEPARATOR).collect();
+    if parts.len() > 1 && parts.iter().any(|part| part.is_empty()) {
+        return Some(format!("`{path}` has an empty part: a path is folders and a name joined by single `/`s, such as `Welding/Robot cell`"));
+    }
+    if parts.iter().any(|part| part.trim() != *part) {
+        return Some(if parts.len() == 1 {
+            "a name can't start or end with spaces".to_string()
+        } else {
+            format!("`{path}` has a part starting or ending with spaces: each folder's name and the class's own name are trimmed names")
+        });
+    }
+    None
+}
+
 /// "a" or "an" before a built-in class's name, as in "an MU" or "a Station".
 pub fn article(built_in: &str) -> &'static str {
     if matches!(built_in, BUILT_IN_MU_CLASS | "IndexingTable" | "AssemblyStation") { "an" } else { "a" }
@@ -122,8 +168,13 @@ pub struct Model {
     pub schema: Option<String>,
     /// About the model as a whole.
     pub description: Option<String>,
-    /// The model's own classes, in any order.
+    /// The model's own classes, in any order. A class's name is its path (ADR 0040): its folders
+    /// and its own name joined by `/`, such as `Welding/Robot cell`.
     pub classes: Vec<Class>,
+    /// Folders the model keeps that no class's path names (ADR 0040), such as a new folder still
+    /// empty, so it survives saving. Each a path of folders, `Welding/Robots`. A folder a class's
+    /// path names may be listed too: saving leaves it out. [`Model::folders`] gives them all.
+    pub folders: Vec<String>,
     /// In Init order: an instance's id is its place here.
     pub instances: Vec<Instance>,
     /// The ways MUs pass from one instance to another, in any order: each carries its own place
@@ -144,6 +195,15 @@ pub struct Model {
     pub requests: Vec<Request>,
     /// How each stage's checks run, where it differs from the defaults.
     pub stages: Stages,
+    /// The libraries it uses as loaded with them (ADR 0040, spec issue 339, PR M3): those
+    /// `libraries` names and the ones they build on, their classes among `classes`. Never saved.
+    pub linked: Vec<crate::using::LinkedLibrary>,
+    /// What the model chose where two versions of a library meet (ADR 0040, spec issue 339, PR
+    /// M4), as its `libraries` entries hold it beside their versions.
+    pub version_choices: crate::using::VersionChoices,
+    /// Where two versions of a library meet with nothing in `version_choices` saying which to
+    /// use, as loaded with its libraries, each with its choices. Never saved.
+    pub meetings: Vec<crate::using::VersionsMeeting>,
 }
 
 /// The way from one instance to another along which MUs pass, with its place in the order its
@@ -183,11 +243,16 @@ pub struct Class {
     pub parent: String,
     /// Only the values this class changes from its parent.
     pub attributes: Attributes,
+    /// The library it comes from by its name in the model, when a model uses one (ADR 0040, spec
+    /// issue 339, PR M3), its path then that name and its path there, `robots/Welding/Robot
+    /// cell`; for a kept version the name holds the version, `conveyors@3` (PR M4). Never saved
+    /// in the model file, and changed only in its library. `None` for the model's own.
+    pub library: Option<String>,
 }
 
 impl Class {
     pub fn new(name: impl Into<String>, parent: impl Into<String>) -> Class {
-        Class { name: name.into(), parent: parent.into(), attributes: Attributes::default() }
+        Class { name: name.into(), parent: parent.into(), attributes: Attributes::default(), library: None }
     }
 
     /// This model's own values for the built-in class `built_in`, with none set yet.
@@ -362,8 +427,9 @@ pub struct Attributes {
     /// User code run as an MU leaves, after it has moved on. None by default, and a Drain has
     /// none. Inherited as a whole.
     pub on_exit: Option<CodeHook>,
-    /// An object's or MU class's observer: user code called when a value it watches changes
-    /// (ADR 0038). None by default. Inherited as a whole.
+    /// An object's or MU class's observer: a table from each attribute it observes to the
+    /// function called at every change of it (ADR 0038 amended). None by default. Rows add up
+    /// along the classes (`observe`); resolved, only the rows that call.
     pub on_change: Option<ChangeHook>,
 }
 
@@ -675,14 +741,6 @@ pub struct CodeHook {
     pub at: Vec<crabsim::TriggerPoint>,
 }
 
-/// An observer (ADR 0038): the code it calls and what it watches.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChangeHook {
-    pub code: CodeCall,
-    /// The entries of its `when`, as read: none for an observer of every value.
-    pub when: Option<Vec<observe::Entry>>,
-}
-
 /// A distribution user code chooses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeDistribution {
@@ -722,9 +780,15 @@ impl ModelHooks {
 }
 
 /// Whether `text` names a function as `<module>.<function>`, each a name of letters, digits,
-/// `_` and `-` for the module.
+/// `_` and `-` for the module, which may be a library's kept version, `conveyors@3`.
 pub fn is_function_name(text: &str) -> bool {
     let Some((module, function)) = text.split_once('.') else { return false };
+    // A kept version's module (ADR 0040): `conveyors@3`.
+    let module = match module.split_once(VERSION_MARK) {
+        Some((library, version)) if is_library_name(library) && !version.is_empty() && version.chars().all(|c| c.is_ascii_digit()) => library,
+        Some(_) => return false,
+        None => module,
+    };
     !module.is_empty()
         && !function.is_empty()
         && module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -1423,7 +1487,7 @@ pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
 
 /// Orders pointers as they come in the file: by each part, numbers as numbers. Classes come
 /// before instances, and instances before connections, as a saved file writes them.
-fn order(pointer: &str) -> Vec<(u64, String)> {
+pub(crate) fn order(pointer: &str) -> Vec<(u64, String)> {
     pointer
         .split('/')
         .map(|part| match part {
@@ -1476,6 +1540,38 @@ impl Model {
 
     pub fn class(&self, name: &str) -> Option<&Class> {
         self.classes.iter().find(|class| class.name == name)
+    }
+
+    /// Every folder of the model's own (ADR 0040): those its classes' paths name, each folder
+    /// above them, and the ones it keeps while nothing is in them, sorted by path.
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders = std::collections::BTreeSet::new();
+        let mut add = |path: &str| {
+            for (at, _) in path.match_indices(PATH_SEPARATOR) {
+                folders.insert(path[..at].to_string());
+            }
+        };
+        for class in self.own_classes() {
+            add(&class.name);
+        }
+        for folder in &self.folders {
+            add(&format!("{folder}{PATH_SEPARATOR}"));
+        }
+        folders.into_iter().collect()
+    }
+
+    /// The folders saving keeps: those in `folders` that no class's path names, with no repeats,
+    /// sorted. A folder holding only a folder kept is named by that one's path, so it goes too.
+    pub(crate) fn kept_folders(&self) -> Vec<&str> {
+        let named = |folder: &str| {
+            let prefix = format!("{folder}{PATH_SEPARATOR}");
+            self.own_classes().any(|class| class.name.starts_with(&prefix))
+                || self.folders.iter().any(|other| other.starts_with(&prefix))
+        };
+        let mut kept: Vec<&str> = self.folders.iter().map(String::as_str).filter(|folder| !named(folder)).collect();
+        kept.sort_unstable();
+        kept.dedup();
+        kept
     }
 
     /// Whether `name` is an MU class: the built-in MU or a class derived from it, whose chain is
@@ -1666,6 +1762,8 @@ impl Model {
             };
             origins.push((attribute, origin));
         }
+        // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
+        attributes.on_change = observe::resolved_rows(&chain, own);
         // Built-in defaults, where there are any.
         if built_in == "Source" {
             attributes.interval.get_or_insert(SimTime::ZERO);

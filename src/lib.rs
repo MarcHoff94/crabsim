@@ -45,7 +45,7 @@ pub use crate::mu_classes::{ClassCounts, MuClassFigures};
 pub use crate::attributes::{AttributeId, AttributeType, MuAttributes, SourceValue};
 pub use crate::report::{CarriedState, JoiningState, LoadState, SourceMade};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};
-pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, CallReport, HookPoint, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Observation, Observed, Observer, ObserverId, Watching, Refusal, TriggerPoint, Triggers};
+pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, CallReport, HookPoint, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Observed, Observer, ObserverId, Refusal, Row, TriggerPoint, Triggers, Value};
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};
 pub use crate::time::SimTime;
 pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

@@ -22,20 +22,23 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use host::Host;
+pub use host::{state_name_code, Host};
 
 /// The version of the interface between crabsim and a code module. A module built against
 /// another is refused when it loads.
 pub const INTERFACE_VERSION: u32 = 1;
 
 /// What was added to the interface since its version began, which a module built before still
-/// works without (`docs/design/code-interface.md`): 1, observers' calls (ADR 0038). A module
-/// declares its functions with `1.<addition>`, or `1` for none, and a function of a module built
-/// before an addition can't be named where it would get that addition's calls.
-pub const INTERFACE_ADDITION: u32 = 1;
+/// works without (`docs/design/code-interface.md`): 1, observers' calls (ADR 0038); 2, observers'
+/// rows, each call giving its attribute's old and new value (`Change<T>`, ADR 0038 as amended on
+/// 2026-12-17). A module declares its functions with `1.<addition>`, or `1` for none, and a
+/// function of a module built before an addition can't be named where it would get that
+/// addition's calls.
+pub const INTERFACE_ADDITION: u32 = 2;
 
-/// The addition that brought observers' calls (`CallKind::Changed`).
-pub const OBSERVERS_ADDITION: u32 = 1;
+/// The addition an observer's function needs (`CallKind::Changed` with old and new values): a
+/// module built with addition 1 read an observer's call as an entry and a truth.
+pub const OBSERVERS_ADDITION: u32 = 2;
 
 /// The fuel a call may burn by default, in WebAssembly instructions: enough for any reasonable
 /// hook, and a loop that never ends is found in a fraction of a second.
@@ -61,12 +64,56 @@ pub enum ParamType {
     Object,
     /// Text.
     Text,
+    /// The old and new value of the attribute an observer's row observes, given by the call, not
+    /// by the model (`Change<T>`): at most one per function.
+    Change(ChangeType),
+}
+
+/// The type of an observed attribute's value, as a function's `Change<T>` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeType {
+    Int,
+    Float,
+    Bool,
+    Time,
+    Text,
+    /// An object's state, as the guest's `State` numbers it.
+    State,
+}
+
+impl ChangeType {
+    fn read(word: &str) -> Option<ChangeType> {
+        Some(match word {
+            "int" => ChangeType::Int,
+            "float" => ChangeType::Float,
+            "bool" => ChangeType::Bool,
+            "time" => ChangeType::Time,
+            "text" => ChangeType::Text,
+            "state" => ChangeType::State,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ChangeType::Int => "int",
+            ChangeType::Float => "float",
+            ChangeType::Bool => "bool",
+            ChangeType::Time => "time",
+            ChangeType::Text => "text",
+            ChangeType::State => "state",
+        }
+    }
 }
 
 impl ParamType {
     /// Reads a type's name, as `int` or as the guest crate's type, `Int`.
     fn read(word: &str) -> Option<ParamType> {
         let word = word.rsplit("::").next().unwrap_or(word).trim().to_ascii_lowercase();
+        if let Some(inner) = word.strip_prefix("change<").and_then(|rest| rest.strip_suffix('>')) {
+            let inner = inner.rsplit("::").next().unwrap_or(inner).trim();
+            return ChangeType::read(inner).map(ParamType::Change);
+        }
         Some(match word.as_str() {
             "int" => ParamType::Int,
             "float" => ParamType::Float,
@@ -86,6 +133,12 @@ impl ParamType {
             ParamType::Time => "time",
             ParamType::Object => "object",
             ParamType::Text => "text",
+            ParamType::Change(ChangeType::Int) => "change<int>",
+            ParamType::Change(ChangeType::Float) => "change<float>",
+            ParamType::Change(ChangeType::Bool) => "change<bool>",
+            ParamType::Change(ChangeType::Time) => "change<time>",
+            ParamType::Change(ChangeType::Text) => "change<text>",
+            ParamType::Change(ChangeType::State) => "change<state>",
         }
     }
 }
@@ -117,14 +170,26 @@ impl Signature {
         let mut parameters: Vec<Parameter> = Vec::new();
         for part in list.split(',').map(str::trim).filter(|part| !part.is_empty()) {
             let (param, ty) = part.split_once(':').ok_or_else(|| format!("parameter `{part}` of `{name}` has no type"))?;
-            let ty = ParamType::read(ty.trim()).ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't int, float, bool, time, object or text", ty.trim()))?;
+            let ty = ParamType::read(ty.trim())
+                .ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't int, float, bool, time, object, text or a change of int, float, bool, time, text or state", ty.trim()))?;
             let param = param.trim().to_string();
             if parameters.iter().any(|other| other.name == param) {
                 return Err(format!("`{name}` has two parameters named `{param}`"));
             }
+            if matches!(ty, ParamType::Change(_)) && parameters.iter().any(|other| matches!(other.ty, ParamType::Change(_))) {
+                return Err(format!("`{name}` takes two changes: an observer's function observes one attribute"));
+            }
             parameters.push(Parameter { name: param, ty });
         }
         Ok(Signature { name: name.to_string(), parameters })
+    }
+
+    /// The type of the change it takes, if it can be an observer's function: its `Change<T>`.
+    pub fn observes(&self) -> Option<ChangeType> {
+        self.parameters.iter().find_map(|parameter| match parameter.ty {
+            ParamType::Change(ty) => Some(ty),
+            _ => None,
+        })
     }
 }
 
@@ -141,6 +206,8 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    /// A function's `Change<T>`, which the call gives.
+    Change,
 }
 
 /// A module in a library: compiled WebAssembly or Rust compiled natively.
@@ -312,6 +379,13 @@ impl Library {
         let mut values = Vec::new();
         for parameter in &signature.parameters {
             let name = parameter.name.as_str();
+            if matches!(parameter.ty, ParamType::Change(_)) {
+                if with.contains_key(name) {
+                    problems.push(problem(Some(name), format!("`{function}`'s parameter `{name}` is the change it observes, which the call gives: leave it out of `with`")));
+                }
+                values.push(Value::Change);
+                continue;
+            }
             let Some(value) = with.get(name) else {
                 problems.push(problem(Some(name), format!("`{function}` needs its parameter `{name}`, of type {}", parameter.ty.name())));
                 continue;
@@ -354,6 +428,7 @@ fn value_of(ty: ParamType, value: &serde_json::Value, object: &dyn Fn(&str) -> O
             ParamType::Time => "a time as text, such as \"300s\" or \"1:30\"",
             ParamType::Object => "an instance's name",
             ParamType::Text => "text",
+            ParamType::Change(_) => "a change, which the call gives",
         })),
     }
 }
@@ -413,6 +488,9 @@ pub struct Options {
     pub mu_classes: Vec<String>,
     /// The name of each MU attribute, by its `AttributeId` (ADR 0036), for code naming one.
     pub attributes: Vec<String>,
+    /// The texts a text attribute's value is the place of (ADR 0036), for an observer's
+    /// `Change<Text>`.
+    pub texts: Vec<String>,
     /// How many log lines each run keeps for `Code::take_log`, counting those beyond. None by
     /// default.
     pub keep_log: usize,
@@ -420,7 +498,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), attributes: Vec::new(), keep_log: 0 }
+        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), attributes: Vec::new(), texts: Vec::new(), keep_log: 0 }
     }
 }
 
@@ -644,20 +722,15 @@ pub(crate) fn encode(call: &HookCall) -> (i32, i32, i32, i32) {
         CallKind::Exit { object, mu, at, to } => (abi::EXIT | point(*at), *object as i32, mu.id as i32, *to as i32),
         CallKind::Distribution { object, mu } => (abi::DISTRIBUTION, *object as i32, mu.id as i32, -1),
         CallKind::Timer { data } => (abi::TIMER, -1, -1, *data as i32),
-        CallKind::Changed { object, mu, entry, value, holds } => {
-            let value = match value {
+        CallKind::Changed { object, mu, attribute, .. } => {
+            let attribute = match attribute {
                 Observed::State => abi::STATE,
+                Observed::Is(state) => abi::IS | (host::state_name_code(*state) << 8),
                 Observed::Mus => abi::MUS,
                 Observed::ProcessTime => abi::PROCESS_TIME,
                 Observed::Attribute(attribute) => abi::ATTRIBUTE | (i32::from(*attribute) << 8),
             };
-            let entry = entry.map_or(abi::NO_ENTRY, i32::from);
-            let holds = match holds {
-                None => 0,
-                Some(false) => abi::TURNED_FALSE,
-                Some(true) => abi::TURNED_TRUE,
-            };
-            (abi::CHANGED | (value << 8), *object as i32, mu.as_ref().map_or(-1, |mu| mu.id as i32), entry | holds)
+            (abi::CHANGED | (attribute << 8), *object as i32, mu.as_ref().map_or(-1, |mu| mu.id as i32), -1)
         }
         CallKind::Lifecycle(moment) => (
             match moment {
@@ -683,17 +756,16 @@ pub mod abi {
     pub const AFTER_INIT: i32 = 5;
     pub const BEFORE_RESET: i32 = 6;
     pub const AFTER_RESET: i32 = 7;
-    /// An observed value changed (ADR 0038, addition 1): which, from the second byte, `STATE`,
-    /// `MUS`, `PROCESS_TIME` or `ATTRIBUTE` with the attribute's id above it; the extra number's
-    /// low 16 bits the entry, `NO_ENTRY` for none, and above them what a condition turned to.
+    /// An observed attribute changed (ADR 0038 as amended, addition 2): which, from the second
+    /// byte, `STATE`, `IS` with the state's code (`object_state`'s numbers) above it, `MUS`,
+    /// `PROCESS_TIME` or `ATTRIBUTE` with the attribute's id above it. The old and new value are
+    /// read during the call (`change_int`, `change_float`, `change_text`).
     pub const CHANGED: i32 = 8;
     pub const STATE: i32 = 0;
     pub const MUS: i32 = 1;
     pub const PROCESS_TIME: i32 = 2;
     pub const ATTRIBUTE: i32 = 3;
-    pub const NO_ENTRY: i32 = 0xffff;
-    pub const TURNED_FALSE: i32 = 1 << 16;
-    pub const TURNED_TRUE: i32 = 2 << 16;
+    pub const IS: i32 = 4;
     /// A distribution's answers below 0.
     pub const DEFAULT: i32 = -1;
     pub const HOLD: i32 = -2;

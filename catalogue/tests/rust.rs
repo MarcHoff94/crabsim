@@ -322,12 +322,12 @@ fn build_code_refreshes_a_stale_guest_for_observers() {
     let guest_lib = rust::Toolchain::folder(&place.home.path).join("guest/src/lib.rs");
     std::fs::write(&guest_lib, "pub const INTERFACE_VERSION: u32 = 1;\n").unwrap();
 
-    let text = "use crabsim_guest::*;\n\nhook! {\n    fn watch(call: Call) {\n        let _ = matches!(call.kind, CallKind::Changed { .. });\n    }\n}\n";
+    let text = "use crabsim_guest::*;\n\nhook! {\n    fn watch(call: Call, _change: Change<State>) {\n        let _ = matches!(call.kind, CallKind::Changed { .. });\n    }\n}\n";
     ok(&agent, "write_code", json!({ "path": "line.json", "module": "obs", "file": "src/lib.rs", "text": text }));
     let built = ok(&agent, "build_code", json!({ "path": "line.json" }));
     assert_eq!(built["modules"][0]["built"], true, "{built}");
 
-    let with_observer = LINE.replace(r#""process_time":"5"}"#, r#""process_time":"5","on_change":{"code":{"function":"obs.watch","with":{}},"when":["state"]}}"#);
+    let with_observer = LINE.replace(r#""process_time":"5"}"#, r#""process_time":"5","on_change":{"state":{"function":"obs.watch","with":{}}}}"#);
     ok(&agent, "write_model", json!({ "path": "line.json", "text": with_observer, "overwrite": true }));
     let run = ok(&agent, "start_run", json!({ "model": "line.json", "length": "1h" }));
     assert!(run["run"].is_string(), "{run}");

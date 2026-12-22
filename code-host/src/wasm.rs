@@ -11,9 +11,9 @@ use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, E
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
 /// Every function crabsim offers a module.
-const IMPORT_NAMES: [&str; 39] = [
+const IMPORT_NAMES: [&str; 42] = [
     "now", "object_count", "object_kind", "object_name", "find_object", "successor_count", "successor", "predecessor_count", "predecessor", "process_time",
-    "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text",
+    "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text", "change_int", "change_float", "change_text",
     "random", "move_mu", "place_mu", "set_process_time", "set_work_time", "pause", "stop", "call_at", "refusal", "log", "fail",
     "find_attribute", "mu_value", "set_mu_value", "load_count", "load_mu", "load_onto", "unload_to",
 ];
@@ -496,6 +496,13 @@ fn define_imports(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     import!("param_text", |caller, i: i32, ptr: i32, cap: i32| -> i32 {
         let host = unsafe { host(&caller) };
         let text = host.param_text(i as u32);
+        write_text(&mut caller, ptr, cap, text)
+    });
+    import!("change_int", |caller, new: i32| -> i64 { Ok(unsafe { host(&caller) }.change_int(new != 0)) });
+    import!("change_float", |caller, new: i32| -> f64 { Ok(unsafe { host(&caller) }.change_float(new != 0)) });
+    import!("change_text", |caller, new: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        let text = host.change_text(new != 0);
         write_text(&mut caller, ptr, cap, text)
     });
     import!("find_attribute", |caller, ptr: i32, len: i32| -> i32 {

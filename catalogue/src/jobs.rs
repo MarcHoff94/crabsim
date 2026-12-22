@@ -815,7 +815,7 @@ pub struct StartRunOutput {
 
 /// The model a variant makes of `base`, refused naming the change or command that can't apply,
 /// or a change to what was agreed: variants are compared on the same lines.
-pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput) -> Result<crabsim_model::Model, OperationError> {
+pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput, places: &crabsim_model::LibraryPlaces) -> Result<crabsim_model::Model, OperationError> {
     let named = |why: String| OperationError::invalid_input(format!("variants/{place} ({}): {why}", variant.label));
     let mut changes = Vec::new();
     for (at, change) in variant.changes.iter().enumerate() {
@@ -826,10 +826,10 @@ pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: 
         error.message = format!("variants/{place} ({}): {}", variant.label, error.message);
         error
     };
-    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None, Default::default()).map_err(rename)?.0 };
+    let mut model = if changes.is_empty() { base.clone() } else { crate::edit::apply(base, changes, true, None, (places, String::new())).map_err(rename)?.0 };
     if let Some(commands) = &variant.commands {
         let changes = crate::commands::changes_of(commands, &model).map_err(|why| named(format!("commands: {why}")))?;
-        model = crate::edit::apply(&model, changes, true, None, Default::default()).map_err(|mut error| {
+        model = crate::edit::apply(&model, changes, true, None, (places, String::new())).map_err(|mut error| {
             error.message = format!("variants/{place} ({}), its commands: {}", variant.label, error.message);
             error
         })?.0;
@@ -858,7 +858,7 @@ pub(crate) struct Prepared {
 /// Reads and checks the model file at `path`, whose text is `text`, with its code.
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
     let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
-    let model = crabsim_model::load(text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
+    let model = crate::libraries::load(catalogue, text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
     // Its own code modules changed since they were built are built first (spec issue 156, PR 3b-2).
     crate::code_files::build_stale(catalogue, path)?;
     prepare_model(catalogue, path, &format!("`{path}`"), model, changed_outside)
@@ -867,6 +867,9 @@ pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<P
 /// Checks `model`, the model file `path`'s or a variant of it, called `what` in a refusal, for
 /// running, with its code.
 pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model: crabsim_model::Model, changed_outside: bool) -> Result<Prepared, OperationError> {
+    // Each library version it uses is kept in the models folder, so the run can be read back
+    // and run again after the version leaves crabsim's home (ADR 0040).
+    crate::libraries::keep_in_folder(catalogue, &model)?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(what, &problems);
     let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));
@@ -960,6 +963,13 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     for (module, hash) in &prepared.modules {
         store.connection().execute("INSERT INTO code_modules (run, module, hash) VALUES (?1, ?2, ?3)", params![format!("run-{number}"), module, hash])?;
     }
+    // And which library versions it used (ADR 0040), whose copies the models folder then keeps.
+    for linked in &model.linked {
+        store.connection().execute(
+            "INSERT INTO run_libraries (run, library, version, needed_by) VALUES (?1, ?2, ?3, ?4)",
+            params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by],
+        )?;
+    }
     // The check's first run gives the check its number.
     if launch.check.as_ref().is_some_and(|check| check.number.is_none()) {
         store.connection().execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;
@@ -1030,7 +1040,7 @@ impl Operation for StartRun {
             if !labels.insert(variant.label.as_str()) {
                 return Err(OperationError::invalid_input(format!("variants/{place}: another variant is labelled `{}` too: give each its own label", variant.label)));
             }
-            let model = variant_model(&prepared.model, place, variant)?;
+            let model = variant_model(&prepared.model, place, variant, &crate::libraries::places(catalogue))?;
             let what = format!("variant `{}` of `{}`", variant.label, input.model);
             variants.push(prepare_model(catalogue, &input.model, &what, model, prepared.changed_outside)?);
         }

@@ -104,25 +104,32 @@ fn every_failures_list_and_work_plan_it_gives_as_an_example_is_valid_in_a_model(
 }
 
 #[test]
-fn every_observer_entry_it_gives_as_an_example_is_valid_on_an_object_or_an_mu_class() {
+fn every_observer_it_gives_as_an_example_is_valid_on_an_object_an_instance_or_an_mu_class() {
     let setup = Setup::new("syntax-observers");
     for (text, means) in examples(&setup, "on_change") {
-        let entry = crabsim_model::observe::Entry::parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
-        assert_eq!(entry.text(), text, "the example is written canonical");
-        // An MU class's example is about an attribute; the others about a Station's own values.
+        let rows: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        // An MU class's example is about an attribute, an instance's about its class's row; the
+        // others about a Station's own.
         let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
-        let on_change = json!({ "code": { "function": "routing.report", "with": {} }, "when": [text] });
         if means.starts_with("on an MU class") {
             model["classes"][0]["attributes"]["mu_attributes"] = json!({ "quality": { "type": "text", "default": "good" } });
-            model["classes"][0]["attributes"]["on_change"] = on_change;
+            model["classes"][0]["attributes"]["on_change"] = rows;
             model["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
+        } else if means.starts_with("on an instance") {
+            model["classes"][1]["attributes"]["on_change"] = json!({ "blocked": { "function": "lines.down_or_up" } });
+            model["instances"][3]["attributes"]["on_change"] = rows;
         } else {
-            model["instances"][2]["attributes"]["on_change"] = on_change;
+            model["instances"][2]["attributes"]["on_change"] = rows;
         }
-        // The entries are checked as the file is read; the module only once it is built with code.
+        // The rows are checked as the file is read; the module only once it is built with code.
         let checked = setup.ok("validate_model", json!({ "text": model.to_string() }));
-        let about_when: Vec<&Value> = checked["problems"].as_array().unwrap().iter().filter(|problem| problem["pointer"].as_str().unwrap().contains("/when")).collect();
-        assert!(about_when.is_empty(), "{text} ({means}): {checked}");
+        let about_rows: Vec<&Value> = checked["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["pointer"].as_str().unwrap().contains("/on_change") && !problem["message"].as_str().unwrap().starts_with("there is no code module"))
+            .collect();
+        assert!(about_rows.is_empty(), "{text} ({means}): {checked}");
     }
 }
 
@@ -162,7 +169,8 @@ fn a_refused_line_or_value_names_the_kind_syntax_gives_its_form_for() {
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "failures", "value": [{ "name": "Wear", "availability": 1.5, "repair_time": { "constant": "1:00" } }] }), "failures"),
         (json!({ "change": "set_attribute", "target": { "class": "Frame" }, "attribute": "work_plan", "value": [{ "where": "Saw" }] }), "work_plan"),
         (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2 hours" }), "time"),
-        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "code": { "function": "routing.report", "with": {} }, "when": ["state = broken"] } }), "on_change"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "broken": { "function": "routing.report", "with": {} } } }), "on_change"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "code": { "function": "routing.report", "with": {} }, "when": ["state = failed"] } }), "on_change"),
     ] {
         let refused = setup.err("edit_model", json!({ "path": "line.json", "changes": [change.clone()] }));
         let message = refused["message"].as_str().unwrap();

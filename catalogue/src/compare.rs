@@ -61,7 +61,7 @@ impl Run {
             let (number, error) = row?;
             ended.insert(number, error);
         }
-        let model = crabsim_model::load(&model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")))?;
+        let model = crate::libraries::load_ran(connection, &model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")))?;
         let names: Vec<String> = model.instances.iter().map(|instance| instance.name.clone()).collect();
         // A model saved before streams numbers its instances by place, as its run drew them.
         let streams = model.instances.iter().map(|instance| (instance.name.clone(), instance.stream.expect("loading gives every stream"))).collect();

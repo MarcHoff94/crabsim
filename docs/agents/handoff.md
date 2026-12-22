@@ -388,6 +388,21 @@ Built on 2026-12-09 on `claude/user-code-3b-libraries`, stacked on PR 3b-2, afte
 - **Budget:** the tool list is within a few bytes of its 64,800: `get_code`'s and `edit_model`'s descriptions were shortened for the new fields.
 - **Not done:** nothing in the window to remove a version or list libraries (`crabsim call remove_library` does); deleting a model still leaves its code folder.
 
+### Models using libraries in the catalogue (spec issue 339, PR A1)
+
+Built on 2026-12-22 on `claude/project-thread-na1kz7`, stacked on M4 (PR 350), as ADR 0040 and spec issue 339 settle, with #339's recommendations for its open questions.
+- **Where libraries are:** installed in crabsim's home (`<home>/libraries/<name>/v<N>/`, `crabsim_catalogue::installed_libraries`), and the versions models use copied into the models folder (`libraries/<name>/v<N>/`, visible, #339 Q2). `libraries::places` gives the model crate both, the folder's copy first. A model file can't be in `libraries/` (`folder::model_file`), and `list_models` and source searches skip it.
+- **Loading:** every catalogue read of a model loads it with those places (`libraries::load`, `load_what_can_be_read`, `load_ran` for a text from the results store); the CLI's headless run and `debug` do the same.
+- **Using a library:** only by a request the user accepts: `add_request` takes `use_library {library, version?}` (newest installed by default; a used library only to a later version), stored in the model file as `use_library` (`crabsim_model::UseLibrary`). Accepting copies the version and its dependencies into the models folder and calls the model crate's `use_library` or `upgrade`, and counts as a change (`library_used`, no `carry_claim`), so the agent gets `model_changed`. An agent's own edit changing `libraries` is refused (`agreeing::touches`). Where versions would meet, accepting is refused and the request stays waiting: the choices are A3's (and the window's).
+- **Reading:** `get_library {path, library, class?}` gives a used library (or `crabsim`, the built-in classes): version, description, what it needs and who needs it, folders, classes and code; with `class`, the class as the library file holds it. A library class can't be changed in `edit_model` ("add a class of the model's own with it as its parent"). `get_code` with `path` lists the libraries that model uses, not every library of `code/lib`; an agent without a claim reads a used library's source with `module`.
+- **Runs:** a run keeps each library version it used in `run_libraries` (store tables version 14), and a version only crabsim's home holds is copied into the models folder before the run (`libraries::keep_in_folder`), so a run stays readable after an uninstall.
+- **Removing:** `remove_library` uninstalls from crabsim's home always, and takes the models folder's copy (or the phase-4 `code/lib` version) away only when no model file and no kept run names it (`kept` says who does).
+- **Debugging:** `debug_library` finds a used library's module and sources by the name the model knows it by (`conveyors@3` for a kept version), in the models folder's copy or phase-4's `code/lib`.
+- **Budget:** 75,700 (from 74,500; `get_library` and `use_library` cost about 1,200 bytes, as #339 says the budget rises by what new tools measure). `edit_model`'s description was shortened to stay within 10,000.
+- **Performance:** none on runs: loading reads the library files once per load, as the model crate does.
+- **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window still loads models without libraries (F3).
+- **Tests:** `catalogue/tests/library_use.rs`, `libraries.rs`, the store version in the others.
+
 ### Building agents' code with a pinned Rust (PR 3b-2)
 
 Built on 2026-12-09 on `claude/user-code-3b-build`, stacked on PR 3b-1 (spec issue 156, PR 3b, as settled with Marcus).

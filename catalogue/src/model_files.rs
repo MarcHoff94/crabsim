@@ -28,6 +28,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::jobs::entries());
     entries.extend(crate::code::entries());
     entries.extend(crate::code_files::entries());
+    entries.extend(crate::libraries::entries());
     entries.extend(crate::bottleneck::entries());
     entries.extend(crate::results::entries());
     entries.extend(crate::decisions::entries());
@@ -66,8 +67,8 @@ pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path:
 }
 
 /// A model's problems, and its warnings when it has none.
-fn problems_and_warnings(text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
-    match crabsim_model::load(text) {
+fn problems_and_warnings(catalogue: &Catalogue, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
+    match crate::libraries::load(catalogue, text) {
         Ok(model) => (Vec::new(), model.warnings().iter().map(ModelProblem::from).collect()),
         Err(problems) => (problems.iter().map(ModelProblem::from).collect(), Vec::new()),
     }
@@ -126,11 +127,11 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (mut problems, warnings) = problems_and_warnings(&text);
+        let (mut problems, warnings) = problems_and_warnings(catalogue, &text);
         // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions they
         // don't have and parameters that don't fit, as a run would refuse them.
         if problems.is_empty()
-            && let Ok(model) = crabsim_model::load(&text)
+            && let Ok(model) = crate::libraries::load(catalogue, &text)
             && (model.has_code() || !model.libraries.is_empty())
         {
             let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
@@ -176,26 +177,33 @@ impl Operation for ListModels {
         if !start.is_dir() {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
-        let mut models = Vec::new();
-        let mut folders = vec![start];
-        while let Some(folder) = folders.pop() {
-            let entries = std::fs::read_dir(&folder).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = catalogue.folder().name_of(&path);
-                let Ok(kind) = entry.file_type() else { continue };
-                // Links aren't followed, so a link can't lead out or round in a circle. Files go
-                // through the same check as every other operation, so `.crabsim` never shows.
-                if kind.is_dir() {
-                    folders.push(path);
-                } else if catalogue.folder().model_file(&name).is_ok() && path.is_file() && is_model_file(&path) {
-                    models.push(name);
-                }
+        Ok(ListModelsOutput { models: model_paths(catalogue, start)? })
+    }
+}
+
+/// The model files in `start`, a folder inside the models folder, and further down, by their
+/// paths, sorted.
+pub(crate) fn model_paths(catalogue: &Catalogue, start: std::path::PathBuf) -> Result<Vec<String>, OperationError> {
+    let mut models = Vec::new();
+    let mut folders = vec![start];
+    while let Some(folder) = folders.pop() {
+        let entries = std::fs::read_dir(&folder).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = catalogue.folder().name_of(&path);
+            let Ok(kind) = entry.file_type() else { continue };
+            // Links aren't followed, so a link can't lead out or round in a circle. Files go
+            // through the same check as every other operation, so `.crabsim` and the library
+            // versions' files in `libraries/` never show.
+            if kind.is_dir() {
+                folders.push(path);
+            } else if catalogue.folder().model_file(&name).is_ok() && path.is_file() && is_model_file(&path) {
+                models.push(name);
             }
         }
-        models.sort();
-        Ok(ListModelsOutput { models })
     }
+    models.sort();
+    Ok(models)
 }
 
 /// Whether a `.json` file is meant as a model file: its top level has `format_version`. A file
@@ -250,7 +258,7 @@ impl Operation for ReadModel {
         let (_, text) = read_file(catalogue, &input.path)?;
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         crate::editing::note_read(catalogue, &input.path, &text);
-        let model_hash = crate::edit::model_hash(&text);
+        let model_hash = crate::edit::model_hash(catalogue, &text);
         Ok(ReadModelOutput { file_hash: crate::edit::hash(&text), model_hash, changed_outside, path: input.path, text })
     }
 }
@@ -336,7 +344,7 @@ impl Operation for WriteModel {
             Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
             None => given.value.clone(),
         };
-        let (text, saved, problems) = match crabsim_model::load(&text) {
+        let (text, saved, problems) = match crate::libraries::load(catalogue, &text) {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
             Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
         };
@@ -353,7 +361,7 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        let next = crate::agreeing::next_step(catalogue, &crabsim_model::load_what_can_be_read(&text).0);
+        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
         Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
     }
 }
@@ -473,7 +481,7 @@ impl Operation for CopyModel {
         if recorded {
             editing.record_at(copy.clone(), &text);
         }
-        crate::answers::keep_as_given(&mut editing, &copy, &crabsim_model::load_what_can_be_read(&text).0);
+        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
         crate::history::forget(catalogue, &input.to);
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
         let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;

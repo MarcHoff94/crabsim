@@ -7,7 +7,7 @@ mod common;
 use crabsim::hooks::{Hook, Lifecycle, ObjectHooks};
 use crabsim::random_numbers::Distribution;
 use crabsim::{FailureProfile, ModelDescription, Occurrence, OccurrenceKind, Recording, RunError, SimTime, SimulationRun};
-use crabsim_code::{Code, Library, LogLine, Options};
+use crabsim_code::{Code, Library, LogLine, Options, Signature};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -92,7 +92,7 @@ fn a_module_declares_its_functions_and_parameters() {
     let library = library_with("routing", common::routing());
     let module = library.module("routing").unwrap();
     let declared: Vec<String> = module.functions().iter().map(ToString::to_string).collect();
-    assert_eq!(declared, ["cycle()", "every_nth(n: int, left: object, right: object)", "pass()", "random_exit()", "report(drain: object, every: time)", "shortest_queue()", "watch()"]);
+    assert_eq!(declared, ["cycle()", "every_nth(n: int, left: object, right: object)", "pass()", "random_exit()", "report(drain: object, every: time)", "shortest_queue()", "watch(change: change<bool>)"]);
     assert_eq!(module.hash().len(), 64, "a SHA-256 in hex");
 }
 
@@ -328,41 +328,58 @@ fn the_hook_before_reset_may_not_act_and_state_goes_at_reset() {
 }
 
 #[test]
-fn an_observers_call_reaches_the_module_as_it_was_made() {
-    use crabsim::rules::{Compare, StateName};
-    use crabsim::{EventType, Observation, Observed, Observer, Watching};
+fn an_observers_call_reaches_the_module_with_the_old_and_new_value_as_its_change_type_reads_them() {
+    use crabsim::rules::StateName;
+    use crabsim::{EventType, Observed, Observer, Row};
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();
     let options = Options { log: Some(Arc::new(move |line: &LogLine| sink.lock().unwrap().push(line.message.clone()))), ..Options::default() };
     let mut fork = fork_model();
-    give_code(&mut fork.model, library_with("faults", common::faults()), &[("faults.observed", json!({}))], options);
-    let entries = vec![
-        Observation { value: Observed::Mus, when: Watching::Every },
-        Observation { value: Observed::State, when: Watching::States { states: StateName::Failed.bit(), inside: true } },
-        Observation { value: Observed::ProcessTime, when: Watching::Compare { compare: Compare::Above, value: 0.0 } },
-    ];
-    let observer = fork.model.add_observer(Observer { function: 0, entries, listed: true });
+    let functions = [("faults.seen_int", json!({})), ("faults.seen_state", json!({"tag": "whole"})), ("faults.seen_bool", json!({})), ("faults.seen_time", json!({}))];
+    give_code(&mut fork.model, library_with("faults", common::faults()), &functions, options);
+    let rows = [(Observed::Mus, 0), (Observed::State, 1), (Observed::Is(StateName::Failed), 2), (Observed::ProcessTime, 3)];
+    let observer = fork.model.add_observer(Observer::new(rows.map(|(attribute, function)| Row { attribute, function })));
     fork.model.set_object_hooks(fork.left, ObjectHooks { on_change: Some(observer), ..ObjectHooks::default() });
     let mut run = fork.model.build(0);
     run.init().unwrap();
     run.schedule_event(secs(40), EventType::StopOn, fork.left).unwrap();
     run.schedule_event(secs(50), EventType::StopOff, fork.left).unwrap();
+    run.advance_to(secs(45)).unwrap();
+    run.set_process_time(fork.left, secs(7)).unwrap();
     run.advance_to(secs(55)).unwrap();
     let lines = lines.lock().unwrap();
-    assert_eq!(lines.first().map(String::as_str), Some("Left Some(0) Mus None None"), "{lines:?}");
-    assert!(lines.contains(&"Left Some(1) State Some(true) None".to_string()), "{lines:?}");
-    assert!(lines.contains(&"Left Some(1) State Some(false) None".to_string()), "{lines:?}");
+    assert_eq!(lines.first().map(String::as_str), Some("whole"), "a parameter after the change keeps its value: {lines:?}");
+    assert!(lines.contains(&"Left Mus 0 1 None".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("Left State ") && line.ends_with(" Failed None")), "{lines:?}");
+    assert!(lines.contains(&"Left Is(Failed) false true None".to_string()), "{lines:?}");
+    assert!(lines.contains(&"Left Is(Failed) true false None".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("Left ProcessTime Time(") && line.ends_with("Time(7000) None")), "{lines:?}");
+}
+
+#[test]
+fn a_change_is_declared_with_its_type_and_given_by_the_call_not_the_model() {
+    let library = library_with("faults", common::faults());
+    let seen = library.module("faults").unwrap().function("seen_state").unwrap();
+    assert_eq!(seen.to_string(), "seen_state(change: change<state>, tag: text)");
+    assert_eq!(seen.observes(), Some(crabsim_code::ChangeType::State));
+    assert_eq!(library.module("faults").unwrap().function("count").unwrap().observes(), None);
+    let model = fork_model().model;
+    let problems = library.bind("faults.seen_state", json!({"tag": "x", "change": 1}).as_object().unwrap(), &names(&model)).unwrap_err();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].message.contains("is the change it observes, which the call gives"), "{problems:?}");
+    let message = Signature::parse("two(a:change<bool>,b:change<int>)").unwrap_err();
+    assert!(message.contains("takes two changes"), "{message}");
 }
 
 #[test]
 fn a_module_built_before_an_addition_loads_and_says_so() {
     let module = |version: &str| format!(r#"(module (@custom "crabsim-functions" "{version}|f()\n") (memory (export "memory") 1) (func (export "crabsim:f") (param i32 i32 i32 i32) (result i32) i32.const -1))"#);
-    for (version, addition) in [("1", 0), ("1.1", 1)] {
+    for (version, addition) in [("1", 0), ("1.1", 1), ("1.2", 2)] {
         let library = library_with("old", &wat::parse_str(module(version)).unwrap());
         assert_eq!(library.module("old").unwrap().addition(), addition);
     }
     let message = Library::new().load_wasm("new", &wat::parse_str(module("1.9")).unwrap()).unwrap_err();
-    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.1"), "{message}");
+    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.2"), "{message}");
 }
 
 // Modules that don't fit, written by hand.

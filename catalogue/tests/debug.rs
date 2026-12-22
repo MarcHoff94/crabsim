@@ -84,21 +84,47 @@ fn a_timer_shows_its_log_and_actions() {
 }
 
 #[test]
-fn an_observer_stops_saying_what_changed_and_by_which_entry() {
+fn an_observer_stops_saying_what_changed() {
     let setup = with_routing(Setup::new("debug-observer"));
     let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
     let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
-    left["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch", "with": {} }, "when": ["state", "mus >= 1"] });
+    left["attributes"]["on_change"] = json!({ "idle": { "function": "routing.watch", "with": {} }, "busy": { "function": "routing.watch", "with": {} } });
     setup.folder.write("every-nth.json", &model.to_string());
-    // The first MU into Left changes its state, then turns `mus >= 1` true, entries in order.
+    // The first MU into Left turns idle off, then busy on: the state it left, then the one it
+    // entered, each with its old and new value.
     let stop = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "hook": "on_change", "object": "Left" }] }));
     let call = &stop["call"];
     assert_eq!((call["function"].clone(), call["hook"].clone(), call["object"].clone()), (json!("routing.watch"), json!("on_change"), json!("Left")), "{stop}");
-    assert_eq!(call["changed"], json!({ "value": "state", "entry": "state", "place": 0 }), "{stop}");
-    assert!(stop["outcome"]["log"][0].as_str().unwrap().starts_with("Left State changed (entry Some(0)"), "{stop}");
+    assert_eq!(call["changed"], json!({ "attribute": "idle", "old": "true", "new": "false" }), "{stop}");
+    assert_eq!(stop["outcome"]["log"][0], "Left Is(Idle) turned from true to false", "{stop}");
     let next = setup.ok("debug_continue", json!({}));
-    assert_eq!(next["call"]["changed"], json!({ "value": "mus", "entry": "mus >= 1", "place": 1, "holds": true }), "{next}");
+    assert_eq!(next["call"]["changed"], json!({ "attribute": "busy", "old": "false", "new": "true" }), "{next}");
     assert_eq!(next["time"], stop["time"]);
+}
+
+#[test]
+fn a_breakpoint_on_one_row_stops_only_at_its_calls() {
+    let setup = with_routing(Setup::new("debug-row"));
+    let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
+    for name in ["Left", "Right"] {
+        let instance = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == name).unwrap();
+        instance["attributes"]["on_change"] = json!({ "idle": { "function": "routing.watch" }, "busy": { "function": "routing.watch" } });
+    }
+    setup.folder.write("every-nth.json", &model.to_string());
+    // Only Left's row on busy: never idle, never Right.
+    let stop = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "object": "Left", "attribute": "busy" }] }));
+    assert_eq!((stop["call"]["hook"].clone(), stop["call"]["object"].clone()), (json!("on_change"), json!("Left")), "{stop}");
+    assert_eq!(stop["call"]["changed"], json!({ "attribute": "busy", "old": "false", "new": "true" }), "{stop}");
+    let next = setup.ok("debug_continue", json!({}));
+    assert_eq!((next["call"]["object"].clone(), next["call"]["changed"].clone()), (json!("Left"), json!({ "attribute": "busy", "old": "true", "new": "false" })), "{next}");
+    setup.ok("debug_stop", json!({}));
+
+    // A row nothing has, or a hook that isn't an observer's, is refused, naming what is observed.
+    let refused = setup.err("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "object": "Left", "attribute": "failed" }] }));
+    assert_eq!(refused["kind"], "invalid_input");
+    assert!(refused["message"].as_str().unwrap().contains("rows observe busy, idle"), "{refused}");
+    let refused = setup.err("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "hook": "on_entry", "attribute": "busy" }] }));
+    assert!(refused["message"].as_str().unwrap().contains("its `hook` is on_change"), "{refused}");
 }
 
 #[test]

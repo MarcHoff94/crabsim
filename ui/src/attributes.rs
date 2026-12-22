@@ -82,10 +82,6 @@ pub fn summary(value: &Value) -> String {
         if let Some(point) = value.get("asked_on_entry").and_then(Value::as_str) {
             line += &format!(", asked on entry at {}", point.replace('_', " "));
         }
-        // An observer's entries (ADR 0038).
-        if let Some(entries) = value.get("when").and_then(Value::as_array) {
-            line += &format!(" when {}", entries.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
-        }
         if let Some(then) = value.get("default") {
             line += &format!("; else {}", summary(then));
         }
@@ -400,8 +396,8 @@ pub struct Form {
     pub time_rules: Option<String>,
     /// For a hook on entry or exit (ADR 0029): its function, parameters and trigger points.
     pub hook: Option<HookForm>,
-    /// For an observer (ADR 0038): its function, parameters and the rows of its `when`.
-    pub observer: Option<crate::observer::ObserverForm>,
+    /// For an observer (ADR 0038 amended): its table, each row changed on its own.
+    pub observer: Option<crate::observer::ObserverTable>,
 }
 
 /// The names of the open model that forms offer to choose from.
@@ -1084,8 +1080,8 @@ impl Form {
         let parts = if time_rules.is_some() { vec![part("", text_of(value.and_then(|value| value.get("default"))))] } else { parts };
         // A hook on entry or exit: its function and parameters instead of parts.
         let hook = matches!(attribute, "on_entry" | "on_exit").then(|| HookForm::hook(value));
-        // An observer: its function, parameters and entries instead of parts.
-        let observer = (attribute == "on_change").then(|| crate::observer::ObserverForm::from_value(value));
+        // An observer: its table of rows instead of parts, given by `Workspace::observe`.
+        let observer = (attribute == "on_change").then(crate::observer::ObserverTable::default);
         let parts = if hook.is_some() || observer.is_some() { Vec::new() } else { parts };
         Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules, hook, observer }
     }
@@ -1100,10 +1096,10 @@ impl Form {
             "distribution" => {
                 let mut form = Form::distribution(value, &names.drains);
                 if let Some(choice) = form.distribution.as_mut() {
-                    choice.functions = names.functions.clone();
+                    choice.functions = hook_functions(&names.functions);
                     choice.objects = names.instances.clone();
                     if let Some(code) = choice.code.as_mut() {
-                        code.declare(&names.functions, &names.instances);
+                        code.declare(&hook_functions(&names.functions), &names.instances);
                     }
                 }
                 form
@@ -1111,7 +1107,7 @@ impl Form {
             "on_entry" | "on_exit" => {
                 let mut form = Form::new(attribute, value);
                 if let Some(hook) = form.hook.as_mut() {
-                    hook.declare(&names.functions, &names.instances);
+                    hook.declare(&hook_functions(&names.functions), &names.instances);
                 }
                 form
             }
@@ -1420,7 +1416,8 @@ impl Form {
             }
             "work_plan" => self.plan.as_ref().map_or(Ok(json!([])), PlanRows::value),
             "on_entry" | "on_exit" => self.hook.as_ref().map_or(Ok(Value::Null), HookForm::hook_value),
-            "on_change" => self.observer.as_ref().map_or(Ok(Value::Null), crate::observer::ObserverForm::value),
+            // Its rows apply one at a time, never as a whole (`observer::TableRow::apply`).
+            "on_change" => Err("Each row of On change is applied on its own.".into()),
             "exits" => Ok(self.exits.as_ref().map_or(json!({}), ExitLists::value)),
             // None is no detour, which a model file says by leaving it out.
             "detour" if text(0).is_empty() => Ok(Value::Null),
@@ -1455,8 +1452,9 @@ impl Form {
         if let Some(hook) = &self.hook {
             return hook.matches_hook(value);
         }
-        if let Some(observer) = &self.observer {
-            return observer.matches(value);
+        // Its rows say on their own what waits (`observer::TableRow::waiting`).
+        if self.observer.is_some() {
+            return true;
         }
         if self.attribute == "exits" {
             // Each side's names are a set, and a side listing none lists nothing.
@@ -1489,11 +1487,16 @@ impl Form {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CodeFunction {
     pub function: String,
+    /// The parameters `with` gives, a `Change<T>` aside.
     pub parameters: Vec<(String, String)>,
+    /// For a function an observer's row can call (ADR 0038 amended): the `Change<T>` it takes,
+    /// such as `Change<Bool>`, as `get_code` gives it.
+    pub observes: Option<String>,
 }
 
 impl CodeFunction {
-    /// Reads one of `get_code`'s functions, its parameters written `name: type`.
+    /// Reads one of `get_code`'s functions, its parameters written `name: type`, leaving out a
+    /// `Change<T>`, which an observer's call gives rather than its `with`.
     pub fn from_listed(function: &str, parameters: &[String]) -> CodeFunction {
         let parameters = parameters
             .iter()
@@ -1501,9 +1504,21 @@ impl CodeFunction {
                 Some((name, ty)) => (name.trim().to_string(), ty.trim().to_string()),
                 None => (parameter.trim().to_string(), String::new()),
             })
+            .filter(|(_, ty)| !ty.starts_with("Change<"))
             .collect();
-        CodeFunction { function: function.to_string(), parameters }
+        CodeFunction { function: function.to_string(), parameters, observes: None }
     }
+
+    /// The same, for a function that takes `observes`, a `Change<T>`.
+    pub fn observing(self, observes: Option<&str>) -> CodeFunction {
+        CodeFunction { observes: observes.map(str::to_owned), ..self }
+    }
+}
+
+/// The functions a hook on entry or exit or a distribution can call: those taking no change,
+/// which only an observer's row gives.
+pub fn hook_functions(functions: &[CodeFunction]) -> Vec<CodeFunction> {
+    functions.iter().filter(|function| function.observes.is_none()).cloned().collect()
 }
 
 /// One parameter of a hook's function as a field: its name, its type, empty when the function

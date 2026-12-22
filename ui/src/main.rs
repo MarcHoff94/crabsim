@@ -400,6 +400,7 @@ fn main() {
             performance_open: false,
             performance_place,
             breakpoints: Vec::new(),
+            row_breaks: Vec::new(),
             performance_asked: false,
             log_while_racing: false,
             confirm_building: None,
@@ -653,9 +654,9 @@ fn remember_the_chat(ui: Res<Ui>, mut saved: Local<Option<Remembered>>, mut exit
 
 
 
-/// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12".
+/// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12", and
+/// for an observer's row its attribute with its old and new value.
 fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit) -> (String, String, String) {
-    let _ = workspace;
     let function = hit.function.clone().unwrap_or_else(|| "code".to_string());
     let name = |id: u32| view.objects().get(id as usize).map_or_else(|| id.to_string(), |object| object.name.clone());
     let (at, mu) = match &hit.call.kind {
@@ -664,14 +665,11 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
         crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
         crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
-        crabsim::CallKind::Changed { object, mu, value, .. } => {
-            let value = match value {
-                crabsim::Observed::State => "'s state",
-                crabsim::Observed::Mus => "'s MUs",
-                crabsim::Observed::ProcessTime => "'s process time",
-                crabsim::Observed::Attribute(_) => ", an MU's attribute",
-            };
-            (format!(", observing {}{value}", name(*object)), mu.as_ref().map_or_else(String::new, |mu| format!(", MU {}", mu.id)))
+        // The row's attribute and its old and new value, as the decision record words them.
+        crabsim::CallKind::Changed { object, mu, attribute, old, new } => {
+            let words = workspace.decision_names().change(*object, *attribute, old, new);
+            let whose = if mu.is_some() { format!("an MU's {} at {}", words.attribute, name(*object)) } else { format!("{}'s {}", name(*object), words.attribute) };
+            (format!(", observing {whose} from {} to {}", words.old, words.new), mu.as_ref().map_or_else(String::new, |mu| format!(", MU {}", mu.id)))
         }
     };
     (function, at, mu)
@@ -1085,6 +1083,9 @@ struct Ui {
     performance_place: Option<WindowPlace>,
     /// Where user code halts the run: at objects, from their windows.
     breakpoints: Vec<crabsim::Breakpoint>,
+    /// The rows of observers among `breakpoints`, by object id and the row's attribute, which
+    /// the rows' toggles show.
+    row_breaks: Vec<(u32, String)>,
     /// Whether the session was told to report its performance.
     performance_asked: bool,
     /// Whether the session was told to keep log lines while racing, as for an open log window.
@@ -2521,7 +2522,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let states = crabsim_model::State::of(ui.workspace.built_in_of(&window.class).unwrap_or("Station"));
             let names = ui.workspace.names();
             window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
-            ui.workspace.observe(&mut window.forms, &[window.class.as_str()]);
+            ui.workspace.observe(&mut window.forms, serde_json::json!({ "class": window.class }), &window.class);
         }
         window.values = Some(values);
     }
@@ -3167,6 +3168,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.performance_asked = false;
     if new_model {
         ui.breakpoints.clear();
+        ui.row_breaks.clear();
         ui.paths = ui.paths.for_another_model();
         ui.status_tab.another_model();
     }
@@ -3523,6 +3525,14 @@ fn several_view(
                     ui.label(egui::RichText::new("Change each one's failure profiles in its own window, or all at once with add failure on the : line.").weak());
                     continue;
                 }
+                // Each one's rows come with its classes', so they change in its own window, or
+                // for all of them in their class's.
+                if view.attribute == "on_change" {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                    ui.label(egui::RichText::new("Change each one's rows in its own window, or all of theirs in their class's window.").weak());
+                    continue;
+                }
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
                 let mut commit = false;
@@ -3663,7 +3673,6 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let editable = ui.view.reloads_now();
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
-    let workspace = &ui.workspace;
     let window = ui.class_window.as_mut()?;
     if let Some(field) = window.focus.take() {
         want_focus(ctx, &format!("class {field}"));
@@ -3682,8 +3691,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 match &window.values {
                     None => {}
                     Some(values) => {
-                        let check = |class: &str, entry: &str| workspace.observer_entry_problem(class, entry);
-                        asked = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), editable, window.refused.as_ref(), "class ", &check)
+                        asked = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), editable, window.refused.as_ref(), "class ", None)
                             .map(|change| (window.class.clone(), change));
                     }
                 }
@@ -4566,6 +4574,8 @@ enum WindowAsk {
     MakeClass,
     /// Halt, or no longer halt, when user code is called at this object.
     Breakpoint(bool),
+    /// Halt, or no longer halt, when its observer's row on this attribute is called.
+    RowBreakpoint(String, bool),
     /// The class's window, from the link under the object's name.
     OpenClass(String),
 }
@@ -4667,9 +4677,10 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         streams.iter().filter_map(|&stream| ctx.memory(|memory| memory.area_rect(window_id(stream))).map(|rect| (stream, rect.min))).collect();
     for stream in streams {
         let Some(id) = ui.view.id_of_stream(stream) else { continue };
-        let Ui { view, workspace, windows, breakpoints, .. } = &mut *ui;
+        let Ui { view, workspace, windows, breakpoints, row_breaks, .. } = &mut *ui;
         let Some(inspector) = windows.get_mut(stream) else { continue };
-        let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id)));
+        let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id) && breakpoint.attribute.is_none()));
+        let mut breaks = workspace.model().has_code().then(|| RowBreaks { on: row_breaks.iter().filter(|(object, _)| *object == id).map(|(_, attribute)| attribute.clone()).collect(), toggled: None });
         let object = &view.objects()[id as usize];
         // The instance's class and the built-in class it's made from, from the model file: the
         // engine's kind would call an Assembly or Disassembly station or an Indexing table a Station.
@@ -4708,9 +4719,8 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let shown = window.resizable(!inspector.maximized).vscroll(false).show(ctx, |window| {
             close = object_window_title(window, &name, built_in, inspector);
             let what = WhatItIs { class: class.as_deref(), built_in };
-            let check = |class: &str, entry: &str| workspace.observer_entry_problem(class, entry);
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
-                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, &check) {
+                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut()) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -4733,9 +4743,24 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         match ask {
             WindowAsk::Intervention(intervention) => send_intervention(ui, session, id, intervention, wall),
             WindowAsk::Breakpoint(on) => {
-                ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id));
+                ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id) || breakpoint.attribute.is_some());
                 if on {
                     ui.breakpoints.push(crabsim::Breakpoint { object: Some(id), ..Default::default() });
+                }
+                let sent = session.0.lock().expect("the session lock is never poisoned").set_breakpoints(ui.breakpoints.clone());
+                if let Err(error) = sent {
+                    ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+                }
+            }
+            WindowAsk::RowBreakpoint(attribute, on) => {
+                // The row's attribute as the engine observes it on this instance.
+                let class = ui.workspace.model().instances.get(id as usize).map(|instance| instance.class.clone()).unwrap_or_default();
+                let Some(observed) = ui.workspace.model().observed(&class, &attribute) else { continue };
+                ui.breakpoints.retain(|breakpoint| breakpoint.object != Some(id) || breakpoint.attribute != Some(observed));
+                ui.row_breaks.retain(|(object, row)| *object != id || *row != attribute);
+                if on {
+                    ui.breakpoints.push(crabsim::Breakpoint { object: Some(id), hook: Some(crabsim::HookPoint::Changed), attribute: Some(observed), ..Default::default() });
+                    ui.row_breaks.push((id, attribute));
                 }
                 let sent = session.0.lock().expect("the session lock is never poisoned").set_breakpoints(ui.breakpoints.clone());
                 if let Err(error) = sent {
@@ -4819,7 +4844,7 @@ fn object_window_contents(
     editable: bool,
     running: bool,
     breakpoint: Option<bool>,
-    check: EntryCheck,
+    mut breaks: Option<&mut RowBreaks>,
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -5047,7 +5072,7 @@ fn object_window_contents(
         let Inspector { attributes, forms, refused, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), editable, refused.as_ref(), &salt, check)
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), editable, refused.as_ref(), &salt, breaks.as_deref_mut())
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -5055,6 +5080,9 @@ fn object_window_contents(
     };
     if toggled {
         inspector.set_open(Section::Attributes, !open);
+    }
+    if let Some((attribute, on)) = breaks.and_then(|breaks| breaks.toggled.take()) {
+        asked.push(WindowAsk::RowBreakpoint(attribute, on));
     }
 
     let open = inspector.is_open(Section::Actions, running);
@@ -6904,9 +6932,12 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
     commit
 }
 
-/// Why an entry of an observer's `when` on an instance of a class, or on an MU class, doesn't fit,
-/// as the model file's reading says (`Workspace::observer_entry_problem`): the class, the entry.
-type EntryCheck<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+/// An object window's breakpoints on its observer's rows: the attributes whose rows halt the run
+/// when called, and the one toggled this frame, with whether it is on now.
+struct RowBreaks {
+    on: Vec<String>,
+    toggled: Option<(String, bool)>,
+}
 
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
 /// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
@@ -6923,7 +6954,7 @@ fn attributes_section(
     editable: bool,
     refused: Option<&(String, Refusal, Option<AttributeChange>)>,
     salt: &str,
-    check: EntryCheck,
+    mut breaks: Option<&mut RowBreaks>,
 ) -> Option<(AttributeChange, bool)> {
     let attributes = match attributes {
         Ok(attributes) => attributes,
@@ -6980,6 +7011,15 @@ fn attributes_section(
         ui.indent((salt, *group), |ui| {
             if !editable {
                 for view in views {
+                    // An observer's rows, each with where it comes from and, in an object
+                    // window, a breakpoint.
+                    if let Some(table) = forms.get(&view.attribute).and_then(|form| form.observer.as_ref())
+                        && !table.rows.is_empty()
+                    {
+                        ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                        observer_rows_shown(ui, table, breaks.as_deref_mut());
+                        continue;
+                    }
                     let Some(value) = &view.value else { continue };
                     ui.horizontal_wrapped(|row| {
                         row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
@@ -7001,7 +7041,8 @@ fn attributes_section(
                     row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
                     row.label(egui::RichText::new(&from).weak().small());
                     if view.from == ValueFrom::Instance {
-                        let restore = row.small_button("Restore").on_hover_text("Take this attribute alone back to its class's value");
+                        let hover = if view.attribute == "on_change" { "Take every row of its own away, so only its classes' rows apply" } else { "Take this attribute alone back to its class's value" };
+                        let restore = row.small_button("Restore").on_hover_text(hover);
                         if restore.clicked() {
                             asked = Some((AttributeChange::Restore(view.attribute.clone()), false));
                         }
@@ -7026,8 +7067,10 @@ fn attributes_section(
                         commit |= hook_fields(fields, hook, &format!("{salt}{}", view.attribute));
                         return;
                     }
-                    if let Some(observer) = form.observer.as_mut() {
-                        commit |= observer_fields(fields, observer, check, &format!("{salt}{}", view.attribute));
+                    if let Some(table) = form.observer.as_mut() {
+                        if let Some(change) = observer_fields(fields, table, breaks.as_deref_mut(), &format!("{salt}{}", view.attribute)) {
+                            asked = Some((change, false));
+                        }
                         return;
                     }
                     if let Some(exits) = form.exits.as_mut() {
@@ -7123,7 +7166,9 @@ fn attributes_section(
                         }
                     }
                 }
-                if let Some((_, refusal, again)) = refused.filter(|(attribute, _, _)| *attribute == view.attribute) {
+                // A row of an observer is refused as `on_change.<attribute>`.
+                let refused_here = |attribute: &str| attribute == view.attribute || attribute.strip_prefix("on_change.").is_some() && view.attribute == "on_change";
+                if let Some((_, refusal, again)) = refused.filter(|(attribute, _, _)| refused_here(attribute)) {
                     ui.colored_label(c32(pal().problem), refusal.to_string());
                     match (refusal, again) {
                         (Refusal::NotEditor(_), Some(change)) => {
@@ -9409,12 +9454,12 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
 fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, salt: &str) -> bool {
     let mut commit = false;
     let known = hook.functions.iter().any(|function| function.function == hook.function);
+    let none = if hook.optional { "none" } else { "choose a function" };
     let shown = match () {
-        _ if !hook.is_set() => "none".to_string(),
+        _ if !hook.is_set() => none.to_string(),
         _ if known => hook.function.clone(),
         _ => format!("{} (not in code/)", hook.function),
     };
-    let none = if hook.optional { "none" } else { "choose a function" };
     let mut chosen = None;
     let combo = egui::ComboBox::from_id_salt(("function", salt)).selected_text(shown).width(220.0).show_ui(ui, |menu| {
         if hook.optional && menu.selectable_label(!hook.is_set(), none).clicked() {
@@ -9489,146 +9534,170 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
     commit
 }
 
-/// An observer's fields (ADR 0038): its function and parameters as a hook's, then whether every
-/// change of every value calls it or only the entries of its `when`, one row each: its number, the
-/// `entry` its code is told, the value it watches, how it's compared and what with, checked as
-/// the model file reads it (`check`). Returns whether to apply it now.
-fn observer_fields(ui: &mut egui::Ui, observer: &mut crabsim_ui::observer::ObserverForm, check: EntryCheck, salt: &str) -> bool {
-    use crabsim_ui::observer::{How, Watch};
-    let was_set = observer.code.is_set();
-    let mut commit = hook_fields(ui, &mut observer.code, salt);
-    if !observer.code.is_set() {
-        return commit;
+/// An observer's table (ADR 0038 amended): a row per observed attribute, each with where it comes
+/// from, its function and that function's `with` as a hook's fields, offered only the functions
+/// taking the `Change<T>` its attribute gives. Its own row is taken out with ×, a class's switched
+/// off with Off or replaced by changing it, and a replaced or switched-off row restored. Add a row
+/// offers the attributes no row observes yet. In an object window each calling row has its
+/// breakpoint (`breaks`). Returns the change to one row asked for.
+fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>, salt: &str) -> Option<AttributeChange> {
+    use crabsim_model::Applies;
+    let mut asked = None;
+    if table.rows.is_empty() && table.adding.is_none() {
+        ui.label(egui::RichText::new("No rows: no code is called as its attributes change.").weak());
     }
-    // A new observer watches its first value, not everything.
-    if !was_set {
-        observer.start();
-    }
-    let classes = observer.classes.clone();
-    observer.check(|entry| classes.iter().find_map(|class| check(class, entry)));
-    ui.horizontal(|row| {
-        row.label("calls at");
-        let mut every = observer.when.is_none();
-        let all = row
-            .selectable_value(&mut every, true, "every change")
-            .on_hover_text("Every change of every value it watches calls it. On a busy object that is several calls for each MU");
-        let some = row.selectable_value(&mut every, false, "only these").on_hover_text("Only the entries below call it, each counted from 0 as the code is told");
-        if all.clicked() && observer.when.is_some() {
-            observer.when = None;
-            observer.removing = None;
-            commit = true;
-        }
-        if some.clicked() && observer.when.is_none() {
-            observer.when = Some(Vec::new());
-            observer.add_row();
-            commit = true;
-        }
-    });
-    let Some(rows) = observer.when.as_mut() else { return commit };
-    let watchable = observer.watchable.clone();
-    let mut remove = None;
-    for (place, row) in rows.iter_mut().enumerate() {
-        let id = (salt, "entry", place);
+    let all_functions = table.functions.clone();
+    for row in table.rows.iter_mut() {
+        let key = format!("{salt}.{}", row.attribute);
+        let change = table.observable.iter().find(|observable| observable.attribute == row.attribute).map(|observable| observable.change.clone());
         ui.horizontal_wrapped(|line| {
-            line.label(egui::RichText::new(format!("{place}")).monospace().strong())
-                .on_hover_text(format!("Entry {place}: the code is told this number when the entry turns true or false, or its value changes"));
-            if line.small_button("×").on_hover_text(format!("Take entry {place} out")).clicked() {
-                remove = Some(place);
-            }
-            if let Some(written) = row.written.as_mut() {
-                let hover = "An entry as the file writes it, such as `mus >= 3`, kept since it doesn't read as a row";
-                commit |= line.add(egui::TextEdit::singleline(written).desired_width(160.0).font(egui::TextStyle::Monospace)).on_hover_text(hover).lost_focus();
-            }
-            let shown = if row.written.is_some() { "as written".to_string() } else { row.value.clone() };
-            let mut watch = None;
-            egui::ComboBox::from_id_salt((id, "value")).selected_text(shown).width(110.0).show_ui(line, |menu| {
-                for value in &watchable {
-                    if menu.selectable_label(row.written.is_none() && row.value == value.name, &value.name).clicked() {
-                        watch = Some(value.clone());
-                    }
-                }
-            });
-            if let Some(value) = watch {
-                row.watch(&value);
-                commit = true;
-            }
-            let Some(kind) = watchable.iter().find(|value| value.name == row.value && row.written.is_none()).map(|value| value.kind.clone()) else {
-                return;
+            let hover = match &change {
+                Some(change) => format!("Its function is called at every change of `{}`, given the old and new value as a {change}", row.attribute),
+                None => format!("A row on `{}`", row.attribute),
             };
-            let mut how = None;
-            egui::ComboBox::from_id_salt((id, "how")).selected_text(row.how.label()).width(90.0).show_ui(line, |menu| {
-                for choice in kind.hows() {
-                    if menu.selectable_label(row.how == choice, choice.label()).clicked() {
-                        how = Some(choice);
-                    }
-                }
-            });
-            if let Some(how) = how.filter(|how| *how != row.how) {
-                row.how = how;
-                commit = true;
+            line.label(egui::RichText::new(&row.attribute).monospace().strong()).on_hover_text(hover);
+            line.label(egui::RichText::new(row.source()).weak().small());
+            if row.calls()
+                && let Some(breaks) = breaks.as_deref_mut()
+            {
+                row_break(line, breaks, &row.attribute);
             }
-            match (&kind, row.how) {
-                (Watch::State(states), How::OneOf | How::NoneOf) => {
-                    for state in states {
-                        let mut ticked = row.states.contains(state);
-                        if line.checkbox(&mut ticked, state.name()).changed() {
-                            if ticked {
-                                row.states.push(*state);
-                                // In the order the object's states are listed, as a file reads best.
-                                row.states.sort_by_key(|state| states.iter().position(|listed| listed == state));
-                            } else {
-                                row.states.retain(|listed| listed != state);
-                            }
-                            commit = true;
-                        }
+            match &row.applies {
+                Applies::Inherited(class) => {
+                    if line.small_button("Off").on_hover_text(format!("Switch class {class}'s row off for this one alone. Rows its classes add later still apply")).clicked() {
+                        asked = row.switch_off();
                     }
                 }
-                (_, How::Compare(_)) if !kind.choices().is_empty() => {
-                    let shown = if row.text.is_empty() { "choose".to_string() } else { row.text.clone() };
-                    egui::ComboBox::from_id_salt((id, "with")).selected_text(shown).width(100.0).show_ui(line, |menu| {
-                        for choice in kind.choices() {
-                            let label = if choice.is_empty() { "(no text)".to_string() } else { choice.clone() };
-                            if menu.selectable_label(row.text == choice, label).clicked() {
-                                row.text = choice;
-                                commit = true;
-                            }
-                        }
-                    });
+                Applies::Replaces(class) | Applies::Off(class) => {
+                    if line.small_button("Restore").on_hover_text(format!("Take class {class}'s row on `{}` back", row.attribute)).clicked() {
+                        asked = row.restore();
+                    }
                 }
-                (_, How::Compare(_)) => {
-                    commit |= line.add(egui::TextEdit::singleline(&mut row.text).hint_text(kind.hint()).desired_width(90.0)).lost_focus();
+                Applies::Own => {
+                    if line.small_button("\u{00d7}").on_hover_text(format!("Take the row on `{}` out", row.attribute)).clicked() {
+                        asked = row.restore();
+                    }
                 }
-                _ => {}
             }
         });
-        if let Some(problem) = row.own_problem().or_else(|| row.problem.clone()) {
+        if row.calls() {
+            ui.indent(("row", &key), |fields| {
+                let commit = hook_fields(fields, &mut row.code, &key);
+                // A function the file names that takes another change, or none.
+                let offered = row.code.functions.iter().any(|function| function.function == row.code.function);
+                if row.code.is_set() && !offered && all_functions.iter().any(|function| function.function == row.code.function) {
+                    let wants = change.as_deref().unwrap_or("change");
+                    fields.colored_label(c32(pal().problem), format!("`{}` doesn't take the {wants} a row on `{}` gives.", row.code.function, row.attribute));
+                }
+                if row.code.functions.is_empty() {
+                    fields.label(egui::RichText::new(no_function_words(change.as_deref())).weak());
+                }
+                if row.waiting() {
+                    match row.apply() {
+                        Ok(change) => {
+                            let hover = match row.class() {
+                                Some(class) if matches!(row.applies, Applies::Inherited(_)) => format!("Saves it as this one's own row, in place of class {class}'s"),
+                                _ => "Saves the row to the model file".to_string(),
+                            };
+                            let apply = fields.small_button("Apply").on_hover_text(hover);
+                            if commit || apply.clicked() {
+                                asked = Some(change);
+                            }
+                        }
+                        Err(problem) => {
+                            fields.colored_label(c32(pal().problem), problem);
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(problem) = &row.problem {
             ui.colored_label(c32(pal().problem), problem);
         }
     }
-    let count = rows.len();
-    if let Some(place) = remove {
-        commit |= observer.remove_row(place);
-    }
-    if let Some(place) = observer.removing {
+    let mut cancel = false;
+    if let Some(new) = table.adding.as_mut() {
+        let key = format!("{salt}.new");
+        let change = table.observable.iter().find(|observable| observable.attribute == new.attribute).map(|observable| observable.change.clone());
         ui.horizontal_wrapped(|line| {
-            let moved = if count - place == 2 { format!("Entry {} becomes {place}", place + 1) } else { format!("Entries {} to {} move down a number", place + 1, count - 1) };
-            line.colored_label(c32(pal().note), format!("Take entry {place} out? {moved}, and your code may match on them."));
-            if line.small_button("Take it out").clicked() {
-                observer.confirm_removal();
-                commit = true;
+            line.label(egui::RichText::new(&new.attribute).monospace().strong());
+            line.label(egui::RichText::new("new row").weak().small());
+            cancel = line.small_button("Cancel").on_hover_text("Give up this row").clicked();
+        });
+        ui.indent(("row", &key), |fields| {
+            let commit = hook_fields(fields, &mut new.code, &key);
+            if new.code.functions.is_empty() {
+                fields.label(egui::RichText::new(no_function_words(change.as_deref())).weak());
             }
-            if line.small_button("Keep it").clicked() {
-                observer.removing = None;
+            if new.code.is_set() {
+                match new.apply() {
+                    Ok(change) => {
+                        let apply = fields.small_button("Apply").on_hover_text("Saves the row to the model file");
+                        if commit || apply.clicked() {
+                            asked = Some(change);
+                        }
+                    }
+                    Err(problem) => {
+                        fields.colored_label(c32(pal().problem), problem);
+                    }
+                }
+            }
+        });
+    } else {
+        let addable: Vec<(String, String)> = table.addable().into_iter().map(|observable| (observable.attribute.clone(), observable.change.clone())).collect();
+        if !addable.is_empty() {
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt(("observe", salt)).selected_text("Add a row").width(140.0).show_ui(ui, |menu| {
+                for (attribute, change) in &addable {
+                    let label = egui::RichText::new(format!("{attribute}  {change}"));
+                    if menu.selectable_label(false, label).clicked() {
+                        chosen = Some(attribute.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Observe another attribute: its function is called at every change of it");
+            if let Some(attribute) = chosen {
+                table.add(&attribute);
+            }
+        }
+    }
+    if cancel {
+        table.adding = None;
+    }
+    asked
+}
+
+/// What a row says when no function in `code/` takes its change.
+fn no_function_words(change: Option<&str>) -> String {
+    let change = change.unwrap_or("Change<T>");
+    format!("No function in the models folder's code/ takes a {change}. Declare one with a parameter such as `change: {change}`, and build it.")
+}
+
+/// An observer's rows as they show during a run: each attribute, its function and `with`, where
+/// it comes from and, in an object window, its breakpoint.
+fn observer_rows_shown(ui: &mut egui::Ui, table: &crabsim_ui::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>) {
+    for row in &table.rows {
+        ui.horizontal_wrapped(|line| {
+            line.label(egui::RichText::new(&row.attribute).monospace().strong());
+            line.label(crabsim_ui::observer::row_words(&row.given));
+            line.label(egui::RichText::new(row.source()).weak().small());
+            if row.calls()
+                && let Some(breaks) = breaks.as_deref_mut()
+            {
+                row_break(line, breaks, &row.attribute);
             }
         });
     }
-    if ui.small_button("Add an entry").on_hover_text("Another value or condition that calls it, numbered after the others").clicked() {
-        observer.add_row();
-        commit = true;
+}
+
+/// A row's breakpoint: halt the run each time it is called.
+fn row_break(ui: &mut egui::Ui, breaks: &mut RowBreaks, attribute: &str) {
+    let mut on = breaks.on.iter().any(|row| row == attribute);
+    let hint = format!("Halt the run each time the row on `{attribute}` is called, with the call done and the full state there");
+    if ui.checkbox(&mut on, "halt").on_hover_text(hint).changed() {
+        breaks.toggled = Some((attribute.to_string(), on));
     }
-    // What changed this frame is checked before it is applied.
-    observer.check(|entry| classes.iter().find_map(|class| check(class, entry)));
-    commit
 }
 
 /// Each object's name under it, and counts of MUs where they aren't drawn, `text_size` pixels

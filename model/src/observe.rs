@@ -1,273 +1,429 @@
-//! Observers in a model file (ADR 0038): `on_change` on an object or an MU class, the code it
-//! calls and the entries of its `when`, each a value written bare or a condition written as rules
-//! write them, read here, checked against what it observes and built as the engine's `Observer`.
+//! Observers in a model file (ADR 0038, amended by issue 327): `on_change` on an object or an MU
+//! class is a table from each attribute it observes to the function it calls, `{"failed":
+//! {"function": …, "with": {…}}, "mus": …}`, read and written here, checked against what it is on
+//! and built as the engine's rows.
 //!
-//! An object's values are `state`, `mus` and `process_time` (a Station's); an MU class's are its
-//! attributes, by name. `state` is compared with `=` or `!=` and a state, or `in` and `not in` a
-//! list of them, a stop by hand reading as failed; a number of MUs with a whole number; a process
-//! time with a time and its unit; an attribute by its type, as `mu.<attribute>` in a rule.
+//! An object's attributes are read-only ones, `state` as a whole, each state it can be in as a
+//! yes/no (`failed`, `blocked`, …, a stop by hand reading as failed) and `mus`, the MUs it holds,
+//! and those a run can change, a Station's `process_time`. An MU class's are the attributes it
+//! declares. Rows add up along the classes: an instance or a derived class gets every row above it
+//! and adds its own, its row on an attribute replacing the one above and `"off"` switching it off.
 
-use crate::expect::Comparison;
-use crate::rules::{comparison, is_name, written};
-use crate::{AttributeTable, State};
-use crabsim::hooks::{Observation, Observed, Watching};
+use crate::{AttributeTable, AttributeType, CodeCall, Model, Problem, State};
+use crabsim::hooks::Observed;
+use crabsim_code::ChangeType;
 
-/// An object's values, as an observer names them.
-pub const OBJECT_VALUES: [&str; 3] = ["state", "mus", "process_time"];
+/// An observer: its rows as one class or instance writes them, in the file's order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChangeHook {
+    pub rows: Vec<ObserverRow>,
+}
 
-/// One entry of an observer's `when`, as written.
+/// One row: the attribute observed, and the function called at each change of it, or `off`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Entry {
-    /// A value written bare, which calls at every change of it.
-    Every(String),
-    /// `state = <state>`, `!=`, or `in` and `not in` a list of states.
-    States { states: Vec<State>, comparison: Comparison },
-    /// A value compared with another, as written, read by what it observes once checked.
-    Compare { name: String, comparison: Comparison, value: String },
+pub struct ObserverRow {
+    pub attribute: String,
+    pub call: RowCall,
 }
 
-const FORM: &str = "an entry of `when` is a value, such as `state` or `mus`, or a condition on one, such as `state in failed, blocked`, `mus >= 3` or `process_time > 90s`";
+/// What a row does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowCall {
+    /// Calls the function at every change, with the old and new value.
+    Code(CodeCall),
+    /// Switches off the row a class above has on this attribute.
+    Off,
+}
 
-impl Entry {
-    /// Reads an entry, or says why it doesn't read.
-    pub fn parse(text: &str) -> Result<Entry, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(format!("an entry is empty: {FORM}"));
-        }
-        if is_name(text) {
-            return Ok(Entry::Every(text.to_string()));
-        }
-        if let Some(rest) = text.strip_prefix("state") {
-            let rest = rest.trim_start();
-            let (listed, rest) = if let Some(rest) = rest.strip_prefix("not in ") {
-                (Some(Comparison::NotIn), rest)
-            } else if let Some(rest) = rest.strip_prefix("in ") {
-                (Some(Comparison::In), rest)
-            } else {
-                (None, rest)
-            };
-            let (comparison, names) = match listed {
-                Some(comparison) => (comparison, rest),
-                None => match comparison(rest) {
-                    Some((found @ (Comparison::Equal | Comparison::NotEqual), names)) => (found, names),
-                    _ => return Err("`state` is compared with =, !=, in or not in, such as `state = failed` or `state in failed, blocked`".into()),
-                },
-            };
-            let names: Vec<&str> = names.split(',').map(str::trim).filter(|name| !name.is_empty()).collect();
-            if names.is_empty() {
-                return Err(format!("`state {}` names no state", comparison_text(comparison)));
-            }
-            if names.len() > 1 && matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
-                return Err(format!("`state {}` takes one state; a list goes with `in` or `not in`", comparison_text(comparison)));
-            }
-            let states = names
-                .iter()
-                .map(|name| State::from_name(name).ok_or_else(|| format!("`{name}` isn't a state{}", crate::suggest::did_you_mean(name, State::ALL.iter().map(|state| state.name())))))
-                .collect::<Result<Vec<State>, String>>()?;
-            return Ok(Entry::States { states, comparison });
-        }
-        let Some(at) = text.find(['<', '>', '=', '!']) else {
-            return Err(format!("`{text}` doesn't read: {FORM}"));
-        };
-        let name = text[..at].trim();
-        if !is_name(name) {
-            return Err(format!("`{name}` isn't a value: {FORM}"));
-        }
-        let Some((comparison, value)) = comparison(&text[at..]) else {
-            return Err(format!("a comparison comes after `{name}`: >=, <=, >, <, = or !="));
-        };
-        if value.is_empty() {
-            return Err(format!("`{name} {}` compares with nothing", written(comparison)));
-        }
-        Ok(Entry::Compare { name: name.to_string(), comparison, value: value.to_string() })
+impl ChangeHook {
+    /// The row on `attribute`, if there is one.
+    pub fn row(&self, attribute: &str) -> Option<&ObserverRow> {
+        self.rows.iter().find(|row| row.attribute == attribute)
     }
 
-    /// The entry as a file writes it.
-    pub fn text(&self) -> String {
-        match self {
-            Entry::Every(name) => name.clone(),
-            Entry::States { states, comparison } => {
-                format!("state {} {}", comparison_text(*comparison), states.iter().map(|state| state.name()).collect::<Vec<_>>().join(", "))
-            }
-            Entry::Compare { name, comparison, value } => format!("{name} {} {value}", written(*comparison)),
+    /// Sets the row on `attribute`, in its place if there is one, else last.
+    pub fn set(&mut self, attribute: &str, call: RowCall) {
+        match self.rows.iter_mut().find(|row| row.attribute == attribute) {
+            Some(row) => row.call = call,
+            None => self.rows.push(ObserverRow { attribute: attribute.to_string(), call }),
         }
     }
 
-    /// The value it observes.
-    pub fn value(&self) -> &str {
-        match self {
-            Entry::Every(name) | Entry::Compare { name, .. } => name,
-            Entry::States { .. } => "state",
-        }
+    /// Takes the row on `attribute` away, saying whether there was one.
+    pub fn remove(&mut self, attribute: &str) -> bool {
+        let before = self.rows.len();
+        self.rows.retain(|row| row.attribute != attribute);
+        self.rows.len() < before
     }
 }
 
-fn comparison_text(comparison: Comparison) -> &'static str {
-    match comparison {
-        Comparison::In => "in",
-        Comparison::NotIn => "not in",
-        other => written(other),
-    }
+/// The read-only attributes every object has besides its states: what it holds.
+pub const MUS: &str = "mus";
+/// An object's state as a whole.
+pub const STATE: &str = "state";
+
+/// Whether `name` is a read-only attribute of objects: `state`, a state's name, or `mus`. A file
+/// never sets one: a run changes it, and an observer can observe it.
+pub fn is_read_only(name: &str) -> bool {
+    name == STATE || name == MUS || State::from_name(name).is_some()
 }
 
-/// What an observer observes: an object of a built-in class, or each MU of an MU class with its
-/// attributes.
+/// Why setting a read-only attribute is refused, `None` for one that isn't.
+pub fn read_only_problem(name: &str) -> Option<String> {
+    let what = match name {
+        STATE => "an object's state".to_string(),
+        MUS => "the MUs an object holds".to_string(),
+        _ if State::from_name(name).is_some() => format!("whether an object is {name}"),
+        _ => return None,
+    };
+    Some(format!("`{name}` is read-only: {what} changes as the run goes, so a file never sets it. To act on its changes, observe it with a row of `on_change`, such as \"on_change\": {{\"{name}\": {{\"function\": \"<module>.<function>\", \"with\": {{}}}}}}"))
+}
+
+/// What an observer is on: an object of a built-in class, or each MU of an MU class with its
+/// declared attributes and their types.
 pub(crate) enum Observes<'a> {
     Object { built_in: &'a str },
-    Mus { attributes: Vec<String> },
+    Mus { attributes: Vec<(String, AttributeType)> },
 }
 
-/// What an observer on a resolved class observes: each MU of an MU class, with its attributes,
-/// or an object of its built-in class.
-fn observes(resolved: &crate::Resolved) -> Observes<'static> {
-    if resolved.built_in == crate::BUILT_IN_MU_CLASS {
-        Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| attribute.name.clone()).collect() }
-    } else {
-        Observes::Object { built_in: resolved.built_in }
+impl Observes<'static> {
+    /// What an observer on a resolved class or instance is on.
+    pub(crate) fn of(resolved: &crate::Resolved) -> Observes<'static> {
+        if resolved.built_in == crate::BUILT_IN_MU_CLASS {
+            Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| (attribute.name.clone(), attribute.kind)).collect() }
+        } else {
+            Observes::Object { built_in: resolved.built_in }
+        }
     }
 }
 
-/// The entry as the engine watches it, or why it doesn't fit what it observes.
-pub(crate) fn observation(entry: &Entry, observes: &Observes<'_>, table: &AttributeTable, text_problem: &dyn Fn(&str, &str) -> Option<String>) -> Result<Observation, String> {
-    let value = entry.value();
-    let observed = match observes {
-        Observes::Object { built_in } => match value {
-            "state" => Observed::State,
-            "mus" => Observed::Mus,
-            "process_time" if crate::Attribute::ProcessTime.applies_to(built_in) => Observed::ProcessTime,
-            "process_time" => return Err(format!("{} {built_in} has no process time", crate::article(built_in))),
-            _ => {
-                let observed = if *built_in == crate::BUILT_IN_MU_CLASS { "an MU class" } else { "an object" };
-                return Err(format!("`{value}` isn't a value of {observed}: it observes state, mus and process_time{}", crate::suggest::did_you_mean(value, OBJECT_VALUES.into_iter())));
+/// An attribute a row observes, as it fits what the row is on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Observable {
+    /// `state`, the object's state as a whole.
+    State,
+    /// A state as yes/no.
+    Is(State),
+    /// `mus`, how many MUs the object holds.
+    Mus,
+    /// A Station's `process_time`.
+    ProcessTime,
+    /// An MU's attribute, of its declared type.
+    MuAttribute { name: String, kind: AttributeType },
+}
+
+impl Observable {
+    /// The type of `Change<T>` a function observing it takes.
+    pub fn change_type(&self) -> ChangeType {
+        match self {
+            Observable::State => ChangeType::State,
+            Observable::Is(_) => ChangeType::Bool,
+            Observable::Mus => ChangeType::Int,
+            Observable::ProcessTime => ChangeType::Time,
+            Observable::MuAttribute { kind, .. } => match kind {
+                AttributeType::Int => ChangeType::Int,
+                AttributeType::Float => ChangeType::Float,
+                AttributeType::Bool => ChangeType::Bool,
+                AttributeType::Time => ChangeType::Time,
+                AttributeType::Text => ChangeType::Text,
+            },
+        }
+    }
+
+    /// The attribute as the engine observes it.
+    fn observed(&self, table: &AttributeTable) -> Observed {
+        match self {
+            Observable::State => Observed::State,
+            Observable::Is(state) => Observed::Is(crate::rules::state_name(*state).expect("every state has a name")),
+            Observable::Mus => Observed::Mus,
+            Observable::ProcessTime => Observed::ProcessTime,
+            Observable::MuAttribute { name, .. } => Observed::Attribute(table.id(name).expect("a declared attribute has an id")),
+        }
+    }
+}
+
+/// `Change<T>` as a function declares it, such as `Change<Bool>`.
+pub fn change_type_written(change: ChangeType) -> &'static str {
+    match change {
+        ChangeType::Int => "Change<Int>",
+        ChangeType::Float => "Change<Float>",
+        ChangeType::Bool => "Change<Bool>",
+        ChangeType::Time => "Change<Time>",
+        ChangeType::Text => "Change<Text>",
+        ChangeType::State => "Change<State>",
+    }
+}
+
+/// The attributes an object of `built_in` can be observed on, in the order the format table gives
+/// them: `state`, each state it can be in, `mus`, then those a run can change.
+pub fn object_attributes(built_in: &str) -> Vec<String> {
+    let states = State::of(built_in).iter().filter(|state| **state != State::Stopped).map(|state| state.name().to_string());
+    std::iter::once(STATE.to_string())
+        .chain(states)
+        .chain(std::iter::once(MUS.to_string()))
+        .chain(crate::Attribute::ProcessTime.applies_to(built_in).then(|| crate::Attribute::ProcessTime.name().to_string()))
+        .collect()
+}
+
+/// The attribute `name` on what a row is on, or why it can't be observed there.
+pub(crate) fn observable(observes: &Observes<'_>, name: &str) -> Result<Observable, String> {
+    match observes {
+        Observes::Object { built_in } => {
+            let article = crate::article(built_in);
+            match name {
+                STATE => return Ok(Observable::State),
+                MUS => return Ok(Observable::Mus),
+                "process_time" if crate::Attribute::ProcessTime.applies_to(built_in) => return Ok(Observable::ProcessTime),
+                "stopped" | "forced_failure" => return Err("a stop by hand reads as failed: observe `failed`, which turns at a failure, its repair and a stop by hand alike".into()),
+                _ => {}
+            }
+            if let Some(state) = State::from_name(name) {
+                return if State::of(built_in).contains(&state) {
+                    Ok(Observable::Is(state))
+                } else {
+                    let never = format!("{article} {built_in} is never {}", state.never());
+                    let instead = if state == State::Busy && State::of(built_in).contains(&State::Holding) { ": a Buffer with MUs in it is holding" } else { "" };
+                    Err(format!("{never}{instead}, so it has no `{name}` to observe"))
+                };
+            }
+            if let Some(attribute) = crate::Attribute::ALL.into_iter().find(|attribute| attribute.name() == name && attribute.applies_to(built_in)) {
+                return Err(format!("`{}` can't change during a run yet, so it can't be observed: {article} {built_in} observes {}", attribute.name(), object_attributes(built_in).join(", ")));
+            }
+            let known = object_attributes(built_in);
+            Err(format!("{article} {built_in} has no attribute `{name}` to observe: it observes {}{}", known.join(", "), crate::suggest::did_you_mean(name, known.iter().map(String::as_str))))
+        }
+        Observes::Mus { attributes } => match attributes.iter().find(|(declared, _)| declared == name) {
+            Some((_, kind)) => Ok(Observable::MuAttribute { name: name.to_string(), kind: *kind }),
+            None => {
+                let declared = if attributes.is_empty() { "it declares none".to_string() } else { format!("it has {}", attributes.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")) };
+                let state = if is_read_only(name) { format!(": `{name}` is an object's, and an MU class observes its MUs' attributes") } else { String::new() };
+                Err(format!("the MU class has no attribute `{name}`{state}: its rows observe the attributes it declares, and {declared}{}", crate::suggest::did_you_mean(name, attributes.iter().map(|(name, _)| name.as_str()))))
             }
         },
-        Observes::Mus { attributes } => {
-            if !attributes.iter().any(|attribute| attribute == value) {
-                let declared = if attributes.is_empty() { "it declares none".to_string() } else { format!("it has {}", attributes.join(", ")) };
-                return Err(format!("the MU class has no attribute `{value}`: an MU class's observer watches its attributes, and {declared}{}", crate::suggest::did_you_mean(value, attributes.iter().map(String::as_str))));
-            }
-            Observed::Attribute(table.id(value).expect("a declared attribute has an id"))
-        }
-    };
-    let when = match entry {
-        Entry::Every(_) => Watching::Every,
-        Entry::States { states, comparison } => {
-            let Observes::Object { built_in } = observes else { unreachable!("an MU class has no state: `state` fails above") };
-            let can_be = State::of(built_in);
-            let mut bits = 0;
-            for state in states {
-                if !can_be.contains(state) {
-                    return Err(format!("{} {built_in} is never {}", crate::article(built_in), state.never()));
-                }
-                bits |= crate::rules::state_name(*state).expect("every state has a name").bit();
-            }
-            Watching::States { states: bits, inside: matches!(comparison, Comparison::Equal | Comparison::In) }
-        }
-        Entry::Compare { name, comparison, value: written_value } => {
-            let compare = crate::rules::compare(*comparison);
-            let number = match observed {
-                Observed::State => return Err("`state` is compared with =, !=, in or not in, such as `state = failed`".into()),
-                Observed::Mus => written_value
-                    .parse::<u32>()
-                    .map(f64::from)
-                    .map_err(|_| format!("`mus` is compared with a whole number of MUs, such as `mus >= 3`, not `{written_value}`"))?,
-                Observed::ProcessTime => {
-                    let time = crabsim::time::parse_time(written_value).filter(|_| written_value.parse::<f64>().is_err());
-                    time.map(|time| time.as_millis() as f64)
-                        .ok_or_else(|| format!("`process_time` is compared with a time and its unit, such as `process_time > 90s` or `1:30`, not `{written_value}`"))?
-                }
-                Observed::Attribute(_) => {
-                    let kind = table.kind(name).expect("a declared attribute has a type");
-                    if kind == crate::AttributeType::Text
-                        && let Some(problem) = text_problem(name, written_value)
-                    {
-                        return Err(problem);
-                    }
-                    crate::rules::attribute_value("", name, kind, *comparison, written_value, table)?
-                }
-            };
-            Watching::Compare { compare, value: number }
-        }
-    };
-    Ok(Observation { value: observed, when })
-}
-
-/// Every value of what an observer observes, for an observer without `when`.
-pub(crate) fn every_value(observes: &Observes<'_>, table: &AttributeTable) -> Vec<Observation> {
-    match observes {
-        Observes::Object { built_in } => [Observed::State, Observed::Mus]
-            .into_iter()
-            .chain(crate::Attribute::ProcessTime.applies_to(built_in).then_some(Observed::ProcessTime))
-            .map(|value| Observation { value, when: Watching::Every })
-            .collect(),
-        Observes::Mus { attributes } => {
-            attributes.iter().filter_map(|name| table.id(name)).map(|id| Observation { value: Observed::Attribute(id), when: Watching::Every }).collect()
-        }
     }
 }
 
-impl crate::Model {
-    /// Every observer's entry that doesn't fit what it observes, pointing at the entry where it is
-    /// written: on the instance or class, naming the instance for a class's observer of objects.
-    /// Each problem once, however many instances or derived classes inherit it.
-    pub(crate) fn observer_problems(&self) -> Vec<crate::Problem> {
-        let table = self.mu_attribute_table();
-        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
-        let mut problems: Vec<crate::Problem> = Vec::new();
-        let mut check = |resolved: &crate::Resolved, own: String, observes: Observes<'_>, name: &str| {
-            let Some(crate::ChangeHook { when: Some(when), .. }) = &resolved.attributes.on_change else { return };
-            let at = match resolved.origin(crate::Attribute::OnChange) {
-                crate::Origin::Class(class) => match self.classes.iter().position(|found| &found.name == class) {
-                    Some(place) => format!("/classes/{place}/attributes/on_change/when"),
-                    None => return,
-                },
-                _ => format!("{own}/attributes/on_change/when"),
+/// How a row applies to an instance or class, against the classes above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applies {
+    /// Its own row, on an attribute no class above observes.
+    Own,
+    /// A class's row, the class named, which it gets as it is.
+    Inherited(String),
+    /// Its own row in place of the named class's on the same attribute.
+    Replaces(String),
+    /// Its own `off`, switching the named class's row off.
+    Off(String),
+}
+
+/// One row as it applies to an instance or class: the window's and the catalogue's view of an
+/// observer, every row with where it comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppliedRow {
+    pub attribute: String,
+    /// The function it calls; none for a row switched off.
+    pub call: Option<CodeCall>,
+    pub applies: Applies,
+}
+
+/// The rows a chain of classes, nearest first, and then `own` give, each with where it comes from,
+/// in the order they are first written from the farthest class down.
+fn applied(chain: &[&crate::Class], own: Option<&ChangeHook>) -> Vec<AppliedRow> {
+    // The rows from above, each with the class whose row applies.
+    let mut above: Vec<(String, CodeCall, String)> = Vec::new();
+    for class in chain.iter().rev() {
+        for row in class.attributes.on_change.iter().flat_map(|hook| &hook.rows) {
+            let at = above.iter().position(|(attribute, ..)| *attribute == row.attribute);
+            match (&row.call, at) {
+                (RowCall::Code(call), Some(at)) => above[at] = (row.attribute.clone(), call.clone(), class.name.clone()),
+                (RowCall::Code(call), None) => above.push((row.attribute.clone(), call.clone(), class.name.clone())),
+                (RowCall::Off, Some(at)) => {
+                    above.remove(at);
+                }
+                (RowCall::Off, None) => {}
+            }
+        }
+    }
+    let mut rows: Vec<AppliedRow> = above.into_iter().map(|(attribute, call, class)| AppliedRow { attribute, call: Some(call), applies: Applies::Inherited(class) }).collect();
+    for row in own.iter().flat_map(|hook| &hook.rows) {
+        let at = rows.iter().position(|applied| applied.attribute == row.attribute);
+        let class = at.and_then(|at| match &rows[at].applies {
+            Applies::Inherited(class) => Some(class.clone()),
+            _ => None,
+        });
+        let applied = match (&row.call, class) {
+            (RowCall::Code(call), Some(class)) => AppliedRow { attribute: row.attribute.clone(), call: Some(call.clone()), applies: Applies::Replaces(class) },
+            (RowCall::Code(call), None) => AppliedRow { attribute: row.attribute.clone(), call: Some(call.clone()), applies: Applies::Own },
+            (RowCall::Off, Some(class)) => AppliedRow { attribute: row.attribute.clone(), call: None, applies: Applies::Off(class) },
+            // Switching off what nothing above observes is a problem (`observer_problems`).
+            (RowCall::Off, None) => continue,
+        };
+        match at {
+            Some(at) => rows[at] = applied,
+            None => rows.push(applied),
+        }
+    }
+    rows
+}
+
+/// The rows that call, from what applies.
+pub(crate) fn calling(rows: Vec<AppliedRow>) -> Option<ChangeHook> {
+    let rows: Vec<ObserverRow> = rows.into_iter().filter_map(|row| Some(ObserverRow { attribute: row.attribute, call: RowCall::Code(row.call?) })).collect();
+    (!rows.is_empty()).then_some(ChangeHook { rows })
+}
+
+/// The rows an instance or class with `own` attributes, made from the classes of `chain`, observes
+/// with: those that call, as `Model::resolve` gives them.
+pub(crate) fn resolved_rows(chain: &[&crate::Class], own: Option<&crate::Attributes>) -> Option<ChangeHook> {
+    calling(applied(chain, own.and_then(|own| own.on_change.as_ref())))
+}
+
+impl Model {
+    /// Every row that applies to the instance at `index`: its classes' rows and its own, each with
+    /// where it comes from and whether it is its own, replaces a class's or switches one off.
+    /// Empty if its chain of classes is broken.
+    pub fn observer_rows(&self, index: usize) -> Vec<AppliedRow> {
+        let Some(instance) = self.instances.get(index) else { return Vec::new() };
+        let Some((chain, _)) = self.chain(&instance.class) else { return Vec::new() };
+        applied(&chain, instance.attributes.on_change.as_ref())
+    }
+
+    /// Every row that applies to the class `name`, as `observer_rows` gives them for an instance,
+    /// the class's own rows against the classes above it.
+    pub fn class_observer_rows(&self, name: &str) -> Vec<AppliedRow> {
+        let Some((chain, _)) = self.chain(name) else { return Vec::new() };
+        let Some((own, above)) = chain.split_first().filter(|(first, _)| first.name == name) else { return applied(&chain, None) };
+        applied(above, own.attributes.on_change.as_ref())
+    }
+
+    /// The attributes a row can observe on an instance of `class` or on MU class `class`, in the
+    /// format table's order, with the type of `Change<T>` each takes. Empty for a class that
+    /// doesn't resolve.
+    pub fn observable_attributes(&self, class: &str) -> Vec<(String, ChangeType)> {
+        let Some(resolved) = self.resolve_class(class) else { return Vec::new() };
+        let observes = Observes::of(&resolved);
+        let names: Vec<String> = match &observes {
+            Observes::Object { built_in } => object_attributes(built_in),
+            Observes::Mus { attributes } => attributes.iter().map(|(name, _)| name.clone()).collect(),
+        };
+        names.into_iter().filter_map(|name| observable(&observes, &name).ok().map(|found| (name, found.change_type()))).collect()
+    }
+
+    /// Why a row on `attribute` doesn't fit an instance of `class` or MU class `class`, none when
+    /// it does: what `load` would say of it, for a form that checks a row as it is chosen. A class
+    /// that doesn't resolve has nothing to fit.
+    pub fn observer_row_problem(&self, class: &str, attribute: &str) -> Option<String> {
+        let resolved = self.resolve_class(class)?;
+        observable(&Observes::of(&resolved), attribute).err()
+    }
+
+    /// The attribute `attribute` as the engine observes it on an instance of `class` or on MU
+    /// class `class`, for a breakpoint at one row's calls; none when it can't be observed there.
+    pub fn observed(&self, class: &str, attribute: &str) -> Option<Observed> {
+        let resolved = self.resolve_class(class)?;
+        observable(&Observes::of(&resolved), attribute).ok().map(|found| found.observed(&self.mu_attribute_table()))
+    }
+
+    /// What an instance or class at `owner` (`/instances/<i>` or `/classes/<i>`) observes, its
+    /// rows as written, the rows of the classes above it, and its name.
+    fn observers_written(&self) -> Vec<(String, &str, Observes<'static>, &ChangeHook, Vec<AppliedRow>)> {
+        let mut written = Vec::new();
+        for (index, class) in self.classes.iter().enumerate() {
+            let Some(own) = &class.attributes.on_change else { continue };
+            let Some(resolved) = self.resolve_class(&class.name) else { continue };
+            let above = match self.chain(&class.name) {
+                Some((chain, _)) if chain.first().is_some_and(|first| first.name == class.name) => applied(&chain[1..], None),
+                _ => Vec::new(),
             };
-            // An empty entry didn't read, a problem where it was read.
-            for (place, entry) in when.iter().enumerate().filter(|(_, entry)| !entry.value().is_empty()) {
-                if let Err(message) = observation(entry, &observes, &table, &text_problem) {
-                    let pointer = format!("{at}/{place}");
-                    if !problems.iter().any(|found| found.pointer == pointer && found.message == message) {
-                        problems.push(crate::Problem { pointer, name: Some(name.to_string()), message });
+            written.push((format!("/classes/{index}"), class.name.as_str(), Observes::of(&resolved), own, above));
+        }
+        for (index, instance) in self.instances.iter().enumerate() {
+            let Some(own) = &instance.attributes.on_change else { continue };
+            let Some((chain, built_in)) = self.chain(&instance.class) else { continue };
+            written.push((format!("/instances/{index}"), instance.name.as_str(), Observes::Object { built_in }, own, applied(&chain, None)));
+        }
+        written
+    }
+
+    /// Every observer's row that doesn't fit what it is on, each where it is written: an
+    /// attribute it doesn't have or that can't change during a run, an `off` with no class row
+    /// above to switch off.
+    pub(crate) fn observer_problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (owner, name, observes, own, above) in self.observers_written() {
+            if own.rows.is_empty() {
+                problems.push(Problem {
+                    pointer: format!("{owner}/attributes/on_change"),
+                    name: Some(name.to_string()),
+                    message: "`on_change` has no rows: give each attribute it observes a row, such as {\"failed\": {\"function\": \"<module>.<function>\", \"with\": {}}}, or leave it out".into(),
+                });
+            }
+            for row in &own.rows {
+                let pointer = format!("{owner}/attributes/on_change/{}", crate::escape(&row.attribute));
+                let problem = match observable(&observes, &row.attribute) {
+                    Err(message) => Some(message),
+                    Ok(_) if row.call == RowCall::Off && !above.iter().any(|applied| applied.attribute == row.attribute) => {
+                        let above = if owner.starts_with("/instances") { "its classes" } else { "the classes above it" };
+                        Some(format!("none of {above} observes `{}`, so `off` has no row to switch off: leave it out", row.attribute))
                     }
+                    Ok(_) => None,
+                };
+                if let Some(message) = problem {
+                    problems.push(Problem { pointer, name: Some(name.to_string()), message });
                 }
             }
-        };
-        for (index, instance) in self.instances.iter().enumerate() {
-            let Some(resolved) = self.resolve(index) else { continue };
-            check(&resolved, format!("/instances/{index}"), Observes::Object { built_in: resolved.built_in }, &instance.name);
-        }
-        for (index, class) in self.classes.iter().enumerate() {
-            let Some(resolved) = self.resolve_class(&class.name) else { continue };
-            check(&resolved, format!("/classes/{index}"), observes(&resolved), &class.name);
         }
         problems
     }
 
-    /// Why `entry`, one entry of a `when` as a file writes it, doesn't read or doesn't fit an
-    /// observer on an instance of `class` or on MU class `class`, none when it fits: what
-    /// `load` would say of it, for a form that checks each entry as it is typed. A class that
-    /// doesn't resolve has nothing to fit, so only the entry's form is checked.
-    pub fn observer_entry_problem(&self, class: &str, entry: &str) -> Option<String> {
-        let entry = match Entry::parse(entry) {
-            Ok(entry) => entry,
-            Err(problem) => return Some(problem),
-        };
-        let resolved = self.resolve_class(class)?;
-        let observes = observes(&resolved);
-        let text_problem = |name: &str, text: &str| self.text_problem(name, text);
-        observation(&entry, &observes, &self.mu_attribute_table(), &text_problem).err()
+    /// Every row of `hook`, written at `owner` (`/instances/<i>` or `/classes/<i>`) on what
+    /// `observes` says, that calls code: its pointer (the row, which is the call), the call, and
+    /// the type of `Change<T>` its attribute gives, if the attribute fits.
+    pub(crate) fn observer_calls<'h>(owner: &str, hook: &'h ChangeHook, observes: &Observes<'_>) -> Vec<(String, &'h CodeCall, Option<ChangeType>)> {
+        hook.rows
+            .iter()
+            .filter_map(|row| match &row.call {
+                RowCall::Code(call) => Some((format!("{owner}/attributes/on_change/{}", crate::escape(&row.attribute)), call, observable(observes, &row.attribute).ok().map(|found| found.change_type()))),
+                RowCall::Off => None,
+            })
+            .collect()
     }
 
-    /// The entry of an observer's `when` that made a call, as the file writes it: of the MU
-    /// class's observer when `mu_class` is given, else of instance `object`'s.
-    pub fn observer_entry(&self, object: u32, mu_class: Option<&str>, entry: u16) -> Option<String> {
-        let resolved = match mu_class {
-            Some(class) => self.resolve_class(class)?,
-            None => self.resolve(object as usize)?,
-        };
-        let when = resolved.attributes.on_change.as_ref()?.when.as_ref()?;
-        when.get(usize::from(entry)).map(Entry::text)
+    /// An observer as the engine runs it, its rows checked (`observer_problems`), each bound to
+    /// its function by `bind`.
+    pub(crate) fn engine_observer(&self, rows: &ChangeHook, observes: &Observes<'_>, bind: &mut dyn FnMut(&CodeCall) -> u32) -> crabsim::Observer {
+        let table = self.mu_attribute_table();
+        crabsim::Observer::new(rows.rows.iter().filter_map(|row| {
+            let RowCall::Code(call) = &row.call else { return None };
+            let attribute = observable(observes, &row.attribute).expect("checked: every row fits").observed(&table);
+            Some(crabsim::Row { attribute, function: bind(call) })
+        }))
     }
+}
+
+/// The attributes an observer in the first form (`code` with `when`) watched, as a table names
+/// them, for the message refusing it: a state compared with `=` or listed with `in` becomes
+/// those states, anything else the value it names first. Without `when`, `state` and `mus`.
+pub(crate) fn first_form_attributes(when: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(entries) = when.and_then(serde_json::Value::as_array) else { return vec![STATE.to_string(), MUS.to_string()] };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries.iter().filter_map(serde_json::Value::as_str) {
+        let entry = entry.trim();
+        let found: Vec<String> = match entry.strip_prefix(STATE).map(str::trim_start) {
+            Some(rest) if !rest.starts_with("!=") && !rest.starts_with("not ") && (rest.starts_with('=') || rest.starts_with("in ")) => {
+                let listed = rest.strip_prefix('=').or_else(|| rest.strip_prefix("in ")).unwrap_or_default();
+                listed.split(',').map(str::trim).filter(|name| crate::rules::is_name(name)).map(str::to_string).collect()
+            }
+            _ => entry.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().filter(|name| !name.is_empty()).map(str::to_string).into_iter().collect(),
+        };
+        for name in found {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        names.push("failed".to_string());
+    }
+    names
 }

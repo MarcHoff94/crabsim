@@ -444,6 +444,17 @@ impl SimulationRun {
     /// and the next MU uses the new one. Reset returns to the configured process time. It
     /// schedules nothing, so it costs nothing per event.
     pub fn set_process_time(&mut self, id: u32, process_time: SimTime) -> Result<(), RunError> {
+        self.change_process_time(id, process_time)?;
+        // An observer of it is called as the run goes on.
+        if self.observing.is_some() {
+            self.look(self.context.occurrence_count());
+        }
+        Ok(())
+    }
+
+    /// As `set_process_time`, without looking for observers' calls: code's action, whose changes
+    /// are looked at after its call.
+    fn change_process_time(&mut self, id: u32, process_time: SimTime) -> Result<(), RunError> {
         match self.objects.get_mut(id as usize) {
             Some(object) if object.is_station() => {
                 if let Some((now, _)) = object.process_times_mut() {
@@ -451,10 +462,6 @@ impl SimulationRun {
                 }
                 // A weighted object may weigh it.
                 self.rank_successors();
-                // An observer of it is called as the run goes on.
-                if self.observing.is_some() {
-                    self.look();
-                }
                 Ok(())
             }
             Some(_) => Err(RunError::NotAStation(id)),
@@ -510,8 +517,8 @@ impl SimulationRun {
         }
         self.lifecycle(Lifecycle::AfterInit)?;
         // Observers call only at changes after Init.
-        if let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) {
-            observing.settle(table, &self.objects);
+        if let Some(observing) = self.observing.as_mut() {
+            observing.settle(&self.objects);
         }
         self.observed = true;
         self.start_periods();
@@ -527,14 +534,16 @@ impl SimulationRun {
         if self.context.has_calls() { self.run_calls() } else { Ok(()) }
     }
 
-    /// Notes the calls of observers whose values changed since they last looked (ADR 0038). Cold:
-    /// only a run with observed objects comes here.
+    /// Notes the calls of observers whose attributes changed since they last looked (ADR 0038),
+    /// after a call of code or an intervention whose occurrences start at `start`: the objects in
+    /// the order they changed, then the others. Cold: only a run with observed objects comes here.
     #[cold]
     #[inline(never)]
-    fn look(&mut self) {
+    fn look(&mut self, start: usize) {
         let (Some(observing), Some(table)) = (self.observing.as_mut(), self.hook_table.as_ref()) else { return };
+        observing.order_after_code(start, self.context.occurrences_since(start));
         let context = &mut self.context;
-        observing.look(table, &self.objects, &mut |call| context.note(call));
+        observing.look_after_code(table, &self.objects, &mut |call| context.note(call));
     }
 
     /// Every object whose values changed in the event on `object` is it or named by one of the
@@ -615,6 +624,8 @@ impl SimulationRun {
                 CallKind::Lifecycle(Lifecycle::BeforeInit | Lifecycle::AfterReset) => Access::NotStarted,
                 _ => Access::Running,
             };
+            // Where the occurrences of what the call does begin, for observers.
+            let start = self.context.occurrence_count();
             // A distribution's decision is recorded with what the code read, if the run keeps them.
             let noted = (matches!(call.kind, CallKind::Distribution { .. }) && self.context.records_decisions()).then(Vec::new);
             let mut hook_run = HookRun { run: self, access, noted, actions: None };
@@ -631,7 +642,7 @@ impl SimulationRun {
             }
             // What the call did may have changed what observers watch.
             if self.observing.is_some() {
-                self.look();
+                self.look(start);
             }
         }
         match hit {
@@ -1336,8 +1347,12 @@ impl HookRun<'_> {
             return;
         };
         let Some(observer) = table.mu_kind_observer(unit.kind()) else { return };
-        for call in crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) {
-            self.run.context.note(call);
+        let Some(call) = crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) else { return };
+        // Among the objects code changes, in the order it changes them, when objects are observed.
+        let count = self.run.context.occurrence_count();
+        match self.run.observing.as_mut() {
+            Some(observing) => observing.called_by_code(count, call),
+            None => self.run.context.note(call),
         }
     }
 
@@ -1557,7 +1572,12 @@ impl HookRun<'_> {
     /// Changes a Station's process time from its next MU on, as an intervention does.
     fn set_process_time_unnoted(&mut self, object: u32, process_time: SimTime) -> Result<(), Refusal> {
         self.allow(false)?;
-        self.run.set_process_time(object, process_time).map_err(|error| Refusal::new(error.to_string()))
+        self.run.change_process_time(object, process_time).map_err(|error| Refusal::new(error.to_string()))?;
+        let count = self.run.context.occurrence_count();
+        if let Some(observing) = self.run.observing.as_mut() {
+            observing.process_time_set_by_code(count, object);
+        }
+        Ok(())
     }
 
     /// Gives the MU in work at a Station this much work from now: from a hook on entry, its own

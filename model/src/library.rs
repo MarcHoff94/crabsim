@@ -1,0 +1,179 @@
+//! A library file, `library.json` (ADR 0040, spec issue 339, PR M2): a library's name and
+//! version, the libraries it builds on, its folders, its classes and MU classes in exactly the
+//! form a model file writes them, its code modules, and the classes it moved or renamed since the
+//! version before. Read by hand, every problem reported with a JSON Pointer, as model files are,
+//! and saved in one canonical form.
+//!
+//! A library's classes are named by their paths inside it, `Welding/Robot cell`; a model using
+//! the library names them with the library's name in front, `robots/Welding/Robot cell`, and a
+//! library names a class of one it builds on the same way, `conveyors/Pallet`. What a class of
+//! another library is, and the lines naming one, are checked where a model uses both (PR M3).
+
+use crate::{Class, Model, Problem};
+use std::collections::HashMap;
+
+/// The library file format version this crabsim reads and writes.
+pub const LIBRARY_FORMAT_VERSION: u64 = 1;
+
+/// A library's file in its folder.
+pub const LIBRARY_FILE: &str = "library.json";
+
+/// A library, as its `library.json` holds it: valid once `load_library` finds no problem.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Library {
+    /// The `$schema` a file names, for editors. Kept and otherwise ignored.
+    pub schema: Option<String>,
+    /// Lowercase letters, digits and `_`, starting with a letter, as a code module is named.
+    pub name: String,
+    /// Its version, from 1, frozen once published.
+    pub version: u32,
+    /// What the library is for.
+    pub description: Option<String>,
+    /// The crabsim version that published it, given when it is published.
+    pub crabsim: Option<String>,
+    /// The libraries it builds on, each at the version it uses, in the file's order.
+    pub libraries: Vec<(String, u32)>,
+    /// Folders it keeps that no class's path names, as a model file's `folders`.
+    pub folders: Vec<String>,
+    /// Its classes and MU classes, in any order, each named by its path in the library.
+    pub classes: Vec<Class>,
+    /// Its code modules, whose sources and built `.wasm` sit beside the file.
+    pub code: Vec<String>,
+    /// The classes moved or renamed since the version before, so upgrading a model rewrites its
+    /// references.
+    pub moves: Vec<Move>,
+}
+
+/// A class moved to another folder or renamed since a library's version before.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Move {
+    /// Its path in the version before.
+    pub from: String,
+    /// Its path in this version.
+    pub to: String,
+}
+
+/// Reads a library file and returns the library, or every problem in it at once, each with a JSON
+/// Pointer into the file. Never panics.
+pub fn load_library(text: &str) -> Result<Library, Vec<Problem>> {
+    let (library, mut problems, broken) = crate::read::read_library(text);
+    // A library never refines a built-in, so the reader's word on a refinement with a parent is
+    // said the library's way below.
+    problems.retain(|problem| !library.classes.iter().any(|class| problem.message == crate::read::refinement_with_parent(&class.name)));
+    problems.extend(library.problems(&broken));
+    problems.sort_by_key(|problem| crate::order(&problem.pointer));
+    if problems.is_empty() { Ok(library) } else { Err(problems) }
+}
+
+impl Library {
+    /// Every problem in a library built in code, as `load_library` would report it saved.
+    pub fn check(&self) -> Vec<Problem> {
+        let mut problems = self.problems(&crate::read::Broken::default());
+        problems.sort_by_key(|problem| crate::order(&problem.pointer));
+        problems
+    }
+
+    /// The library in its one canonical form, as a file saves it.
+    pub fn save(&self) -> String {
+        crate::write::write_library(self)
+    }
+
+    /// Its classes as a model holds them, with the libraries it builds on as the model's
+    /// `libraries`, for what checks a model's classes and folders.
+    fn as_model(&self) -> Model {
+        Model { classes: self.classes.clone(), folders: self.folders.clone(), libraries: self.libraries.clone(), ..Model::default() }
+    }
+
+    /// Every folder of the library, named by a class's path or kept, sorted.
+    pub fn all_folders(&self) -> Vec<String> {
+        self.as_model().folders()
+    }
+
+    /// The folders saving keeps: those nothing else names, once each, sorted.
+    pub(crate) fn kept_folders(&self) -> Vec<String> {
+        self.as_model().kept_folders().into_iter().map(str::to_owned).collect()
+    }
+
+    /// Where a library takes its class `path` when a model uses it: `robots/Welding/Robot cell`.
+    pub fn path_in_model(&self, path: &str) -> String {
+        format!("{}{}{path}", self.name, crate::PATH_SEPARATOR)
+    }
+
+    fn problems(&self, broken: &crate::read::Broken) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut problem = |pointer: String, name: Option<&str>, message: String| problems.push(Problem { pointer, name: name.map(str::to_owned), message });
+        for (library, _) in &self.libraries {
+            if *library == self.name {
+                problem(format!("/libraries/{}", crate::escape(library)), None, format!("`{library}` is this library: a library can't build on itself"));
+            }
+        }
+        let own_folder = format!("{}{}", self.name, crate::PATH_SEPARATOR);
+        for (index, class) in self.classes.iter().enumerate() {
+            if !self.name.is_empty() && class.name.starts_with(&own_folder) {
+                problem(format!("/classes/{index}/name"), Some(&class.name), format!("a model names this class `{}{}`, so a folder at the library's root can't be called `{}` too", own_folder, class.name, self.name));
+            }
+        }
+        for (index, folder) in self.folders.iter().enumerate() {
+            if !self.name.is_empty() && (*folder == self.name || folder.starts_with(&own_folder)) {
+                problem(format!("/folders/{index}"), None, format!("a folder at the library's root can't be called `{}`, the library's own name", self.name));
+            }
+        }
+        for (index, class) in self.classes.iter().enumerate() {
+            if !broken.class_names.contains(&index) && class.refines_built_in() {
+                problem(
+                    format!("/classes/{index}/name"),
+                    Some(&class.name),
+                    format!(
+                        "a library never refines a built-in class (ADR 0040): only a model gives its own values for `{}`, so give the class another name and `\"parent\": \"{}\"`",
+                        class.name, class.name
+                    ),
+                );
+            }
+        }
+        // One module per library for now, named like it and called `<library>.<function>`, as
+        // phase 4's code libraries were (spec issue 156): the code host knows a module by one name.
+        for (index, module) in self.code.iter().enumerate() {
+            if broken.code.contains(&index) {
+                continue;
+            }
+            if index > 0 {
+                problem(format!("/code/{index}"), None, format!("a library holds one code module for now, `{}`: put this module's functions in it", self.name));
+            } else if *module != self.name {
+                problem(
+                    format!("/code/{index}"),
+                    None,
+                    format!("a library's code module is named like the library, `{}`, which models and other libraries call as `{}.<function>`", self.name, self.name),
+                );
+            }
+        }
+        let mut froms: HashMap<&str, usize> = HashMap::new();
+        for (index, step) in self.moves.iter().enumerate() {
+            if broken.moves.contains(&index) {
+                continue;
+            }
+            let pointer = format!("/moves/{index}");
+            if self.version == 1 {
+                problem(pointer, None, "version 1 has no version before it, so it records no moves".to_string());
+                continue;
+            }
+            for (key, path) in [("from", &step.from), ("to", &step.to)] {
+                let message = if path.is_empty() { Some("a class's path can't be empty".to_string()) } else { crate::path_problem(path) };
+                if let Some(message) = message {
+                    problem(format!("{pointer}/{key}"), None, message);
+                }
+            }
+            if step.from == step.to {
+                problem(pointer.clone(), None, format!("`{}` moves nowhere: a move's `from` and `to` differ", step.from));
+            } else if !self.classes.iter().any(|class| class.name == step.to) {
+                problem(format!("{pointer}/to"), None, format!("no class of this version is called `{}`: a move ends at one", step.to));
+            } else if self.classes.iter().any(|class| class.name == step.from) {
+                problem(format!("{pointer}/from"), None, format!("`{}` is still a class of this version, so it didn't move away", step.from));
+            }
+            if let Some(first) = froms.insert(&step.from, index) {
+                problem(format!("{pointer}/from"), None, format!("move {first} already moves `{}`", step.from));
+            }
+        }
+        problems.extend(crate::check::check_library_classes(&self.as_model(), broken));
+        problems
+    }
+}

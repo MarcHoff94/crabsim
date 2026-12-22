@@ -187,7 +187,7 @@ impl Inspector {
                 .map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names)))
                 .collect();
             if let Some(class) = workspace.class_of(name) {
-                workspace.observe(&mut self.forms, &[class]);
+                workspace.observe(&mut self.forms, serde_json::json!({ "instance": name }), class);
             }
         }
         self.attributes = Some(read);

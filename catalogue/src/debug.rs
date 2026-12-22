@@ -136,6 +136,9 @@ pub struct BreakpointInput {
     pub object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<String>,
+    /// An on_change row's, such as `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute: Option<String>,
     /// Counted from when breakpoints were set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<u64>,
@@ -270,19 +273,16 @@ pub struct CallOutput {
     pub changed: Option<ChangedOutput>,
 }
 
-/// What changed, for an observer.
+/// What changed, for an observer: its row's attribute, from what to what.
 #[derive(Serialize, JsonSchema)]
 pub struct ChangedOutput {
-    /// `state`, `mus`, `process_time` or an MU attribute.
-    pub value: String,
-    /// The `when` entry, as written, and its place from 0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entry: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<u16>,
-    /// Whether a condition turned true.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holds: Option<bool>,
+    /// The row's attribute: `state`, a state such as `failed`, `mus`, `process_time` or an MU
+    /// attribute.
+    pub attribute: String,
+    /// The old and new value, as the attribute is written: a state by its name, true or false,
+    /// `mus` as a count, a time as times are written.
+    pub old: String,
+    pub new: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -332,7 +332,7 @@ pub struct ObjectOutput {
     pub work_left: Option<String>,
 }
 
-const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, on_change, timer), nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
+const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, on_change, timer), an on_change row's `attribute`, nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
 
 impl Operation for DebugStart {
     const NAME: &'static str = "debug_start";
@@ -349,7 +349,7 @@ impl Operation for DebugStart {
                     return Err(OperationError::invalid_input("`observation` goes with `run`"));
                 }
                 let (_, text) = crate::model_files::read_file(catalogue, path)?;
-                if let Ok(model) = crabsim_model::load(&text) {
+                if let Ok(model) = crate::libraries::load(catalogue, &text) {
                     own_code(catalogue, path, &model)?;
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
@@ -375,7 +375,7 @@ impl Operation for DebugStart {
                 if observation == 0 || observation > observations {
                     return Err(OperationError::invalid_input(format!("`{id}` has observations 1 to {observations}, not {observation}")));
                 }
-                let model = crabsim_model::load(&model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+                let model = crate::libraries::load(catalogue, &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
                 own_code(catalogue, &model_path, &model)?;
                 notes.push("The run's model runs with its code as it is in `code/` now.".to_string());
                 let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;
@@ -546,11 +546,20 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
     let mut sources = Vec::new();
     for module in library.modules().iter().filter(|module| !module.is_native()) {
         let name = module.name();
-        let (wasm, folder, ours) = match model.library_version(name) {
-            Some(version) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
-            None if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
-            None => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
+        // A library's module is named as the model names the library, `conveyors@3` for a kept
+        // version (ADR 0040), and its crate as the library.
+        let linked = model.linked.iter().find(|linked| linked.name_in_model == name);
+        let (wasm, folder, ours) = match (linked, model.library_version(name)) {
+            (Some(linked), _) => {
+                let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+                let sources = if phase_4 { linked.folder.join(format!("v{}", linked.library.version)) } else { linked.folder.join(&linked.library.name) };
+                (linked.wasm(), sources, true)
+            }
+            (None, Some(version)) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
+            (None, None) if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
+            (None, None) => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
         };
+        let crate_name = linked.map_or(name, |linked| linked.library.name.as_str());
         sources.push((name.to_string(), folder.clone()));
         if Library::has_debug_information(&std::fs::read(&wasm).unwrap_or_default()) {
             continue;
@@ -565,7 +574,7 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
             notes.push(format!("Rust isn't installed, so code module `{name}` can't be built with debug information and doesn't stop at lines: build_code asks the user to allow it."));
             continue;
         };
-        match crate::rust::build_for_debugging(toolchain, &folder, name) {
+        match crate::rust::build_for_debugging(toolchain, &folder, crate_name) {
             Ok(crate::rust::Built { wasm: Some(wasm), .. }) => builds.push((name.to_string(), wasm)),
             Ok(_) => notes.push(format!("Code module `{name}` doesn't build with debug information, so it doesn't stop at lines.")),
             Err(message) => notes.push(format!("Code module `{name}` can't be built with debug information, so it doesn't stop at lines: {message}")),
@@ -649,7 +658,7 @@ impl Shared {
         let mut notes = Vec::new();
         for input in inputs {
             if let Some(line) = input.line {
-                if input.function.is_some() || input.object.is_some() || input.hook.is_some() || input.call.is_some() || input.after.is_some() {
+                if input.function.is_some() || input.object.is_some() || input.hook.is_some() || input.attribute.is_some() || input.call.is_some() || input.after.is_some() {
                     return Err(OperationError::invalid_input("a breakpoint at a `line` takes only `file` and `module`"));
                 }
                 let file = input.file.as_deref().unwrap_or("src/lib.rs");
@@ -693,6 +702,16 @@ impl Shared {
                 Some("on_change") => Some(HookPoint::Changed),
                 Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution, on_change or timer, not `{other}`"))),
             };
+            let attribute = match &input.attribute {
+                None => None,
+                Some(name) => {
+                    if hook.is_some_and(|hook| hook != HookPoint::Changed) {
+                        return Err(OperationError::invalid_input(format!("`attribute` names an observer's row, so its `hook` is on_change, not `{}`", input.hook.as_deref().unwrap_or_default())));
+                    }
+                    Some(self.observed(name, object)?)
+                }
+            };
+            let hook = if attribute.is_some() { Some(HookPoint::Changed) } else { hook };
             let from = time("after", input.after.as_deref())?;
             let nth = match (input.call, from) {
                 (Some(0), _) => return Err(OperationError::invalid_input("`call` counts from 1")),
@@ -700,7 +719,7 @@ impl Shared {
                 (None, Some(_)) => Some(1),
                 (None, None) => None,
             };
-            let base = Breakpoint { function: None, object, hook, from: from.unwrap_or(SimTime::ZERO), nth };
+            let base = Breakpoint { function: None, object, hook, attribute, from: from.unwrap_or(SimTime::ZERO), nth };
             match &input.function {
                 None => breakpoints.push(base),
                 Some(name) => {
@@ -718,6 +737,51 @@ impl Shared {
         lock(&self.notes).extend(notes);
         *lock(&self.breakpoints) = inputs.to_vec();
         Ok((breakpoints, lines))
+    }
+
+    /// The attribute an observer's row observes, by its name, as the engine knows it: refused
+    /// when no row of the model, or of `object`, observes it, naming those that do.
+    fn observed(&self, name: &str, object: Option<u32>) -> Result<crabsim::Observed, OperationError> {
+        let model = &self.model;
+        // Every row that calls, by attribute: the instances' (`object`'s alone if given), then
+        // MU classes', which call at the object holding the MU.
+        let mut rows: Vec<String> = Vec::new();
+        for index in 0..model.instances.len() {
+            if object.is_none_or(|object| object as usize == index) {
+                rows.extend(model.observer_rows(index).into_iter().filter(|row| row.call.is_some()).map(|row| row.attribute));
+            }
+        }
+        for class in model.classes.iter().filter(|class| model.is_mu_class(&class.name)) {
+            rows.extend(model.class_observer_rows(&class.name).into_iter().filter(|row| row.call.is_some()).map(|row| row.attribute));
+        }
+        rows.sort();
+        rows.dedup();
+        if !rows.iter().any(|row| row == name) {
+            let at = object.map(|object| format!(" at `{}`", self.names.object(object))).unwrap_or_default();
+            let observed = if rows.is_empty() { "none is".to_string() } else { format!("rows observe {}", rows.join(", ")) };
+            return Err(OperationError::invalid_input(format!("no observer's row{at} observes `{name}`: {observed}")));
+        }
+        use crabsim_model::State;
+        let state = |state: State| match state {
+            State::Busy | State::Holding => crabsim::rules::StateName::Busy,
+            State::Blocked => crabsim::rules::StateName::Blocked,
+            State::Idle => crabsim::rules::StateName::Idle,
+            State::Receiving => crabsim::rules::StateName::Receiving,
+            State::Loading => crabsim::rules::StateName::Loading,
+            State::Unloading => crabsim::rules::StateName::Unloading,
+            State::WaitingForParts => crabsim::rules::StateName::WaitingForParts,
+            State::Failed | State::Stopped => crabsim::rules::StateName::Failed,
+            State::Paused => crabsim::rules::StateName::Paused,
+        };
+        Ok(match name {
+            crabsim_model::observe::STATE => crabsim::Observed::State,
+            crabsim_model::observe::MUS => crabsim::Observed::Mus,
+            "process_time" => crabsim::Observed::ProcessTime,
+            _ => match State::from_name(name) {
+                Some(found) => crabsim::Observed::Is(state(found)),
+                None => crabsim::Observed::Attribute(model.mu_attribute_table().id(name).ok_or_else(|| OperationError::invalid_input(format!("`{name}` is no attribute an observer's row observes")))?),
+            },
+        })
     }
 
     fn mu(&self, run: &SimulationRun, mu: &crabsim::MoveableUnit) -> MuOutput {
@@ -745,18 +809,11 @@ impl Shared {
                 output.mu = Some(self.mu(run, mu));
             }
             CallKind::Timer { data } => output.data = Some(*data),
-            CallKind::Changed { object, mu, entry, value, holds } => {
+            CallKind::Changed { object, mu, attribute, old, new } => {
                 output.object = Some(self.names.object(*object));
                 output.mu = mu.as_ref().map(|mu| self.mu(run, mu));
-                let value = match value {
-                    crabsim::Observed::State => "state".to_string(),
-                    crabsim::Observed::Mus => "mus".to_string(),
-                    crabsim::Observed::ProcessTime => "process_time".to_string(),
-                    crabsim::Observed::Attribute(id) => self.names.attribute(*id),
-                };
-                let class = mu.as_ref().map(|mu| self.names.class(mu.kind()));
-                let text = (*entry).and_then(|entry| self.model.observer_entry(*object, class.as_deref(), entry));
-                output.changed = Some(ChangedOutput { value, entry: text, place: *entry, holds: *holds });
+                let words = self.names.change(*object, *attribute, old, new);
+                output.changed = Some(ChangedOutput { attribute: words.attribute, old: words.old, new: words.new });
             }
             CallKind::Lifecycle(_) => {}
         }

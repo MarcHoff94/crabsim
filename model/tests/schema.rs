@@ -91,7 +91,9 @@ fn valid_files() -> Vec<Value> {
         { "id": "r2", "reason": "the Store fills", "agent": "claude-code",
           "drafts": [{ "id": "store", "text": "S.mus always <= 4", "stage": "validation", "replaces": "busy" }, { "removes": "out" }],
           "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "less" }, { "at": "2026-11-28T11:05:00Z", "by": "claude-code", "comment": "changed store" }] },
-        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] }
+        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] },
+        { "id": "r4", "reason": "share the routing", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 1 } },
+        { "id": "r5", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } }
     ]);
     everything["expectations"] = json!([
         { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },
@@ -119,7 +121,29 @@ fn valid_files() -> Vec<Value> {
     code["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "routing.shortest_queue" } });
     code["instances"][3]["attributes"]["distribution"] = json!({ "code": { "function": "routing.shortest_queue" }, "default": { "weighted": { "by": "process_time" } }, "asked_on_entry": "booking_point" });
     code["hooks"]["before_reset"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00" } } });
-    vec![demo, everything, cross, code, older]
+    code["classes"] = json!([{ "name": "Press", "parent": "Station", "attributes": { "on_change": { "failed": { "function": "routing.watch", "with": {} }, "state": { "function": "lines.react" } } } }]);
+    code["instances"][2]["class"] = json!("Press");
+    code["instances"][2]["attributes"]["on_change"] = json!({ "failed": "off", "busy": { "function": "routing.watch" } });
+    // Classes in folders, named by their paths, and a folder kept empty (ADR 0040).
+    let folders = json!({
+        "format_version": 3,
+        "classes": [
+            { "name": "Parts/Frames/Frame", "parent": "MU" },
+            { "name": "Welding/Spot welding", "parent": "Station", "attributes": { "process_time": { "rules": ["when class = Parts/Frames/Frame then 30s"], "default": "20" } } },
+            { "name": "Welding/Station", "parent": "Station" }
+        ],
+        "folders": ["Welding/Robots"],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "60", "mu_class": "Parts/Frames/Frame" } },
+            { "name": "Weld 1", "class": "Welding/Spot welding" },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Out", "exit": 1, "entrance": 1 }],
+        "expectations": [{ "id": "busy", "text": "every Welding/Spot welding.working_share since start <= 100%" }],
+        // Where versions of a library meet, the choices (ADR 0040, PR M4).
+        "libraries": { "conveyors": { "version": 4, "kept": [3] }, "robots": { "version": 2, "uses": { "conveyors": 4 } }, "paint": 1 }
+    });
+    vec![demo, everything, cross, code, older, folders]
 }
 
 // ---------- The committed file ----------
@@ -181,6 +205,15 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a connection with a field it doesn't have", Box::new(|file| file["connections"][0]["share"] = json!(0.5))),
         ("a missing name", Box::new(|file| { file["instances"][1].as_object_mut().unwrap().remove("name"); })),
         ("a name with a space at the end", Box::new(|file| file["instances"][6]["name"] = json!("Out "))),
+        ("an instance's name holding `/`", Box::new(|file| file["instances"][6]["name"] = json!("Out/1"))),
+        ("an instance's name holding `@`", Box::new(|file| file["instances"][6]["name"] = json!("Out@1"))),
+        ("a class's path with an empty part", Box::new(|file| file["classes"][0]["name"] = json!("Mills//Mill"))),
+        ("a class's path with a space at the end of a part", Box::new(|file| file["classes"][0]["name"] = json!("Mills /Mill"))),
+        ("a class's path holding `@`", Box::new(|file| file["classes"][0]["name"] = json!("mills@2/Mill"))),
+        ("a folder that isn't a path", Box::new(|file| file["folders"] = json!(["Mills/"]))),
+        ("a library's entry without its version", Box::new(|file| file["libraries"] = json!({ "conveyors": { "kept": [3] } }))),
+        ("a library's entry with a field it doesn't have", Box::new(|file| file["libraries"] = json!({ "conveyors": { "version": 4, "keep": [3] } }))),
+        ("a kept version of 0", Box::new(|file| file["libraries"] = json!({ "conveyors": { "version": 4, "kept": [0] } }))),
         ("a time that isn't one", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!("soon"))),
         ("a time as a number", Box::new(|file| file["classes"][0]["attributes"]["process_time"] = json!(90))),
         ("an availability of 1", Box::new(|file| file["classes"][1]["attributes"]["failures"]["availability"] = json!(1))),
@@ -229,6 +262,19 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("exits at a side there is none of", Box::new(|file| file["instances"][4]["attributes"]["exits"] = json!({ "up": ["Mill"] }))),
         ("a switch time as a number", Box::new(|file| file["instances"][4]["attributes"]["switch_time"] = json!(2))),
     ];
+    let code = || valid_files().remove(3);
+    let code_mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        ("an observer in its first form", Box::new(|file| file["classes"][0]["attributes"]["on_change"] = json!({ "code": { "function": "routing.watch" }, "when": ["state = failed"] }))),
+        ("a row as a word other than off", Box::new(|file| file["instances"][2]["attributes"]["on_change"]["failed"] = json!("on"))),
+        ("a row as a number", Box::new(|file| file["instances"][2]["attributes"]["on_change"]["busy"] = json!(1))),
+        ("an observer of nothing", Box::new(|file| file["instances"][2]["attributes"]["on_change"] = json!({}))),
+    ];
+    for (what, change) in code_mistakes {
+        let mut file = code();
+        change(&mut file);
+        assert!(load(&file.to_string()).is_err(), "the reader refuses {what}");
+        assert!(!passes_schema(&file), "the schema refuses {what}");
+    }
     for (what, change) in cross_mistakes {
         let mut file = cross();
         change(&mut file);

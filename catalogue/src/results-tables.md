@@ -106,8 +106,16 @@ One row per failure profile that can fail, of an observation that ran to its end
 
 The code modules a run's hooks ran (ADR 0029), one row each.
 
-- `run`, `module`: its name in `code/`
+- `run`, `module`: its name in `code/`, or a library's name for its module
 - `hash`: SHA-256 of its `.wasm`, so equal hashes mean the same code
+
+## run_libraries
+
+The library versions a run's model used (ADR 0040), one row each, those it named and those they build on.
+
+- `run`, `library`: the library's name
+- `version`: the version it used
+- `needed_by`: the library that builds on it, NULL for one the model names itself
 
 ## performance
 

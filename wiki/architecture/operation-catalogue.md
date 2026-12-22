@@ -25,7 +25,7 @@ A model inside an input is the model file's text, whose schema carries the model
 | Group | Operations |
 |---|---|
 | Model files | `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `adopt_model`, `model_file_format`, `syntax` |
-| Changing a model | `edit_model`, `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`) |
+| Changing a model | the change operations, one per action, each on a list (`add_instances`, `remove_instances`, `rename_instance`, `move_instances`, `change_class`, `set_instance_values`, `connect`, `disconnect`, `set_connection`, `set_model_description`, `add_classes`, `remove_classes`, `rename_class`, `set_parent`, `set_class_values`, `add_folder`, `move_to_folder`, `add_request`, `revise_request`, `withdraw_request`, `add_draft`, `set_draft`, `remove_draft`, `set_stage_settings`; a profile's `add_expectations`, `set_expectation`, `remove_expectations`; the user's `set_stream`), `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`). `edit_model`, one tool taking a batch, went with spec issue 353's PR E8 (ADR 0041) |
 | Who may change it (ADR 0011, 0013) | `claim_model`, `release_model`, `get_editors`, and the user's `take_model`, `revoke_claim`, `block_agent`, `unblock_agent` |
 | History (ADR 0017) | `get_history`, `undo_model`, `redo_model` |
 | Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions` |
@@ -64,7 +64,7 @@ Nothing here touches the per-event path: a run is built from a `ModelDescription
 - Model file operations — `catalogue/src/model_files.rs`
 - Jobs, the pool, `observation_seed` — `catalogue/src/jobs.rs`
 - `run_results`, `label_run`, `forget_run`, `STATISTICS` — `catalogue/src/results.rs`
-- `edit_model`, `get_attributes` — `catalogue/src/edit.rs`; the command language — `catalogue/src/commands.rs`
+- the change core, `call_together` and `get_attributes` — `catalogue/src/edit.rs`; the change operations — `catalogue/src/edits.rs`; the command language — `catalogue/src/commands.rs`
 - Claims — `catalogue/src/editing.rs`; history — `catalogue/src/history.rs`; agreeing — `catalogue/src/agreeing.rs`
 - Stages and `get_status` — `catalogue/src/stages.rs`; answers — `catalogue/src/answers.rs`
 - `describe_model`, `query_model` — `catalogue/src/graph.rs`; `export_model` — `catalogue/src/export.rs`

@@ -139,7 +139,7 @@ catalogue/src/
   lib.rs              Catalogue, Operation, operations() and call()
   folder.rs           the models folder and its scope rules
   model_files.rs      validate, list, read, write, copy, delete, the format document
-  edit.rs · commands.rs  edit_model, and the command language
+  edit.rs · edits.rs · commands.rs  the change core and operations, and the command language
   editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
   jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
   stages.rs · answers.rs · syntax.rs  checks and status, answers, line syntax

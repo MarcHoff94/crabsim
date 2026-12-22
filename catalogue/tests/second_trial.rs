@@ -30,10 +30,11 @@ fn a_file_hash_and_a_model_hash_are_named_apart() {
     let adopted = setup.ok("adopt_model", json!({ "path": "line.json" }));
     assert_eq!(adopted["file_hash"], hash(SMALL));
     let edited = setup.ok("edit_model", json!({ "path": "line.json", "expected_hash": hash(SMALL), "changes": [{ "change": "set_model_description", "description": "x" }] }));
-    assert_eq!(edited["file_hash"], edited["model_hash"], "a file crabsim saved is canonical");
+    let read = setup.ok("read_model", json!({ "path": "line.json" }));
+    assert_eq!((&read["file_hash"], &read["model_hash"]), (&edited["file_hash"], &edited["file_hash"]), "a file crabsim saved is canonical");
     let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" }, "all": true }));
     assert_eq!(got["file_hash"], edited["file_hash"]);
-    assert_eq!(got["model_hash"], edited["model_hash"]);
+    assert_eq!(got["model_hash"], read["model_hash"]);
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn a_batch_reports_every_change_that_cant_apply_and_every_problem_at_once() {
         ] }),
     );
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("changes/1 (remove_instance)") && message.contains("changes/2 (connect)"), "{message}");
+    assert!(message.contains("calls/1 names/0 (Ghost)") && message.contains("calls/2 connections/0 (Nobody > Out)"), "{message}");
     let pointers: Vec<&str> = error["problems"].as_array().unwrap().iter().map(|problem| problem["pointer"].as_str().unwrap()).collect();
     assert_eq!(pointers, ["/instances/1/attributes/process_time"], "and the problems of the changes that could apply");
     assert_eq!(setup.folder.read("line.json"), before);

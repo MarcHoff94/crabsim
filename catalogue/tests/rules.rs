@@ -1,4 +1,4 @@
-//! Rules (ADR 0030) through `call(name, JSON)`, as an agent uses them: written with edit_model,
+//! Rules (ADR 0030) through `call(name, JSON)`, as an agent uses them: written with the change operations,
 //! refused where they don't fit, renamed with what they name, explained by query_model and run.
 
 mod common;
@@ -30,7 +30,7 @@ fn line() -> String {
 
 fn set_rules(setup: &Setup, rules: Value) -> Result<Value, crabsim_catalogue::OperationError> {
     let change = json!({ "change": "set_attribute", "target": { "instance": "Split" }, "attribute": "distribution", "value": { "rules": rules } });
-    setup.catalogue.call("edit_model", json!({ "path": "line.json", "changes": [change] }))
+    common::call(&setup.catalogue, "edit_model", json!({ "path": "line.json", "changes": [change] }))
 }
 
 #[test]

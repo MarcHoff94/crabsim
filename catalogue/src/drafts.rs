@@ -1,6 +1,6 @@
 //! An agent's drafts (spec issue 251): files an agent writes with its own tools in
 //! `.crabsim/drafts/<its name>/`, such as a model its script generated, and loads with one call
-//! by naming the `file` to `write_model`, `edit_model` or `run_commands`, so the text never passes
+//! by naming the `file` to `write_model`, a change operation or `run_commands`, so the text never passes
 //! through its context. A draft is removed once crabsim writes the model, and kept when the
 //! operation is refused, so the agent fixes it and sends it again.
 

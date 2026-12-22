@@ -1,5 +1,6 @@
 //! What the window's Libraries panel changes a model with (ADR 0040, spec issue 339, F3): folders
-//! added, renamed and removed and a library's class copied in through `edit_model`, `use_library`
+//! added, renamed and removed and a library's class copied in through the change operations,
+//! `use_library`
 //! for the user alone, and `get_library`'s installed versions, which an agent isn't given.
 
 mod common;
@@ -50,8 +51,13 @@ impl Place {
     }
 }
 
+/// The panel's gestures as the change operations make them, each a list of one: `add_folder`,
+/// `remove_classes` and `rename_class` naming a folder, `add_classes` with `copy_of`.
 fn edit(catalogue: &Catalogue, changes: Value) -> Result<Value, String> {
-    catalogue.call("edit_model", json!({ "path": "line.json", "changes": changes })).map_err(|error| error.to_string())
+    let [change] = changes.as_array().unwrap().as_slice() else { panic!("one gesture") };
+    let (name, mut call) = common::as_operation(change).map_err(|error| error.to_string())?;
+    call.insert("path".to_string(), json!("line.json"));
+    catalogue.call(name, Value::Object(call)).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -64,10 +70,10 @@ fn folders_are_added_renamed_with_what_is_in_them_and_removed_when_empty() {
         (json!([{ "change": "add_folder", "folder": "Line" }]), "already"),
         (json!([{ "change": "add_folder", "folder": "Line//x" }]), "Line//x"),
         (json!([{ "change": "remove_folder", "folder": "Line" }]), "isn't empty"),
-        (json!([{ "change": "remove_folder", "folder": "None" }]), "no folder"),
+        (json!([{ "change": "remove_folder", "folder": "None" }]), "`None`"),
         (json!([{ "change": "rename_folder", "folder": "Line", "to": "Line/Old/In" }]), "into itself"),
         (json!([{ "change": "rename_folder", "folder": "Line", "to": "Spare" }]), "already"),
-        (json!([{ "change": "rename_folder", "folder": "None", "to": "Some" }]), "no folder"),
+        (json!([{ "change": "rename_folder", "folder": "None", "to": "Some" }]), "`None`"),
     ] {
         let refusal = edit(&user, changes.clone()).unwrap_err();
         assert!(refusal.contains(why), "{changes}: {refusal}");
@@ -96,17 +102,7 @@ fn a_librarys_class_is_copied_into_the_model_unlinked() {
     let names: Vec<&str> = saved["classes"].as_array().unwrap().iter().map(|class| class["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Line/Mill", "Line/Old/Mill 0", "Belt"]);
     assert_eq!(saved["instances"][2]["class"], "conveyors/Belt", "what uses the library's class still does");
-    assert!(edit(&user, json!([{ "change": "copy_library_class", "name": "Line/Mill" }])).is_err(), "the model's own already");
-}
-
-#[test]
-fn agents_arent_told_of_the_windows_changes() {
-    let place = Place::new("window-schema");
-    let agent = place.open(Source::Mcp);
-    let schema = agent.operations().find(|operation| operation.name == "edit_model").unwrap().input_schema.to_string();
-    for change in ["add_folder", "remove_folder", "rename_folder", "copy_library_class"] {
-        assert!(!schema.contains(change), "{change}");
-    }
+    assert!(edit(&user, json!([{ "change": "copy_library_class", "name": "conveyors/Belt" }])).unwrap_err().contains("Belt"), "copied already");
 }
 
 #[test]

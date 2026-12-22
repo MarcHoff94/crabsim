@@ -56,8 +56,7 @@ mod draft_classes;
 mod switches;
 mod validated;
 
-pub use crate::edit::word_change;
-pub use crate::edits::{change_operations, word_call};
+pub use crate::edits::{change_operations, recorded_call, word_call};
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
@@ -623,7 +622,7 @@ impl Catalogue {
     }
 
     /// The agent's drafts folder, `.crabsim/drafts/<its name>/`, from which `write_model`,
-    /// `edit_model` and `run_commands` load a `file`: `None` for the user, who has none. Agents
+    /// the change operations and `run_commands` load a `file`: `None` for the user, who has none. Agents
     /// of the same name share one, as they share a name (ADR 0033).
     pub fn drafts_folder(&self) -> Option<PathBuf> {
         self.drafts_agent().map(|agent| self.folder.drafts_folder(&agent))
@@ -647,6 +646,11 @@ impl Catalogue {
     /// whatever problems it has after them, as an agent's are.
     pub fn set_no_new_problems(&self, on: bool) {
         self.no_new_problems.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `set_no_new_problems` is on.
+    pub fn no_new_problems(&self) -> bool {
+        self.no_new_problems.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How the change operations and run_commands treat problems they leave.
@@ -807,7 +811,7 @@ fn hold_folder(folder: &ModelsFolder) -> Result<std::fs::File, OperationError> {
 
 /// Whether a UI has the models folder open. If the lock can't be tested, no UI counts as holding
 /// it, so the CLI is never refused by mistake.
-fn ui_holds(folder: &ModelsFolder) -> bool {
+pub(crate) fn ui_holds(folder: &ModelsFolder) -> bool {
     let Ok(file) = std::fs::File::options().write(true).open(folder.crabsim_folder().join(USER_LOCK_FILE)) else {
         return false;
     };

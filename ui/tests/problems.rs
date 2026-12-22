@@ -44,10 +44,12 @@ impl Folder {
         Folder(path)
     }
 
-    /// Saves a model as the user would, through crabsim.
+    /// Writes a model past crabsim, as a text editor would, and accepts it as the user does:
+    /// crabsim itself saves no connection out of a Drain, which `BROKEN` has.
     fn save(&self, path: &str, text: &str) {
+        std::fs::write(self.0.join(path), text).unwrap();
         let user = Catalogue::open(Settings::new(&self.0, Source::Cli)).unwrap();
-        user.call("write_model", json!({ "path": path, "text": text, "overwrite": true })).unwrap();
+        user.call("adopt_model", json!({ "path": path })).unwrap();
     }
 
     fn open(&self, path: &str) -> Workspace {

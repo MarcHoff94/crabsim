@@ -452,6 +452,12 @@ impl Catalogue {
         &self.home
     }
 
+    /// The folder the model at `path`'s draft of `library` is in, there or not, for a front-end
+    /// that watches it for changes.
+    pub fn draft_folder(&self, path: &str, library: &str) -> PathBuf {
+        self.folder.root().join(libraries::draft_folder(path, library))
+    }
+
     /// Where the model at `path` finds the libraries it uses (ADR 0040): its library drafts, the
     /// folder's own copies, then those installed in crabsim's home, for a front-end that reads a
     /// model itself. Without a path, the copies and the installed ones.

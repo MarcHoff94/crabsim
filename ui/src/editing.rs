@@ -22,6 +22,15 @@ pub struct Claim {
     pub last_active: String,
     /// The user has taken the file, so the agent waits until the user releases it.
     pub paused: bool,
+    /// The libraries the user let it edit, in this model's drafts of them, while it holds the claim.
+    pub libraries: Vec<String>,
+}
+
+impl Claim {
+    /// What the user granted with it, such as "May edit the library robots"; none for no grant.
+    pub fn granted_words(&self) -> Option<String> {
+        (!self.libraries.is_empty()).then(|| format!("May edit the librar{} {}", if self.libraries.len() == 1 { "y" } else { "ies" }, self.libraries.join(", ")))
+    }
 }
 
 /// Who holds one model file.
@@ -79,6 +88,7 @@ fn claim(value: &Value) -> Claim {
         since: text(&value["since"]),
         last_active: text(&value["last_active"]),
         paused: value["paused"] == true,
+        libraries: value["libraries"].as_array().into_iter().flatten().map(text).collect(),
     }
 }
 
@@ -132,12 +142,14 @@ impl Editors {
     pub fn marker(&self, path: &str) -> Option<String> {
         let claim = self.files.iter().find(|file| file.path == path)?.claim.as_ref()?;
         let who = format!("{} ({})", claim.agent, claim.client);
-        Some(match (claim.paused, claim.doing.is_empty()) {
+        let granted = claim.granted_words().map(|words| format!(". {words}")).unwrap_or_default();
+        let marker = match (claim.paused, claim.doing.is_empty()) {
             (false, false) => format!("{who} is editing this model: {}", claim.doing),
             (false, true) => format!("{who} is editing this model"),
             (true, false) => format!("{who} is paused while you hold this model. It was: {}", claim.doing),
             (true, true) => format!("{who} is paused while you hold this model"),
-        })
+        };
+        Some(marker + &granted)
     }
 
     /// What changed in who holds `path`, and in the blocked agents, between `self` and `now`, as

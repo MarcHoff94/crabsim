@@ -52,12 +52,13 @@ use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, Next
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
-use crabsim_model::{folder_of, own_name, NoKind};
-use crabsim_ui::libraries::{self, RowKind, Whose};
+use crabsim_model::{folder_of, own_name, MeetingChoice, NoKind};
+use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
+use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, Offer, RequestChoices};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{fix_first, placeholder_label, why_placeholder, Issue};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -412,7 +413,7 @@ fn main() {
             class_selected: None,
             dragging: None,
             tree: LibraryTree::default(),
-            upgrading: None,
+            library_dialog: None,
             select_name: None,
             connecting: None,
             pointer_floor: None,
@@ -910,9 +911,15 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         ui.status_tab.asking = Some(Question { text, yes: yes.to_string(), action, take_over: held.is_some() });
         return;
     }
+    // A request about a library may bring no line to agree on.
+    let agrees = match (&action, &ui.status) {
+        (StatusAction::Answer { request, .. }, Some((Ok(status), _))) => status.request(request).is_some_and(|request| !request.drafts.is_empty()),
+        _ => false,
+    };
     let done = match &action {
-        StatusAction::Answer { request, answer, comment } => ui.workspace.answer(request, answer, comment.as_deref()).map(|()| match *answer {
-            "accept" => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+        StatusAction::Answer { request, answer, comment, with } => ui.workspace.answer_with(request, answer, comment.as_deref(), with).map(|()| match *answer {
+            "accept" if agrees => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+            "accept" => format!("Accepted {request}"),
             "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
             _ => format!("Declined {request}: it stays, set aside, with your reason"),
         }),
@@ -1110,8 +1117,8 @@ struct Ui {
     dragging: Option<Dragged>,
     /// What is folded in the Libraries panel, and the newest installed versions it shows.
     tree: LibraryTree,
-    /// The library to upgrade, from which version to which, while asking for it.
-    upgrading: Option<(String, u32, u32)>,
+    /// The dialog about libraries that is open.
+    library_dialog: Option<LibraryDialog>,
     /// An instance to select once the model it was just saved into is drawn, by name.
     select_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
@@ -1307,7 +1314,7 @@ impl AskFor {
             AskFor::MakeClass { .. } => {
                 "The new class's name. It derives from the instance's class and takes the values set on the instance, which then follows it and behaves as before."
             }
-            AskFor::NewFolder { .. } => "Its name. Folders only organise the model's own classes: drag a class onto one to move it there.",
+            AskFor::NewFolder { .. } => "Its name. Folders only organise classes: drag a class onto one to move it there.",
             AskFor::RenameFolder { .. } => "Its new name, or a path such as Line/Welding to move it. What is in it goes with it.",
         }
     }
@@ -1321,8 +1328,12 @@ impl AskFor {
         }
     }
 
-    fn building(&self, typed: String) -> Building {
-        let name = libraries::typed_path(self.folder(), &typed);
+    /// What to build with the name typed, in `library`'s draft when what it is for is there.
+    fn building(&self, typed: String, library: Option<&str>) -> Building {
+        let name = match library {
+            Some(library) => libraries::typed_path_in(library, self.folder(), &typed),
+            None => libraries::typed_path(self.folder(), &typed),
+        };
         match self {
             AskFor::DeriveClass { parent, .. } => Building::DeriveClass { parent: parent.clone(), name },
             AskFor::DuplicateClass { name: from } => Building::DuplicateClass { name: from.clone(), to: name },
@@ -1380,7 +1391,11 @@ enum Building {
     MoveFolder { folder: String, to: String },
     /// A library's class copied into the model, unlinked.
     CopyIntoModel { class: String },
-    UpgradeLibrary { library: String, from: u32, to: u32 },
+    /// A library the model starts using, or another version of one, from the version it uses,
+    /// with the user's answers where versions of a library then meet.
+    UseLibrary { library: String, from: Option<u32>, to: u32, versions: BTreeMap<String, MeetingChoice> },
+    /// The model's draft of a library, as its next version.
+    PublishDraft { library: String, version: u32 },
     /// A class, with everything depending on it.
     RemoveClass { name: String },
     MakeClass { instance: String, name: String },
@@ -1419,7 +1434,9 @@ impl Building {
             Building::RemoveFolder { folder } => format!("Removing the folder {}", own_name(folder)),
             Building::MoveFolder { folder, to } => renaming("folder", folder, to),
             Building::CopyIntoModel { class } => format!("Copying {} into this model", own_name(class)),
-            Building::UpgradeLibrary { library, from, to } => format!("Upgrading {library} from v{from} to v{to}"),
+            Building::UseLibrary { library, from: Some(from), to, .. } => format!("Upgrading {library} from v{from} to v{to}"),
+            Building::UseLibrary { library, from: None, to, .. } => format!("Adding {library} v{to}"),
+            Building::PublishDraft { library, version } => format!("Publishing {library} as v{version}"),
             Building::Line { .. } => "The command line".to_string(),
         }
     }
@@ -1449,7 +1466,8 @@ impl Building {
             Building::RemoveFolder { folder } => workspace.remove_folder(folder, take_over).map(|()| None),
             Building::MoveFolder { folder, to } => workspace.move_folder(folder, to, take_over).map(|()| None),
             Building::CopyIntoModel { class } => workspace.copy_into_model(class, take_over).map(|()| None),
-            Building::UpgradeLibrary { library, to, .. } => workspace.upgrade_library(library, *to, take_over).map(|()| None),
+            Building::UseLibrary { library, to, versions, .. } => workspace.use_library(library, *to, versions, take_over).map(|()| None),
+            Building::PublishDraft { library, version } => workspace.publish_draft(library, *version, take_over).map(|()| None),
             Building::RemoveClass { name } => workspace.remove_class(name, take_over).map(|()| None),
             Building::MakeClass { instance, name } => workspace.make_class(instance, name, take_over).map(|()| Some(instance.clone())),
             Building::SetClassAttribute { class, attribute, value } => workspace.set_class_attribute(class, attribute, value.clone(), take_over).map(|()| None),
@@ -1476,6 +1494,9 @@ struct LibraryTree {
     /// The newest version installed of each library the model uses, and when it was read.
     newest: HashMap<String, u32>,
     newest_read: Option<std::time::Instant>,
+    /// The libraries the user opened for editing in this model: the first change to one makes the
+    /// model's draft of it.
+    opened: BTreeSet<String>,
 }
 
 /// How often the installed versions are read again while the Libraries panel is open.
@@ -1646,7 +1667,7 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         // The open code windows' files too, so one changed by an agent shows at once (spec issue
         // 339, F2).
         let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_code()).collect();
+        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).collect();
         let mut watching = watched.0.lock().expect("the watched paths' lock is never poisoned");
         if *watching != files {
             *watching = files;
@@ -2364,7 +2385,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // zoom the canvas.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let dialog_open = ui.asking.is_some()
-        || ui.upgrading.is_some()
+        || ui.library_dialog.is_some()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
         || ui.confirm_building.is_some()
@@ -2725,6 +2746,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                     Place::Settings => {
                         theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
                         editor_setting(panel, ui);
+                        listing_setting(panel, ui);
                         panel.add_space(10.0);
                         editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                     }
@@ -2884,7 +2906,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building, false);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = ui.asking.is_some() || ui.upgrading.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
+    let dialog_open = ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
     if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
@@ -2926,9 +2948,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         paths_bar(&ctx, ui, canvas);
     }
     place_dragged_class(&ctx, ui, canvas);
-    if let Some((library, from, to)) = ask_upgrade(&ctx, ui) {
+    if let Some(building) = library_dialog(&ctx, ui) {
         ui.view.commanded(wall);
-        build(ui, Building::UpgradeLibrary { library, from, to }, false);
+        build(ui, building, false);
     }
     if let Some(path) = ask_new_model(&ctx, ui) {
         match ui.workspace.new_model(&path) {
@@ -2945,7 +2967,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if let Some((for_what, name)) = ask_name(&ctx, ui) {
         ui.view.commanded(wall);
-        build(ui, for_what.building(name), false);
+        let library = for_what.folder().and_then(|folder| ui.workspace.library_at(folder));
+        build(ui, for_what.building(name, library.as_deref()), false);
     }
     if let Some(removal) = confirm_removal(&ctx, ui) {
         let building = match removal {
@@ -3269,6 +3292,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.status_tab.another_model();
         ui.runs.close_another_models(ui.workspace.opened());
         ui.history_open.clear();
+        ui.tree.opened.clear();
         ui.log_saved = None;
     }
     ui.history = None;
@@ -3509,6 +3533,13 @@ enum LibraryAsk {
     RemoveFolder(String),
     /// A library, from the version in use to the newest installed.
     Upgrade(String, u32, u32),
+    /// Every library installed, to add one, upgrade, export, import or delete.
+    Installed,
+    /// This class or library, opened for editing in this model's draft of the library.
+    EditLibrary(String),
+    Export(String, u32),
+    /// The model's draft of a library, as its next version.
+    Publish(String),
 }
 
 /// What the class window asks for, about its own class.
@@ -3521,6 +3552,8 @@ enum ClassWindowAsk {
     /// Another parent, for a class whose own can't be worked out.
     SetParent(String),
     CopyIntoModel,
+    /// Changing the library's class itself, in this model's draft of the library.
+    EditInLibrary,
 }
 
 /// What the selected connection's inspector asks for.
@@ -3726,7 +3759,8 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
             Vec::new()
         }
     };
-    let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &ui.tree.newest };
+    let drafts = ui.workspace.drafts();
+    let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &ui.tree.newest, drafts: &drafts, opened: &ui.tree.opened };
     let rows = libraries::rows(&contents, &ui.tree.folds);
     let files_open = ui.code.windows.keys();
     let selected = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
@@ -3741,12 +3775,7 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
     let pointer = panel.input(|input| input.pointer.latest_pos()).filter(|at| panel.clip_rect().contains(*at) && area.contains(*at));
     let landing = ui.dragging.as_ref().filter(|dragged| dragged.own).zip(pointer).and_then(|(dragged, at)| {
         let row = rows.get(((at.y - area.top()) / TREE_ROW) as usize)?;
-        let folder = match &row.kind {
-            RowKind::Model => None,
-            RowKind::Folder { own: true, .. } => Some(row.path.as_str()),
-            RowKind::Class { whose: Whose::Model, .. } => folder_of(&row.path),
-            _ => return None,
-        };
+        let folder = libraries::takes(row, ui.workspace.library_at(&dragged.path).as_deref())?;
         Some((folder, libraries::dropped_on(&dragged.path, folder)?))
     });
     if ui.dragging.is_some() {
@@ -3771,7 +3800,7 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
         }
         let takes = landing.as_ref().is_some_and(|(folder, _)| match &row.kind {
             RowKind::Model => folder.is_none(),
-            RowKind::Folder { own: true, .. } => *folder == Some(row.path.as_str()),
+            RowKind::Folder { .. } | RowKind::Library { .. } => *folder == Some(row.path.as_str()),
             _ => false,
         });
         let shown = match &row.kind {
@@ -3779,16 +3808,24 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
             RowKind::File(key) => files_open.contains(key),
             _ => false,
         };
-        if let Some(of_row) = tree_row(panel, rect, row, shown, takes, building) {
+        // Its library can be opened for editing, which its menu offers.
+        let offered = ui.workspace.library_at(&row.path).is_some_and(|library| libraries::editing(ui.workspace.model(), &library, &drafts, &ui.tree.opened) == Editing::Offered);
+        if let Some(of_row) = tree_row(panel, rect, row, (shown, takes), offered, building) {
             asked = Some(of_row);
         }
+    }
+    panel.add_space(6.0);
+    if panel.button("Add library\u{2026}").on_hover_text("Every library installed, to use one in this model, or to import, export or delete one").clicked() {
+        asked = Some(LibraryAsk::Installed);
     }
     panel.add_space(4.0);
     asked
 }
 
-/// One row of the tree: what folds it, its icon, its name and what it adds at its right.
-fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown: bool, takes: bool, building: bool) -> Option<LibraryAsk> {
+/// One row of the tree: what folds it, its icon, its name and what it adds at its right. It is
+/// `shown` when its class or file is, `takes` what is dragged over it, and its library may be
+/// `offered` for editing.
+fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown, takes): (bool, bool), offered: bool, building: bool) -> Option<LibraryAsk> {
     let mut asked = None;
     let id = panel.id().with(("library row", &row.path, &row.name, row.depth, std::mem::discriminant(&row.kind), row.fold.as_ref().map(|(node, _)| node), file_of(row)));
     let response = panel.interact(rect, id, egui::Sense::click_and_drag());
@@ -3843,7 +3880,8 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown:
         }
         right = place.left() - 4.0;
     }
-    if let RowKind::Library { version, newer: Some(newer), .. } = &row.kind {
+    // While it is edited here the menu still has the upgrade, which leaves the draft behind.
+    if let RowKind::Library { version, newer: Some(newer), editing: Editing::No | Editing::Offered, .. } = &row.kind {
         let words = painter.layout_no_wrap(format!("Upgrade to v{newer}"), egui::FontId::proportional(theme::TEXT_SIZE - 2.0), c32(palette.accent));
         let place = egui::Rect::from_min_max(egui::pos2(right - words.size().x - 12.0, rect.top() + 3.0), egui::pos2(right, rect.bottom() - 3.0));
         let badge = panel.interact(place, id.with("newer"), egui::Sense::click());
@@ -3878,10 +3916,14 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown:
         painter.galley(name_at + egui::vec2(0.5, 0.0), name, colour);
     }
     let beside = match &row.kind {
+        RowKind::Library { version, editing: Editing::Draft, .. } => Some(format!("v{version}, draft")),
+        RowKind::Library { version, editing: Editing::Opened, .. } => Some(format!("v{version}, editing")),
         RowKind::Library { version, .. } => Some(format!("v{version}")),
         RowKind::Folder { empty: true, .. } => Some("empty".to_string()),
         _ => None,
     };
+    let marked = matches!(row.kind, RowKind::Library { editing: Editing::Draft | Editing::Opened, .. });
+    let muted = if marked && !on { c32(palette.note) } else { muted };
     if let Some(beside) = beside
         && after < right
     {
@@ -3893,7 +3935,7 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown:
     }
 
     let places = matches!(row.kind, RowKind::Class { mu: false, .. });
-    let own = matches!(row.kind, RowKind::Class { whose: Whose::Model, .. } | RowKind::Folder { own: true, .. });
+    let own = matches!(row.kind, RowKind::Class { whose, .. } | RowKind::Folder { whose, .. } if whose.changes());
     if building && (places || own) {
         if response.hovered() && !matches!(row.kind, RowKind::Folder { .. }) {
             panel.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -3910,7 +3952,7 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown:
             _ => None,
         };
     }
-    if let Some(ask) = row_menu(&response, row, building) {
+    if let Some(ask) = row_menu(&response, row, offered, building) {
         asked = Some(ask);
     }
     let lines = row_hint(row, building);
@@ -3948,12 +3990,20 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
                 (true, Whose::Library) => "Click to see its values. A Source makes its MUs once its MU class is set to it.",
                 (true, _) => "Click to see and change its values. A Source makes its MUs once its MU class is set to it.",
                 (false, Whose::Library) => "Drag it onto the canvas to place one, or click to see its values.",
+                (false, Whose::Draft) => "Drag it onto the canvas to place one or onto a folder of its library to move it, or click to see and change its values in this model's draft.",
                 (false, Whose::Model) => "Drag it onto the canvas to place one or onto a folder to move it, or click to see and change its values.",
                 (false, Whose::BuiltIn) => "Drag it onto the canvas to place one, or click to see and change this model's values for it.",
             };
             lines.push(does.to_string());
         }
-        RowKind::Library { about, .. } => lines.extend(about.lines().map(str::to_string)),
+        RowKind::Library { about, editing, version, .. } => {
+            lines.extend(about.lines().map(str::to_string));
+            match editing {
+                Editing::Draft => lines.push(format!("This model uses its own draft of it, begun from v{version}, until you publish it. Other models don't see it.")),
+                Editing::Opened => lines.push("Open for editing: your first change makes this model's own draft of it.".to_string()),
+                Editing::Offered | Editing::No => {}
+            }
+        }
         RowKind::Module { problem: Some(problem) } => lines.push(problem.clone()),
         RowKind::Module { problem: None } => {}
         RowKind::File(_) => lines.push("Open it read-only in a code window.".to_string()),
@@ -3966,12 +4016,15 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
     lines
 }
 
-/// A row's right-click menu. Everything in it waits for no run in progress.
-fn row_menu(response: &egui::Response, row: &libraries::Row, building: bool) -> Option<LibraryAsk> {
+/// What "Edit in library" does, for its hover.
+const EDIT_IN_LIBRARY: &str = "Change the library itself, in this model's own draft of it, which your first change makes. Other models keep the version they use until you publish the draft and upgrade them";
+
+/// A row's right-click menu. What changes the model waits for no run in progress.
+fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, building: bool) -> Option<LibraryAsk> {
     let path = || row.path.clone();
     let items: Vec<(String, &str, LibraryAsk)> = match &row.kind {
         RowKind::Model => vec![("New folder\u{2026}".into(), "A folder for this model's own classes", LibraryAsk::NewFolder(None))],
-        RowKind::Folder { own: true, empty } => {
+        RowKind::Folder { whose, empty } if whose.changes() => {
             let mut items: Vec<(String, &str, LibraryAsk)> = vec![
                 ("New folder\u{2026}".into(), "A folder inside this one", LibraryAsk::NewFolder(Some(path()))),
                 ("Rename\u{2026}".into(), "Give it another name, or a path to move it, with everything in it", LibraryAsk::RenameFolder(path())),
@@ -3989,18 +4042,46 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, building: bool) -> 
                     ("Rename\u{2026}".to_string(), "Give it another name, or a path to move it, which its classes and instances follow", LibraryAsk::Rename(path())),
                     ("Remove\u{2026}".to_string(), "Remove this class, naming first what depends on it", LibraryAsk::Remove(path())),
                 ]),
-                Whose::Library => items.push(("Copy into this model".into(), "A copy of this model's own, with the library's classes it derives from, no longer linked to the library", LibraryAsk::CopyIntoModel(path()))),
+                Whose::Library | Whose::Draft => {
+                    if offered {
+                        items.push(("Edit in library".into(), EDIT_IN_LIBRARY, LibraryAsk::EditLibrary(path())));
+                    }
+                    items.push(("Copy into this model".into(), "A copy of this model's own, with the library's classes it derives from, no longer linked to the library", LibraryAsk::CopyIntoModel(path())));
+                    if *whose == Whose::Draft {
+                        items.extend([
+                            ("Rename\u{2026}".to_string(), "Give it another name in the library, or a path in it to move it, which its classes and instances follow", LibraryAsk::Rename(path())),
+                            ("Remove\u{2026}".to_string(), "Remove it from this model's draft of the library, naming first what depends on it", LibraryAsk::Remove(path())),
+                        ]);
+                    }
+                }
                 Whose::BuiltIn => {}
             }
             items
         }
-        RowKind::Library { version, newer: Some(newer), .. } => vec![(format!("Upgrade to v{newer}\u{2026}"), "Use the newest version installed. It asks first", LibraryAsk::Upgrade(path(), *version, *newer))],
+        RowKind::Library { version, newer, editing, .. } => {
+            let mut items: Vec<(String, &str, LibraryAsk)> = Vec::new();
+            if let Some(newer) = newer {
+                items.push((format!("Upgrade to v{newer}\u{2026}"), "Use the newest version installed. It asks first", LibraryAsk::Upgrade(path(), *version, *newer)));
+            }
+            if offered {
+                items.push(("Edit in library".into(), EDIT_IN_LIBRARY, LibraryAsk::EditLibrary(path())));
+            }
+            if matches!(editing, Editing::Draft | Editing::Opened) {
+                items.push(("New folder\u{2026}".into(), "A folder at the library's top, in this model's draft of it", LibraryAsk::NewFolder(Some(path()))));
+            }
+            if *editing == Editing::Draft {
+                items.push(("Publish the draft\u{2026}".into(), "Make this model's draft the library's next version. It asks first", LibraryAsk::Publish(path())));
+            }
+            items.push((format!("Export v{version}\u{2026}"), "Write this version, and what it builds on, as one file for another crabsim", LibraryAsk::Export(row.name.clone(), *version)));
+            items
+        }
         _ => return None,
     };
     let mut asked = None;
     response.context_menu(|menu| {
         for (words, hint, ask) in items {
-            if menu.add_enabled(building, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked() {
+            let enabled = building || matches!(ask, LibraryAsk::Export(..));
+            if menu.add_enabled(enabled, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked() {
                 asked = Some(ask);
                 menu.close();
             }
@@ -4082,31 +4163,445 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
             ui.asking = Some(Asking { for_what: AskFor::RenameFolder { folder }, typed });
         }
         LibraryAsk::RemoveFolder(folder) => build(ui, Building::RemoveFolder { folder }, false),
-        LibraryAsk::Upgrade(library, from, to) => ui.upgrading = Some((library, from, to)),
+        LibraryAsk::Upgrade(library, from, to) => ask_to_use(ui, library, Some(from), to),
+        LibraryAsk::Installed => ui.library_dialog = Some(LibraryDialog::installed(&ui.workspace, None)),
+        LibraryAsk::EditLibrary(path) => {
+            let Some(library) = ui.workspace.library_at(&path) else { return };
+            ui.tree.opened.insert(library);
+            // Its window stays as it is when that is where it was asked.
+            if folder_of(&path).is_some() && ui.class_window.as_ref().is_none_or(|window| window.class != path) {
+                show_class(ui, path);
+            }
+        }
+        LibraryAsk::Export(library, version) => {
+            let file = ui.workspace.export_file(&library, version);
+            ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: None, from_list: false });
+        }
+        LibraryAsk::Publish(library) => {
+            let version = ui.workspace.next_version(&library);
+            ui.library_dialog = Some(LibraryDialog::Publish { library, version });
+        }
     }
     ui.view.commanded(wall);
 }
 
-/// Asks before upgrading a library, since it can rewrite what the model names. Returns the
-/// library and its versions once confirmed.
-fn ask_upgrade(ctx: &egui::Context, ui: &mut Ui) -> Option<(String, u32, u32)> {
-    let (library, from, to) = ui.upgrading.clone()?;
+/// A dialog about libraries (ADR 0040, spec issue 339, F4).
+enum LibraryDialog {
+    /// Every library installed, with what the open model can do with each version, and what the
+    /// last import, export or deletion did.
+    Installed { list: Result<Vec<Installed>, String>, note: Option<String> },
+    /// Whether to upgrade, since it can rewrite what the model names.
+    Upgrade { library: String, from: u32, to: u32 },
+    /// Versions of a library meet once the model uses `library` at `to`: keep each, or use one.
+    Meetings { library: String, from: Option<u32>, to: u32, meetings: Vec<Meeting> },
+    Delete { library: String, version: u32 },
+    /// `clashes` once the file is known to bring a version installed already with other files.
+    Import { file: String, offered: Vec<String>, clashes: Vec<Clash>, refused: Option<String> },
+    /// `from_list` when it was opened from the installed libraries, which it returns to.
+    Export { library: String, version: u32, file: String, refused: Option<String>, from_list: bool },
+    Publish { library: String, version: u32 },
+}
+
+impl LibraryDialog {
+    fn installed(workspace: &Workspace, note: Option<String>) -> LibraryDialog {
+        LibraryDialog::Installed { list: workspace.installed_libraries(), note }
+    }
+}
+
+/// Makes the model use `library` at `to`, asking first what to do where versions of a library
+/// then meet, and before an upgrade.
+fn ask_to_use(ui: &mut Ui, library: String, from: Option<u32>, to: u32) {
+    let meetings = ui.workspace.meetings(&library, to, &BTreeMap::new());
+    ui.library_dialog = match from {
+        _ if !meetings.is_empty() => Some(LibraryDialog::Meetings { library, from, to, meetings }),
+        Some(from) => Some(LibraryDialog::Upgrade { library, from, to }),
+        None => {
+            ui.library_dialog = None;
+            return build(ui, Building::UseLibrary { library, from, to, versions: BTreeMap::new() }, false);
+        }
+    };
+}
+
+/// Draws the open library dialog, if any, and does what it is told except changing the model.
+/// Returns the change confirmed in it.
+fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
+    // One asked about first, such as an agent holding the model, is answered first.
+    if ui.confirm_building.is_some() {
+        return None;
+    }
+    match ui.library_dialog.take()? {
+        LibraryDialog::Installed { list, note } => {
+            installed_dialog(ctx, ui, list, note);
+            None
+        }
+        LibraryDialog::Upgrade { library, from, to } => {
+            let draft = ui.workspace.drafts().contains(&library);
+            let answer = library_question(ctx, &format!("Upgrade {library} from v{from} to v{to}?"), "Upgrade", |modal| {
+                modal.label("The model then uses the newer version's values and code, and follows the classes it renamed or moved. Results may change. Undo takes it back.");
+                if draft {
+                    modal.colored_label(c32(pal().note), format!("This model's own draft of {library} is no longer used then: what you changed in it isn't in v{to} unless you publish it first."));
+                }
+            });
+            match answer {
+                None => ui.library_dialog = Some(LibraryDialog::Upgrade { library, from, to }),
+                Some(true) => return Some(Building::UseLibrary { library, from: Some(from), to, versions: BTreeMap::new() }),
+                Some(false) => {}
+            }
+            None
+        }
+        LibraryDialog::Meetings { library, from, to, meetings } => meetings_dialog(ctx, ui, (library, from, to), meetings),
+        LibraryDialog::Delete { library, version } => {
+            let answer = library_question(ctx, &format!("Delete {library} v{version}?"), "Delete", |modal| {
+                modal.label("It goes from the libraries installed in crabsim. This models folder keeps a copy while a model or a stored run in it uses it, and other folders keep the copies they have. Undo doesn't bring it back: export it first if you may want it again.");
+            });
+            ui.library_dialog = Some(match answer {
+                None => LibraryDialog::Delete { library, version },
+                Some(true) => {
+                    let done = ui.workspace.delete_library(&library, version).unwrap_or_else(|why| format!("{library} v{version} isn't deleted: {why}"));
+                    ui.tree.newest_read = None;
+                    LibraryDialog::installed(&ui.workspace, Some(done))
+                }
+                Some(false) => LibraryDialog::installed(&ui.workspace, None),
+            });
+            None
+        }
+        LibraryDialog::Import { file, offered, clashes, refused } => {
+            import_dialog(ctx, ui, file, offered, clashes, refused);
+            None
+        }
+        LibraryDialog::Export { library, version, file, refused, from_list } => {
+            export_dialog(ctx, ui, (library, version), file, refused, from_list);
+            None
+        }
+        LibraryDialog::Publish { library, version } => {
+            let overtaken = ui.workspace.overtaken(&library);
+            let answer = library_question(ctx, &format!("Publish {library} as v{version}?"), "Publish", |modal| {
+                modal.label(format!("This model's draft becomes version {version} of {library}, which never changes again, and this model then uses it. Other models keep the version they use until you upgrade them."));
+                if let Some((from, newest)) = overtaken {
+                    prose_in(modal, &format!("The draft was begun from v{from}, and the newest installed is v{newest}: what v{newest} changed isn't in the draft, so v{version} goes without it."), c32(pal().note));
+                }
+            });
+            match answer {
+                None => ui.library_dialog = Some(LibraryDialog::Publish { library, version }),
+                Some(true) => return Some(Building::PublishDraft { library, version }),
+                Some(false) => {}
+            }
+            None
+        }
+    }
+}
+
+/// A question about a library, answered with `yes` or Cancel; `None` while it is open.
+fn library_question(ctx: &egui::Context, heading: &str, yes: &str, body: impl FnOnce(&mut egui::Ui)) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("ask upgrade")).show(ctx, |modal| {
+    let modal = egui::Modal::new(egui::Id::new(("library question", heading))).show(ctx, |modal| {
         modal.set_max_width(420.0);
-        modal.heading(format!("Upgrade {library} from v{from} to v{to}?"));
-        modal.label("The model then uses the newer version's values and code, and follows the classes it renamed or moved. Results may change. Undo takes it back.");
+        modal.heading(heading);
+        body(modal);
         modal.add_space(8.0);
-        if let Some(chosen) = answers(modal, &["Upgrade", "Cancel"]) {
+        if let Some(chosen) = answers(modal, &[yes, "Cancel"]) {
             answer = Some(chosen == 0);
         }
     });
     if modal.should_close() && answer.is_none() {
         answer = Some(false);
     }
-    let answer = answer?;
-    ui.upgrading = None;
-    answer.then_some((library, from, to))
+    answer
+}
+
+/// A question's choices, one of which is marked, each with what it does under it.
+fn choose<T: Copy + PartialEq>(ui: &mut egui::Ui, choices: &[Choice<T>], chosen: &mut Option<T>) {
+    for choice in choices {
+        if ui.radio(*chosen == Some(choice.value), &choice.label).clicked() {
+            *chosen = Some(choice.value);
+        }
+        let faint = ui.visuals().weak_text_color();
+        ui.horizontal(|row| {
+            row.add_space(22.0);
+            row.vertical(|under| prose_in(under, &choice.means, faint));
+        });
+    }
+}
+
+/// Each meeting of versions with its choices.
+fn choose_meetings(ui: &mut egui::Ui, meetings: &mut [Meeting]) {
+    for meeting in meetings {
+        ui.push_id(meeting.library.clone(), |ui| {
+            ui.add_space(4.0);
+            prose(ui, &meeting.words());
+            choose(ui, &meeting.choices(), &mut meeting.chosen);
+        });
+    }
+}
+
+/// Each clash of an import with its choices.
+fn choose_clashes(ui: &mut egui::Ui, clashes: &mut [Clash]) {
+    for clash in clashes {
+        ui.push_id((clash.library.clone(), clash.version), |ui| {
+            ui.add_space(4.0);
+            prose(ui, &clash.words());
+            choose(ui, &clash.choices(), &mut clash.chosen);
+        });
+    }
+}
+
+/// The choices a waiting request about a library comes with, on its card, which the user may
+/// change. Returns what accepting it then goes with, or none while one isn't chosen.
+fn request_choices(card: &mut egui::Ui, request: &RequestLine, state: &mut StatusTab) -> Option<AcceptedWith> {
+    let (Some(proposed), Some(mut choices)) = (request.choices.as_ref(), state.choices_of(request)) else {
+        return Some(AcceptedWith::default());
+    };
+    let before = choices.clone();
+    card.push_id(("choices", &request.id), |card| match &mut choices {
+        RequestChoices::Meetings(meetings) => choose_meetings(card, meetings),
+        RequestChoices::Clashes(clashes) => choose_clashes(card, clashes),
+    });
+    card.add_space(4.0);
+    let with = choices.accepted_over(proposed);
+    if choices != before {
+        state.choices.insert(request.id.clone(), choices);
+    }
+    with
+}
+
+/// Asks what to do where versions of a library meet, before the model uses `library` at `to`. An
+/// answer can make others meet, so it asks until none does.
+fn meetings_dialog(ctx: &egui::Context, ui: &mut Ui, (library, from, to): (String, Option<u32>, u32), mut meetings: Vec<Meeting>) -> Option<Building> {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("versions meet")).show(ctx, |modal| {
+        modal.set_max_width(480.0);
+        modal.heading(match from {
+            Some(from) => format!("Upgrade {library} from v{from} to v{to}: versions meet"),
+            None => format!("Add {library} v{to}: versions meet"),
+        });
+        egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(modal, |modal| choose_meetings(modal, &mut meetings));
+        modal.add_space(8.0);
+        modal.horizontal(|row| {
+            let chosen = meetings_answered(&meetings);
+            let yes = row.add_enabled(chosen.is_some(), egui::Button::new(if from.is_some() { "Upgrade" } else { "Add" })).on_disabled_hover_text("Choose above first");
+            if yes.clicked() {
+                answer = Some(chosen);
+            }
+            if row.button("Cancel").clicked() {
+                answer = Some(None);
+            }
+        });
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(None);
+    }
+    match answer {
+        None => ui.library_dialog = Some(LibraryDialog::Meetings { library, from, to, meetings }),
+        Some(None) => {}
+        Some(Some(versions)) => {
+            let more: Vec<Meeting> = ui.workspace.meetings(&library, to, &versions).into_iter().filter(|meeting| meeting.chosen.is_none()).collect();
+            if more.is_empty() {
+                return Some(Building::UseLibrary { library, from, to, versions });
+            }
+            meetings.extend(more);
+            ui.library_dialog = Some(LibraryDialog::Meetings { library, from, to, meetings });
+        }
+    }
+    None
+}
+
+/// Every library installed in crabsim or copied into the models folder, with its versions: the
+/// open model uses one from here, and one is exported, deleted or imported.
+fn installed_dialog(ctx: &egui::Context, ui: &mut Ui, list: Result<Vec<Installed>, String>, note: Option<String>) {
+    enum Ask {
+        Close,
+        Import,
+        Use(String, Option<u32>, u32),
+        Export(String, u32),
+        Delete(String, u32),
+    }
+    let (opened, building) = (ui.workspace.opened().is_some(), ui.view.reloads_now());
+    let mut asked = None;
+    let modal = egui::Modal::new(egui::Id::new("installed libraries")).show(ctx, |modal| {
+        modal.set_width(520.0);
+        modal.heading("Libraries installed");
+        if let Some(note) = &note {
+            prose_in(modal, note, c32(pal().note));
+        }
+        match &list {
+            Err(why) => {
+                prose_in(modal, why, c32(pal().problem));
+            }
+            Ok(list) if list.is_empty() => {
+                modal.weak("None yet. Import one from a .crablib file, or publish one from a model.");
+            }
+            Ok(list) => {
+                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(modal, |modal| {
+                    for library in list {
+                        modal.add_space(6.0);
+                        modal.strong(&library.library);
+                        if !library.description.is_empty() {
+                            let faint = modal.visuals().weak_text_color();
+                            prose_in(modal, &library.description, faint);
+                        }
+                        for &version in &library.versions {
+                            modal.push_id((&library.library, version), |modal| {
+                                modal.horizontal(|row| {
+                                    row.add_space(12.0);
+                                    row.label(format!("v{version}"));
+                                    let mut offered = |words: String, from: Option<u32>| {
+                                        if row.add_enabled(building, egui::Button::new(words)).on_disabled_hover_text(RESET_FIRST).clicked() {
+                                            asked = Some(Ask::Use(library.library.clone(), from, version));
+                                        }
+                                    };
+                                    match library.offer(version) {
+                                        _ if !opened => {}
+                                        Offer::Add => offered("Add to this model".to_string(), None),
+                                        Offer::Upgrade(from) => offered(format!("Upgrade from v{from}"), Some(from)),
+                                        Offer::InUse => {
+                                            row.weak("used by this model");
+                                        }
+                                        Offer::Older(used) => {
+                                            row.weak("older").on_hover_text(format!("This model uses v{used}, and a model only moves to later versions. Undo takes an upgrade back"));
+                                        }
+                                    }
+                                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right| {
+                                        if right.button("Delete\u{2026}").on_hover_text("Delete this version from crabsim. It asks first").clicked() {
+                                            asked = Some(Ask::Delete(library.library.clone(), version));
+                                        }
+                                        if right.button("Export\u{2026}").on_hover_text("Write it, and what it builds on, as one file for another crabsim").clicked() {
+                                            asked = Some(Ask::Export(library.library.clone(), version));
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        modal.add_space(8.0);
+        modal.horizontal(|row| {
+            if row.button("Import\u{2026}").on_hover_text("Install the libraries of a .crablib file or a folder").clicked() {
+                asked = Some(Ask::Import);
+            }
+            if row.button("Close").clicked() {
+                asked = Some(Ask::Close);
+            }
+        });
+    });
+    if modal.should_close() && asked.is_none() {
+        asked = Some(Ask::Close);
+    }
+    match asked {
+        None => ui.library_dialog = Some(LibraryDialog::Installed { list, note }),
+        Some(Ask::Close) => {}
+        Some(Ask::Import) => {
+            let offered = ui.workspace.crablib_files();
+            let file = offered.first().cloned().unwrap_or_default();
+            ui.library_dialog = Some(LibraryDialog::Import { file, offered, clashes: Vec::new(), refused: None });
+        }
+        Some(Ask::Use(library, from, to)) => ask_to_use(ui, library, from, to),
+        Some(Ask::Export(library, version)) => {
+            let file = ui.workspace.export_file(&library, version);
+            ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: None, from_list: true });
+        }
+        Some(Ask::Delete(library, version)) => ui.library_dialog = Some(LibraryDialog::Delete { library, version }),
+    }
+}
+
+/// Asks which file to import, and what to do with each version installed already with other files:
+/// nothing is imported until every one is answered.
+fn import_dialog(ctx: &egui::Context, ui: &mut Ui, mut file: String, offered: Vec<String>, mut clashes: Vec<Clash>, refused: Option<String>) {
+    let mut answer = None;
+    let before = file.clone();
+    let modal = egui::Modal::new(egui::Id::new("import library")).show(ctx, |modal| {
+        modal.set_max_width(480.0);
+        modal.heading("Import libraries");
+        modal.label("A .crablib file, or a folder one was unpacked to: its path, or its name when it is in the models folder.");
+        for name in &offered {
+            if modal.selectable_label(file == *name, name).clicked() {
+                file.clone_from(name);
+            }
+        }
+        let field = modal.add(egui::TextEdit::singleline(&mut file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
+        if let Some(why) = &refused {
+            prose_in(modal, why, c32(pal().problem));
+        }
+        if file == before {
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(modal, |modal| choose_clashes(modal, &mut clashes));
+        }
+        modal.add_space(8.0);
+        modal.horizontal(|row| {
+            let ready = !file.trim().is_empty() && clashes_answered(&clashes).is_some();
+            if row.add_enabled(ready, egui::Button::new("Import")).on_disabled_hover_text("Give the file and choose above first").clicked() || (entered && ready) {
+                answer = Some(true);
+            }
+            if row.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    if file != before {
+        // Its clashes were another file's.
+        clashes.clear();
+    }
+    ui.library_dialog = Some(match answer {
+        None => LibraryDialog::Import { refused: refused.filter(|_| file == before), file, offered, clashes },
+        Some(false) => LibraryDialog::installed(&ui.workspace, None),
+        Some(true) => match ui.workspace.import_library(&file, &clashes_answered(&clashes).unwrap_or_default()) {
+            Ok(ImportOutcome::Imported(done)) => {
+                ui.tree.newest_read = None;
+                LibraryDialog::installed(&ui.workspace, Some(done))
+            }
+            Ok(ImportOutcome::Clashes(clashes)) => LibraryDialog::Import { file, offered, clashes, refused: None },
+            Err(why) => LibraryDialog::Import { file, offered, clashes, refused: Some(why) },
+        },
+    });
+}
+
+/// Asks where to write a version, saying when a file is there already.
+fn export_dialog(ctx: &egui::Context, ui: &mut Ui, (library, version): (String, u32), mut file: String, refused: Option<String>, from_list: bool) {
+    let mut answer = None;
+    let there = ui.workspace.library_file(&file).is_some_and(|file| file.is_file());
+    let modal = egui::Modal::new(egui::Id::new("export library")).show(ctx, |modal| {
+        modal.set_max_width(480.0);
+        modal.heading(format!("Export {library} v{version}"));
+        modal.label("It is written as one file, with every library it builds on, for another crabsim to import.");
+        let field = modal.add(egui::TextEdit::singleline(&mut file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
+        if there {
+            prose_in(modal, "There is a file of this name already: exporting replaces it.", c32(pal().note));
+        }
+        if let Some(why) = &refused {
+            prose_in(modal, why, c32(pal().problem));
+        }
+        modal.add_space(8.0);
+        modal.horizontal(|row| {
+            let ready = !file.trim().is_empty();
+            if row.add_enabled(ready, egui::Button::new(if there { "Replace" } else { "Export" })).clicked() || (entered && ready) {
+                answer = Some(true);
+            }
+            if row.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    let done = match answer {
+        None => return ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused, from_list }),
+        Some(false) => None,
+        Some(true) => match ui.workspace.export_library(&library, version, &file) {
+            Ok(done) => Some(done),
+            Err(why) => return ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: Some(why), from_list }),
+        },
+    };
+    if from_list {
+        ui.library_dialog = Some(LibraryDialog::installed(&ui.workspace, done));
+    } else if done.is_some() {
+        ui.key_note = done;
+    }
 }
 
 /// What a class's values reach.
@@ -4145,6 +4640,10 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let broken = ui.workspace.built_in_of(&window.class).is_none();
     let classes = if broken { ui.workspace.classes() } else { Vec::new() };
     let library = ui.workspace.library_words(&window.class);
+    let editing = match ui.workspace.library_at(&window.class) {
+        Some(name) => libraries::editing(ui.workspace.model(), &name, &ui.workspace.drafts(), &ui.tree.opened),
+        None => Editing::No,
+    };
     let (parent, derived) = libraries::family(ui.workspace.model(), &window.class);
     if let Some(field) = window.focus.take() {
         want_focus(ctx, &format!("class {field}"));
@@ -4198,6 +4697,9 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                     inside.add_space(4.0);
                     inside.horizontal_wrapped(|row| {
                         let mut button = |words: &str, hint: &str| row.add_enabled(building, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked();
+                        if editing == Editing::Offered && button("Edit in library", EDIT_IN_LIBRARY) {
+                            asked = Some(ClassWindowAsk::EditInLibrary);
+                        }
                         if button("Derive\u{2026}", "A class of this model's own derived from it, which can set other values and follows the library's upgrades") {
                             asked = Some(ClassWindowAsk::Derive);
                         }
@@ -4207,7 +4709,20 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                     });
                     inside.add_space(4.0);
                 }
-                let read_only = library.as_ref().map(|library| format!("Read-only here: it comes from the library {library}, and changes only with its next version."));
+                let read_only = library.as_ref().and_then(|library| match editing {
+                    Editing::Opened | Editing::Draft => None,
+                    Editing::Offered => Some(format!("Read-only until you edit it in the library {library} with the button above.")),
+                    Editing::No => Some(format!("Read-only here: it comes from the library {library}, which this model doesn't name itself, so it can't edit it.")),
+                });
+                match (editing, &library) {
+                    (Editing::Draft, Some(library)) => {
+                        prose_in(inside, &format!("In this model's draft of {library}. Other models keep the version they use."), c32(pal().note));
+                    }
+                    (Editing::Opened, Some(library)) => {
+                        prose_in(inside, &format!("Editing {library}: your first change makes this model's own draft of it. Other models keep the version they use."), c32(pal().note));
+                    }
+                    _ => {}
+                }
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
                     && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, window.refused.as_ref(), "class ", None)
@@ -4235,6 +4750,7 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
             return ui.view.commanded(wall);
         }
         ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
+        ClassWindowAsk::EditInLibrary => return do_in_libraries(ui, LibraryAsk::EditLibrary(class), wall),
         ClassWindowAsk::CopyIntoModel => return do_in_libraries(ui, LibraryAsk::CopyIntoModel(class), wall),
         ClassWindowAsk::Change(change, take_over) => (change, take_over),
     };
@@ -6432,6 +6948,9 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
         ui.label(format!("{} ({}), since {}{paused}", claim.agent, claim.client, claim.since));
         ui.label(format!("Goal: {}", claim.goal));
         ui.label(format!("Doing: {}", claim.doing));
+        if let Some(granted) = claim.granted_words() {
+            ui.label(granted).on_hover_text("You granted it: it changes this model's draft of the library, never a published version, and only while it holds this claim. Revoke the claim to end it");
+        }
         ui.label(egui::RichText::new(format!("Last active {}", claim.last_active)).weak().small());
         // What it has done so far, newest first, closed until asked for.
         if claim.trail.len() > 1 {
@@ -6997,9 +7516,10 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             if let Some(restatement) = &request.restatement {
                 prose(card, restatement);
             }
-            if let Some(publish) = &request.publish {
-                prose(card, publish);
+            if let Some(library) = &request.library {
+                prose(card, library);
             }
+            let choices = request_choices(card, request, state);
             for draft in &request.drafts {
                 let key = (request.id.clone(), draft.id.clone());
                 let (mark, colour) = verdict_mark(draft);
@@ -7063,15 +7583,19 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
                 card.add(egui::TextEdit::singleline(comment).id_salt(("comment", &request.id)).hint_text("What to change, or why you decline").desired_width(f32::INFINITY));
                 let comment = Some(comment.trim().to_string()).filter(|comment| !comment.is_empty());
                 card.horizontal(|row| {
-                    if row.button("Accept").on_hover_text("Accepts the whole request: its drafts become agreed lines, which only you change").clicked() {
-                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "accept", comment: comment.clone() });
+                    // What it lets the user choose is chosen first.
+                    let accept = row.add_enabled(choices.is_some(), egui::Button::new("Accept")).on_disabled_hover_text("Choose above first what happens where versions meet or clash");
+                    if accept.on_hover_text("Accepts the whole request: its drafts become agreed lines, which only you change").clicked()
+                        && let Some(with) = choices.clone()
+                    {
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "accept", comment: comment.clone(), with });
                     }
                     let given = comment.is_some();
                     if row.add_enabled(given, egui::Button::new("Ask for changes")).on_hover_text("Sends your comment to the agent, which works it into this request; it then waits for you again").on_disabled_hover_text("Type what you want changed first").clicked() {
-                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "ask_for_changes", comment: comment.clone() });
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "ask_for_changes", comment: comment.clone(), with: AcceptedWith::default() });
                     }
                     if row.add_enabled(given, egui::Button::new("Decline")).on_hover_text("Declines it with your reason: it stays, set aside, so no agent proposes it again without knowing").on_disabled_hover_text("Type why you decline it first").clicked() {
-                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "decline", comment: comment.clone() });
+                        acted = Some(StatusAction::Answer { request: request.id.clone(), answer: "decline", comment: comment.clone(), with: AcceptedWith::default() });
                     }
                 });
             }
@@ -7303,8 +7827,8 @@ fn request_row(list: &mut egui::Ui, request: &RequestLine, names: &[String], sta
             if let Some(restatement) = &request.restatement {
                 prose(inside, restatement);
             }
-            if let Some(publish) = &request.publish {
-                prose(inside, publish);
+            if let Some(library) = &request.library {
+                prose(inside, library);
             }
             for draft in &request.drafts {
                 inside.horizontal_wrapped(|row| {
@@ -8132,8 +8656,8 @@ fn delete_what_is_selected(ui: &mut Ui) {
     match (&ui.class_selected, ui.view.selected(), ui.view.selected_connection()) {
         // A built-in class stays: its values are restored one by one.
         (Some((class, _)), None, None) if crabsim_model::BUILT_IN_CLASSES.contains(&class.as_str()) => {}
-        // A library's class changes only by its next version.
-        (Some((class, _)), None, None) if ui.workspace.library_words(class).is_some() => {}
+        // A library's class goes only from this model's draft of the library, once it has one.
+        (Some((class, _)), None, None) if ui.workspace.library_at(class).is_some_and(|library| !ui.workspace.drafts().contains(&library) && !ui.tree.opened.contains(&library)) => {}
         (Some((class, _)), None, None) if ui.view.allows_building() => {
             let class = class.clone();
             remove_class_asking(ui, class);
@@ -9046,6 +9570,22 @@ fn code_listing(ui: &mut Ui) -> &Result<Vec<Listed>, String> {
         ui.code.listing = Some(ui.workspace.code_listing());
     }
     ui.code.listing.as_ref().expect("read above")
+}
+
+/// Whether agents may list the installed libraries, off until the user lets them (ADR 0040).
+fn listing_setting(panel: &mut egui::Ui, ui: &mut Ui) {
+    if !ui.workspace.has_folder() {
+        return;
+    }
+    panel.add_space(10.0);
+    panel.label(egui::RichText::new("Libraries").strong());
+    let mut on = ui.workspace.agents_may_list();
+    let hint = "Off, an agent knows only the libraries its model uses. On, it can list every installed one by name and first line, to propose using it, for every models folder. An agent already running gets it once its session starts again.";
+    if panel.checkbox(&mut on, "Agents may list installed libraries").on_hover_text(hint).changed()
+        && let Err(why) = ui.workspace.let_agents_list(on)
+    {
+        ui.build_error = Some(why);
+    }
 }
 
 /// Opens `key`'s code window, or brings it forward, going to `line` (from 1) if given.
@@ -12024,7 +12564,7 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
         }
         // Its drafts change only there; the answers stay here too.
         if !matches!(card.standing, Standing::Gone | Standing::Revised)
-            && inside.small_button("Open in Status").on_hover_text("Opens What the model must do at this request, where you can also change its drafts before you answer (t5)").clicked()
+            && inside.small_button("Open in Status").on_hover_text("Opens What the model must do at this request, where you can also change its drafts and choices before you answer (t5)").clicked()
         {
             *asked = Some(ChatAsk::OpenStatus(card.path.clone(), card.id.clone()));
         }
@@ -12168,6 +12708,14 @@ fn quick_mark(line: &mut egui::Ui, quick: bool) {
     }
 }
 
+/// The mark of results that came from this model's own drafts of libraries, named in `drafts`.
+fn draft_mark(line: &mut egui::Ui, drafts: &str) {
+    if !drafts.is_empty() {
+        line.colored_label(c32(pal().note), format!("draft of {drafts}"))
+            .on_hover_text("It ran a library as the model's draft had it, not a published version, so it can only be run again while the draft is unchanged");
+    }
+}
+
 /// One run in the Runs tab's list, an experiment with its variants folded under it, with its
 /// right-click menu and, while it's being labelled, the field for its label.
 fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Option<&str>, asked: &mut Option<RunsAsk>) {
@@ -12179,6 +12727,7 @@ fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Optio
             .horizontal(|line| {
                 let response = line.selectable_label(chosen, text).on_hover_text(format!("Started {}. Right-click to label, cancel or forget it", crabsim_ui::status::when(&run.started)));
                 quick_mark(line, run.quick && !indent);
+                draft_mark(line, if indent { "" } else { &run.drafts });
                 // A variant runs the model changed by its commands, so only its base tells.
                 if !indent && run.older(hash) {
                     line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
@@ -12204,6 +12753,7 @@ fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Optio
                 let text = format!("{}{model}  {} variants, {}", row.name(), row.variants.len(), row.state);
                 let response = line.selectable_label(chosen, text).on_hover_text("Shows the experiment's table: each variant's figures beside the base's");
                 quick_mark(line, row.quick);
+                draft_mark(line, &row.drafts);
                 if row.older(hash) {
                     line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
                 }
@@ -12308,6 +12858,7 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
         row.heading(title);
         row.label(format!("{}, {}", run.model, run.state));
         quick_mark(row, run.quick);
+        draft_mark(row, &run.drafts);
         if older {
             row.colored_label(c32(pal().note), "older model").on_hover_text("It ran an earlier version of this model: the file changed since");
         }
@@ -12656,6 +13207,10 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
             DockTab::Results => {
                 let results = ui.view.results().map(|results| (ui.view.results_time(&results), results));
                 egui::ScrollArea::both().auto_shrink([false, false]).show(dock, |dock| {
+                    let drafts: Vec<String> = ui.workspace.drafts().into_iter().collect();
+                    if results.is_some() {
+                        draft_mark(dock, &drafts.join(", "));
+                    }
                     chosen = results_view(dock, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
                 });
             }

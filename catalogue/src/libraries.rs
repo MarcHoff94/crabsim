@@ -295,7 +295,7 @@ pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crab
         Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
             let how = match after {
                 "" => "answer them in `versions`",
-                _ => "ask for changes, and the agent proposes it again answering them in `versions`",
+                _ => "accept it with your own `versions`, or ask for changes, and the agent proposes it again answering them",
             };
             return Err(OperationError::invalid_input(format!("{what}: {}{after}", meetings_words(&meetings, how))));
         }

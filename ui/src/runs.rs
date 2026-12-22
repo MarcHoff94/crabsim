@@ -24,6 +24,8 @@ pub struct RunRow {
     /// A quick run: started without the model being validated since its last change (spec issue
     /// 353, PR E5). An experiment's variants are quick when its base is.
     pub quick: bool,
+    /// The libraries it ran as the model's drafts had them, such as `robots, conveyors`.
+    pub drafts: String,
     /// The variants run beside it, in the order given, for an experiment's base.
     pub variants: Vec<RunRow>,
 }
@@ -73,7 +75,7 @@ impl RunRow {
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
-        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash, quick FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
+        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash, quick, (SELECT group_concat(library, ', ') FROM run_libraries WHERE run_libraries.run = runs.id AND draft_hash IS NOT NULL) FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
     )
 }
 
@@ -96,6 +98,7 @@ pub fn grouped(answer: &Value) -> Vec<RunRow> {
             model_hash: text(&row[8]).unwrap_or_default(),
             started: text(&row[5]).unwrap_or_default(),
             quick: row[9].as_i64() == Some(1),
+            drafts: text(&row[10]).unwrap_or_default(),
             variants: Vec::new(),
         };
         let experiment = text(&row[6]).filter(|experiment| *experiment != run.id);

@@ -205,6 +205,8 @@ pub struct StoredRun {
     pub deterministic: bool,
     /// A quick run, of a model not validated since its last change (spec issue 353, PR E5).
     pub quick: bool,
+    /// The libraries it ran as the model's drafts had them, named one after the other.
+    pub drafts: String,
     /// Who started it: an agent, or the user.
     pub agent: String,
     pub started: String,
@@ -268,6 +270,7 @@ impl StoredRun {
             ended,
             deterministic: deciding["deterministic"] == true,
             quick: deciding["quick"] == true,
+            drafts: deciding["drafts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             agent: text(&deciding["agent"]),
             started: text(&deciding["started"]),
             finished: optional(&deciding["finished"]),

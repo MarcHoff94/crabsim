@@ -6,6 +6,7 @@
 //! changes and removes lines of their own, changes a stage's check settings, checks a stage and
 //! removes requests. Plain Rust with no egui types, so it is tested without a window.
 
+use crate::shared_libraries::{AcceptedWith, RequestChoices};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -169,8 +170,12 @@ pub struct RequestLine {
     pub reason: Option<String>,
     pub agent: Option<String>,
     pub restatement: Option<String>,
-    /// What it asks to publish as a library, worded.
-    pub publish: Option<String>,
+    /// What it asks of the libraries, worded: publishing one, using one, the right to edit one or
+    /// importing them.
+    pub library: Option<String>,
+    /// The choices that comes with, which the user may change before accepting (ADR 0040), once
+    /// the workspace has worked them out.
+    pub choices: Option<RequestChoices>,
     /// waiting, declined, superseded, met, broken or not_met_yet.
     pub state: String,
     /// While waiting: user or agent.
@@ -538,7 +543,8 @@ impl Status {
                     reason: optional(&request["reason"]),
                     agent: optional(&request["agent"]),
                     restatement: optional(&request["restatement"]),
-                    publish: crabsim_chat::requests::publish_words(&request["publish"]),
+                    library: crabsim_chat::requests::library_words(request),
+                    choices: None,
                     state: text(&request["state"]),
                     waiting_for: optional(&request["waiting_for"]),
                     drafts: request["drafts"].as_array().into_iter().flatten().map(ExpectationLine::from_json).collect(),
@@ -919,7 +925,7 @@ pub fn mix_words(answer: &Value, id: &str) -> Vec<String> {
 pub enum StatusAction {
     /// Answers a waiting request: `accept`, `ask_for_changes` or `decline`, with the comment typed
     /// on its card.
-    Answer { request: String, answer: &'static str, comment: Option<String> },
+    Answer { request: String, answer: &'static str, comment: Option<String>, with: AcceptedWith },
     /// Checks a stage: verification or validation.
     Check(&'static str),
     ChangeDraft { request: String, id: String, was: String, text: String },
@@ -986,6 +992,9 @@ pub struct StatusTab {
     pub had_keyboard: bool,
     /// What is typed on each waiting request's card, by its id.
     pub comments: HashMap<String, String>,
+    /// What the user chose on a waiting request's card in place of what its agent proposed, by its
+    /// id: read by `choices_of`, which passes over one for a question no longer asked.
+    pub choices: HashMap<String, RequestChoices>,
     /// The drafts being changed, by request and draft id.
     pub drafts: HashMap<(String, String), DraftEdit>,
     /// The user's own lines being changed, by id.
@@ -1011,6 +1020,13 @@ pub struct StatusTab {
 impl StatusTab {
     pub fn new() -> StatusTab {
         StatusTab { new_line: LineEdit::new(), ..StatusTab::default() }
+    }
+
+    /// The choices on `request`'s card: the user's while the request still asks the same, else
+    /// what its agent proposed. None for a request that carries none.
+    pub fn choices_of(&self, request: &RequestLine) -> Option<RequestChoices> {
+        let proposed = request.choices.as_ref()?;
+        Some(self.choices.get(&request.id).filter(|chosen| chosen.asks_as(proposed)).unwrap_or(proposed).clone())
     }
 
     /// `t5` or a link to it: the keyboard goes to its first control.
@@ -1099,6 +1115,7 @@ impl StatusTab {
         match action {
             StatusAction::Answer { request, .. } => {
                 self.comments.remove(request);
+                self.choices.remove(request);
             }
             StatusAction::ChangeDraft { request, id, .. } | StatusAction::RemoveDraft { request, id, .. } => {
                 self.drafts.remove(&(request.clone(), id.clone()));

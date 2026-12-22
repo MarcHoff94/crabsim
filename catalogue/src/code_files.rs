@@ -826,7 +826,7 @@ pub struct LibraryRemoved {
 
 impl Operation for RemoveLibrary {
     const NAME: &'static str = "remove_library";
-    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, which is always allowed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it.";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it: a model there with no copy yet gets one first.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -851,12 +851,17 @@ impl Operation for RemoveLibrary {
         if !installed.is_dir() && !copy.is_dir() && !in_phase_4 {
             return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the models folder")));
         }
+        // A model naming the version may have it only in the home, as one written by hand does
+        // until it runs: the folder keeps a copy for it.
+        let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
+        if used && installed.is_dir() && !copy.is_dir() {
+            crate::libraries::copy_into_folder(catalogue, &library, version)?;
+        }
         let uninstalled = installed.is_dir();
         if uninstalled {
             remove(&installed)?;
             let _ = std::fs::remove_dir(installed_root.join(&library));
         }
-        let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
         let mut removed_from_folder = false;
         let mut kept = None;
         if copy.is_dir() || in_phase_4 {

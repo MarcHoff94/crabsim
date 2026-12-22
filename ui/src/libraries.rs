@@ -2,8 +2,9 @@
 //! MU classes and code in their folders, crabsim's built-in classes, and each library the model
 //! uses with its version, a badge when a newer one is installed, and its dependencies under it.
 //! It works out the rows, what folds, where a class dragged onto a folder lands, and the names
-//! that tell two classes of one name apart. Plain Rust, tested without a window; `main.rs` draws
-//! the rows and does what is asked of them.
+//! that tell two classes of one name apart. A library the user edits, in this model's draft of it
+//! (F4), has its folders and classes changed as the model's own are. Plain Rust, tested without a
+//! window; `main.rs` draws the rows and does what is asked of them.
 
 use crate::code_window::{CodeKey, Listed};
 use crabsim_model::{folder_of, own_name, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, PATH_SEPARATOR, VERSION_MARK};
@@ -67,9 +68,9 @@ pub enum RowKind {
     BuiltIn,
     /// A library at its version, with the newest installed when that is newer. `needed_by` says
     /// which library brings it, when the model doesn't name it itself.
-    Library { version: u32, newer: Option<u32>, needed_by: Option<String>, about: String },
-    /// A folder, which a class can be dropped on when it is the model's own.
-    Folder { own: bool, empty: bool },
+    Library { version: u32, newer: Option<u32>, needed_by: Option<String>, about: String, editing: Editing },
+    /// A folder, which a class can be dropped on when it is the model's own or a draft's.
+    Folder { whose: Whose, empty: bool },
     Class { mu: bool, whose: Whose, set_here: bool },
     /// A code module, with why it can't run if so.
     Module { problem: Option<String> },
@@ -89,6 +90,43 @@ pub enum Whose {
     BuiltIn,
     /// A library's, read-only in the model.
     Library,
+    /// Of a library the user edits in this model's draft of it: changed as the model's own are.
+    Draft,
+}
+
+impl Whose {
+    /// Whether it is renamed, moved and removed here.
+    pub fn changes(self) -> bool {
+        matches!(self, Whose::Model | Whose::Draft)
+    }
+}
+
+/// How a library stands to being edited in this model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Editing {
+    /// It isn't, for the model doesn't name it itself, or it is a version kept beside another.
+    No,
+    /// "Edit in library" would open it.
+    Offered,
+    /// The user opened it: the first change makes this model's draft of it.
+    Opened,
+    /// The model has a draft of it, and uses that.
+    Draft,
+}
+
+/// How the library `name`, as the model names it, stands to being edited, given the drafts the
+/// model has and the libraries the user opened for editing.
+pub fn editing(model: &Model, name: &str, drafts: &BTreeSet<String>, opened: &BTreeSet<String>) -> Editing {
+    // Only a version the model itself names can be published again from its draft.
+    if name.contains(VERSION_MARK) || model.library_version(name).is_none() {
+        Editing::No
+    } else if drafts.contains(name) {
+        Editing::Draft
+    } else if opened.contains(name) {
+        Editing::Opened
+    } else {
+        Editing::Offered
+    }
 }
 
 /// One row of the tree as the panel draws it, top to bottom.
@@ -112,6 +150,10 @@ pub struct Contents<'a> {
     pub code: &'a [Listed],
     /// The newest version installed of each library the model names, by the library's name.
     pub newest: &'a HashMap<String, u32>,
+    /// The libraries the model has a draft of.
+    pub drafts: &'a BTreeSet<String>,
+    /// The libraries the user opened for editing.
+    pub opened: &'a BTreeSet<String>,
 }
 
 /// The rows showing, given what is folded.
@@ -143,7 +185,7 @@ impl Tree<'_> {
     /// Adds a row that folds, and says whether what is under it shows.
     fn folding(&mut self, depth: usize, kind: RowKind, name: String, path: String, node: Node, holds: bool) -> bool {
         let needed = matches!(&kind, RowKind::Library { needed_by: Some(_), .. });
-        let own = matches!(&kind, RowKind::Folder { own: true, .. });
+        let own = matches!(&kind, RowKind::Folder { whose: Whose::Model, .. });
         let open = self.folds.is_open(&node, node.open_at_first(needed, own));
         self.rows.push(Row { depth, kind, name, path, fold: holds.then_some((node, open)) });
         holds && open
@@ -170,7 +212,7 @@ impl Tree<'_> {
         for path in inside {
             let below = format!("{path}{PATH_SEPARATOR}");
             let empty = !classes.iter().any(|class| class.starts_with(&below)) && !folders.iter().any(|other| other.starts_with(&below));
-            let kind = RowKind::Folder { own: whose == Whose::Model, empty };
+            let kind = RowKind::Folder { whose, empty };
             if self.folding(depth, kind, own_name(path).to_string(), path.clone(), Node::Folder(path.clone()), !empty) {
                 self.folder(model, Some(path), depth + 1, folders, classes, whose);
             }
@@ -209,10 +251,12 @@ impl Tree<'_> {
         let brings: Vec<&crabsim_model::LinkedLibrary> = model.linked.iter().filter(|other| other.needed_by.as_deref() == Some(name)).collect();
         // Only a version the model itself names, and not one kept beside it, is upgraded.
         let newer = (model.library_version(name) == Some(library.version)).then(|| self.contents.newest.get(&library.name).copied()).flatten().filter(|newest| *newest > library.version);
-        let kind = RowKind::Library { version: library.version, newer, needed_by: linked.needed_by.clone(), about: about_library(library, linked.needed_by.as_deref()) };
+        let editing = editing(model, name, self.contents.drafts, self.contents.opened);
+        let whose = if matches!(editing, Editing::Opened | Editing::Draft) { Whose::Draft } else { Whose::Library };
+        let kind = RowKind::Library { version: library.version, newer, needed_by: linked.needed_by.clone(), about: about_library(library, linked.needed_by.as_deref()), editing };
         let holds = !(classes.is_empty() && folders.is_empty() && code.is_empty() && brings.is_empty());
         if self.folding(depth, kind, library.name.clone(), name.to_string(), Node::Library(name.to_string()), holds) {
-            self.folder(model, Some(name), depth + 1, &folders, &classes, Whose::Library);
+            self.folder(model, Some(name), depth + 1, &folders, &classes, whose);
             for module in code {
                 self.module(module, depth + 1);
             }
@@ -263,7 +307,7 @@ fn about_library(library: &crabsim_model::Library, needed_by: Option<&str>) -> S
 
 /// A library's name in the model as the window says it: `conveyors v3` for the kept version
 /// `conveyors@3`, and otherwise its name, with `version` if given.
-fn shown_library(name_in_model: &str, version: Option<u32>) -> String {
+pub fn shown_library(name_in_model: &str, version: Option<u32>) -> String {
     match (name_in_model.split_once(VERSION_MARK), version) {
         (Some((name, kept)), _) => format!("{name} v{kept}"),
         (None, Some(version)) => format!("{name_in_model} v{version}"),
@@ -278,6 +322,30 @@ pub fn dropped_on(path: &str, folder: Option<&str>) -> Option<String> {
         return None;
     }
     Some(in_folder(folder, own_name(path)))
+}
+
+/// The folder a row takes what is dragged from `dragged` into: the model's top as `Some(None)`,
+/// or `None` where the row takes nothing. What is the model's own stays in the model, and what is
+/// in a library's draft in that library. `library` is the one the dragged thing is in, if any.
+pub fn takes<'r>(row: &'r Row, library: Option<&str>) -> Option<Option<&'r str>> {
+    let here = |whose: Whose| match library {
+        None => whose == Whose::Model,
+        Some(library) => whose == Whose::Draft && row.path.split(PATH_SEPARATOR).next() == Some(library),
+    };
+    match &row.kind {
+        RowKind::Model if library.is_none() => Some(None),
+        RowKind::Library { editing: Editing::Opened | Editing::Draft, .. } if library == Some(row.path.as_str()) => Some(Some(&row.path)),
+        RowKind::Folder { whose, .. } if here(*whose) => Some(Some(&row.path)),
+        RowKind::Class { whose, .. } if here(*whose) => Some(folder_of(&row.path)),
+        _ => None,
+    }
+}
+
+/// The path typed for something in `library`'s draft: `typed_path`, a path of its own being from
+/// the library's top, whether or not it begins with the library's name.
+pub fn typed_path_in(library: &str, folder: Option<&str>, typed: &str) -> String {
+    let path = typed_path(folder, typed);
+    if path.starts_with(&format!("{library}{PATH_SEPARATOR}")) { path } else { in_folder(Some(library), &path) }
 }
 
 /// The path a name typed for something in `folder` stands for: the name in that folder, or a path

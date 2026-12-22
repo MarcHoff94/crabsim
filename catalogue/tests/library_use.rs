@@ -193,3 +193,16 @@ fn a_library_found_only_in_crabsims_home_is_copied_into_the_models_folder_when_a
     user.wait_for_runs();
     assert!(place.folder.join("libraries/conveyors/v2/library.json").is_file());
 }
+
+#[test]
+fn deleting_a_version_a_model_has_only_in_crabsims_home_leaves_the_models_folder_a_copy() {
+    let place = Place::new("remove-copies");
+    let user = place.open(Source::Cli);
+    let text = place.folder.read("line.json").replacen("{", "{\"libraries\": {\"conveyors\": 2},", 1);
+    ok(&user, "write_model", json!({ "path": "line.json", "text": text, "overwrite": true }));
+    let removed = ok(&user, "remove_library", json!({ "library": "conveyors", "version": 2 }));
+    assert_eq!((&removed["uninstalled"], &removed["removed_from_folder"]), (&json!(true), &json!(false)), "{removed}");
+    assert!(place.folder.join("libraries/conveyors/v2/library.json").is_file());
+    let status = ok(&user, "validate_model", json!({ "path": "line.json" }));
+    assert_eq!(status["valid"], true, "{status}");
+}

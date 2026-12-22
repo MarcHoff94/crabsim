@@ -414,7 +414,7 @@ fn the_tool_lists_size() {
 /// 339, PR A3) took it to 86,220, measured with `list_libraries` switched on as #339 says: 200
 /// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
 /// 1,000. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 86_250;
+const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

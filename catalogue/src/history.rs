@@ -184,6 +184,14 @@ pub(crate) struct Stepped {
     pub(crate) stopped: Option<String>,
 }
 
+/// The other files a step of undo puts back, by their keys, as a model's draft of a library.
+pub(crate) trait Others {
+    /// The file's text now, if it can be read.
+    fn read(&self, key: &str) -> Option<String>;
+    /// Saves its text.
+    fn write(&self, key: &str, text: &str) -> Result<(), OperationError>;
+}
+
 /// The history, open.
 pub(crate) struct History {
     connection: Connection,
@@ -279,7 +287,30 @@ impl History {
     #[allow(clippy::too_many_arguments)]
     fn append(&mut self, path: &str, change: &Change<'_>, author: &str, process: Option<&str>, at: u64, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let head = History::head(&transaction, path)?;
+        let group = History::append_in(&transaction, path, change, author, process, at, group, (changes, bytes), false)?;
+        transaction.commit()?;
+        Ok(group)
+    }
+
+    /// Keeps changes to several files as one step (spec issue 353, PR E6): a model file and its
+    /// draft of a library. The first, the model file's, is kept even when its text didn't change,
+    /// so undoing the model's step finds the others. Gives the step's group.
+    #[allow(clippy::too_many_arguments)]
+    fn append_together(&mut self, parts: &[(&str, &Change<'_>)], author: &str, process: Option<&str>, at: u64, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut group = group;
+        for (place, (path, change)) in parts.iter().enumerate() {
+            let kept = History::append_in(&transaction, path, change, author, process, at, group, (changes, bytes), place == 0)?;
+            group = group.or(kept);
+        }
+        transaction.commit()?;
+        Ok(group)
+    }
+
+    /// `append` within `transaction`, `unchanged_too` keeping a change that left the text as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn append_in(transaction: &Transaction<'_>, path: &str, change: &Change<'_>, author: &str, process: Option<&str>, at: u64, group: Option<i64>, (changes, bytes): (usize, u64), unchanged_too: bool) -> rusqlite::Result<Option<i64>> {
+        let head = History::head(transaction, path)?;
         let after_hash = crate::edit::hash(change.after);
         let before = match (&change.before, head) {
             (Before::Text(text), Some((version, hash))) if hash == crate::edit::hash(text) => Some((version, hash)),
@@ -287,21 +318,21 @@ impl History {
             (before, head) => {
                 // The history doesn't end at this text, or there is none: it starts afresh.
                 if head.is_some() {
-                    History::clear(&transaction, path)?;
+                    History::clear(transaction, path)?;
                 }
                 match before {
-                    Before::Text(text) => Some((History::insert_version(&transaction, path, text)?, crate::edit::hash(text))),
+                    Before::Text(text) => Some((History::insert_version(transaction, path, text)?, crate::edit::hash(text))),
                     Before::Head(_) => None,
                 }
             }
         };
-        let Some((before, _)) = before.filter(|(_, hash)| *hash != after_hash) else {
-            History::prune(&transaction, path)?;
-            transaction.commit()?;
+        let Some((before, before_hash)) = before.filter(|(_, hash)| unchanged_too || *hash != after_hash) else {
+            History::prune(transaction, path)?;
             return Ok(None);
         };
         transaction.execute("DELETE FROM entries WHERE path = ?1 AND undone = 1", [path])?;
-        let after = History::insert_version(&transaction, path, change.after)?;
+        // A text that didn't change is kept once.
+        let after = if before_hash == after_hash { before } else { History::insert_version(transaction, path, change.after)? };
         transaction.execute(
             "INSERT INTO entries (path, at, author, process, kind, wording, grp, before, after) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
             (path, at as i64, author, process, change.kind.name(), &change.wording, before, after),
@@ -310,7 +341,7 @@ impl History {
         let group = group.unwrap_or(id);
         transaction.execute("UPDATE entries SET grp = ?1 WHERE id = ?2", (group, id))?;
         loop {
-            History::prune(&transaction, path)?;
+            History::prune(transaction, path)?;
             let (count, size): (i64, i64) = transaction.query_row(
                 "SELECT (SELECT COUNT(*) FROM entries WHERE path = ?1), (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM versions WHERE path = ?1)",
                 [path],
@@ -321,7 +352,6 @@ impl History {
             }
             transaction.execute("DELETE FROM entries WHERE id = (SELECT MIN(id) FROM entries WHERE path = ?1)", [path])?;
         }
-        transaction.commit()?;
         Ok(Some(group))
     }
 
@@ -337,6 +367,10 @@ impl History {
     /// Undoes or redoes up to `steps` steps of `path`, whose text now has the hash `current`. A
     /// step is every entry of one group. An agent, given as its process, steps only through its
     /// own entries, and the user, given as none, through anyone's. `write` saves the file's new text, and nothing is kept unless it succeeds.
+    /// A step that changed other files too, a model's draft of a library with it (spec issue
+    /// 353, PR E6), puts them back with `others`, which reads such a file's text now by its key
+    /// or saves its new one, refused if one isn't as the step left it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
         way: Way,
@@ -345,6 +379,7 @@ impl History {
         agent: Option<&str>,
         current: &str,
         write: impl FnOnce(&str) -> Result<(), OperationError>,
+        others: &dyn Others,
     ) -> Result<Stepped, OperationError> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let nothing = |what: &str| OperationError::new(ErrorKind::NothingToUndo, what.to_string());
@@ -390,10 +425,58 @@ impl History {
         };
         let version = if way == Way::Undo { last.before } else { last.after };
         let text: String = transaction.query_row("SELECT text FROM versions WHERE id = ?1", [version], |row| row.get(0)).map_err(failed)?;
+        // The other files the steps changed, each with the text it must have now and the one it
+        // gets: undone, after its latest entry and before its earliest; redone, the other way.
+        let mut groups: Vec<i64> = taken.iter().map(|entry| entry.group).collect();
+        groups.dedup();
+        let mut rows: Vec<(String, i64, i64, i64)> = Vec::new();
+        for group in groups {
+            let mut statement = transaction.prepare("SELECT path, id, before, after FROM entries WHERE grp = ?1 AND path != ?2 AND undone = ?3").map_err(failed)?;
+            let found = statement
+                .query_map((group, path, undone), |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(failed)?;
+            rows.extend(found);
+        }
+        rows.sort_by_key(|(_, id, _, _)| *id);
+        let mut also: Vec<(String, i64, i64, Vec<i64>)> = Vec::new();
+        for (other, id, before, after) in rows {
+            match also.iter_mut().find(|(known, ..)| *known == other) {
+                Some((_, now, gets, ids)) => {
+                    match way {
+                        Way::Undo => *now = after,
+                        Way::Redo => *gets = after,
+                    }
+                    ids.push(id);
+                }
+                None => match way {
+                    Way::Undo => also.push((other, after, before, vec![id])),
+                    Way::Redo => also.push((other, before, after, vec![id])),
+                },
+            }
+        }
+        let version_text = |id: i64| -> Result<(String, String), OperationError> { transaction.query_row("SELECT hash, text FROM versions WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).map_err(failed) };
+        let mut putting = Vec::new();
+        for (other, now, gets, _) in &also {
+            let (expected, _) = version_text(*now)?;
+            if others.read(other).map(|text| crate::edit::hash(&text)) != Some(expected) {
+                let what = if way == Way::Undo { "undone" } else { "redone" };
+                return Err(OperationError::new(ErrorKind::ChangedOutside, format!("`{other}`, which this step changed too, changed since, so the step can't be {what}")));
+            }
+            putting.push((other.clone(), version_text(*gets)?.1));
+        }
         for entry in &taken {
             transaction.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), entry.id)).map_err(failed)?;
         }
+        for (_, _, _, ids) in &also {
+            for id in ids {
+                transaction.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), id)).map_err(failed)?;
+            }
+        }
         write(&text)?;
+        for (other, text) in &putting {
+            others.write(other, text)?;
+        }
         transaction.commit().map_err(failed)?;
         Ok(Stepped { entries: taken, text, stopped })
     }
@@ -433,6 +516,30 @@ pub(crate) fn keep(catalogue: &Catalogue, editing: &Editing, path: &str, change:
         let joined = (*group).flatten();
         let (changes, bytes) = catalogue.history_limits;
         let started = catalogue.with_history(|history| history.append(&key, &change, &author, process.as_deref(), editing.now(), joined, changes, bytes).map_err(failed))?;
+        if open && joined.is_none() {
+            *group = Some(started);
+        }
+        Ok(())
+    })();
+    if let Err(error) = kept {
+        log::warn!("a change to `{path}` wasn't kept in its history: {error}");
+    }
+}
+
+/// Keeps changes to the model file at `path` and to other files, by their keys, already saved, as
+/// one step in its history, made by whoever holds `editing` (spec issue 353, PR E6): a class
+/// changed in the model's draft of a library and carried into the model. Undoing the model's step
+/// puts them all back. Logged, never failing, as `keep`.
+pub(crate) fn keep_together(catalogue: &Catalogue, editing: &Editing, path: &str, change: Change<'_>, others: &[(String, Change<'_>)]) {
+    let kept = (|| -> Result<(), OperationError> {
+        let key = crate::editing::key_of(catalogue, path)?;
+        let (author, process) = editing.author();
+        let mut group = catalogue.group.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let open = group.is_some();
+        let joined = (*group).flatten();
+        let (changes, bytes) = catalogue.history_limits;
+        let parts: Vec<(&str, &Change<'_>)> = std::iter::once((key.as_str(), &change)).chain(others.iter().map(|(key, change)| (key.as_str(), change))).collect();
+        let started = catalogue.with_history(|history| history.append_together(&parts, &author, process.as_deref(), editing.now(), joined, changes, bytes).map_err(failed))?;
         if open && joined.is_none() {
             *group = Some(started);
         }
@@ -614,9 +721,33 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
         crate::agreeing::guard(catalogue, &input.path, Some(&current), Some(text))?;
         std::fs::write(&file, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))
     };
-    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write))?;
+    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &InModelsFolder(catalogue)))?;
     editing.record(&stepped.text);
     Ok((stepped.entries.iter().map(|row| row.view(agent.as_deref())).collect(), crate::edit::hash(&stepped.text), stepped.stopped))
+}
+
+/// Other files in the models folder, by their paths there.
+pub(crate) struct InModelsFolder<'a>(pub(crate) &'a Catalogue);
+
+/// A file that isn't there reads as empty, and an empty text removes it, as a step that made the
+/// file kept it.
+impl Others for InModelsFolder<'_> {
+    fn read(&self, key: &str) -> Option<String> {
+        match std::fs::read_to_string(self.0.folder().subfolder(key).ok()?) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(_) => None,
+        }
+    }
+
+    fn write(&self, key: &str, text: &str) -> Result<(), OperationError> {
+        let file = self.0.folder().subfolder(key)?;
+        let written = match text.is_empty() {
+            true => std::fs::remove_file(&file).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
+            false => std::fs::write(&file, text),
+        };
+        written.map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))
+    }
 }
 
 impl Operation for UndoModel {

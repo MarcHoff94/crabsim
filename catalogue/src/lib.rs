@@ -52,6 +52,7 @@ mod stages;
 mod store;
 mod syntax;
 mod crablib;
+mod draft_classes;
 mod switches;
 mod validated;
 

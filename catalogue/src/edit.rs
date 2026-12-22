@@ -560,13 +560,17 @@ struct Draft {
     /// a file with problems, which names the lines it couldn't carry them into (ADR 0041).
     with_problems: bool,
     not_renamed: Vec<crabsim_model::NotRenamed>,
+    /// The classes renamed, in the order they were, each from its name to its new one.
+    renamed: Vec<(String, String)>,
+    /// The library whose draft the changes are to (spec issue 353, PR E6): none for a model.
+    in_library: Option<String>,
 }
 
 type Refusal = String;
 
 /// A library class as a batch knows it: its path, `` library `robots` version 2 ``, and the
 /// built-in class at the root of its chain.
-type LibraryClass = (String, String, Option<&'static str>);
+pub(crate) type LibraryClass = (String, String, Option<&'static str>);
 
 /// A model's library classes as a batch knows them.
 fn library_classes(model: &crabsim_model::Model) -> Vec<LibraryClass> {
@@ -917,7 +921,16 @@ impl Draft {
             return Err(format!("`{name}` is a built-in class, which keeps its name and parent: only its values can change for this model"));
         }
         if let Some((_, library, _)) = self.library_classes.iter().find(|(class, _, _)| class == name) {
-            return Err(format!("`{name}` is a class of {library}, which a model can't change: add a class of the model's own with `{name}` as its parent and change that"));
+            if self.in_library.is_some() {
+                return Err(format!("`{name}` is a class of {library}, which this library builds on and can't change"));
+            }
+            // A class of a library the model uses at its own version, not a kept one, changes in
+            // the model's draft of it (spec issue 353, PR E6).
+            let draft = match name.split_once(crabsim_model::PATH_SEPARATOR) {
+                Some((in_model, path)) if crabsim_model::is_library_name(in_model) => format!(", or change it in the model's draft of the library: give `library` `{in_model}` and its path there, `{path}`"),
+                _ => String::new(),
+            };
+            return Err(format!("`{name}` is a class of {library}, which a model can't change: add a class of the model's own with `{name}` as its parent and change that{draft}"));
         }
         self.classes().iter().position(|class| class["name"] == name).ok_or_else(|| format!("no class is called `{name}`"))
     }
@@ -1170,6 +1183,53 @@ impl Draft {
         instances.into_iter().chain(classes).collect()
     }
 
+    /// Before the class `name` goes: refused, listing them, if classes derive from it,
+    /// instances are of it or of one of those, or something makes MUs of them, unless
+    /// `delete_dependents`, which removes those instances with their connections and the MU
+    /// classes named. Gives the classes deriving from it, still to be removed.
+    fn remove_dependents(&mut self, name: &str, delete_dependents: bool) -> Result<Vec<String>, Refusal> {
+        let derived = self.derived_from(name);
+        let mut family = derived.clone();
+        family.push(name.to_string());
+        let instances: Vec<String> = self
+            .instances()
+            .iter()
+            .filter(|instance| family.iter().any(|class| instance["class"] == class.as_str()))
+            .map(|instance| instance["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let making = self.making_mus_of(&family);
+        if !delete_dependents && !(derived.is_empty() && instances.is_empty() && making.is_empty()) {
+            let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+            let mut what = Vec::new();
+            if !derived.is_empty() {
+                what.push(format!("the classes {} derive from it", list(&derived)));
+            }
+            if !instances.is_empty() {
+                what.push(format!("the instances {} are of it or of a class derived from it, with their connections", list(&instances)));
+            }
+            if !making.is_empty() {
+                let verb = if making.len() == 1 { "makes" } else { "make" };
+                what.push(format!("{} {verb} MUs of it or of a class derived from it, and would make the MUs they inherit", list(&making)));
+            }
+            return Err(format!("{} depend on `{name}`: removing it would remove them too. Give `delete_dependents: true` to remove them all, or change them first", what.join(", and ")));
+        }
+        for instance in &instances {
+            let at = self.instance(instance)?;
+            self.remove_instance(at);
+        }
+        self.also.instances.extend(instances);
+        let unset = |owner: &mut Value| {
+            let names_one = owner["attributes"]["mu_class"].as_str().is_some_and(|class| family.iter().any(|name| name == class));
+            if names_one && let Some(attributes) = owner["attributes"].as_object_mut() {
+                attributes.remove("mu_class");
+            }
+        };
+        self.instances().iter_mut().for_each(unset);
+        self.classes().iter_mut().for_each(unset);
+        self.also.mu_classes_from.extend(making);
+        Ok(derived)
+    }
+
     fn apply(&mut self, change: Change) -> Result<(), Refusal> {
         match change {
             Change::AddInstance { name, class, position, successors, attributes } => {
@@ -1300,54 +1360,14 @@ impl Draft {
             }
             Change::RemoveClass { name, delete_dependents } => {
                 self.class(&name)?;
-                let derived = self.derived_from(&name);
-                let mut family = derived.clone();
-                family.push(name.clone());
-                let instances: Vec<String> = self
-                    .instances()
-                    .iter()
-                    .filter(|instance| family.iter().any(|class| instance["class"] == class.as_str()))
-                    .map(|instance| instance["name"].as_str().unwrap_or_default().to_string())
-                    .collect();
-                let making = self.making_mus_of(&family);
-                if !delete_dependents && !(derived.is_empty() && instances.is_empty() && making.is_empty()) {
-                    let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
-                    let mut what = Vec::new();
-                    if !derived.is_empty() {
-                        what.push(format!("the classes {} derive from it", list(&derived)));
-                    }
-                    if !instances.is_empty() {
-                        what.push(format!("the instances {} are of it or of a class derived from it, with their connections", list(&instances)));
-                    }
-                    if !making.is_empty() {
-                        let verb = if making.len() == 1 { "makes" } else { "make" };
-                        what.push(format!("{} {verb} MUs of it or of a class derived from it, and would make the MUs they inherit", list(&making)));
-                    }
-                    return Err(format!(
-                        "{} depend on `{name}`: removing it would remove them too. Give `delete_dependents: true` to remove them all, or change them first",
-                        what.join(", and ")
-                    ));
-                }
-                for instance in &instances {
-                    let at = self.instance(instance)?;
-                    self.remove_instance(at);
-                }
-                self.also.instances.extend(instances);
-                self.classes().retain(|class| !family.iter().any(|name| class["name"] == name.as_str()));
+                let derived = self.remove_dependents(&name, delete_dependents)?;
+                self.classes().retain(|class| class["name"] != name.as_str() && !derived.iter().any(|derived| class["name"] == derived.as_str()));
                 self.also.classes.extend(derived);
-                let unset = |owner: &mut Value| {
-                    let names_one = owner["attributes"]["mu_class"].as_str().is_some_and(|class| family.iter().any(|name| name == class));
-                    if names_one && let Some(attributes) = owner["attributes"].as_object_mut() {
-                        attributes.remove("mu_class");
-                    }
-                };
-                self.instances().iter_mut().for_each(unset);
-                self.classes().iter_mut().for_each(unset);
-                self.also.mu_classes_from.extend(making);
             }
             Change::RenameClass { name, to } => {
                 let index = self.class(&name)?;
                 self.new_class_name(&to)?;
+                self.renamed.push((name.clone(), to.clone()));
                 if self.with_problems {
                     let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Class, &name, &to);
                     self.not_renamed.extend(missed);
@@ -1973,7 +1993,7 @@ fn misshapen(json: &Value) -> Option<String> {
 
 /// Gives every instance in a file's JSON without a stream one, as `Model::assign_streams` does
 /// when saving a valid model, so a later change hands out the same streams (spec issue 353).
-fn assign_streams(json: &mut Value) {
+pub(crate) fn assign_streams(json: &mut Value) {
     let Some(instances) = json.get_mut("instances").and_then(Value::as_array_mut) else { return };
     let first = instances.iter().filter_map(|instance| instance["stream"].as_u64()).max().map_or(0, |highest| highest + 1);
     for (offset, instance) in instances.iter_mut().filter(|instance| instance.get("stream").is_none()).enumerate() {
@@ -2207,7 +2227,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new() }
+    Draft { model: start.json.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2266,6 +2286,102 @@ pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user
     Ok(Applied { json: draft.model, model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
 }
 
+/// What class changes made of the model's draft of a library (spec issue 353, PR E6).
+pub(crate) struct AppliedToDraft {
+    /// The draft's `library.json` with its classes and folders as the changes leave them.
+    pub file: Value,
+    /// The classes renamed or moved, in the order they were, by their paths in the library.
+    pub renamed: Vec<(String, String)>,
+    pub also: AlsoRemoved,
+}
+
+/// What `changes` make of `file`, the `library.json` of the model's draft of `library`, all or
+/// nothing: its classes and folders change as a model's own do, and the classes of the libraries
+/// it builds on, `library_classes` by their paths in it, stay as they are. A library sets no
+/// values on a built-in class and copies only its own classes. A refusal names every change that
+/// can't apply. Nothing is saved.
+pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<LibraryClass>, changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<AppliedToDraft, OperationError> {
+    let own = json!({ "classes": file.get("classes").cloned().unwrap_or_else(|| json!([])), "folders": file.get("folders").cloned().unwrap_or_else(|| json!([])), "instances": [], "connections": [] });
+    let mut draft = Draft {
+        model: own,
+        also: AlsoRemoved::default(),
+        also_added: Vec::new(),
+        user,
+        agent,
+        folder: places.models_folder.clone(),
+        path,
+        places: places.clone(),
+        library_classes,
+        with_problems: false,
+        not_renamed: Vec::new(),
+        renamed: Vec::new(),
+        in_library: Some(library.to_string()),
+    };
+    let mut refused = Vec::new();
+    for (label, change) in changes {
+        let built_in = match &change {
+            Change::SetAttribute { target: Target::Class(name), .. } | Change::RestoreInheritance { target: Target::Class(name), .. } | Change::RemovePath { name, .. } => BUILT_IN_CLASSES.contains(&name.as_str()).then_some(name.clone()),
+            _ => None,
+        };
+        let applied = match (&change, built_in) {
+            (_, Some(name)) => Err(format!("`{name}` is a built-in class, on which a library sets no values: derive a class of the library's own from it")),
+            (Change::CopyClass { copy_of, .. }, None) if draft.library_classes.iter().any(|(class, _, _)| class == copy_of) => Err(format!("`{copy_of}` is a class of a library this one builds on: derive from it instead, as a draft copies only its own classes")),
+            _ => draft.apply(change),
+        };
+        if let Err(why) = applied {
+            refused.push(format!("{label}: {why}"));
+        }
+    }
+    if !refused.is_empty() {
+        return Err(OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; "))));
+    }
+    let mut file = file.clone();
+    let fields = file.as_object_mut().ok_or_else(|| OperationError::invalid_input("the draft's `library.json` isn't a JSON object: fix it first"))?;
+    fields.insert("classes".to_string(), draft.model["classes"].take());
+    match draft.model["folders"].take() {
+        Value::Array(folders) if folders.is_empty() => fields.remove("folders"),
+        folders => fields.insert("folders".to_string(), folders),
+    };
+    Ok(AppliedToDraft { file, renamed: draft.renamed, also: draft.also })
+}
+
+/// The model file `start` holds with what the model's draft of `library` renamed and removed,
+/// by their paths in the library, carried into it (spec issue 353, PR E6): every name of a renamed
+/// class follows it, and a removed class takes with it the instances of it, the model's classes
+/// deriving from it and the MU classes named, only with `delete_dependents`, else refused while the
+/// model uses it, listing what does. Refused too for a class another library the model uses
+/// builds on, which a published version doesn't change. Nothing is saved.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn carry_into_model(start: &Start, library: &str, renamed: &[(String, String)], removed: &[String], delete_dependents: bool, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<(Value, AlsoRemoved, Vec<crabsim_model::NotRenamed>), OperationError> {
+    let in_model = |path: &str| format!("{library}{}{path}", crabsim_model::PATH_SEPARATOR);
+    let touched: Vec<String> = renamed.iter().map(|(from, _)| in_model(from)).chain(removed.iter().map(|name| in_model(name))).collect();
+    let mut refused: Vec<String> = start
+        .read
+        .classes
+        .iter()
+        .filter(|class| class.library.as_deref().is_some_and(|other| other != library) && touched.contains(&class.parent))
+        .map(|class| format!("`{}` of library `{}` derives from `{}`, and a published version doesn't change", class.name, class.library.as_deref().unwrap_or_default(), class.parent))
+        .collect();
+    let mut draft = draft_of(start, user, agent, (places, path));
+    for (from, to) in renamed {
+        let missed = crabsim_model::rename_in_file(&mut draft.model, crabsim_model::Renamed::Class, &in_model(from), &in_model(to));
+        draft.not_renamed.extend(missed);
+    }
+    for name in removed {
+        match draft.remove_dependents(&in_model(name), delete_dependents) {
+            Ok(derived) => {
+                draft.classes().retain(|class| !derived.iter().any(|derived| class["name"] == derived.as_str()));
+                draft.also.classes.extend(derived);
+            }
+            Err(why) => refused.push(format!("the model uses `{}`: {why}", in_model(name))),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; "))));
+    }
+    Ok((draft.model, draft.also, draft.not_renamed))
+}
+
 // A line a rename couldn't be carried into, by its JSON Pointer.
 #[derive(Serialize, JsonSchema)]
 pub struct NotRenamedOutput {
@@ -2299,7 +2415,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new() };
+        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();

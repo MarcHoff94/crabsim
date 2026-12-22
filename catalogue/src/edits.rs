@@ -124,11 +124,19 @@ pub(crate) struct Asked {
     labelled: Vec<(String, Change)>,
     /// How many items it gave.
     items: usize,
+    /// The library whose draft the class changes are to (spec issue 353, PR E6): none for the
+    /// model file.
+    library: Option<String>,
 }
 
 impl Asked {
     fn new(path: &str, expected_hash: &Option<String>, labelled: Vec<(String, Change)>, items: usize) -> Asked {
-        Asked { path: path.to_string(), expected_hash: expected_hash.clone(), labelled, items }
+        Asked { path: path.to_string(), expected_hash: expected_hash.clone(), labelled, items, library: None }
+    }
+
+    /// The changes to the model's draft of `library` instead, if given.
+    fn in_library(self, library: &Option<String>) -> Asked {
+        Asked { library: library.clone(), ..self }
     }
 
     /// One change, labelled with the operation's name.
@@ -160,7 +168,7 @@ trait Asks: Operation<Output = ChangeOutput> {
 fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<ChangeOutput, OperationError> {
     let draft = O::read_draft(catalogue, &mut input)?;
     let asked = O::asked(&input)?;
-    let output = apply(catalogue, O::NAME, &asked.path, asked.expected_hash.as_deref(), asked.items, asked.labelled, O::for_user(catalogue))?;
+    let output = apply(catalogue, O::NAME, &asked, O::for_user(catalogue))?;
     if let Some(draft) = draft {
         draft.written();
     }
@@ -171,7 +179,8 @@ fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<Change
 fn worded<O: Asks>(input: &Value) -> Option<Vec<String>> {
     let input: O::Input = serde_json::from_value(input.clone()).ok()?;
     let asked = O::asked(&input).ok()?;
-    Some(asked.labelled.iter().map(|(_, change)| change.wording()).collect())
+    let library = asked.library.map(|library| format!(" in library {library}")).unwrap_or_default();
+    Some(asked.labelled.iter().map(|(_, change)| format!("{}{library}", change.wording())).collect())
 }
 
 /// The list `field` of a call, read from its draft `file` where it gave one.
@@ -186,10 +195,16 @@ fn inline<'a, T>(field: &str, items: &'a Option<Vec<T>>) -> Result<&'a [T], Oper
     items.as_deref().ok_or_else(|| OperationError::invalid_input(format!("`{field}` is in a draft file, read only by the call")))
 }
 
-/// Applies `labelled` as `operation`'s one step, `items` of them given.
-fn apply(catalogue: &Catalogue, operation: &str, path: &str, expected_hash: Option<&str>, items: usize, labelled: Vec<(String, Change)>, for_user: bool) -> Result<ChangeOutput, OperationError> {
-    let target = ChangeTarget { path, expected_hash, operation };
-    let changed = change_file(catalogue, target, labelled, None, catalogue.change_rule(), for_user)?;
+/// Applies what `asked` asks for as `operation`'s one step: to the model file, or to its draft of
+/// a library and what that carries into the model.
+fn apply(catalogue: &Catalogue, operation: &str, asked: &Asked, for_user: bool) -> Result<ChangeOutput, OperationError> {
+    let target = ChangeTarget { path: &asked.path, expected_hash: asked.expected_hash.as_deref(), operation };
+    let labelled = asked.labelled.clone();
+    let items = asked.items;
+    let changed = match &asked.library {
+        Some(library) => crate::draft_classes::change_draft(catalogue, target, library, labelled, catalogue.change_rule(), for_user)?,
+        None => change_file(catalogue, target, labelled, None, catalogue.change_rule(), for_user)?,
+    };
     let removed = changed.also.instances.len() + changed.also.classes.len() + changed.also.connections.len() + changed.also.mu_classes_from.len();
     Ok(ChangeOutput {
         file_hash: changed.file_hash,
@@ -471,10 +486,10 @@ pub struct ValuesInput {
 }
 
 /// set_instance_values' and set_class_values' changes, `target` naming what each value is set on.
-fn values(input: &ValuesInput, target: fn(String) -> Target) -> Result<Asked, OperationError> {
-    let items = inline("values", &input.values)?;
+fn values(path: &str, values: &Option<Vec<NamedValue>>, expected_hash: &Option<String>, target: fn(String) -> Target) -> Result<Asked, OperationError> {
+    let items = inline("values", values)?;
     let labelled = items.iter().enumerate().map(|(place, item)| (format!("values/{place} ({}.{})", item.name, item.attribute), set_or_restore(target(item.name.clone()), item.attribute.clone(), item.value.clone()))).collect();
-    Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+    Ok(Asked::new(path, expected_hash, labelled, items.len()))
 }
 
 pub struct SetInstanceValues;
@@ -494,7 +509,7 @@ impl Operation for SetInstanceValues {
 
 impl Asks for SetInstanceValues {
     fn asked(input: &ValuesInput) -> Result<Asked, OperationError> {
-        values(input, Target::Instance)
+        values(&input.path, &input.values, &input.expected_hash, Target::Instance)
     }
 
     fn read_draft(catalogue: &Catalogue, input: &mut ValuesInput) -> Result<Option<Given<()>>, OperationError> {
@@ -693,6 +708,8 @@ pub struct AddClassesInput {
     pub classes: Option<Vec<NewClass>>,
     /// Instead of the list, a JSON file of it in your drafts folder.
     pub file: Option<String>,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
     pub expected_hash: Option<String>,
 }
 
@@ -746,7 +763,7 @@ impl Asks for AddClasses {
             }
         }
         refuse_bad(bad)?;
-        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()).in_library(&input.library))
     }
 
     fn read_draft(catalogue: &Catalogue, input: &mut AddClassesInput) -> Result<Option<Given<()>>, OperationError> {
@@ -765,6 +782,8 @@ pub struct RemoveClassesInput {
     /// Also removes what derives from them, their instances and what folders hold.
     #[serde(default)]
     pub delete_dependents: bool,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
     pub expected_hash: Option<String>,
 }
 
@@ -784,28 +803,39 @@ impl Operation for RemoveClasses {
 impl Asks for RemoveClasses {
     fn asked(input: &RemoveClassesInput) -> Result<Asked, OperationError> {
         let labelled = by_name(&input.names, |name| Change::RemovePath { name: name.to_string(), delete_dependents: input.delete_dependents });
-        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()))
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()).in_library(&input.library))
     }
 }
 
 pub struct RenameClass;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameClassInput {
+    pub path: String,
+    pub name: String,
+    pub to: String,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
+    pub expected_hash: Option<String>,
+}
 
 impl Operation for RenameClass {
     const NAME: &'static str = "rename_class";
     const DESCRIPTION: &'static str = "Renames a class or a folder, by its path, in everything naming it; a folder's classes with it. A new path moves it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    type Input = RenameInput;
+    type Input = RenameClassInput;
     type Output = ChangeOutput;
 
-    fn run(catalogue: &Catalogue, input: RenameInput) -> Result<ChangeOutput, OperationError> {
+    fn run(catalogue: &Catalogue, input: RenameClassInput) -> Result<ChangeOutput, OperationError> {
         perform::<Self>(catalogue, input)
     }
 }
 
 impl Asks for RenameClass {
-    fn asked(input: &RenameInput) -> Result<Asked, OperationError> {
-        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RenamePath { name: input.name.clone(), to: input.to.clone() }))
+    fn asked(input: &RenameClassInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RenamePath { name: input.name.clone(), to: input.to.clone() }).in_library(&input.library))
     }
 }
 
@@ -823,6 +853,8 @@ pub struct ClassParent {
 pub struct SetParentInput {
     pub path: String,
     pub classes: Vec<ClassParent>,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
     pub expected_hash: Option<String>,
 }
 
@@ -842,31 +874,43 @@ impl Operation for SetParent {
 impl Asks for SetParent {
     fn asked(input: &SetParentInput) -> Result<Asked, OperationError> {
         let labelled = input.classes.iter().enumerate().map(|(place, item)| (format!("classes/{place} ({})", item.name), Change::SetParent { name: item.name.clone(), parent: item.parent.clone() })).collect();
-        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.classes.len()))
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.classes.len()).in_library(&input.library))
     }
 }
 
 pub struct SetClassValues;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassValuesInput {
+    pub path: String,
+    pub values: Option<Vec<NamedValue>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
+    pub expected_hash: Option<String>,
+}
 
 impl Operation for SetClassValues {
     const NAME: &'static str = "set_class_values";
     const DESCRIPTION: &'static str = "Sets values on classes, which what derives from them inherits; `null` restores the parent's. On a built-in's name (`Station`), the model's own values for it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    type Input = ValuesInput;
+    type Input = ClassValuesInput;
     type Output = ChangeOutput;
 
-    fn run(catalogue: &Catalogue, input: ValuesInput) -> Result<ChangeOutput, OperationError> {
+    fn run(catalogue: &Catalogue, input: ClassValuesInput) -> Result<ChangeOutput, OperationError> {
         perform::<Self>(catalogue, input)
     }
 }
 
 impl Asks for SetClassValues {
-    fn asked(input: &ValuesInput) -> Result<Asked, OperationError> {
-        values(input, Target::Class)
+    fn asked(input: &ClassValuesInput) -> Result<Asked, OperationError> {
+        Ok(values(&input.path, &input.values, &input.expected_hash, Target::Class)?.in_library(&input.library))
     }
 
-    fn read_draft(catalogue: &Catalogue, input: &mut ValuesInput) -> Result<Option<Given<()>>, OperationError> {
+    fn read_draft(catalogue: &Catalogue, input: &mut ClassValuesInput) -> Result<Option<Given<()>>, OperationError> {
         read_list(catalogue, "values", &mut input.values, &mut input.file)
     }
 }
@@ -879,6 +923,8 @@ pub struct AddFolderInput {
     pub path: String,
     /// Its path, such as `Welding/Cells`.
     pub folder: String,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
     pub expected_hash: Option<String>,
 }
 
@@ -897,7 +943,7 @@ impl Operation for AddFolder {
 
 impl Asks for AddFolder {
     fn asked(input: &AddFolderInput) -> Result<Asked, OperationError> {
-        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::AddFolder { folder: input.folder.clone() }))
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::AddFolder { folder: input.folder.clone() }).in_library(&input.library))
     }
 }
 
@@ -911,6 +957,8 @@ pub struct MoveToFolderInput {
     pub names: Vec<String>,
     /// `""` for the top.
     pub folder: String,
+    /// The model's draft of this library instead, classes by their paths in it.
+    pub library: Option<String>,
     pub expected_hash: Option<String>,
 }
 
@@ -930,7 +978,7 @@ impl Operation for MoveToFolder {
 impl Asks for MoveToFolder {
     fn asked(input: &MoveToFolderInput) -> Result<Asked, OperationError> {
         let labelled = by_name(&input.names, |name| Change::MoveToFolder { name: name.to_string(), folder: input.folder.clone() });
-        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()))
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()).in_library(&input.library))
     }
 }
 

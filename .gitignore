@@ -5,3 +5,5 @@
 # Code modules built in their own folders.
 code-examples/*/target/
 code-host/tests/modules/*/target/
+# Python run for user tests.
+__pycache__/

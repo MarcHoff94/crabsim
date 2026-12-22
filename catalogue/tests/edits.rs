@@ -400,3 +400,32 @@ fn the_window_keeps_no_new_problems_where_the_cli_user_saves_any() {
     let saved = cli.call("run_commands", mistake).unwrap();
     assert_eq!((&saved["valid"], &saved["problems"]), (&json!(false), &json!(1)), "{saved}");
 }
+
+#[test]
+fn a_connection_that_can_never_be_right_is_refused_for_everyone() {
+    let place = Place::new("edits-never");
+    // A class derived from Drain is a Drain.
+    place.ok("add_classes", json!({ "path": "line.json", "classes": [{ "name": "Scrap", "parent": "Drain" }] }));
+    place.ok("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Bin", "class": "Scrap", "position": { "x": 6, "y": 3 } }] }));
+    let before = place.saved();
+    let never = [
+        (json!({ "from": "Out", "to": "Work" }), "`Out` is a Drain, which takes MUs out of the model, so no connection can leave it"),
+        (json!({ "from": "Bin", "to": "Work" }), "`Bin` is a Drain"),
+        (json!({ "from": "Work", "to": "In" }), "`In` is a Source, which creates MUs and can't take any in"),
+        (json!({ "from": "Work", "to": "Work" }), "an object can't be its own successor"),
+    ];
+    let refuse = |catalogue: &Catalogue| {
+        for (connection, why) in &never {
+            let input = json!({ "path": "line.json", "connections": [{ "from": "Work", "to": "Bin" }, connection] });
+            let refused = catalogue.call("connect", input).unwrap_err();
+            assert!(refused.message.contains(why), "{refused}");
+            assert_eq!(place.saved(), before, "nothing is written");
+        }
+        let refused = catalogue.call("run_commands", json!({ "path": "line.json", "commands": "connect Out > Work" })).unwrap_err();
+        assert!(refused.message.contains("is a Drain"), "{refused}");
+    };
+    refuse(&place.agent);
+    // The user too.
+    place.ok("release_model", json!({ "path": "line.json" }));
+    refuse(&Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap());
+}

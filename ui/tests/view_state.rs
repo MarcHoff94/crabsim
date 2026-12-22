@@ -579,3 +579,19 @@ fn objects_an_agent_changed_light_up_for_a_moment_and_fade() {
     assert!((half[0].1 - 0.5).abs() < 0.05, "fading: {half:?}");
     assert!(view.lit(wall + LIT_FOR).is_empty(), "faded");
 }
+
+#[test]
+fn the_log_lists_the_lines_up_to_shown_time_and_a_few_ahead_however_many_are_computed() {
+    let mut watched = Watched::demo();
+    assert_eq!(watched.view.log_listed(), 0..0);
+    let lines = |seconds: std::ops::Range<u64>| {
+        crabsim::SessionOutput::LogLines(
+            seconds.map(|s| crabsim::LoggedLine { time: SimTime::from_secs(s), object: None, function: "f".into(), message: String::new() }).collect(),
+        )
+    };
+    let wall = watched.wall();
+    watched.view.observe(&lines(1..30_001), wall);
+    watched.view.observe(&crabsim::SessionOutput::ShownTime(SimTime::from_secs(500)), wall);
+    assert_eq!((watched.view.code_log().shown_count(), watched.view.code_log().dropped()), (500, 0));
+    assert_eq!(watched.view.log_listed(), 0..503, "the end of the list stays at shown time");
+}

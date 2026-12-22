@@ -140,9 +140,13 @@ pub enum SessionOutput {
     /// `Occurrences` stand for, in their order: sent just before it, only when rules or code decided.
     Decisions(Vec<crate::decisions::RecordedDecision>),
     /// User code's log lines, sent as they are computed, ahead of shown time (ADR 0029): a log
-    /// window shows those after shown time greyed, and drops those after the time a full state
-    /// goes back to. Lines computed to reach an earlier time again are not sent twice.
+    /// window shows those after shown time greyed, and drops those after a `FutureDropped`'s time.
+    /// Lines computed to reach an earlier time again are not sent twice.
     LogLines(Vec<crate::hooks::LoggedLine>),
+    /// What was computed after this time is thrown away, as by going back, an intervention or
+    /// breakpoints changed, and what is computed from there on is sent anew. A full state alone
+    /// doesn't say so: one asked for leaves the computed run as it is.
+    FutureDropped(SimTime),
     /// How fast the run computes and how much of it is user code's, a few times a second while
     /// asked for (`set_performance`), for a Performance window.
     Performance(SessionPerformance),
@@ -1386,6 +1390,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         let log_len = self.log.len();
         self.checkpoints.retain(|c| c.run.time() <= to && c.log_len <= log_len);
         self.buffer.clear();
+        self.observe(SessionOutput::FutureDropped(to));
         self.stopped = None;
         self.steps_wanted = 0;
         self.waiting_since = None;

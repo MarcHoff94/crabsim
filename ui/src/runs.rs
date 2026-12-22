@@ -318,6 +318,17 @@ impl Runs {
         self.search.clear();
     }
 
+    /// Closes what shows on the right if it is a run of another model than `model`, the open one,
+    /// and only the open model's runs are listed, as when another model opens.
+    pub fn close_another_models(&mut self, model: Option<&str>) {
+        let (Some(Shown::Run(id) | Shown::Experiment(id)), Some(model), false) = (&self.shown, model, self.all_models) else { return };
+        let rows = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        let of_model = rows.iter().filter(|row| row.model == model).any(|row| row.id == *id || row.variants.iter().any(|variant| variant.id == *id));
+        if !of_model {
+            self.close();
+        }
+    }
+
     pub fn close(&mut self) {
         self.shown = None;
         self.table = None;

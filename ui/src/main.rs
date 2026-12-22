@@ -3171,6 +3171,8 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.row_breaks.clear();
         ui.paths = ui.paths.for_another_model();
         ui.status_tab.another_model();
+        ui.runs.close_another_models(ui.workspace.opened());
+        ui.log_saved = None;
     }
     ui.history = None;
     ui.status = None;
@@ -5308,12 +5310,9 @@ enum Chosen {
 }
 
 
-/// The lines a log window draws at most, the latest: the code log keeps more.
-const LOG_DRAWN: usize = 2_000;
-
 /// The dock's Log tab (spec issue 156, PR 4, docked by spec issue 297, PR 4): the lines the
-/// model's code logs, as the run computes them, those after shown time greyed, each with its time,
-/// object and function, and the Performance window's button. A click on a line's object selects
+/// model's code logs up to shown time, following it, and the next few computed ahead of it greyed
+/// (`ViewState::log_listed`), each with its time, object and function, and the Performance window's button. A click on a line's object selects
 /// it, a double-click opens its window.
 fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
     let mut chosen = None;
@@ -5359,11 +5358,10 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             if let Some(said) = &ui_saved {
                 window.label(egui::RichText::new(said).weak().small());
             }
-            let first = total.saturating_sub(LOG_DRAWN);
-            let rows = total - first;
+            let listed = view.log_listed();
             let height = window.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink([false, false]).show_rows(window, height, rows, |window, range| {
-                for (at, line) in log.lines().enumerate().skip(first + range.start).take(range.len()) {
+            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink([false, false]).show_rows(window, height, listed.len(), |window, range| {
+                for (at, line) in log.lines().enumerate().skip(listed.start + range.start).take(range.len()) {
                     let ahead = at >= shown;
                     let text = |text: String| {
                         let text = egui::RichText::new(text).monospace();
@@ -11323,7 +11321,9 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
         Some(Ok(_)) => runs.visible(model),
     };
     panel.horizontal(|row| {
-        row.checkbox(&mut runs.all_models, "All models").on_hover_text("Lists every model's runs, not only the open model's");
+        if row.checkbox(&mut runs.all_models, "All models").on_hover_text("Lists every model's runs, not only the open model's").changed() {
+            runs.close_another_models(model);
+        }
         row.add(egui::TextEdit::singleline(&mut runs.search).hint_text("Search by id or label").desired_width(180.0));
     });
     if let Some(refusal) = runs.refusal.clone() {

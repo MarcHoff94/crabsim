@@ -52,6 +52,8 @@ use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, Next
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
+use crabsim_model::{folder_of, own_name};
+use crabsim_ui::libraries::{self, RowKind, Whose};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::HashMap;
@@ -407,7 +409,9 @@ fn main() {
             new_model: None,
             duplicating: None,
             class_selected: None,
-            placing: None,
+            dragging: None,
+            tree: LibraryTree::default(),
+            upgrading: None,
             select_name: None,
             connecting: None,
             pointer_floor: None,
@@ -1097,11 +1101,15 @@ struct Ui {
     new_model: Option<String>,
     /// The model file being duplicated and the name typed for the copy, while asking for it.
     duplicating: Option<(String, String)>,
-    /// The class selected in the Classes panel, whose values the inspector shows instead of an
+    /// The class selected in the Libraries panel, whose values the inspector shows instead of an
     /// object's, and those values as read.
     class_selected: Option<(String, Result<Vec<AttributeView>, String>)>,
-    /// The class being dragged from the Classes panel to place an instance of it.
-    placing: Option<String>,
+    /// The class or folder being dragged from the Libraries panel.
+    dragging: Option<Dragged>,
+    /// What is folded in the Libraries panel, and the newest installed versions it shows.
+    tree: LibraryTree,
+    /// The library to upgrade, from which version to which, while asking for it.
+    upgrading: Option<(String, u32, u32)>,
     /// An instance to select once the model it was just saved into is drawn, by name.
     select_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
@@ -1260,21 +1268,27 @@ struct Asking {
 /// What a name asked for is used for.
 #[derive(Clone, Debug)]
 enum AskFor {
-    DeriveClass { parent: String },
+    DeriveClass { parent: String, folder: Option<String> },
     DuplicateClass { name: String },
     RenameClass { name: String },
     MakeClass { instance: String },
     MakeClassFromAll { names: Vec<String> },
+    /// A folder inside another, or at the model's top.
+    NewFolder { inside: Option<String> },
+    RenameFolder { folder: String },
 }
 
 impl AskFor {
     fn heading(&self) -> String {
         match self {
-            AskFor::DeriveClass { parent } => format!("A class derived from {parent}"),
-            AskFor::DuplicateClass { name } => format!("Duplicate {name}"),
-            AskFor::RenameClass { name } => format!("Rename {name}"),
+            AskFor::DeriveClass { parent, .. } => format!("A class derived from {}", own_name(parent)),
+            AskFor::DuplicateClass { name } => format!("Duplicate {}", own_name(name)),
+            AskFor::RenameClass { name } => format!("Rename {}", own_name(name)),
             AskFor::MakeClass { instance } => format!("Make a class from {instance}"),
             AskFor::MakeClassFromAll { names } => format!("Make a class from these {}", names.len()),
+            AskFor::NewFolder { inside: None } => "New folder".to_string(),
+            AskFor::NewFolder { inside: Some(folder) } => format!("New folder in {}", own_name(folder)),
+            AskFor::RenameFolder { folder } => format!("Rename the folder {}", own_name(folder)),
         }
     }
 
@@ -1282,23 +1296,37 @@ impl AskFor {
         match self {
             AskFor::DeriveClass { .. } => "The new class's name. It gives what its parent gives until you set its own values.",
             AskFor::DuplicateClass { .. } => "The copy's name. It has the same parent and values, and isn't linked to the original.",
-            AskFor::RenameClass { .. } => "Its new name. Classes and instances of it follow it.",
+            AskFor::RenameClass { .. } => "Its new name, or a path such as Welding/Robot to move it to that folder too. Classes and instances of it follow it.",
             AskFor::MakeClassFromAll { .. } => {
                 "The new class's name. It derives from the class they share and takes the values they all set alike, which they then follow."
             }
             AskFor::MakeClass { .. } => {
                 "The new class's name. It derives from the instance's class and takes the values set on the instance, which then follows it and behaves as before."
             }
+            AskFor::NewFolder { .. } => "Its name. Folders only organise the model's own classes: drag a class onto one to move it there.",
+            AskFor::RenameFolder { .. } => "Its new name, or a path such as Line/Welding to move it. What is in it goes with it.",
         }
     }
 
-    fn building(&self, name: String) -> Building {
+    /// The folder a name typed without a path lands in.
+    fn folder(&self) -> Option<&str> {
         match self {
-            AskFor::DeriveClass { parent } => Building::DeriveClass { parent: parent.clone(), name },
+            AskFor::DeriveClass { folder, .. } | AskFor::NewFolder { inside: folder } => folder.as_deref(),
+            AskFor::DuplicateClass { name } | AskFor::RenameClass { name } | AskFor::RenameFolder { folder: name } => folder_of(name),
+            AskFor::MakeClass { .. } | AskFor::MakeClassFromAll { .. } => None,
+        }
+    }
+
+    fn building(&self, typed: String) -> Building {
+        let name = libraries::typed_path(self.folder(), &typed);
+        match self {
+            AskFor::DeriveClass { parent, .. } => Building::DeriveClass { parent: parent.clone(), name },
             AskFor::DuplicateClass { name: from } => Building::DuplicateClass { name: from.clone(), to: name },
             AskFor::RenameClass { name: from } => Building::RenameClass { name: from.clone(), to: name },
             AskFor::MakeClass { instance } => Building::MakeClass { instance: instance.clone(), name },
             AskFor::MakeClassFromAll { names } => Building::MakeClassFromAll { names: names.clone(), name },
+            AskFor::NewFolder { .. } => Building::AddFolder { folder: name },
+            AskFor::RenameFolder { folder } => Building::MoveFolder { folder: folder.clone(), to: name },
         }
     }
 }
@@ -1334,7 +1362,16 @@ enum Building {
     DescribeConnection { from: String, to: String, description: String },
     DeriveClass { parent: String, name: String },
     DuplicateClass { name: String, to: String },
+    /// A class given another path: renamed, moved to another folder, or both.
     RenameClass { name: String, to: String },
+    AddFolder { folder: String },
+    /// An empty folder.
+    RemoveFolder { folder: String },
+    /// A folder given another path, with everything in it.
+    MoveFolder { folder: String, to: String },
+    /// A library's class copied into the model, unlinked.
+    CopyIntoModel { class: String },
+    UpgradeLibrary { library: String, from: u32, to: u32 },
     /// A class, with everything depending on it.
     RemoveClass { name: String },
     MakeClass { instance: String, name: String },
@@ -1349,24 +1386,29 @@ impl Building {
     /// What it does, for a question or an error, such as "Placing a Station".
     fn what(&self) -> String {
         match self {
-            Building::AddInstance { class, .. } => format!("Placing a {class}"),
+            Building::AddInstance { class, .. } => format!("Placing a {}", own_name(class)),
             Building::RenameInstance { name, to } => format!("Renaming {name} to {to}"),
             Building::RemoveInstance { name } => format!("Removing {name}"),
             Building::RemoveInstances { names } => format!("Removing {} objects", names.len()),
             Building::SetAttributeOnAll { names, attribute, .. } => format!("Setting the {} of {} objects", attribute_label(attribute).to_lowercase(), names.len()),
-            Building::MakeClassFromAll { name, .. } => format!("Making the class {name}"),
+            Building::MakeClassFromAll { name, .. } => format!("Making the class {}", own_name(name)),
             Building::Connect { from, to, .. } => format!("Connecting {from} to {to}"),
             Building::ConnectionSide { from, to, .. } => format!("Moving the connection from {from} to {to} to another side"),
             Building::Disconnect { from, to } => format!("Removing the connection from {from} to {to}"),
             Building::MoveConnection { from, to, .. } => format!("Moving the connection from {from} to {to}"),
             Building::DescribeConnection { from, to, .. } => format!("Describing the connection from {from} to {to}"),
-            Building::DeriveClass { name, .. } => format!("Adding the class {name}"),
-            Building::DuplicateClass { name, .. } => format!("Duplicating the class {name}"),
-            Building::RenameClass { name, to } => format!("Renaming the class {name} to {to}"),
-            Building::RemoveClass { name } => format!("Removing the class {name}"),
-            Building::MakeClass { name, .. } => format!("Making the class {name}"),
-            Building::SetClassAttribute { class, attribute, .. } => format!("Setting {class}'s {}", attribute_label(attribute).to_lowercase()),
-            Building::RestoreClassAttribute { class, attribute } => format!("Restoring {class}'s {}", attribute_label(attribute).to_lowercase()),
+            Building::DeriveClass { name, .. } => format!("Adding the class {}", own_name(name)),
+            Building::DuplicateClass { name, .. } => format!("Duplicating the class {}", own_name(name)),
+            Building::RenameClass { name, to } => renaming("class", name, to),
+            Building::RemoveClass { name } => format!("Removing the class {}", own_name(name)),
+            Building::MakeClass { name, .. } => format!("Making the class {}", own_name(name)),
+            Building::SetClassAttribute { class, attribute, .. } => format!("Setting {}'s {}", own_name(class), attribute_label(attribute).to_lowercase()),
+            Building::RestoreClassAttribute { class, attribute } => format!("Restoring {}'s {}", own_name(class), attribute_label(attribute).to_lowercase()),
+            Building::AddFolder { folder } => format!("Adding the folder {}", own_name(folder)),
+            Building::RemoveFolder { folder } => format!("Removing the folder {}", own_name(folder)),
+            Building::MoveFolder { folder, to } => renaming("folder", folder, to),
+            Building::CopyIntoModel { class } => format!("Copying {} into this model", own_name(class)),
+            Building::UpgradeLibrary { library, from, to } => format!("Upgrading {library} from v{from} to v{to}"),
             Building::Line { .. } => "The command line".to_string(),
         }
     }
@@ -1389,7 +1431,12 @@ impl Building {
             }
             Building::DeriveClass { parent, name } => workspace.derive_class(parent, name, take_over).map(|()| None),
             Building::DuplicateClass { name, to } => workspace.duplicate_class(name, to, take_over).map(|()| None),
-            Building::RenameClass { name, to } => workspace.rename_class(name, to, take_over).map(|()| None),
+            Building::RenameClass { name, to } => workspace.move_class(name, to, take_over).map(|()| None),
+            Building::AddFolder { folder } => workspace.add_folder(folder, take_over).map(|()| None),
+            Building::RemoveFolder { folder } => workspace.remove_folder(folder, take_over).map(|()| None),
+            Building::MoveFolder { folder, to } => workspace.move_folder(folder, to, take_over).map(|()| None),
+            Building::CopyIntoModel { class } => workspace.copy_into_model(class, take_over).map(|()| None),
+            Building::UpgradeLibrary { library, to, .. } => workspace.upgrade_library(library, *to, take_over).map(|()| None),
             Building::RemoveClass { name } => workspace.remove_class(name, take_over).map(|()| None),
             Building::MakeClass { instance, name } => workspace.make_class(instance, name, take_over).map(|()| Some(instance.clone())),
             Building::SetClassAttribute { class, attribute, value } => workspace.set_class_attribute(class, attribute, value.clone(), take_over).map(|()| None),
@@ -1398,6 +1445,38 @@ impl Building {
             Building::Line { text, selected, at } => workspace.run_commands(text, selected.as_deref(), *at, take_over).map(|placed| placed.last().cloned()),
         }
     }
+}
+
+/// What giving a class or folder another path does, in words: moving it, when it keeps its name.
+fn renaming(what: &str, from: &str, to: &str) -> String {
+    match (own_name(from) == own_name(to), folder_of(to)) {
+        (true, Some(folder)) => format!("Moving the {what} {} to the folder {folder}", own_name(from)),
+        (true, None) => format!("Moving the {what} {} out of its folder", own_name(from)),
+        (false, _) => format!("Renaming the {what} {} to {}", own_name(from), own_name(to)),
+    }
+}
+
+/// What the Libraries panel remembers between frames.
+#[derive(Default)]
+struct LibraryTree {
+    folds: libraries::Folds,
+    /// The newest version installed of each library the model uses, and when it was read.
+    newest: HashMap<String, u32>,
+    newest_read: Option<std::time::Instant>,
+}
+
+/// How often the installed versions are read again while the Libraries panel is open.
+const NEWEST_READ_AGAIN: Duration = Duration::from_secs(10);
+
+/// A class or folder dragged from the Libraries panel.
+#[derive(Clone, Debug)]
+struct Dragged {
+    path: String,
+    folder: bool,
+    /// The model's own, which a folder dropped on takes.
+    own: bool,
+    /// An object's class, which is placed where it is dropped on the canvas.
+    places: bool,
 }
 
 /// A class's own window, where its values change, as an object window is for an instance.
@@ -2255,6 +2334,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // zoom the canvas.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let dialog_open = ui.asking.is_some()
+        || ui.upgrading.is_some()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
         || ui.confirm_building.is_some()
@@ -2274,6 +2354,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             stop_the_agent(ui);
             ui.chat.want_keyboard();
         }
+    }
+    // Esc lets go of what is dragged from the Libraries panel, before the canvas reads it.
+    if ui.dragging.is_some() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        ui.dragging = None;
     }
     // Ctrl K opens the palette from anywhere but a dialog, or closes it.
     if !dialog_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
@@ -2561,9 +2645,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut chosen = None;
     let mut panel_error = None;
     let mut models_asked = None;
-    let mut class_asked = None;
+    let mut library_asked = None;
     let mut macros_asked = None;
-    let mut code_asked = None;
     let mut theme_asked = None;
     let mut status_asked = false;
     let building = ui.view.allows_building();
@@ -2599,14 +2682,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         panel.weak("No models folder is open.");
                     }
                     Place::Libraries => {
-                        panel.label(egui::RichText::new("The open model's classes, MU classes, code and macros. Libraries of their own come after their design round.").weak());
-                        if ui.workspace.opened().is_some() {
-                            let selected_class = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
-                            class_asked = classes_panel(panel, &ui.workspace.classes(), selected_class, building);
-                        }
-                        if ui.workspace.has_folder() {
-                            code_asked = code_section(panel, ui);
-                        }
+                        // Its rows touch, which nothing after it should.
+                        library_asked = panel.scope(|tree| libraries_tree(tree, ui, building)).inner;
                         macros_asked = macros_panel(panel, &ui.macros);
                     }
                     Place::History if ui.workspace.opened().is_some() => {
@@ -2755,29 +2832,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         ui.view.commanded(wall);
     }
-    let class_asked_change = class_window(&ctx, ui, canvas_right_for_windows(&ctx));
+    let class_window_asked = class_window(&ctx, ui, canvas_right_for_windows(&ctx));
     // A change in the class window is refused at its field, as in an object window.
-    if let Some((class, (change, take_over))) = class_asked_change {
-        let building = match change.clone() {
-            AttributeChange::Set(attribute, value) => Building::SetClassAttribute { class, attribute, value },
-            AttributeChange::Restore(attribute) => Building::RestoreClassAttribute { class, attribute },
-        };
-        ui.view.commanded(wall);
-        match building.apply(&mut ui.workspace, take_over) {
-            Ok(_) => {
-                ui.history = None;
-                if let Some(window) = ui.class_window.as_mut() {
-                    window.refused = None;
-                }
-            }
-            Err(refusal) => match ui.class_window.as_mut() {
-                Some(window) => {
-                    let again = matches!(refusal, Refusal::NotEditor(_)).then(|| change.clone());
-                    window.refused = Some((change.attribute().to_string(), refusal, again));
-                }
-                None => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
-            },
-        }
+    if let Some((class, asked)) = class_window_asked {
+        class_window_does(ui, class, asked, wall);
     }
     if let (Some(asked), Some((from, to))) = (connection_asked, shown_connection) {
         let (from, to) = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
@@ -2791,13 +2849,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building, false);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = ui.asking.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
+    let dialog_open = ui.asking.is_some() || ui.upgrading.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
     if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
-    }
-    if let Some(key) = code_asked {
-        open_code(ui, key, None);
     }
     match macros_asked {
         Some(MacroAsk::Run(name)) => {
@@ -2821,36 +2876,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         None => {}
     }
-    match class_asked {
-        Some(ClassAsk::Open(class)) => {
-            let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class.clone(), values));
-            ui.class_window = Some(ClassWindow::new(class, None));
-            ui.view.select(None);
-            ui.view.commanded(wall);
-        }
-        Some(ClassAsk::Select(class)) => {
-            let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class.clone(), values));
-            ui.class_window = Some(ClassWindow::new(class, None));
-            ui.view.select(None);
-            ui.view.commanded(wall);
-        }
-        Some(ClassAsk::Place(class)) => ui.placing = Some(class),
-        Some(ClassAsk::Derive(parent)) => ui.asking = Some(Asking { for_what: AskFor::DeriveClass { parent }, typed: String::new() }),
-        Some(ClassAsk::Duplicate(name)) => {
-            let typed = format!("{name} copy");
-            ui.asking = Some(Asking { for_what: AskFor::DuplicateClass { name }, typed });
-        }
-        Some(ClassAsk::Rename(name)) => {
-            let typed = name.clone();
-            ui.asking = Some(Asking { for_what: AskFor::RenameClass { name }, typed });
-        }
-        Some(ClassAsk::Remove(name)) => {
-            remove_class_asking(ui, name);
-            ui.view.commanded(wall);
-        }
-        None => {}
+    if let Some(asked) = library_asked {
+        do_in_libraries(ui, asked, wall);
     }
     if let Some(error) = panel_error {
         ui.view.commanded(wall);
@@ -2864,6 +2891,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         paths_bar(&ctx, ui, canvas);
     }
     place_dragged_class(&ctx, ui, canvas);
+    if let Some((library, from, to)) = ask_upgrade(&ctx, ui) {
+        ui.view.commanded(wall);
+        build(ui, Building::UpgradeLibrary { library, from, to }, false);
+    }
     if let Some(path) = ask_new_model(&ctx, ui) {
         match ui.workspace.new_model(&path) {
             Ok(path) => open_model(ui, &session, &path, wall),
@@ -2958,10 +2989,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ui.view.select(Some(id));
             ui.class_selected = None;
         } else if let Some(class) = issue.class {
-            let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class.clone(), values));
-            ui.class_window = Some(ClassWindow::new(class, None));
-            ui.view.select(None);
+            show_class(ui, class);
         }
         ui.view.commanded(wall);
     }
@@ -3097,7 +3125,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
             (false, _) => "No models folder is open",
             (true, false) => "Choose a model from the Models panel or the model menu",
-            (true, true) => "Drag a class from the Classes panel onto the canvas to place one",
+            (true, true) => "Drag a class from the Libraries panel onto the canvas to place one",
         };
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model"))).text(
             canvas.center(),
@@ -3228,11 +3256,15 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
             let values = ui.workspace.class_attributes(&class);
             ui.class_selected = values.is_ok().then_some((class, values));
         }
+        // A class gone, as by undoing what added it, takes its window with it.
+        let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none());
+        ui.class_window.take_if(|_| gone);
         if let Some(window) = ui.class_window.as_mut() {
             window.values = None;
             window.refused = None;
         }
     }
+    ui.tree.newest_read = None;
     ui.rebuild_scene = true;
     ui.view.commanded(wall);
     if let Err(error) = settled {
@@ -3397,18 +3429,37 @@ enum ModelsAsk {
     Duplicate(String),
 }
 
-/// What the Classes panel asks for.
-enum ClassAsk {
-    /// Showing the class's values in the inspector.
-    Select(String),
-    /// Its window, where its values change.
+/// What the Libraries panel asks for.
+enum LibraryAsk {
+    /// The class's window, with its values in the inspector.
     Open(String),
-    /// Placing an instance of the class where it is dropped on the canvas.
-    Place(String),
+    OpenFile(CodeKey),
+    Fold(libraries::Node),
+    /// Dragging a class or folder, onto a folder or the canvas.
+    Drag(Dragged),
+    /// The class or folder dragged let go over a folder, at the path it gets there.
+    Drop(Dragged, String),
     Derive(String),
     Duplicate(String),
     Rename(String),
     Remove(String),
+    CopyIntoModel(String),
+    /// A new folder in this one, or at the model's top.
+    NewFolder(Option<String>),
+    RenameFolder(String),
+    RemoveFolder(String),
+    /// A library, from the version in use to the newest installed.
+    Upgrade(String, u32, u32),
+}
+
+/// What the class window asks for, about its own class.
+enum ClassWindowAsk {
+    /// A value changed, and whether taking over from an agent.
+    Change(AttributeChange, bool),
+    /// Another class's window, from a link.
+    Open(String),
+    Derive,
+    CopyIntoModel,
 }
 
 /// What the selected connection's inspector asks for.
@@ -3579,73 +3630,426 @@ enum InstanceAsk {
 /// Why a building control is greyed out during a run.
 const RESET_FIRST: &str = "Reset first to change the model";
 
-/// The classes, as a tree by inheritance, the MU classes in one of their own under them. Clicking
-/// one shows its values in the inspector, and dragging an object's class onto the canvas places
-/// an instance of it.
-fn classes_panel(ui: &mut egui::Ui, classes: &[ClassEntry], selected: Option<&str>, building: bool) -> Option<ClassAsk> {
-    let mut asked = None;
-    ui.add_space(8.0);
-    ui.separator();
-    ui.heading("Classes");
-    for entry in classes {
-        if entry.mu && entry.built_in {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("MU classes").strong())
-                .on_hover_text("What the MUs are: a Source makes MUs of the MU class it's set to. Their size and booking point count only on conveyors");
+/// Shows the class's window, with its values in the inspector, and nothing else selected.
+fn show_class(ui: &mut Ui, class: String) {
+    let values = ui.workspace.class_attributes(&class);
+    ui.class_selected = Some((class.clone(), values));
+    ui.class_window = Some(ClassWindow::new(class, None));
+    ui.view.select(None);
+}
+
+/// How tall a row of the Libraries panel's tree is, and how far each level is set in.
+const TREE_ROW: f32 = 24.0;
+const TREE_INDENT: f32 = 14.0;
+
+/// The Libraries panel's tree (ADR 0040; spec issue 339, F3): this model's own classes and code in
+/// their folders, crabsim's built-in classes, and each library the model uses. A click opens what
+/// a row stands for, dragging a class onto a folder moves it and onto the canvas places one, and a
+/// right-click has the rest.
+fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<LibraryAsk> {
+    let opened = ui.workspace.opened().is_some();
+    if !opened {
+        panel.weak("Open a model to see its classes and code.");
+    }
+    if !ui.workspace.has_folder() {
+        return None;
+    }
+    if ui.tree.newest_read.is_none_or(|at| at.elapsed() >= NEWEST_READ_AGAIN) {
+        ui.tree.newest = ui.workspace.newest_libraries();
+        ui.tree.newest_read = Some(std::time::Instant::now());
+    }
+    let code = match code_listing(ui) {
+        Ok(listed) => listed.clone(),
+        Err(why) => {
+            panel.colored_label(c32(pal().problem), format!("The code can't be listed: {why}"));
+            Vec::new()
         }
-        ui.horizontal(|row| {
-            row.add_space(14.0 * entry.depth as f32);
-            let text = egui::RichText::new(&entry.name);
-            let text = if entry.built_in { text.strong() } else { text };
-            let text = if selected == Some(entry.name.as_str()) { text.background_color(row.visuals().selection.bg_fill) } else { text };
-            let hint = if entry.mu && building {
-                "Click to see and change its MUs' size and booking point, or right-click to derive an MU class of your own. A Source makes its MUs once its MU class is set to it"
-            } else if entry.mu {
-                "Click to see its values"
-            } else if entry.built_in && building {
-                "Drag it onto the canvas to place one, click to see and change this model's values for it, or right-click to derive a class of your own from it"
-            } else if building {
-                "Drag it onto the canvas to place one, click to see and change its values, or right-click for more"
-            } else {
-                "Click to see its values. Reset first to place one"
-            };
-            let label = row.add(egui::Label::new(text).selectable(false).sense(egui::Sense::click_and_drag())).on_hover_text(hint);
-            if building && !entry.mu && label.drag_started() {
-                asked = Some(ClassAsk::Place(entry.name.clone()));
-            } else if label.double_clicked() {
-                asked = Some(ClassAsk::Open(entry.name.clone()));
-            } else if label.clicked() {
-                asked = Some(ClassAsk::Select(entry.name.clone()));
+    };
+    let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &ui.tree.newest };
+    let rows = libraries::rows(&contents, &ui.tree.folds);
+    let files_open = ui.code.windows.keys();
+    let selected = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
+
+    let mut asked = None;
+    panel.spacing_mut().item_spacing.y = 0.0;
+    let (area, _) = panel.allocate_exact_size(egui::vec2(panel.available_width(), TREE_ROW * rows.len() as f32), egui::Sense::hover());
+    let place_of = |at: usize| egui::Rect::from_min_size(egui::pos2(area.left(), area.top() + TREE_ROW * at as f32), egui::vec2(area.width(), TREE_ROW));
+
+    // Where what is dragged would land: the folder under the pointer, or the one the class under
+    // it is in.
+    let pointer = panel.input(|input| input.pointer.latest_pos()).filter(|at| panel.clip_rect().contains(*at) && area.contains(*at));
+    let landing = ui.dragging.as_ref().filter(|dragged| dragged.own).zip(pointer).and_then(|(dragged, at)| {
+        let row = rows.get(((at.y - area.top()) / TREE_ROW) as usize)?;
+        let folder = match &row.kind {
+            RowKind::Model => None,
+            RowKind::Folder { own: true, .. } => Some(row.path.as_str()),
+            RowKind::Class { whose: Whose::Model, .. } => folder_of(&row.path),
+            _ => return None,
+        };
+        Some((folder, libraries::dropped_on(&dragged.path, folder)?))
+    });
+    if ui.dragging.is_some() {
+        // A long tree scrolls while the pointer waits at its edge.
+        let clip = panel.clip_rect();
+        if let Some(at) = panel.input(|input| input.pointer.latest_pos()).filter(|at| clip.x_range().contains(at.x)) {
+            let by = if at.y < clip.top() + TREE_ROW { 6.0 } else if at.y > clip.bottom() - TREE_ROW { -6.0 } else { 0.0 };
+            if by != 0.0 {
+                panel.scroll_with_delta(egui::vec2(0.0, by));
+                panel.ctx().request_repaint();
             }
-            if label.hovered() && building && !entry.mu {
-                row.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if let (Some(dragged), Some((_, to)), true) = (&ui.dragging, &landing, panel.input(|input| input.pointer.any_released())) {
+            asked = Some(LibraryAsk::Drop(dragged.clone(), to.clone()));
+        }
+    }
+
+    for (at, row) in rows.iter().enumerate() {
+        let rect = place_of(at);
+        if !panel.is_rect_visible(rect) {
+            continue;
+        }
+        let takes = landing.as_ref().is_some_and(|(folder, _)| match &row.kind {
+            RowKind::Model => folder.is_none(),
+            RowKind::Folder { own: true, .. } => *folder == Some(row.path.as_str()),
+            _ => false,
+        });
+        let shown = match &row.kind {
+            RowKind::Class { .. } => selected == Some(row.path.as_str()),
+            RowKind::File(key) => files_open.contains(key),
+            _ => false,
+        };
+        if let Some(of_row) = tree_row(panel, rect, row, shown, takes, building) {
+            asked = Some(of_row);
+        }
+    }
+    panel.add_space(4.0);
+    asked
+}
+
+/// One row of the tree: what folds it, its icon, its name and what it adds at its right.
+fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, shown: bool, takes: bool, building: bool) -> Option<LibraryAsk> {
+    let mut asked = None;
+    let id = panel.id().with(("library row", &row.path, &row.name, row.depth, std::mem::discriminant(&row.kind), row.fold.as_ref().map(|(node, _)| node), file_of(row)));
+    let response = panel.interact(rect, id, egui::Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, shown, &row.name));
+
+    let palette = pal();
+    let ground = if takes || shown {
+        Some(c32(palette.selection))
+    } else if response.hovered() || response.context_menu_opened() || response.has_focus() {
+        Some(c32(palette.hover))
+    } else {
+        None
+    };
+    let painter = panel.painter().with_clip_rect(rect.intersect(panel.clip_rect()));
+    if let Some(ground) = ground {
+        painter.rect_filled(rect, 4.0, ground);
+    }
+    if takes || response.has_focus() {
+        painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.5, c32(palette.accent)), egui::StrokeKind::Inside);
+    }
+    let root = matches!(row.kind, RowKind::Model | RowKind::BuiltIn | RowKind::Library { .. } | RowKind::SharedCode);
+    let on = takes || shown;
+    let text = c32(if on { palette.selection_text } else { palette.text });
+    let muted = c32(if on { palette.selection_text } else { palette.muted });
+    let middle = rect.center().y;
+    let left = rect.left() + 2.0 + TREE_INDENT * row.depth as f32;
+    if let Some((_, open)) = &row.fold {
+        let centre = egui::pos2(left + 6.0, middle);
+        let points = if *open { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)] } else { [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)] };
+        painter.add(egui::Shape::convex_polygon(points.map(|(x, y)| centre + egui::vec2(x, y)).to_vec(), muted, egui::Stroke::NONE));
+    }
+    paint_kind(&painter, egui::pos2(left + 21.0, middle), row, muted, c32(palette.accent));
+
+    // What stands at the right first, since the name gets the room it leaves.
+    let mut right = rect.right() - 6.0;
+    if row.kind == RowKind::Model {
+        let place = egui::Rect::from_min_max(egui::pos2(right - 24.0, rect.top() + 2.0), egui::pos2(right, rect.bottom() - 2.0));
+        let add = panel.interact(place, id.with("new folder"), if building { egui::Sense::click() } else { egui::Sense::hover() });
+        let add = if building { add.on_hover_text("New folder") } else { add.on_hover_text(RESET_FIRST) };
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, building, "New folder"));
+        if add.hovered() && building {
+            painter.rect_filled(place, 4.0, c32(palette.raised));
+        }
+        let colour = if building { text } else { muted.gamma_multiply(0.6) };
+        paint_folder(&painter, place.center() - egui::vec2(3.0, 0.0), colour);
+        let plus = place.center() + egui::vec2(8.0, -3.0);
+        for reach in [egui::vec2(3.0, 0.0), egui::vec2(0.0, 3.0)] {
+            painter.line_segment([plus - reach, plus + reach], egui::Stroke::new(1.5, colour));
+        }
+        if add.clicked() {
+            asked = Some(LibraryAsk::NewFolder(None));
+        }
+        right = place.left() - 4.0;
+    }
+    if let RowKind::Library { version, newer: Some(newer), .. } = &row.kind {
+        let words = painter.layout_no_wrap(format!("Upgrade to v{newer}"), egui::FontId::proportional(theme::TEXT_SIZE - 2.0), c32(palette.accent));
+        let place = egui::Rect::from_min_max(egui::pos2(right - words.size().x - 12.0, rect.top() + 3.0), egui::pos2(right, rect.bottom() - 3.0));
+        let badge = panel.interact(place, id.with("newer"), egui::Sense::click());
+        let badge = badge.on_hover_text(if building { format!("Version {newer} is installed, and this model uses version {version}. It asks first.") } else { format!("Version {newer} is installed. {RESET_FIRST}.") });
+        badge.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, building, format!("Upgrade {} to v{newer}", row.name)));
+        painter.rect(place, 8.0, c32(if badge.hovered() && building { palette.hover } else { palette.raised }), egui::Stroke::new(1.0, c32(palette.accent)), egui::StrokeKind::Inside);
+        painter.galley(egui::pos2(place.left() + 6.0, middle - words.size().y / 2.0), words, c32(palette.accent));
+        if badge.clicked() && building {
+            asked = Some(LibraryAsk::Upgrade(row.path.clone(), *version, *newer));
+        }
+        right = place.left() - 6.0;
+    }
+
+    let font = match row.kind {
+        RowKind::File(_) => egui::FontId::monospace(theme::TEXT_SIZE - 1.0),
+        _ => egui::FontId::proportional(theme::TEXT_SIZE),
+    };
+    let start = left + 33.0;
+    let colour = match &row.kind {
+        RowKind::Module { problem: Some(_) } if !on => c32(palette.problem),
+        RowKind::MoreFiles => muted,
+        _ => text,
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(row.name.clone(), font.clone(), colour);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - start).max(20.0));
+    let name = painter.layout_job(job);
+    let mut after = start + name.size().x + 6.0;
+    let name_at = egui::pos2(start, middle - name.size().y / 2.0);
+    painter.galley(name_at, name.clone(), colour);
+    if root {
+        // Heavier, as the theme has one weight: drawn again a hair to the right.
+        painter.galley(name_at + egui::vec2(0.5, 0.0), name, colour);
+    }
+    let beside = match &row.kind {
+        RowKind::Library { version, .. } => Some(format!("v{version}")),
+        RowKind::Folder { empty: true, .. } => Some("empty".to_string()),
+        _ => None,
+    };
+    if let Some(beside) = beside
+        && after < right
+    {
+        let size = painter.with_clip_rect(rect.with_max_x(right).intersect(panel.clip_rect())).text(egui::pos2(after, middle), egui::Align2::LEFT_CENTER, beside, font, muted);
+        after = size.right() + 6.0;
+    }
+    if matches!(row.kind, RowKind::Class { set_here: true, .. }) && after < right {
+        painter.circle_filled(egui::pos2(after + 2.0, middle), 3.0, c32(if on { palette.selection_text } else { palette.accent }));
+    }
+
+    let places = matches!(row.kind, RowKind::Class { mu: false, .. });
+    let own = matches!(row.kind, RowKind::Class { whose: Whose::Model, .. } | RowKind::Folder { own: true, .. });
+    if building && (places || own) {
+        if response.hovered() && !matches!(row.kind, RowKind::Folder { .. }) {
+            panel.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            asked = Some(LibraryAsk::Drag(Dragged { path: row.path.clone(), folder: matches!(row.kind, RowKind::Folder { .. }), own, places }));
+        }
+    }
+    if response.clicked() {
+        asked = match (&row.kind, &row.fold) {
+            (RowKind::Class { .. }, _) => Some(LibraryAsk::Open(row.path.clone())),
+            (RowKind::File(key), _) => Some(LibraryAsk::OpenFile(key.clone())),
+            (_, Some((node, _))) => Some(LibraryAsk::Fold(node.clone())),
+            _ => None,
+        };
+    }
+    if let Some(ask) = row_menu(&response, row, building) {
+        asked = Some(ask);
+    }
+    let lines = row_hint(row, building);
+    if !lines.is_empty() {
+        response.on_hover_ui(|hover| {
+            for line in lines {
+                hover.label(line);
             }
-            label.context_menu(|menu| {
-                let mut item = |menu: &mut egui::Ui, text: &str, hint: &str, ask: ClassAsk| {
-                    let clicked = menu.add_enabled(building, egui::Button::new(text)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked();
-                    if clicked {
-                        asked = Some(ask);
-                        menu.close();
-                    }
-                };
-                item(menu, "Derive…", "A new class derived from this one, giving what it gives", ClassAsk::Derive(entry.name.clone()));
-                if !entry.built_in {
-                    item(menu, "Duplicate…", "A copy of this class, with its parent and values, not linked to it", ClassAsk::Duplicate(entry.name.clone()));
-                    item(menu, "Rename…", "Give this class another name, which its classes and instances follow", ClassAsk::Rename(entry.name.clone()));
-                    item(menu, "Remove…", "Remove this class, naming first what depends on it", ClassAsk::Remove(entry.name.clone()));
-                }
-            });
         });
     }
     asked
 }
 
-
-/// Where a class comes from and what its values reach.
-fn class_reach(ui: &mut egui::Ui, entry: Option<&ClassEntry>) {
-    if let Some(parent) = entry.and_then(|entry| entry.parent.as_deref()) {
-        ui.label(egui::RichText::new(format!("Derived from {parent}")).weak());
+/// The source file a row stands for, which tells apart rows of one name.
+fn file_of(row: &libraries::Row) -> Option<&CodeKey> {
+    match &row.kind {
+        RowKind::File(key) => Some(key),
+        _ => None,
     }
+}
+
+/// A row's hover text: a class's path, then what it is and what can be done with it.
+fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    match &row.kind {
+        RowKind::Class { mu, whose, set_here } => {
+            if row.path != row.name {
+                lines.push(row.path.clone());
+            }
+            if *set_here {
+                lines.push("This model sets values of its own for it.".to_string());
+            }
+            let does = match (mu, whose) {
+                (_, _) if !building => "Click to see its values. Reset first to place one or change it.",
+                (true, Whose::Library) => "Click to see its values. A Source makes its MUs once its MU class is set to it.",
+                (true, _) => "Click to see and change its values. A Source makes its MUs once its MU class is set to it.",
+                (false, Whose::Library) => "Drag it onto the canvas to place one, or click to see its values.",
+                (false, Whose::Model) => "Drag it onto the canvas to place one or onto a folder to move it, or click to see and change its values.",
+                (false, Whose::BuiltIn) => "Drag it onto the canvas to place one, or click to see and change this model's values for it.",
+            };
+            lines.push(does.to_string());
+        }
+        RowKind::Library { about, .. } => lines.extend(about.lines().map(str::to_string)),
+        RowKind::Module { problem: Some(problem) } => lines.push(problem.clone()),
+        RowKind::Module { problem: None } => {}
+        RowKind::File(_) => lines.push("Open it read-only in a code window.".to_string()),
+        RowKind::Folder { .. } if row.path != row.name => lines.push(row.path.clone()),
+        RowKind::Model => lines.push("This model's own classes, MU classes and code.".to_string()),
+        RowKind::BuiltIn => lines.push("The built-in classes every model has. A dot marks those this model sets values for.".to_string()),
+        RowKind::SharedCode => lines.push("Code modules in code/ that every model in the folder may call.".to_string()),
+        RowKind::Folder { .. } | RowKind::MoreFiles => {}
+    }
+    lines
+}
+
+/// A row's right-click menu. Everything in it waits for no run in progress.
+fn row_menu(response: &egui::Response, row: &libraries::Row, building: bool) -> Option<LibraryAsk> {
+    let path = || row.path.clone();
+    let items: Vec<(String, &str, LibraryAsk)> = match &row.kind {
+        RowKind::Model => vec![("New folder\u{2026}".into(), "A folder for this model's own classes", LibraryAsk::NewFolder(None))],
+        RowKind::Folder { own: true, empty } => {
+            let mut items: Vec<(String, &str, LibraryAsk)> = vec![
+                ("New folder\u{2026}".into(), "A folder inside this one", LibraryAsk::NewFolder(Some(path()))),
+                ("Rename\u{2026}".into(), "Give it another name, or a path to move it, with everything in it", LibraryAsk::RenameFolder(path())),
+            ];
+            if *empty {
+                items.push(("Remove".into(), "Remove this empty folder", LibraryAsk::RemoveFolder(path())));
+            }
+            items
+        }
+        RowKind::Class { whose, .. } => {
+            let mut items: Vec<(String, &str, LibraryAsk)> = vec![("Derive\u{2026}".into(), "A new class of this model's own derived from this one, giving what it gives", LibraryAsk::Derive(path()))];
+            match whose {
+                Whose::Model => items.extend([
+                    ("Duplicate\u{2026}".to_string(), "A copy of this class, with its parent and values, not linked to it", LibraryAsk::Duplicate(path())),
+                    ("Rename\u{2026}".to_string(), "Give it another name, or a path to move it, which its classes and instances follow", LibraryAsk::Rename(path())),
+                    ("Remove\u{2026}".to_string(), "Remove this class, naming first what depends on it", LibraryAsk::Remove(path())),
+                ]),
+                Whose::Library => items.push(("Copy into this model".into(), "A copy of this model's own, with the library's classes it derives from, no longer linked to the library", LibraryAsk::CopyIntoModel(path()))),
+                Whose::BuiltIn => {}
+            }
+            items
+        }
+        RowKind::Library { version, newer: Some(newer), .. } => vec![(format!("Upgrade to v{newer}\u{2026}"), "Use the newest version installed. It asks first", LibraryAsk::Upgrade(path(), *version, *newer))],
+        _ => return None,
+    };
+    let mut asked = None;
+    response.context_menu(|menu| {
+        for (words, hint, ask) in items {
+            if menu.add_enabled(building, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked() {
+                asked = Some(ask);
+                menu.close();
+            }
+        }
+    });
+    asked
+}
+
+/// A row's icon, about 14 points across, around `centre`: books for a library, a folder, an
+/// object's outline for a class, a filled box for an MU class, angle brackets for a code module
+/// and a page for a file.
+fn paint_kind(painter: &egui::Painter, centre: egui::Pos2, row: &libraries::Row, colour: egui::Color32, accent: egui::Color32) {
+    let stroke = egui::Stroke::new(1.4, colour);
+    let at = |x: f32, y: f32| centre + egui::vec2(x, y);
+    match &row.kind {
+        RowKind::Model | RowKind::File(_) => {
+            painter.rect_stroke(egui::Rect::from_center_size(centre, egui::vec2(10.0, 13.0)), 1.5, stroke, egui::StrokeKind::Middle);
+            for y in [-2.5, 1.0] {
+                painter.line_segment([at(-2.5, y), at(2.5, y)], stroke);
+            }
+        }
+        RowKind::BuiltIn | RowKind::Library { .. } => {
+            for (left, height) in [(-6.5, 11.0), (-2.0, 13.0), (2.5, 9.0)] {
+                painter.rect_stroke(egui::Rect::from_min_max(at(left, 6.5 - height), at(left + 3.0, 6.5)), 0.5, stroke, egui::StrokeKind::Middle);
+            }
+        }
+        RowKind::Folder { .. } => paint_folder(painter, centre, colour),
+        RowKind::Class { mu: false, .. } => {
+            painter.rect_stroke(egui::Rect::from_center_size(centre, egui::vec2(13.0, 10.0)), 2.0, stroke, egui::StrokeKind::Middle);
+            painter.circle_filled(centre, 1.8, colour);
+        }
+        RowKind::Class { mu: true, .. } => {
+            painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(8.0, 8.0)), 1.5, accent);
+        }
+        RowKind::Module { .. } | RowKind::SharedCode => {
+            for side in [-1.0, 1.0] {
+                painter.line(vec![at(side * 3.0, -4.5), at(side * 7.0, 0.0), at(side * 3.0, 4.5)], stroke);
+            }
+        }
+        RowKind::MoreFiles => {}
+    }
+}
+
+fn paint_folder(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32) {
+    let at = |x: f32, y: f32| centre + egui::vec2(x, y);
+    painter.add(egui::Shape::closed_line(
+        vec![at(-6.5, -5.0), at(-1.5, -5.0), at(0.0, -3.0), at(6.5, -3.0), at(6.5, 5.0), at(-6.5, 5.0)],
+        egui::Stroke::new(1.4, colour),
+    ));
+}
+
+/// Does what the Libraries panel or the class window asked for.
+fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
+    match asked {
+        LibraryAsk::Fold(node) => return ui.tree.folds.toggle(&node),
+        LibraryAsk::Drag(dragged) => return ui.dragging = Some(dragged),
+        LibraryAsk::OpenFile(key) => return open_code(ui, key, None),
+        LibraryAsk::Open(class) => show_class(ui, class),
+        LibraryAsk::Drop(dragged, to) if dragged.folder => build(ui, Building::MoveFolder { folder: dragged.path, to }, false),
+        LibraryAsk::Drop(dragged, to) => build(ui, Building::RenameClass { name: dragged.path, to }, false),
+        LibraryAsk::Derive(parent) => {
+            // Beside a parent of the model's own, else at the model's top.
+            let folder = if ui.workspace.library_words(&parent).is_none() { folder_of(&parent).map(str::to_string) } else { None };
+            ui.asking = Some(Asking { for_what: AskFor::DeriveClass { parent, folder }, typed: String::new() });
+        }
+        LibraryAsk::Duplicate(name) => {
+            let typed = format!("{} copy", own_name(&name));
+            ui.asking = Some(Asking { for_what: AskFor::DuplicateClass { name }, typed });
+        }
+        LibraryAsk::Rename(name) => {
+            let typed = own_name(&name).to_string();
+            ui.asking = Some(Asking { for_what: AskFor::RenameClass { name }, typed });
+        }
+        LibraryAsk::Remove(name) => remove_class_asking(ui, name),
+        LibraryAsk::CopyIntoModel(class) => build(ui, Building::CopyIntoModel { class }, false),
+        LibraryAsk::NewFolder(inside) => ui.asking = Some(Asking { for_what: AskFor::NewFolder { inside }, typed: String::new() }),
+        LibraryAsk::RenameFolder(folder) => {
+            let typed = own_name(&folder).to_string();
+            ui.asking = Some(Asking { for_what: AskFor::RenameFolder { folder }, typed });
+        }
+        LibraryAsk::RemoveFolder(folder) => build(ui, Building::RemoveFolder { folder }, false),
+        LibraryAsk::Upgrade(library, from, to) => ui.upgrading = Some((library, from, to)),
+    }
+    ui.view.commanded(wall);
+}
+
+/// Asks before upgrading a library, since it can rewrite what the model names. Returns the
+/// library and its versions once confirmed.
+fn ask_upgrade(ctx: &egui::Context, ui: &mut Ui) -> Option<(String, u32, u32)> {
+    let (library, from, to) = ui.upgrading.clone()?;
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("ask upgrade")).show(ctx, |modal| {
+        modal.set_max_width(420.0);
+        modal.heading(format!("Upgrade {library} from v{from} to v{to}?"));
+        modal.label("The model then uses the newer version's values and code, and follows the classes it renamed or moved. Results may change. Undo takes it back.");
+        modal.add_space(8.0);
+        if let Some(chosen) = answers(modal, &["Upgrade", "Cancel"]) {
+            answer = Some(chosen == 0);
+        }
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    let answer = answer?;
+    ui.upgrading = None;
+    answer.then_some((library, from, to))
+}
+
+/// What a class's values reach.
+fn class_reach(ui: &mut egui::Ui, entry: Option<&ClassEntry>) {
     let reach = if entry.is_some_and(|entry| entry.mu && entry.built_in) {
         "This model's values for every MU class built on it, and for the MUs of every Source not set to another, unless they set their own. Restore takes one back to crabsim's default."
     } else if entry.is_some_and(|entry| entry.mu) {
@@ -3666,20 +4070,23 @@ fn canvas_right_for_windows(ctx: &egui::Context) -> f32 {
     ctx.data(|data| data.get_temp::<f32>(egui::Id::new(CANVAS_RIGHT))).unwrap_or_else(|| ctx.viewport_rect().right())
 }
 
-/// The class window, if open: the class's values, each with where it comes from, changeable with
-/// no run in progress, as an object window's attributes are. Returns the change asked for, with
-/// the class, and whether it takes over from an agent.
-fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(String, (AttributeChange, bool))> {
-    let editable = ui.view.reloads_now();
+/// The class window, if open: where the class is, the classes it derives from and that derive from
+/// it, as links, and its values, each with where it comes from, changeable with no run in progress
+/// as an object window's are. A library's class is read-only: it offers deriving one of the
+/// model's own or copying it in. Returns the class and what was asked for.
+fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(String, ClassWindowAsk)> {
+    let building = ui.view.reloads_now();
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
     let window = ui.class_window.as_mut()?;
+    let library = ui.workspace.library_words(&window.class);
+    let (parent, derived) = libraries::family(ui.workspace.model(), &window.class);
     if let Some(field) = window.focus.take() {
         want_focus(ctx, &format!("class {field}"));
     }
     let mut open = true;
     let mut asked = None;
-    let title = format!("Class {}", window.class);
+    let title = format!("Class {}", own_name(&window.class));
     egui::Window::new(egui::RichText::new(&title).strong())
         .id(egui::Id::new("class window"))
         .open(&mut open)
@@ -3687,20 +4094,91 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
         .default_pos(egui::pos2(canvas_right - WINDOW_WIDTH - 16.0, 80.0))
         .show(ctx, |inside| {
             egui::ScrollArea::vertical().show(inside, |inside| {
+                if own_name(&window.class) != window.class {
+                    inside.horizontal_wrapped(|row| {
+                        row.label("Path");
+                        row.label(egui::RichText::new(&window.class).strong());
+                    });
+                }
+                let links = |inside: &mut egui::Ui, words: &str, classes: &[String]| {
+                    let mut opened = None;
+                    inside.horizontal_wrapped(|row| {
+                        row.label(words);
+                        for class in classes {
+                            if row.link(own_name(class)).on_hover_text(class).clicked() {
+                                opened = Some(ClassWindowAsk::Open(class.clone()));
+                            }
+                        }
+                    });
+                    opened
+                };
+                if let Some(parent) = &parent {
+                    asked = links(inside, "Derived from", std::slice::from_ref(parent));
+                }
+                if !derived.is_empty() {
+                    asked = links(inside, "Classes derived from it", &derived).or(asked.take());
+                }
                 class_reach(inside, entry.as_ref());
-                match &window.values {
-                    None => {}
-                    Some(values) => {
-                        asked = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), editable, window.refused.as_ref(), "class ", None)
-                            .map(|change| (window.class.clone(), change));
-                    }
+                if library.is_some() {
+                    inside.add_space(4.0);
+                    inside.horizontal_wrapped(|row| {
+                        let mut button = |words: &str, hint: &str| row.add_enabled(building, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked();
+                        if button("Derive\u{2026}", "A class of this model's own derived from it, which can set other values and follows the library's upgrades") {
+                            asked = Some(ClassWindowAsk::Derive);
+                        }
+                        if button("Copy into this model", "A copy of this model's own, which can change and no longer follows the library") {
+                            asked = Some(ClassWindowAsk::CopyIntoModel);
+                        }
+                    });
+                    inside.add_space(4.0);
+                }
+                let read_only = library.as_ref().map(|library| format!("Read-only here: it comes from the library {library}, and changes only with its next version."));
+                let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
+                if let Some(values) = &window.values
+                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, window.refused.as_ref(), "class ", None)
+                {
+                    asked = Some(ClassWindowAsk::Change(change, take_over));
                 }
             });
         });
+    let asked = asked.map(|asked| (window.class.clone(), asked));
     if !open {
         ui.class_window = None;
     }
     asked
+}
+
+/// Does what the class window asked for.
+fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Duration) {
+    let (change, take_over) = match asked {
+        ClassWindowAsk::Open(class) => {
+            show_class(ui, class);
+            return ui.view.commanded(wall);
+        }
+        ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
+        ClassWindowAsk::CopyIntoModel => return do_in_libraries(ui, LibraryAsk::CopyIntoModel(class), wall),
+        ClassWindowAsk::Change(change, take_over) => (change, take_over),
+    };
+    let building = match change.clone() {
+        AttributeChange::Set(attribute, value) => Building::SetClassAttribute { class, attribute, value },
+        AttributeChange::Restore(attribute) => Building::RestoreClassAttribute { class, attribute },
+    };
+    ui.view.commanded(wall);
+    match building.apply(&mut ui.workspace, take_over) {
+        Ok(_) => {
+            ui.history = None;
+            if let Some(window) = ui.class_window.as_mut() {
+                window.refused = None;
+            }
+        }
+        Err(refusal) => match ui.class_window.as_mut() {
+            Some(window) => {
+                let again = matches!(refusal, Refusal::NotEditor(_)).then(|| change.clone());
+                window.refused = Some((change.attribute().to_string(), refusal, again));
+            }
+            None => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
+        },
+    }
 }
 
 /// The selected instance's name, which can be changed with no run in progress. Returns a new name
@@ -3933,12 +4411,28 @@ fn build(ui: &mut Ui, building: Building, take_over: bool) {
         Ok(select) => {
             ui.history = None;
             ui.select_name = select;
-            // A class renamed or added stays, or becomes, the one shown.
+            // A class renamed, moved or added stays, or becomes, the one shown.
             let shown = match &building {
                 Building::RenameClass { to, .. } | Building::DuplicateClass { to, .. } => Some(to.clone()),
                 Building::DeriveClass { name, .. } => Some(name.clone()),
+                // Its path in the library, which is its path in the model once copied.
+                Building::CopyIntoModel { class } => class.split_once(crabsim_model::PATH_SEPARATOR).map(|(_, path)| path.to_string()),
+                Building::MoveFolder { folder, to } => {
+                    let moved = |class: &str| class.strip_prefix(folder.as_str()).filter(|rest| rest.starts_with(crabsim_model::PATH_SEPARATOR)).map(|rest| format!("{to}{rest}"));
+                    if let Some(window) = ui.class_window.as_mut()
+                        && let Some(class) = moved(&window.class)
+                    {
+                        window.class = class;
+                    }
+                    ui.class_selected.as_ref().and_then(|(class, _)| moved(class))
+                }
                 _ => None,
             };
+            if let Building::RenameClass { name, to } = &building
+                && let Some(window) = ui.class_window.as_mut().filter(|window| window.class == *name)
+            {
+                window.class = to.clone();
+            }
             if let Some(class) = shown {
                 ui.class_selected = Some((class, Err(String::new())));
                 ui.view.select(None);
@@ -3975,34 +4469,36 @@ fn confirm_building(ctx: &egui::Context, building: &Building, refused: &Refusal)
     answer
 }
 
-/// While a class is dragged from the Classes panel, shows its name at the pointer, and places an
-/// instance of it where it is let go over the canvas. Let go anywhere else, nothing happens.
+/// While a class or folder is dragged from the Libraries panel, shows its name at the pointer, and
+/// places an instance of a class where it is let go over the canvas. A folder it is dropped on is
+/// the panel's (`libraries_tree`). Let go anywhere else, nothing happens.
 fn place_dragged_class(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
-    let Some(class) = ui.placing.clone() else { return };
+    let Some(dragged) = ui.dragging.clone() else { return };
     let pointer = ctx.input(|input| input.pointer.latest_pos());
+    let over_canvas = pointer.is_some_and(|at| canvas.contains(at));
     if let Some(at) = pointer {
-        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("placing"))).text(
-            at + egui::vec2(14.0, 4.0),
-            egui::Align2::LEFT_CENTER,
-            format!("+ {class}"),
-            egui::FontId::proportional(14.0),
-            egui::Color32::WHITE,
-        );
+        ctx.set_cursor_icon(if over_canvas && !dragged.places { egui::CursorIcon::NoDrop } else { egui::CursorIcon::Grabbing });
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("placing")));
+        let name = own_name(&dragged.path);
+        let words = if over_canvas && dragged.places { format!("+ {name}") } else { name.to_string() };
+        let words = painter.layout_no_wrap(words, egui::FontId::proportional(theme::TEXT_SIZE), c32(pal().text));
+        let ground = egui::Rect::from_min_size(at + egui::vec2(12.0, -8.0), words.size() + egui::vec2(12.0, 6.0));
+        painter.rect(ground, 4.0, c32(pal().raised), egui::Stroke::new(1.0, c32(pal().outline)), egui::StrokeKind::Inside);
+        painter.galley(ground.min + egui::vec2(6.0, 3.0), words, c32(pal().text));
     }
     if !ctx.input(|input| input.pointer.any_released()) {
         return;
     }
-    ui.placing = None;
+    ui.dragging = None;
     let (Some(at), Some(camera)) = (pointer, ui.camera) else { return };
-    if !canvas.contains(at) {
+    if !over_canvas || !dragged.places {
         return;
     }
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
     let floor = camera.to_world(Point { x: (at.x - canvas.min.x) as f64, y: (at.y - canvas.min.y) as f64 }, size);
     // The view stays where it is, so the next drop lands where it's aimed.
     ui.camera_moved = true;
-    build(ui, Building::AddInstance { class, at: crabsim::Position { x: floor.x, y: floor.y, z: 0.0 } }, false);
+    build(ui, Building::AddInstance { class: dragged.path, at: crabsim::Position { x: floor.x, y: floor.y, z: 0.0 } }, false);
 }
 
 /// Asks for a new model file's name while the dialog is open. Returns the name once confirmed.
@@ -4546,6 +5042,9 @@ fn hover_tooltip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
                 if let Some(what) = &what {
                     frame.label(egui::RichText::new(what).weak());
                 }
+                if let Some(class) = class.filter(|class| own_name(class) != *class) {
+                    frame.label(egui::RichText::new(class).weak().small());
+                }
             });
         });
 }
@@ -4788,10 +5287,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             }
             WindowAsk::MakeClass => ui.asking = Some(Asking { for_what: AskFor::MakeClass { instance: name }, typed: String::new() }),
             WindowAsk::OpenClass(class) => {
-                let values = ui.workspace.class_attributes(&class);
-                ui.class_selected = Some((class.clone(), values));
-                ui.class_window = Some(ClassWindow::new(class, None));
-                ui.view.select(None);
+                show_class(ui, class);
             }
         }
     }
@@ -4856,13 +5352,18 @@ fn object_window_contents(
         row.spacing_mut().item_spacing.x = 0.0;
         let class = what.class.unwrap_or(what.built_in);
         // A built-in class in words, as the glossary names it: "Assembly station".
-        let shown = if class == what.built_in { help::in_words(class) } else { class };
-        let link = row.link(shown).on_hover_text("Open this class's window, with the values its instances share");
+        let shown = if class == what.built_in { help::in_words(class) } else { own_name(class) };
+        let link = row.link(shown).on_hover_ui(|hover| {
+            if shown != class && class != what.built_in {
+                hover.label(class);
+            }
+            hover.label("Open this class's window, with the values its instances share");
+        });
         if link.clicked() {
             asked.push(WindowAsk::OpenClass(class.to_string()));
         }
         let rest = help::what_it_is(class, Some(what.built_in));
-        let rest = rest.strip_prefix(class).unwrap_or("");
+        let rest = rest.strip_prefix(own_name(class)).unwrap_or("");
         if !rest.is_empty() {
             row.label(egui::RichText::new(rest).weak());
         }
@@ -5072,7 +5573,7 @@ fn object_window_contents(
         let Inspector { attributes, forms, refused, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), editable, refused.as_ref(), &salt, breaks.as_deref_mut())
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), refused.as_ref(), &salt, breaks.as_deref_mut())
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -6692,12 +7193,15 @@ fn option_field(ui: &mut egui::Ui, form: &mut Form, attribute: &str) {
 /// Where the fields differ between several objects, it shows none chosen.
 fn choice_field(ui: &mut egui::Ui, form: &mut Form, attribute: &str) {
     // An empty choice is none, such as no detour.
-    let shown = |name: &str| if name.is_empty() { "None".to_string() } else { name.to_string() };
-    egui::ComboBox::from_id_salt(("choice", attribute)).selected_text(shown(&form.parts[0].text)).show_ui(ui, |menu| {
+    let shown = |form: &Form, name: &str| if name.is_empty() { "None".to_string() } else { form.choice_label(name).to_string() };
+    egui::ComboBox::from_id_salt(("choice", attribute)).selected_text(shown(form, &form.parts[0].text)).show_ui(ui, |menu| {
         egui::ScrollArea::vertical().max_height(240.0).show(menu, |menu| {
-            for name in &form.choices {
-                if menu.selectable_label(form.parts[0].text == *name, shown(name)).clicked() {
-                    form.parts[0].text = name.clone();
+            for name in form.choices.clone() {
+                let choice = menu.selectable_label(form.parts[0].text == name, shown(form, &name));
+                // Its path, where its label isn't already it.
+                let choice = if form.choice_label(&name) == name { choice } else { choice.on_hover_text(&name) };
+                if choice.clicked() {
+                    form.parts[0].text = name;
                 }
             }
         });
@@ -6939,11 +7443,14 @@ struct RowBreaks {
     toggled: Option<(String, bool)>,
 }
 
+/// When values change, said while a run keeps them from changing.
+const CHANGE_WHEN: &str = "Attributes change before Init or after Reset.";
+
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
 /// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
 /// in it. Before Init or after Reset each can be changed, saved to the model file, and each set on
-/// the instance can be restored on its own. During a run, when they aren't `editable`, one line
-/// says when they can change. `grouping` is the built-in class, which names the groups, and which
+/// the instance can be restored on its own. While they are `locked`, as during a run, one line
+/// says why. `grouping` is the built-in class, which names the groups, and which
 /// are open. Returns the change asked for, and whether it takes over from an agent.
 #[allow(clippy::too_many_arguments)]
 fn attributes_section(
@@ -6951,11 +7458,12 @@ fn attributes_section(
     attributes: &Result<Vec<AttributeView>, String>,
     forms: &mut HashMap<String, Form>,
     grouping: (&str, &mut Folds),
-    editable: bool,
+    locked: Option<&str>,
     refused: Option<&(String, Refusal, Option<AttributeChange>)>,
     salt: &str,
     mut breaks: Option<&mut RowBreaks>,
 ) -> Option<(AttributeChange, bool)> {
+    let editable = locked.is_none();
     let attributes = match attributes {
         Ok(attributes) => attributes,
         Err(error) => {
@@ -6987,9 +7495,9 @@ fn attributes_section(
             folds.open(group);
         }
     }
-    // During a run they can't change: they show read-only, with a note on when they can.
-    if !editable {
-        ui.label(egui::RichText::new("Attributes change before Init or after Reset.").weak());
+    // Locked, as during a run, they show read-only, with a note on why.
+    if let Some(why) = locked {
+        ui.label(egui::RichText::new(why).weak());
     }
     let mut asked = None;
     // A conveyor's width and limits, which its path's rows are checked against.
@@ -7033,13 +7541,18 @@ fn attributes_section(
                 ui.add_space(4.0);
                 let from = match &view.from {
                     ValueFrom::Instance => "set here".to_string(),
-                    ValueFrom::Class(class) => format!("from class {class}"),
+                    ValueFrom::Class(class) => format!("from class {}", own_name(class)),
                     ValueFrom::BuiltIn => "built in".to_string(),
                     ValueFrom::NotSet => "not set".to_string(),
                 };
                 ui.horizontal(|row| {
                     row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                    row.label(egui::RichText::new(&from).weak().small());
+                    let from = row.label(egui::RichText::new(&from).weak().small());
+                    if let ValueFrom::Class(class) = &view.from
+                        && own_name(class) != class
+                    {
+                        from.on_hover_text(class);
+                    }
                     if view.from == ValueFrom::Instance {
                         let hover = if view.attribute == "on_change" { "Take every row of its own away, so only its classes' rows apply" } else { "Take this attribute alone back to its class's value" };
                         let restore = row.small_button("Restore").on_hover_text(hover);
@@ -7386,6 +7899,8 @@ fn delete_what_is_selected(ui: &mut Ui) {
     match (&ui.class_selected, ui.view.selected(), ui.view.selected_connection()) {
         // A built-in class stays: its values are restored one by one.
         (Some((class, _)), None, None) if crabsim_model::BUILT_IN_CLASSES.contains(&class.as_str()) => {}
+        // A library's class changes only by its next version.
+        (Some((class, _)), None, None) if ui.workspace.library_words(class).is_some() => {}
         (Some((class, _)), None, None) if ui.view.allows_building() => {
             let class = class.clone();
             remove_class_asking(ui, class);
@@ -8079,7 +8594,7 @@ fn open_windows(ui: &Ui) -> Vec<BarOpen> {
         }
     }
     if let Some(window) = &ui.class_window {
-        open.push(BarOpen::new(BarWindow::Class, format!("Class {}", window.class)));
+        open.push(BarOpen::new(BarWindow::Class, format!("Class {}", own_name(&window.class))));
     }
     if ui.view.selected().is_none() && ui.view.selected_connection().is_some() {
         open.push(BarOpen::new(BarWindow::Connection, "Selected connection"));
@@ -8305,57 +8820,6 @@ fn open_code(ui: &mut Ui, key: CodeKey, line: Option<usize>) {
     if let Some(line) = line {
         window.go_to_line(line);
     }
-}
-
-/// The Libraries panel's Code section: each module of the user code with its source files, the
-/// model's own first, each file opening its code window on a click.
-fn code_section(panel: &mut egui::Ui, ui: &mut Ui) -> Option<CodeKey> {
-    let mut chosen = None;
-    panel.add_space(10.0);
-    panel.horizontal(|row| {
-        row.heading("Code").on_hover_text("The model's own code modules, those shared in code/ and the libraries' code. A file opens read-only in a code window.");
-    });
-    let open: Vec<CodeKey> = ui.code.windows.keys();
-    let no_model = ui.workspace.opened().is_none();
-    match code_listing(ui) {
-        Err(why) => {
-            panel.colored_label(c32(pal().problem), why.as_str());
-        }
-        Ok(listed) if listed.is_empty() && no_model => {
-            panel.weak("Open a model to see its own code.");
-        }
-        Ok(listed) if listed.is_empty() => {
-            panel.weak("No code yet. An agent writes the model's own code with write_code.");
-        }
-        Ok(listed) => {
-            for module in listed {
-                let header = egui::RichText::new(module.heading()).strong();
-                let header = panel.label(header);
-                match &module.problem {
-                    Some(problem) => header.on_hover_text(problem.as_str()),
-                    None => header.on_hover_text(format!("{} code", capitalised(module.key("").whose()))),
-                };
-                panel.indent(("code module", &module.module, module.version), |files| {
-                    for file in module.files() {
-                        let key = module.key(file);
-                        let shown = open.contains(&key);
-                        if files.selectable_label(shown, egui::RichText::new(file).monospace()).on_hover_text("Open it read-only in a code window").clicked() {
-                            chosen = Some(key);
-                        }
-                    }
-                    if module.more_sources {
-                        files.weak("… more files than listed");
-                    }
-                });
-            }
-        }
-    }
-    chosen
-}
-
-fn capitalised(words: &str) -> String {
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// The Settings panel's Code section: the command Open in my editor runs, the operating system's
@@ -8843,10 +9307,7 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
             None
         }
         PaletteEnter::Act(PaletteAction::OpenClass(class)) => {
-            let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = Some((class.clone(), values));
-            ui.class_window = Some(ClassWindow::new(class, None));
-            ui.view.select(None);
+            show_class(ui, class);
             ui.view.commanded(wall);
             None
         }
@@ -8873,10 +9334,12 @@ fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
         .view
         .objects()
         .iter()
-        .map(|object| crabsim_ui::palette::Placed { id: object.id, name: &object.name, class: model.instances.get(object.id as usize).map_or("", |instance| instance.class.as_str()) })
+        .map(|object| crabsim_ui::palette::Placed { id: object.id, name: &object.name, class: model.instances.get(object.id as usize).map_or("", |instance| own_name(&instance.class)) })
         .collect();
     let classes = ui.workspace.classes();
-    let class_names: Vec<&str> = classes.iter().filter(|class| !class.built_in).map(|class| class.name.as_str()).collect();
+    let paths: Vec<&str> = classes.iter().filter(|class| !class.built_in).map(|class| class.name.as_str()).collect();
+    let labels = ui.workspace.names_apart(&paths);
+    let class_names: Vec<(&str, &str)> = paths.iter().copied().zip(labels.iter().map(String::as_str)).collect();
     let results = ui.view.results();
     let mut entries = crabsim_ui::palette::entries(&objects, &class_names, results.as_ref());
     let files: Vec<CodeKey> = match ui.code.listing.as_ref() {
@@ -9047,7 +9510,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
-fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[String]) {
+fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[(String, String)]) {
     ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in an object's window.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
@@ -9089,12 +9552,12 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
                 grid.end_row();
             }
             grid.label("MU class");
-            let shown = paths.mu_class.clone().unwrap_or_else(|| "a Source's, or any".to_string());
+            let shown = paths.mu_class.as_ref().map_or("a Source's, or any", |chosen| mu_classes.iter().find(|(class, _)| class == chosen).map_or(chosen, |(_, label)| label));
             egui::ComboBox::from_id_salt("paths mu class").selected_text(shown).width(160.0).show_ui(grid, |menu| {
                 menu.selectable_value(&mut paths.mu_class, None, "A Source's, or any")
                     .on_hover_text("From a Source, the routes its MUs can take; from anywhere else, every route");
-                for class in mu_classes {
-                    menu.selectable_value(&mut paths.mu_class, Some(class.clone()), class).on_hover_text("Only the routes this class's MUs can take, as the rules decide");
+                for (class, label) in mu_classes {
+                    menu.selectable_value(&mut paths.mu_class, Some(class.clone()), label).on_hover_text("Only the routes this class's MUs can take, as the rules decide");
                 }
             })
             .response
@@ -12202,6 +12665,8 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     if ui.paths_open {
         let mut open = true;
         let mu_classes = ui.workspace.mu_classes();
+        let labels = ui.workspace.names_apart(&mu_classes);
+        let mu_classes: Vec<(String, String)> = mu_classes.into_iter().zip(labels).collect();
         let live = ui.view.live_figure("mus_in").is_some();
         egui::Window::new("Paths")
             .id(egui::Id::new("paths window"))

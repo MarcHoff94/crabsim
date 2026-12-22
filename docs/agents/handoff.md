@@ -400,8 +400,19 @@ Built on 2026-12-22 on `claude/project-thread-na1kz7`, stacked on M4 (PR 350), a
 - **Debugging:** `debug_library` finds a used library's module and sources by the name the model knows it by (`conveyors@3` for a kept version), in the models folder's copy or phase-4's `code/lib`.
 - **Budget:** 75,700 (from 74,500; `get_library` and `use_library` cost about 1,200 bytes, as #339 says the budget rises by what new tools measure). `edit_model`'s description was shortened to stay within 10,000.
 - **Performance:** none on runs: loading reads the library files once per load, as the model crate does.
-- **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window still loads models without libraries (F3).
+- **Not done:** moving `code/lib` versions and the shared `code/` modules into `libraries/` (A2, with publishing, which still writes `code/lib`); copying a library class into a model (ADR 0041's tools); choosing between meeting versions (A3); the window opening models that use libraries came with F3, below.
 - **Tests:** `catalogue/tests/library_use.rs`, `libraries.rs`, the store version in the others.
+
+### The Libraries panel (spec issue 339, PR F3)
+
+Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merged, as ADR 0040 settles, with #339's recommendations for its open questions.
+- **Opening:** the window reads models with `Catalogue::library_places`, so one that uses libraries opens, moves, checks a line and undoes as any other.
+- **The tree** (`ui/src/libraries.rs`, `libraries_tree` in `main.rs`): This model, crabsim, each library with its version and the libraries it brings. Code modules sit beside the classes, and the macros under the tree. What derives from what moved to the class window, as links.
+- **Changing:** classes and folders move by dragging or by typing a path; a library's class is derived from or copied in; Upgrade asks first and is one step of undo. In the catalogue: the user-only `use_library`, `get_library`'s `installed` for the user alone, and `edit_model`'s `add_folder`, `remove_folder`, `rename_folder` and `copy_library_class`, left out of the agents' schema until ADR 0041's operations (issue 353) replace them.
+- **Names:** a class by its own name, told apart where two share one (`names_apart`).
+- **Waits:** dragging onto a library's draft, and marking drafts (A2, F4); Export (A3); Add library, choosing where versions meet, and Edit in library (F4). An upgrade where versions would meet is refused, naming them.
+- **Known gap:** `get_code` names a kept version's module by the library's name, not `conveyors@3`.
+- **Tests:** `ui/tests/libraries.rs`, `catalogue/tests/library_window.rs`.
 
 ### Building agents' code with a pinned Rust (PR 3b-2)
 

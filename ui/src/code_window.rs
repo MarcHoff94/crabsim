@@ -792,20 +792,19 @@ impl Listed {
         files.sort_by_key(|file| (*file != "src/lib.rs", Language::of(file) != Language::Rust, file.to_string()));
         files
     }
-
-    /// The module's heading in the list: its name, with whose it is.
-    pub fn heading(&self) -> String {
-        match (self.own, self.version) {
-            (_, Some(version)) => format!("{} v{version}", self.module),
-            (true, None) => self.module.clone(),
-            (false, None) => format!("{} (shared)", self.module),
-        }
-    }
 }
 
 /// Where a source file is on disk: the models folder `root` joined with its path, given the open
 /// model for its own code.
 pub fn path_on_disk(root: &Path, key: &CodeKey, model: Option<&str>) -> Option<PathBuf> {
+    // A library version is copied to `libraries/<name>/v<N>/`, its code in a folder of its name;
+    // phase 4's code libraries stay in `code/lib/` until they are read in.
+    if let Some(version) = key.version {
+        let folder = crabsim_model::LibraryPlaces::version_folder(&root.join(crabsim_model::LIBRARIES_FOLDER), &key.module, version);
+        if folder.join(crabsim_model::LIBRARY_FILE).is_file() {
+            return Some(folder.join(&key.module).join(&key.file));
+        }
+    }
     key.relative_path(model).map(|relative| root.join(relative))
 }
 

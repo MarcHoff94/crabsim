@@ -34,7 +34,7 @@ pub const LOGS_FOLDER: &str = "logs";
 /// program has it without the repository.
 const DEMO: &str = include_str!("../../models/demo.json");
 
-/// One class in the Classes panel, as a tree by inheritance.
+/// One class of the model, with where it is in the tree by inheritance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassEntry {
     pub name: String,
@@ -360,6 +360,12 @@ impl Workspace {
     /// The workspace on `models`, a models folder, with no model open yet. A folder another window
     /// has, or that can't be opened, leaves the workspace empty, with a banner saying why.
     pub fn open(models: &Path) -> Workspace {
+        Workspace::open_with(Settings::new(models, Source::Ui))
+    }
+
+    /// As `open`, with the catalogue's settings given, such as another crabsim home for tests.
+    pub fn open_with(settings: Settings) -> Workspace {
+        let models = settings.models.clone();
         let mut workspace = Workspace {
             catalogue: None,
             banner: None,
@@ -380,7 +386,7 @@ impl Workspace {
             rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
         };
-        match Catalogue::open(Settings::new(models, Source::Ui)) {
+        match Catalogue::open(settings) {
             Ok(catalogue) => {
                 workspace.catalogue = Some(std::sync::Arc::new(catalogue));
                 workspace.refresh();
@@ -646,7 +652,7 @@ impl Workspace {
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
-        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
+        let built = crabsim_model::load_with_libraries(text, &catalogue.library_places()).and_then(|model| model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
         match built {
             Ok((mut description, model)) => {
                 lay_out(&mut description);
@@ -864,7 +870,7 @@ impl Workspace {
         let path = self.opened.clone().ok_or(Refusal::NoModel)?;
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         let read = catalogue.call("read_model", json!({ "path": path })).map_err(|error| Refusal::Invalid(error.to_string()))?;
-        let model = crabsim_model::load(read["text"].as_str().unwrap_or_default()).map_err(|_| Refusal::Invalid(format!("{path} has problems now")))?;
+        let model = crabsim_model::load_with_libraries(read["text"].as_str().unwrap_or_default(), &catalogue.library_places()).map_err(|_| Refusal::Invalid(format!("{path} has problems now")))?;
         let in_file = model.to_description();
         // The window draws a conveyor from its centre, and a file places it where its path starts.
         let move_to = |name: &str, to: Position| {
@@ -1079,9 +1085,11 @@ impl Workspace {
 
     /// The names the inspector's forms offer: Drains, MU classes and destinations.
     pub fn names(&self) -> crate::attributes::Names {
+        let mu_classes = self.mu_classes();
         crate::attributes::Names {
             drains: self.drains(),
-            mu_classes: self.mu_classes(),
+            mu_class_labels: self.names_apart(&mu_classes),
+            mu_classes,
             destinations: self.destinations(),
             functions: self.code_functions(),
             instances: self.model.instances.iter().map(|instance| instance.name.clone()).collect(),
@@ -1183,6 +1191,8 @@ impl Workspace {
             folders.push(root.join(crabsim_model::model_code_folder(model)));
         }
         folders.extend(std::fs::read_dir(code.join(crabsim_model::LIBRARIES)).into_iter().flatten().flatten().map(|entry| entry.path()));
+        // The copies of the libraries the model uses, each with its code in a folder of its name.
+        folders.extend(self.model.linked.iter().map(|linked| linked.folder.clone()));
         for folder in folders {
             folder.hash(&mut hasher);
             let mut entries: Vec<PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
@@ -1532,6 +1542,83 @@ impl Workspace {
         self.change(json!({ "change": "rename_class", "name": name, "to": to }), take_over)
     }
 
+    // ---------- Libraries and folders (ADR 0040, spec issue 339, F3) ----------
+
+    /// Adds an empty folder for the model's own classes, by its path, which the file keeps.
+    pub fn add_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "add_folder", "folder": folder }), take_over)
+    }
+
+    /// Removes a folder of the model's own that nothing is in.
+    pub fn remove_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "remove_folder", "folder": folder }), take_over)
+    }
+
+    /// Renames the class to the path `to`, as moving it to another folder is (ADR 0040): every
+    /// line naming it follows, and the folder it left stays, though nothing may be in it now.
+    pub fn move_class(&mut self, class: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
+        let mut changes = vec![json!({ "change": "rename_class", "name": class, "to": to })];
+        if let Some(left) = crabsim_model::folder_of(class) {
+            let below = format!("{left}{}", crabsim_model::PATH_SEPARATOR);
+            let alone = !self.model.own_classes().any(|other| other.name != class && other.name.starts_with(&below));
+            // A kept folder in it names it already.
+            let named = self.model.folders().iter().any(|folder| folder.starts_with(&below)) || to.starts_with(&below);
+            if alone && !named {
+                changes.push(json!({ "change": "add_folder", "folder": left }));
+            }
+        }
+        self.edit(changes, None, take_over)
+    }
+
+    /// Renames the folder to the path `to`, with every class and folder in it; the folder it was
+    /// in stays.
+    pub fn move_folder(&mut self, folder: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "rename_folder", "folder": folder, "to": to }), take_over)
+    }
+
+    /// Copies a class of a library the model uses into the model, unlinked, with the classes of
+    /// that library it derives from. Its path in the model is its path in the library.
+    pub fn copy_into_model(&mut self, class: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "copy_library_class", "name": class }), take_over)
+    }
+
+    /// Moves the model to a later version of a library it uses, the moves the versions recorded
+    /// rewriting what it names (`use_library`).
+    pub fn upgrade_library(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        let path = self.opened.clone().ok_or(Refusal::NoModel)?;
+        let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
+        catalogue.set_take_over(take_over);
+        let used = catalogue.call("use_library", json!({ "path": path, "library": library, "version": version }));
+        catalogue.set_take_over(false);
+        used.map(|_| ()).map_err(refusal_of)
+    }
+
+    /// The newest version installed of each library the model itself names, through `get_library`.
+    pub fn newest_libraries(&self) -> std::collections::HashMap<String, u32> {
+        let (Some(path), Some(catalogue)) = (self.opened.as_deref(), self.catalogue.as_ref()) else { return Default::default() };
+        self.model
+            .libraries
+            .iter()
+            .filter_map(|(name, _)| {
+                let library = catalogue.call("get_library", json!({ "path": path, "library": name })).ok()?;
+                let newest = library["installed"].as_array()?.iter().filter_map(Value::as_u64).max()?;
+                Some((name.clone(), newest as u32))
+            })
+            .collect()
+    }
+
+    /// The library a class comes from, as the window says it, such as "robots v2"; none for the
+    /// model's own and the built-in classes.
+    pub fn library_words(&self, class: &str) -> Option<String> {
+        self.model.library_of(class).map(|linked| format!("{} v{}", linked.library.name, linked.library.version))
+    }
+
+    /// Each class of `paths` as the window names it where they appear together.
+    pub fn names_apart(&self, paths: &[impl AsRef<str>]) -> Vec<String> {
+        let paths: Vec<&str> = paths.iter().map(AsRef::as_ref).collect();
+        crate::libraries::names_apart(&self.model, &paths)
+    }
+
     /// What removing the class takes with it, as `remove_class` says: the classes deriving from
     /// it at any depth, and the instances of it or of them, each in file order.
     pub fn class_dependents(&self, name: &str) -> Dependents {
@@ -1637,7 +1724,7 @@ impl Workspace {
         })?;
         // What the window draws now, against the file as the step left it.
         let before = self.pending.as_ref().map_or(&self.model, |(_, model)| model);
-        let after = catalogue.call("read_model", json!({ "path": path })).ok().and_then(|read| crabsim_model::load(read["text"].as_str().unwrap_or_default()).ok());
+        let after = catalogue.call("read_model", json!({ "path": path })).ok().and_then(|read| crabsim_model::load_with_libraries(read["text"].as_str().unwrap_or_default(), &catalogue.library_places()).ok());
         let touched = after.map_or_else(Vec::new, |after| crate::history::touched(before, &after));
         Ok(Stepped { entries: History::from_json(&json!({ "entries": stepped[field] })).entries, touched })
     }

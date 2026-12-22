@@ -396,7 +396,7 @@ impl Operation for AnswerRequest {
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
         let library_used = match (&use_library, input.answer) {
             (Some(using), Answer::Accept) => {
-                crate::libraries::start_using(catalogue, &mut model, using)?;
+                crate::libraries::start_using(catalogue, &mut model, using, crate::libraries::STAYS_WAITING)?;
                 Some(using.clone())
             }
             _ => None,

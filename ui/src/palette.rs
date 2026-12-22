@@ -138,8 +138,9 @@ pub struct Placed<'a> {
 }
 
 /// Every entry: the results at shown time first, then the commands, the objects and the classes,
-/// the order the palette shows them in with nothing typed.
-pub fn entries(objects: &[Placed], classes: &[&str], results: Option<&Results>) -> Vec<Entry> {
+/// the order the palette shows them in with nothing typed. Each class is its path and the name
+/// that tells it apart (`libraries::names_apart`), found by the name and shown with the path.
+pub fn entries(objects: &[Placed], classes: &[(&str, &str)], results: Option<&Results>) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(results) = results {
         let id_of = |name: &str| objects.iter().find(|placed| placed.name == name).map(|placed| placed.id);
@@ -166,8 +167,9 @@ pub fn entries(objects: &[Placed], classes: &[&str], results: Option<&Results>) 
     for placed in objects {
         entries.push(Entry { kind: Kind::Object, title: placed.name.to_string(), detail: placed.class.to_string(), key: None, action: Action::Select(placed.id) });
     }
-    for class in classes {
-        entries.push(Entry { kind: Kind::Class, title: class.to_string(), detail: String::new(), key: None, action: Action::OpenClass(class.to_string()) });
+    for (path, name) in classes {
+        let detail = if path == name { String::new() } else { path.to_string() };
+        entries.push(Entry { kind: Kind::Class, title: name.to_string(), detail, key: None, action: Action::OpenClass(path.to_string()) });
     }
     entries
 }

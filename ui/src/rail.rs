@@ -3,7 +3,7 @@
 //! egui types, so it is tested without a window. `main.rs` draws them.
 //!
 //! The rail holds the places for finding things: the Study, the folder's Models, the Libraries
-//! of classes, MU classes and macros, the model's History, and Settings at its foot. Clicking the
+//! of classes, MU classes and code, with the macros, the model's History, and Settings at its foot. Clicking the
 //! open place's icon folds the panel, and the canvas takes the room.
 
 /// A place on the rail, each with a panel of its own.
@@ -36,7 +36,7 @@ impl Place {
         match self {
             Place::Study => "What the model must do, and where it stands.",
             Place::Models => "The folder's model files. Click one to open it.",
-            Place::Libraries => "Classes, MU classes and macros to build with. Drag a class onto the canvas.",
+            Place::Libraries => "This model's classes and code, crabsim's own and the libraries it uses. Drag a class onto the canvas.",
             Place::History => "The open model's changes, newest first, with who made each.",
             Place::Settings => "Theme, keys, and the agents holding or blocked from the folder's models.",
         }

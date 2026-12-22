@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const BUILT_IN_LIBRARY: &str = "crabsim";
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<GetLibrary>()]
+    vec![entry::<GetLibrary>(), entry::<UseLibrary>()]
 }
 
 /// The folder in crabsim's home holding the installed libraries, each `<name>/v<N>/`.
@@ -55,15 +55,19 @@ pub(crate) fn load_ran(connection: &rusqlite::Connection, text: &str) -> Result<
     crabsim_model::load_with_libraries(text, &places_of_store(connection))
 }
 
-/// Makes `model` use the library version a request accepted: copied into the models folder with
+/// What a refusal to use a version adds when a request asked for it.
+pub(crate) const STAYS_WAITING: &str = ". The request stays waiting";
+
+/// Makes `model` use a library version, as a request accepted or the user asks: copied into the models folder with
 /// what it builds on, then added to the model's `libraries`, or upgraded to from the version in
 /// use, its recorded moves rewriting the model. Refused, the model as it was, if the result has
-/// problems.
-pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crabsim_model::UseLibrary) -> Result<(), OperationError> {
+/// problems, the refusal ending with `after`.
+pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crabsim_model::UseLibrary, after: &str) -> Result<(), OperationError> {
     copy_into_folder(catalogue, &using.library, using.version)?;
     let places = places(catalogue);
     let mut changed = model.clone();
-    let done = if changed.library_version(&using.library).is_some() {
+    let upgrading = changed.library_version(&using.library).is_some();
+    let done = if upgrading {
         changed.upgrade(&using.library, using.version, &[], &places)
     } else {
         changed.use_library(&using.library, using.version, &[], &places)
@@ -71,18 +75,20 @@ pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crab
     let what = format!("using library `{}` version {}", using.library, using.version);
     match done {
         Ok(()) => {}
-        Err(crabsim_model::LibraryRefused::Problem(why)) => return Err(OperationError::invalid_input(format!("{what}: {why}. The request stays waiting"))),
+        Err(crabsim_model::LibraryRefused::Problem(why)) => return Err(OperationError::invalid_input(format!("{what}: {why}{after}"))),
         Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
             let said: Vec<String> = meetings.iter().map(crabsim_model::VersionsMeeting::message).collect();
+            // Only an upgrade rewrites what the versions moved, so writing the choice leaves it.
+            let moved = if upgrading { ", and rename by hand the classes the new version moved, which only an upgrade does for you" } else { "" };
             return Err(OperationError::invalid_input(format!(
-                "{what}, versions of a library would meet: {}. Choosing between them is the window's for now: the request stays waiting",
+                "{what}, versions of a library would meet: {}. crabsim can't ask which to use yet: write the version and the choice in the model file{moved}{after}",
                 said.join("; ")
             )));
         }
     }
     if let Err(problems) = crabsim_model::load_with_libraries(&changed.save(), &places) {
         let mut error = OperationError::invalid_model(&format!("the model {what}"), &problems);
-        error.message += ": the request stays waiting";
+        error.message += after;
         return Err(error);
     }
     *model = changed;
@@ -232,6 +238,10 @@ pub struct GetLibraryOutput {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// For the user alone: its versions installed, in order, so the window says when a newer one
+    /// is. An agent sees only what the model uses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed: Vec<u32>,
     /// Who brings it: none when the model names it in `libraries`, else the library building on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needed_by: Option<String>,
@@ -312,6 +322,7 @@ impl Operation for GetLibrary {
             library: linked.name_in_model.clone(),
             version: library.version.to_string(),
             description: library.description.clone(),
+            installed: if catalogue.source().is_user() { installed_versions(&places(catalogue), &library.name) } else { Vec::new() },
             needed_by: linked.needed_by.clone(),
             libraries: library.libraries.iter().map(|(library, version)| LibraryVersion { library: library.clone(), version: *version }).collect(),
             folders: library.all_folders().iter().map(|folder| format!("{}{}{folder}", linked.name_in_model, crabsim_model::PATH_SEPARATOR)).collect(),
@@ -319,6 +330,62 @@ impl Operation for GetLibrary {
             code: library.code.clone(),
             class,
         })
+    }
+}
+
+// --- use_library ---
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseLibraryInput {
+    /// The model file, in the models folder, such as `line.json`.
+    pub path: String,
+    /// The library's name.
+    pub library: String,
+    /// The version to use: later than the one the model uses, if it uses one.
+    pub version: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct UseLibraryOutput {
+    pub path: String,
+    /// SHA-256 of the file as saved.
+    pub file_hash: String,
+    pub library: String,
+    pub version: u32,
+    /// The version the model used before, for an upgrade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<u32>,
+}
+
+/// The user's own way to what an agent asks for with a request's `use_library`.
+pub struct UseLibrary;
+
+impl Operation for UseLibrary {
+    const NAME: &'static str = "use_library";
+    const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the models folder's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet. An agent asks for it with a request's `use_library`.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    const USER_ONLY: bool = true;
+    type Input = UseLibraryInput;
+    type Output = UseLibraryOutput;
+
+    fn run(catalogue: &Catalogue, input: UseLibraryInput) -> Result<UseLibraryOutput, OperationError> {
+        let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
+        let (file, text) = crate::model_files::read_file(catalogue, &input.path)?;
+        let mut model = load(catalogue, &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
+        let before = model.library_version(&input.library);
+        start_using(catalogue, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version }, "")?;
+        let edited = model.save();
+        std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        editing.record(&edited);
+        let wording = match before {
+            Some(before) => format!("upgrade the library {} from version {before} to {}", input.library, input.version),
+            None => format!("use the library {} version {}", input.library, input.version),
+        };
+        let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
+        crate::history::keep(catalogue, &editing, &input.path, change);
+        Ok(UseLibraryOutput { path: input.path, file_hash: crate::edit::hash(&edited), library: input.library, version: input.version, before })
     }
 }
 
@@ -353,6 +420,7 @@ fn built_in(class: Option<&str>) -> Result<GetLibraryOutput, OperationError> {
         library: BUILT_IN_LIBRARY.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         description: Some("crabsim's built-in classes, which every model may use and refine by their bare names".to_string()),
+        installed: Vec::new(),
         needed_by: None,
         libraries: Vec::new(),
         folders: Vec::new(),

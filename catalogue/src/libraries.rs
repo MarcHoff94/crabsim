@@ -147,6 +147,32 @@ pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Ed
     Ok((relative, true))
 }
 
+/// The file in a draft's folder recording the classes its class operations moved or renamed since
+/// the version it started from (spec issue 353, PR E6), which its `library.json` can't hold while
+/// it keeps that version's number: a JSON list of `{"from": …, "to": …}` by their paths, which
+/// publishing makes the new version's `moves`.
+pub(crate) const DRAFT_MOVES: &str = "moves.json";
+
+/// The moves the draft in `folder` recorded, none if it recorded none.
+pub(crate) fn draft_moves(folder: &Path) -> Vec<crabsim_model::Move> {
+    let text = std::fs::read_to_string(folder.join(DRAFT_MOVES)).unwrap_or_default();
+    let list: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+    list.iter()
+        .filter_map(|moved| Some(crabsim_model::Move { from: moved.get("from")?.as_str()?.to_string(), to: moved.get("to")?.as_str()?.to_string() }))
+        .collect()
+}
+
+/// The text of a draft's moves file holding `moves`: empty for none, which removes the file.
+pub(crate) fn draft_moves_text(moves: &[crabsim_model::Move]) -> String {
+    match moves.is_empty() {
+        true => String::new(),
+        false => {
+            let list: Vec<serde_json::Value> = moves.iter().map(|moved| serde_json::json!({ "from": moved.from, "to": moved.to })).collect();
+            serde_json::to_string_pretty(&list).expect("a list serialises") + "\n"
+        }
+    }
+}
+
 /// Whether a linked library's `folder` is a draft in the models folder.
 pub(crate) fn is_draft(catalogue: &Catalogue, folder: &Path) -> bool {
     folder.strip_prefix(catalogue.folder().root()).is_ok_and(|place| place.components().nth(2).is_some_and(|part| part.as_os_str() == DRAFTS_FOLDER))
@@ -407,8 +433,10 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
             return Err(OperationError::invalid_input(format!("the draft builds on `{dependency}` version {at}, which isn't published")));
         }
     }
+    // The version records the classes the draft moved since the version it started from, so a
+    // model upgrading follows them (spec issue 353, PR E6).
     library.version = version;
-    library.moves.clear();
+    library.moves = draft_moves(&folder);
     let sources = folder.join(name);
     let wasm = folder.join(format!("{name}.wasm"));
     let built = freeze(catalogue, library, sources.join("Cargo.toml").is_file().then_some(sources.as_path()), wasm.is_file().then_some(wasm.as_path()))?;

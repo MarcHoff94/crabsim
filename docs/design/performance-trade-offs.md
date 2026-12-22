@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A class change in a library draft writes the draft before reading the model (2026-12-22, ADR 0040 and 0041, spec issue 353 PR E6)
+- **Chosen:** a class operation given `library` writes the draft's `library.json` and then reads the model with it, as every reader finds drafts on disk, putting the old text back if the change is refused, rather than teaching the model crate to read a library held in memory. Undo looks up the other files of each step's group with one query per group.
+- **Cost:** one extra write of the draft (a few KB) per call and one more on a refusal; the model is read once as for any change. A step of undo costs one more small query. Not measured; nothing on the per-event path.
+- **Decided by** Claude, building #353's E6.
+
 ### Library imports compare whole folders, and a change with problems is read once more (2026-12-22, ADR 0040 and 0041, spec issues 339 PR A3 and 353 PR E4)
 - **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`draft_hash`), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
 - **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.

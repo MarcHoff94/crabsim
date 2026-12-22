@@ -382,6 +382,31 @@ fn a_change_that_would_add_a_problem_is_refused_and_one_that_mends_one_is_saved(
     assert!(view_of(&workspace).allows(Control::Init));
 }
 
+/// Marcus, 2026-12-22: crabsim must not let the user give a Drain a successor.
+#[test]
+fn no_gesture_gives_a_drain_a_successor() {
+    let folder = Folder::new("drain-successor");
+    folder.save("line.json", LINE);
+    // One that has such a connection already, written by hand or by an agent, gets no second.
+    folder.save("broken.json", BROKEN);
+    for path in ["line.json", "broken.json"] {
+        let mut workspace = folder.open(path);
+        let before = folder.text(path);
+        let view = view_of(&workspace);
+        let id = |name: &str| view.objects().iter().find(|object| object.name == name).unwrap().id;
+        assert_eq!(view.handle_of(id("Out")), None, "a Drain has no handle to drag from in {path}");
+
+        let refused = |what: &str, done: Result<(), String>| {
+            let why = done.expect_err(&format!("{what} in {path}"));
+            assert!(why.contains("Drain"), "{what} in {path} says why: {why}");
+        };
+        refused("a drag", workspace.connect("Out", "Work", false).map_err(|refusal| refusal.to_string()));
+        refused("a command", workspace.run_commands("connect Out > Work", None, (0.0, 0.0), false).map(|_| ()).map_err(|refusal| refusal.to_string()));
+        refused("making an object with a successor a Drain", workspace.set_class("In", "Drain", false).map_err(|refusal| refusal.to_string()));
+        assert_eq!(folder.text(path), before, "{path} is as it was");
+    }
+}
+
 #[test]
 fn a_value_that_cant_be_read_and_one_its_class_doesnt_have_can_be_taken_off() {
     let folder = Folder::new("take-off");

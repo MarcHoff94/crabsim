@@ -385,6 +385,9 @@ pub struct Form {
     /// For a value that is one of the model's names, such as a Source's MU class: each name. The
     /// one chosen is the first part's text.
     pub choices: Vec<String>,
+    /// How each of `choices` shows where that isn't the name itself: a class by its own name, or
+    /// as much of its path as tells it apart (ADR 0040).
+    pub choice_labels: Vec<String>,
     /// For a conveyor's path: its segments as rows of fields.
     pub path: Option<PathRows>,
     /// For a work plan, or a Source's own MU values: its steps as rows of fields.
@@ -407,6 +410,8 @@ pub struct Names {
     pub drains: Vec<String>,
     /// Its MU classes, which a Source makes.
     pub mu_classes: Vec<String>,
+    /// How each of `mu_classes` shows in a menu of them (`libraries::names_apart`).
+    pub mu_class_labels: Vec<String>,
     /// Every name a destination can be (ADR 0025): its object classes, then its instances.
     pub destinations: Vec<String>,
     /// The hook functions the models folder's code modules declare (spec issue 156, PR 4b).
@@ -862,7 +867,7 @@ impl Form {
                 form: Form::new("failure", Some(profile)),
             })
             .collect();
-        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The profiles as a model file writes them, each with its stream. An empty list is none at
@@ -1083,7 +1088,7 @@ impl Form {
         // An observer: its table of rows instead of parts, given by `Workspace::observe`.
         let observer = (attribute == "on_change").then(crate::observer::ObserverTable::default);
         let parts = if hook.is_some() || observer.is_some() { Vec::new() } else { parts };
-        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), path, plan, exits, time_rules, hook, observer }
+        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path, plan, exits, time_rules, hook, observer }
     }
 
     /// The fields for `attribute`, whatever it is: state notes need the `states` the object can be
@@ -1118,13 +1123,18 @@ impl Form {
                 }
                 form
             }
-            "mu_class" => Form { choices: names.mu_classes.to_vec(), ..Form::new(attribute, value) },
+            "mu_class" => Form { choices: names.mu_classes.to_vec(), choice_labels: names.mu_class_labels.to_vec(), ..Form::new(attribute, value) },
             // Each step's place is chosen from them.
             "work_plan" | "mu_values" => Form { choices: names.destinations.to_vec(), ..Form::new(attribute, value) },
             // Typed, completed from the names a destination can be.
             "detour" | "exits" => Form { choices: names.destinations.to_vec(), ..Form::new(attribute, value) },
             attribute => Form::new(attribute, value),
         }
+    }
+
+    /// How the choice `name` shows: its label, or the name itself without one.
+    pub fn choice_label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.choices.iter().position(|choice| choice == name).and_then(|at| self.choice_labels.get(at)).map_or(name, String::as_str)
     }
 
     /// The choices of a distribution strategy, from its value as a model file writes it: round
@@ -1161,7 +1171,7 @@ impl Form {
             functions: Vec::new(),
             objects: Vec::new(),
         };
-        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The fields for state notes: one per state the object can be in, labelled with the state and
@@ -1171,7 +1181,7 @@ impl Form {
             .iter()
             .map(|state| part(state.label(), value.and_then(|notes| notes.get(state.name())).and_then(Value::as_str).unwrap_or_default()))
             .collect();
-        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
     }
 
     /// The states a state notes form has a field for.
@@ -1477,7 +1487,7 @@ impl Form {
             return self.value().ok() == given.value().ok() && self.value().is_ok();
         }
         // The names offered aren't part of the value.
-        *self == Form { choices: self.choices.clone(), ..Form::new(&self.attribute, value) }
+        *self == Form { choices: self.choices.clone(), choice_labels: self.choice_labels.clone(), ..Form::new(&self.attribute, value) }
     }
 }
 

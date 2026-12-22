@@ -19,6 +19,6 @@ section: architecture
 
 ## Code locations
 - `src/simulation_run.rs` SimulationRun · `src/model.rs` ModelDescription · `src/event.rs` events · `src/report.rs` occurrences and state · `src/statistics.rs` · `src/figures.rs` · `src/locations.rs` · `src/routing.rs` · `src/distribution.rs` · `src/rules.rs` · `src/watch.rs` · `src/decisions.rs` · `src/hooks.rs` · `src/live_session.rs` · `src/picture.rs` · `src/time.rs` · `src/demo.rs`
-- `model/src/`: `lib.rs` (Model, Problem, load), `read.rs`, `check.rs`, `write.rs`, `build.rs`, `warn.rs`, `overlap.rs`, `bounds.rs`, `path.rs`, `rules.rs`, `code.rs`, `expect.rs`, `agree.rs`, `decisions.rs`, `schema.rs`; `cli/src/main.rs`; `models/demo.json`, `models/model-file.schema.json`
+- `model/src/`: `lib.rs` (Model, Problem, load), `read.rs`, `check.rs`, `write.rs`, `form.rs` (the order of keys, `fixed_form`), `sketch.rs` (`Model::sketch`, what a view draws of a model with problems), `build.rs`, `warn.rs`, `overlap.rs`, `bounds.rs`, `path.rs`, `rules.rs`, `code.rs`, `expect.rs`, `agree.rs`, `decisions.rs`, `schema.rs`; `cli/src/main.rs`; `models/demo.json`, `models/model-file.schema.json`
 - `src/materialflow_objects/`: `model_object.rs`, `flows.rs`, `interruptions.rs`, `source.rs`, `station.rs`, `multi_station.rs`, `buffer.rs`, `drain.rs`, `conveyor.rs`, `cross.rs`
 - `ui/src/`: `main.rs`, `view.rs`, `workspace.rs`, `inspector.rs`, `status.rs`, `chat.rs` and the rest; `chat/src/`, `code-host/src/`, `guest/src/`

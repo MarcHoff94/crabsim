@@ -29,13 +29,14 @@ fn a_loose_match_finds_letters_in_order_and_ranks_a_beginning_first() {
 #[test]
 fn every_object_class_and_command_is_found_by_its_name() {
     let objects = placed(&line());
-    let all = entries(&objects, &["Station", "Fast station"], None);
+    let all = entries(&objects, &[("Station", "Station"), ("Welding/Fast station", "Fast station")], None);
     let first = |typed: &str| &all[ranked(&all, typed)[0]];
 
     let mill = first("mill");
     assert_eq!((mill.kind, &mill.action, mill.detail.as_str()), (Kind::Object, &Action::Select(2), "Station"));
     let class = first("fast st");
-    assert_eq!((class.kind, &class.action), (Kind::Class, &Action::OpenClass("Fast station".to_string())));
+    assert_eq!((class.kind, &class.action), (Kind::Class, &Action::OpenClass("Welding/Fast station".to_string())));
+    assert_eq!(class.detail, "Welding/Fast station", "its path beside its own name");
     let start = first("start");
     assert_eq!((start.kind, &start.action, start.key), (Kind::Command, &Action::Do(Command::StartOrHalt), Some("Space")));
     let open = first("open a model");
@@ -59,7 +60,7 @@ fn a_command_shows_its_key_and_is_found_by_it() {
 #[test]
 fn with_nothing_typed_the_palette_lists_the_first_entries_and_at_most_twelve() {
     let objects = placed(&line());
-    let all = entries(&objects, &["Station"], None);
+    let all = entries(&objects, &[("Station", "Station")], None);
     assert_eq!(ranked(&all, ""), (0..SHOWN).collect::<Vec<_>>());
     assert_eq!(all[0].kind, Kind::Command, "without a run, the commands first");
     assert!(ranked(&all, "a").len() <= SHOWN);

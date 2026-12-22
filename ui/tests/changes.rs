@@ -1,6 +1,6 @@
 //! Picking up changes to the open model: an agent's edit becomes a new model for the window, a file
-//! written outside crabsim is marked and can be adopted, and a file that now has problems shows them
-//! while the model open keeps running. Whether the window rebuilds at once or on Reset is the view
+//! written outside crabsim is marked and can be adopted, and a file that now has problems is a change
+//! like any other (`problems.rs`). Whether the window rebuilds at once or on Reset is the view
 //! state's to say. No window, as in the other UI tests.
 
 mod common;
@@ -63,7 +63,7 @@ fn open(folder: &Folder, path: &str) -> Workspace {
 
 fn add_spare(agent: &Catalogue) {
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a spare drain", "doing": "adding it" })).unwrap();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Spare", "class": "Drain" }] })).unwrap();
+    agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] })).unwrap();
 }
 
 #[test]
@@ -106,25 +106,26 @@ fn a_file_written_again_unchanged_is_no_change() {
 }
 
 #[test]
-fn a_file_that_now_has_problems_shows_them_and_the_model_keeps_running() {
+fn a_file_that_now_has_problems_waits_as_any_change_does() {
     let folder = Folder::new("broken");
     let mut workspace = open(&folder, "line.json");
     folder.write_by_hand("line.json", BROKEN);
-    assert_eq!(workspace.check(), Some(ModelChange::NowHasProblems));
-    assert!(!workspace.has_pending());
+    assert_eq!(workspace.check(), Some(ModelChange::Changed));
+    assert!(workspace.has_pending());
     assert_eq!(workspace.opened(), Some("line.json"));
-    assert_eq!(workspace.description().object_count(), 3, "the model in use stays");
-    let report = workspace.problems().expect("its problems are shown");
-    assert_eq!(report.path, "line.json");
-    assert!(report.problems.iter().any(|problem| problem.contains("Nowhere")), "{:?}", report.problems);
+    assert_eq!(workspace.description().object_count(), 3, "the model in use stays until the window uses the new one");
     assert_eq!(workspace.check(), None, "reported once");
     std::thread::sleep(std::time::Duration::from_millis(20));
     folder.write_by_hand("line.json", BROKEN);
     assert_eq!(workspace.check(), None, "written again with the same problems, so nothing new");
+    workspace.apply_pending();
+    assert_eq!(workspace.description().object_count(), 1);
+    assert!(workspace.flaws().is_some_and(|flaws| flaws.issues.iter().any(|issue| issue.message.contains("Nowhere"))), "{:?}", workspace.flaws());
 
     folder.write_by_hand("line.json", LINE);
-    assert_eq!(workspace.check(), Some(ModelChange::Changed), "fixed, it can be used again");
-    assert_eq!(workspace.problems(), None);
+    assert_eq!(workspace.check(), Some(ModelChange::Changed), "fixed, it can be run again");
+    workspace.apply_pending();
+    assert_eq!(workspace.flaws(), None);
 }
 
 #[test]
@@ -135,7 +136,7 @@ fn a_file_changed_outside_crabsim_is_marked_until_adopted() {
     folder.write_by_hand("line.json", &LINE.replace("\"8\"", "\"9\""));
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     assert!(workspace.changed_outside(), "written past crabsim");
-    let refused = folder.agent().call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Spare", "class": "Drain" }] }));
+    let refused = folder.agent().call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] }));
     assert!(refused.is_err(), "agents can't change it until it's adopted");
 
     workspace.adopt().unwrap();

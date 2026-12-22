@@ -336,7 +336,7 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
 }
 
 /// A distribution strategy as the engine takes it.
-fn distribution_rule(strategy: &crate::DistributionStrategy, ids: &HashMap<&str, u32>) -> DistributionRule {
+pub(crate) fn distribution_rule(strategy: &crate::DistributionStrategy, ids: &HashMap<&str, u32>) -> DistributionRule {
     match strategy {
         crate::DistributionStrategy::RoundRobin => DistributionRule::RoundRobin,
         crate::DistributionStrategy::Weighted(weighted) => {

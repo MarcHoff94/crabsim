@@ -83,8 +83,7 @@ impl Who {
     }
 
     fn change_to(&self, description: &str) -> Result<Value, Value> {
-        self.catalogue
-            .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_model_description", "description": description }] }))
+        common::edit(&self.catalogue, json!({ "path": "line.json", "changes": [{ "change": "set_model_description", "description": description }] }))
             .map_err(|error| error.to_json())
     }
 
@@ -168,7 +167,32 @@ fn every_change_an_agent_makes_needs_a_claim_and_the_users_never_do() {
     let agent = folder.agent();
     let text = crabsim_model::load(LINE).unwrap().save();
     for (name, input) in [
-        ("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_model_description", "description": "x" }] })),
+        // The change operations an agent has (spec issue 353, PR E4).
+        ("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Station" }] })),
+        ("remove_instances", json!({ "path": "line.json", "names": ["Work"] })),
+        ("rename_instance", json!({ "path": "line.json", "name": "Work", "to": "Press" })),
+        ("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 1, "y": 1 } }] })),
+        ("change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "Buffer" }] })),
+        ("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "process_time", "value": "9" }] })),
+        ("connect", json!({ "path": "line.json", "connections": [{ "from": "In", "to": "Out" }] })),
+        ("disconnect", json!({ "path": "line.json", "connections": [{ "from": "In", "to": "Work" }] })),
+        ("set_connection", json!({ "path": "line.json", "from": "In", "to": "Work", "description": "x" })),
+        ("set_model_description", json!({ "path": "line.json", "description": "x" })),
+        ("add_classes", json!({ "path": "line.json", "classes": [{ "name": "Mill", "parent": "Station" }] })),
+        ("remove_classes", json!({ "path": "line.json", "names": ["Mill"] })),
+        ("rename_class", json!({ "path": "line.json", "name": "Mill", "to": "Lathe" })),
+        ("set_parent", json!({ "path": "line.json", "classes": [{ "name": "Mill", "parent": "Buffer" }] })),
+        ("set_class_values", json!({ "path": "line.json", "values": [{ "name": "Station", "attribute": "process_time", "value": "9" }] })),
+        ("add_folder", json!({ "path": "line.json", "folder": "Cells" })),
+        ("move_to_folder", json!({ "path": "line.json", "names": ["Mill"], "folder": "Cells" })),
+        ("add_request", json!({ "path": "line.json", "reason": "x", "drafts": [{ "text": "Out.throughput_per_hour since start >= 1/h" }] })),
+        ("revise_request", json!({ "path": "line.json", "id": "r1", "reason": "y" })),
+        ("withdraw_request", json!({ "path": "line.json", "id": "r1" })),
+        ("add_draft", json!({ "path": "line.json", "request": "r1", "draft": { "text": "Out.throughput_per_hour since start >= 1/h" } })),
+        ("set_draft", json!({ "path": "line.json", "request": "r1", "id": "e1", "draft": { "text": "Out.throughput_per_hour since start >= 2/h" } })),
+        ("remove_draft", json!({ "path": "line.json", "request": "r1", "id": "e1" })),
+        ("set_stage_settings", json!({ "path": "line.json", "stage": "verification", "length": "1d" })),
+        ("run_commands", json!({ "path": "line.json", "commands": "set Work.process_time 9" })),
         ("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })),
         ("write_model", json!({ "path": "new.json", "text": text })),
         ("delete_model", json!({ "path": "line.json" })),
@@ -333,8 +357,7 @@ fn a_conflict_over_the_expected_hash_is_the_one_refusal_to_read_again() {
     user.change_to("the user's").unwrap();
     user.ok("release_model", json!({ "path": "line.json" }));
     let change = |expected: &str| {
-        a.catalogue
-            .call("edit_model", json!({ "path": "line.json", "expected_hash": expected, "changes": [{ "change": "set_model_description", "description": "the agent's" }] }))
+        common::edit(&a.catalogue, json!({ "path": "line.json", "expected_hash": expected, "changes": [{ "change": "set_model_description", "description": "the agent's" }] }))
             .map_err(|error| error.to_json())
     };
     let conflict = change(&read).unwrap_err();

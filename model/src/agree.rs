@@ -161,31 +161,111 @@ pub struct Request {
     /// The user's answers and the notes of what changed since, oldest first.
     pub thread: Vec<Said>,
     pub state: RequestState,
-    /// A module of the agent's own model's code the request asks the user to publish as a
-    /// version of a library, which accepting it does (spec issue 156, PR 3b-3).
+    /// What the request asks the user to publish as a version of a library, which accepting it
+    /// does: a module of the agent's own model's code (spec issue 156, PR 3b-3), or the model's
+    /// draft of the library (ADR 0040).
     pub publish: Option<Publish>,
     /// A library version the request asks the user to have the model use, adding it or moving
     /// to it from the version in use, which accepting the request does (ADR 0040, spec issue
     /// 339, PR A1).
     pub use_library: Option<UseLibrary>,
+    /// A library the agent asks the right to edit, in its model's draft of it, for as long as
+    /// it holds the model's claim, which accepting the request grants (ADR 0040, spec issue 339,
+    /// PR A2).
+    pub grant: Option<Grant>,
+    /// Libraries the agent asks the user to import into crabsim, from a `.crablib` or a folder
+    /// in the models folder, with its choice for each clash, which accepting the request does
+    /// (ADR 0040, spec issue 339, PR A3).
+    pub import_library: Option<ImportLibrary>,
 }
 
-// Publishing a module of a model's own code as a version of a library that every model may
-// name (spec issue 156, PR 3b-3): frozen in `code/lib/<library>/v<version>/` once accepted.
-// Plain comments, since its schema is in get_status's tool, whose size is budgeted.
+// Publishing a version of a library that every model may name, frozen once accepted: a module
+// of the model's own code as the library's code (spec issue 156, PR 3b-3), or without `module`
+// the model's draft of the library (ADR 0040, spec issue 339, PR A2b). Plain comments, since its
+// schema is in get_status's tool, whose size is budgeted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Publish {
-    pub module: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     pub library: String,
     pub version: u32,
 }
 
 // Using a library at a version (ADR 0040): added to the model's `libraries`, or upgraded to from
-// the version it uses, its recorded moves rewriting the model. Plain comments, as `Publish`'s.
+// the version it uses, its recorded moves rewriting the model. `versions` answers where versions
+// of a library would then meet, by library: a version to use, or `"keep"` for every one (spec
+// issue 339, PR A3). Plain comments, as `Publish`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct UseLibrary {
     pub library: String,
     pub version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<String, crate::MeetingChoice>,
+}
+
+impl UseLibrary {
+    /// Using `library` at `version` with nothing answered where versions meet.
+    pub fn new(library: impl Into<String>, version: u32) -> UseLibrary {
+        UseLibrary { library: library.into(), version, versions: BTreeMap::new() }
+    }
+
+    /// Its `versions` as the answers using and upgrading take.
+    pub fn answers(&self) -> Vec<crate::MeetingAnswer> {
+        self.versions.iter().map(|(library, choice)| crate::MeetingAnswer { library: library.clone(), choice: *choice }).collect()
+    }
+}
+
+// Importing the libraries of a `.crablib`, or of a folder, in the models folder into crabsim's
+// home (ADR 0040, spec issue 339, PR A3), with a choice for each version installed already with
+// other content. Plain comments, as `Publish`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct ImportLibrary {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<ClashChoice>,
+}
+
+// A version an import brings that is installed already with other content, and what to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClashChoice {
+    pub library: String,
+    pub version: u32,
+    pub choice: ClashAnswer,
+}
+
+// What to do where an imported version is installed already with other content (ADR 0040):
+// install the imported one too, as the library's next free version, what it brings naming it
+// there; install it in place of the installed one; or keep the installed one, and what the
+// import brings uses it. Plain comments, as `Publish`'s, so the schema is a plain list of names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClashAnswer {
+    KeepBoth,
+    Replace,
+    UseExisting,
+}
+
+impl ClashAnswer {
+    /// As a request's file writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ClashAnswer::KeepBoth => "keep_both",
+            ClashAnswer::Replace => "replace",
+            ClashAnswer::UseExisting => "use_existing",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<ClashAnswer> {
+        [ClashAnswer::KeepBoth, ClashAnswer::Replace, ClashAnswer::UseExisting].into_iter().find(|answer| answer.name() == name)
+    }
+}
+
+// The right to edit a library's draft for the model (ADR 0040), held with the agent's claim.
+// Plain comments, as `Publish`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Grant {
+    pub library: String,
 }
 
 /// Whom a waiting request waits for.

@@ -74,7 +74,7 @@ fn a_store_of_the_second_version_gains_build_and_agent_and_keeps_its_runs() {
     write_models(&folder);
     let run = {
         let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
-        catalogue.call("start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string()
+        common::call(&catalogue, "start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string()
     };
     {
         let store = rusqlite::Connection::open(folder.join(".crabsim/results.sqlite")).unwrap();
@@ -85,7 +85,7 @@ fn a_store_of_the_second_version_gains_build_and_agent_and_keeps_its_runs() {
     assert_eq!(results["crabsim_build"], "unknown", "a run from before builds were recorded");
     assert_eq!(results["agent"], "unknown");
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 14, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings, experiments, code's modules, performance and log lines, and the libraries runs used");
+    assert_eq!(version["rows"][0][0], 16, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings, experiments, code's modules, performance and log lines, the libraries and library drafts runs used, and quick runs");
     assert!(catalogue.call("query_results", json!({ "sql": "SELECT COUNT(*) FROM failure_profiles" })).is_ok());
 }
 
@@ -127,7 +127,7 @@ fn an_agent_forgets_only_the_runs_its_own_session_started() {
     let setup = Setup::agent("forget-own");
     write_models(&setup.folder);
     let other = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
-    let theirs = other.call("start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string();
+    let theirs = common::call(&other, "start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string();
     let mine = setup.ok("start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 }))["run"].as_str().unwrap().to_string();
 
     let refused = setup.err("forget_run", json!({ "run": theirs }));

@@ -259,6 +259,13 @@ pub struct RunResultsOutput {
     pub observations: u32,
     /// A run without randomness, no object failing (ADR 0030).
     pub deterministic: bool,
+    /// A quick run, of a model not validated since its last change (start_run's `quick`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
+    /// The libraries it ran from the model's drafts of them rather than published versions
+    /// (ADR 0040): results of a draft, which may have changed since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<String>,
     /// Who started it: mcp or cli.
     pub source: String,
     pub crabsim_version: String,
@@ -349,7 +356,7 @@ impl Operation for RunResults {
         let connection = store.connection();
         let run = connection
             .query_row(
-                "SELECT label, state, model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, source, crabsim_version, started, finished, coalesce(crabsim_build, 'unknown'), coalesce(agent, 'unknown'), deterministic FROM runs WHERE number = ?1",
+                "SELECT label, state, model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, source, crabsim_version, started, finished, coalesce(crabsim_build, 'unknown'), coalesce(agent, 'unknown'), deterministic, quick FROM runs WHERE number = ?1",
                 [number],
                 |row| {
                     Ok((
@@ -369,12 +376,13 @@ impl Operation for RunResults {
                         row.get::<_, String>(13)?,
                         row.get::<_, String>(14)?,
                         row.get::<_, bool>(15)?,
+                        row.get::<_, bool>(16)?,
                     ))
                 },
             )
             .optional()?
             .ok_or_else(|| OperationError::not_found(format!("there is no run `{id}` in the results store")))?;
-        let (label, state, model_path, model_text, model_hash, seed, length, warm_up, observations, source, version, started, finished, build, agent, deterministic) = run;
+        let (label, state, model_path, model_text, model_hash, seed, length, warm_up, observations, source, version, started, finished, build, agent, deterministic, quick) = run;
         let state = catalogue.jobs_status(&id).unwrap_or(RunState::from_name(&state));
 
         let mut statement =
@@ -437,7 +445,7 @@ impl Operation for RunResults {
             }
             if class.is_empty() {
                 // A chosen object with no figures, as when every observation failed.
-                let model = crate::libraries::load(catalogue, &model_text).ok();
+                let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).ok();
                 if let Some(index) = model.as_ref().and_then(|model| model.instances.iter().position(|instance| &instance.name == name)) {
                     let model = model.as_ref().expect("loaded above");
                     class = model.instances[index].class.clone();
@@ -469,6 +477,10 @@ impl Operation for RunResults {
         let expectations = crate::expectations::verdicts(connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
         let findings = crate::findings::of_runs(connection, std::slice::from_ref(&id))?;
         let bottleneck = if deciding { crate::bottleneck::likely_in(connection, &id, &model_text)?.0 } else { None };
+        let drafts: Vec<String> = connection
+            .prepare("SELECT library FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL ORDER BY library")?
+            .query_map([&id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
         Ok(RunResultsOutput {
             bottleneck,
             run: id,
@@ -481,6 +493,8 @@ impl Operation for RunResults {
             warm_up: format_time_exact(SimTime::from_secs_f64(warm_up)),
             observations,
             deterministic,
+            quick,
+            drafts,
             source,
             crabsim_version: version,
             crabsim_build: build,
@@ -509,8 +523,8 @@ pub(crate) fn choose_objects(
     classes: Option<&[String]>,
 ) -> Result<Vec<(String, Why)>, OperationError> {
     let mut chosen: Vec<(String, Why)> = Vec::new();
-    let read_back = || crate::libraries::load_ran(connection, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
-    let instances = crate::libraries::load_ran(connection, model_text).map_or(0, |model| model.instances.len());
+    let read_back = || crate::libraries::load_ran(connection, id, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
+    let instances = crate::libraries::load_ran(connection, id, model_text).map_or(0, |model| model.instances.len());
     if objects.is_none() && classes.is_none() && instances <= SMALL_MODEL {
         chosen.extend(read_back()?.instances.iter().map(|instance| (instance.name.clone(), Why::All)));
     } else if objects.is_none() && classes.is_none() {

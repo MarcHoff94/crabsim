@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 14;
+const TABLES_VERSION: i64 = 16;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS runs (
     checked_change INTEGER,
     expectations TEXT,
     experiment TEXT,
-    variant TEXT
+    variant TEXT,
+    quick INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS observations (
     run TEXT NOT NULL,
@@ -124,7 +125,9 @@ CREATE TABLE IF NOT EXISTS run_libraries (
     run TEXT NOT NULL,
     library TEXT NOT NULL,
     version INTEGER NOT NULL,
-    needed_by TEXT
+    needed_by TEXT,
+    draft_file TEXT,
+    draft_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS run_libraries_by_run ON run_libraries (run);
 CREATE TABLE IF NOT EXISTS performance (
@@ -251,6 +254,17 @@ impl Store {
         // Version 5 had failure profiles without their time basis and achieved availability.
         if version == 5 {
             transaction.execute_batch("ALTER TABLE failure_profiles ADD COLUMN time_basis TEXT; ALTER TABLE failure_profiles ADD COLUMN availability REAL")?;
+        }
+        // Version 14 kept no library drafts a run used (ADR 0040, spec issue 339, PR A2).
+        if version == 14 {
+            transaction.execute_batch("ALTER TABLE run_libraries ADD COLUMN draft_file TEXT; ALTER TABLE run_libraries ADD COLUMN draft_hash TEXT")?;
+        }
+        // Versions before 16 had no quick runs (spec issue 353, PR E5).
+        if (1..=15).contains(&version) {
+            let has: bool = transaction.query_row("SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'quick'", [], |row| row.get(0))?;
+            if !has {
+                transaction.execute_batch("ALTER TABLE runs ADD COLUMN quick INTEGER NOT NULL DEFAULT 0")?;
+            }
         }
         transaction.pragma_update(None, "user_version", TABLES_VERSION)?;
         transaction.commit()?;

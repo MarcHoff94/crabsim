@@ -12,6 +12,8 @@
 //! picks up what they saved through `check`, as it does an agent's change.
 
 use crate::editing::{ActRefusal, EditAction, Editors};
+pub use crate::flaws::Issue;
+use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::status::{LineEdit, SettingsEdit, Syntax};
@@ -27,6 +29,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// How long the window waits before it reads a file again that isn't JSON, which it may have read
+/// while something was writing it.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// How often the window looks whether the code of a model with problems changed.
+const CODE_LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Where the window saves a model's code log, in the models folder.
 pub const LOGS_FOLDER: &str = "logs";
 
@@ -34,7 +43,7 @@ pub const LOGS_FOLDER: &str = "logs";
 /// program has it without the repository.
 const DEMO: &str = include_str!("../../models/demo.json");
 
-/// One class in the Classes panel, as a tree by inheritance.
+/// One class of the model, with where it is in the tree by inheritance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassEntry {
     pub name: String,
@@ -45,22 +54,6 @@ pub struct ClassEntry {
     pub built_in: bool,
     /// An MU class, which a Source makes MUs of and which isn't placed (ADR 0021).
     pub mu: bool,
-}
-
-/// One thing Validate found: a problem, which stops the model running, or a warning, which can
-/// run but is probably a mistake.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Issue {
-    pub warning: bool,
-    /// Where it is in the file, such as `/instances/3/attributes/process_time`.
-    pub pointer: String,
-    /// The instance or class it's about.
-    pub name: Option<String>,
-    pub message: String,
-    /// The instance it's about, by id in the open model, when it's about one.
-    pub instance: Option<u32>,
-    /// The class it's about, when it's about one.
-    pub class: Option<String>,
 }
 
 /// Which of a connection's two places.
@@ -149,22 +142,29 @@ pub struct ModelEntry {
     pub problems: usize,
 }
 
-/// Why a model chosen can't run: `describe_model`'s summary of it, and every problem.
+/// A model file that can't be read at all, such as one that was deleted, and why.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProblemReport {
+pub struct Unread {
     pub path: String,
-    pub summary: Vec<String>,
-    /// Each as `pointer "name": message`, in file order.
-    pub problems: Vec<String>,
+    pub why: String,
+}
+
+/// A model file as the window read it: laid out to draw, as its file has it, and what is wrong
+/// with it when it has problems, `description` then being only for drawing, never to be run.
+struct Loaded {
+    description: ModelDescription,
+    model: Model,
+    flaws: Option<Flaws>,
 }
 
 /// What changed in the open model file since it was last read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelChange {
-    /// It is a different model now, waiting to be used: see `apply_pending`.
+    /// It is a different model now, which may have problems, waiting to be used: see
+    /// `apply_pending`.
     Changed,
-    /// It has problems now, so it can't be used, and the model in use stays.
-    NowHasProblems,
+    /// It can't be read any more, such as when it was deleted, and the model in use stays.
+    CantBeRead,
 }
 
 /// Where an instance's value of an attribute comes from.
@@ -265,10 +265,18 @@ pub struct Workspace {
     /// Why there is no folder when one was asked for.
     banner: Option<String>,
     models: Vec<ModelEntry>,
-    /// The model the window runs, laid out. Empty until one is opened.
+    /// The model the window draws and, without problems, runs, laid out. Empty until one is
+    /// opened.
     description: ModelDescription,
     /// The same model as its file has it, with its classes and connections, for building.
     model: Model,
+    /// What is wrong with it, for a model with problems, which isn't run (ADR 0041).
+    flaws: Option<Flaws>,
+    /// The stamp of the open model's code its problems were read with (`code_stamp`), and when
+    /// it was last looked at: building a module can mend a problem without the file changing.
+    code_read: Option<(u64, std::time::Instant)>,
+    /// The lines the last rename couldn't be carried into, until the window says so.
+    not_renamed: Vec<String>,
     /// The names its decisions are worded with (ADR 0030's decision record), worked out the first
     /// time an MU's decisions are shown.
     decision_names: std::sync::OnceLock<crabsim_model::DecisionNames>,
@@ -277,8 +285,8 @@ pub struct Workspace {
     /// The open file as last read.
     read: Option<Read>,
     /// The open file's model since it changed, not used yet.
-    pending: Option<(ModelDescription, Model)>,
-    problems: Option<ProblemReport>,
+    pending: Option<Loaded>,
+    unread: Option<Unread>,
     seed: u64,
     /// How long the measuring periods of runs are, a setting of runs rather than of the model.
     measuring_period: SimTime,
@@ -360,17 +368,26 @@ impl Workspace {
     /// The workspace on `models`, a models folder, with no model open yet. A folder another window
     /// has, or that can't be opened, leaves the workspace empty, with a banner saying why.
     pub fn open(models: &Path) -> Workspace {
+        Workspace::open_with(Settings::new(models, Source::Ui))
+    }
+
+    /// As `open`, with the catalogue's settings given, such as another crabsim home for tests.
+    pub fn open_with(settings: Settings) -> Workspace {
+        let models = settings.models.clone();
         let mut workspace = Workspace {
             catalogue: None,
             banner: None,
             models: Vec::new(),
             description: ModelDescription::new(),
             model: Model::default(),
+            flaws: None,
+            code_read: None,
+            not_renamed: Vec::new(),
             decision_names: std::sync::OnceLock::new(),
             opened: None,
             read: None,
             pending: None,
-            problems: None,
+            unread: None,
             seed: 0,
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
@@ -380,7 +397,7 @@ impl Workspace {
             rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
         };
-        match Catalogue::open(Settings::new(models, Source::Ui)) {
+        match Catalogue::open(settings) {
             Ok(catalogue) => {
                 workspace.catalogue = Some(std::sync::Arc::new(catalogue));
                 workspace.refresh();
@@ -433,44 +450,70 @@ impl Workspace {
     /// Lists the folder's model files again.
     pub fn refresh(&mut self) {
         let Some(catalogue) = &self.catalogue else { return };
-        let listed = match catalogue.call("list_models", json!({})) {
+        let listed = match catalogue.call("list_models", json!({ "with_problems": true })) {
             Ok(listed) => listed,
             Err(error) => {
                 self.banner = Some(format!("The model files can't be listed: {error}"));
                 return;
             }
         };
-        self.models = strings(&listed["models"])
+        self.models = listed["problems"]
+            .as_array()
             .into_iter()
-            .map(|path| {
-                let problems = catalogue
-                    .call("validate_model", json!({ "path": path }))
-                    .map_or(1, |checked| checked["problems"].as_array().map_or(0, Vec::len));
-                ModelEntry { path, problems }
-            })
+            .flatten()
+            .map(|entry| ModelEntry { path: entry["path"].as_str().unwrap_or_default().to_string(), problems: entry["problems"].as_u64().unwrap_or_default() as usize })
             .collect();
     }
 
-    /// Opens the model at `path` to run, laid out. One with problems isn't opened: they are kept
-    /// for the window to show, and the model open before stays. Returns whether it opened.
+    /// Opens the model at `path`, laid out. One with problems opens too, drawn as far as it can be
+    /// read, and can be edited but not run (`flaws`). A file that can't be read at all isn't
+    /// opened: why is kept for the window to show, and the model open before stays. Returns
+    /// whether it opened.
     pub fn open_model(&mut self, path: &str) -> bool {
-        match self.load(path) {
-            Some((description, model, read)) => {
-                self.description = description;
-                self.model = model;
-                self.decision_names = std::sync::OnceLock::new();
-                self.opened = Some(path.to_string());
-                self.read = Some(read);
-                self.pending = None;
-                self.problems = None;
-                // Opening a model verifies it, if it wasn't verified as it is (ADR 0030).
-                if !self.model.checks_of(crabsim_model::CheckStage::Verification).is_empty() {
-                    let _ = self.check_stage("verification");
-                }
-                true
-            }
-            None => false,
+        let Some((loaded, read)) = self.load(path) else { return false };
+        self.opened = Some(path.to_string());
+        self.read = Some(read);
+        self.pending = None;
+        self.unread = None;
+        self.use_loaded(loaded);
+        // Opening a model verifies it, if it wasn't verified as it is (ADR 0030).
+        if self.flaws.is_none() && !self.model.checks_of(crabsim_model::CheckStage::Verification).is_empty() {
+            let _ = self.check_stage("verification");
         }
+        true
+    }
+
+    fn use_loaded(&mut self, loaded: Loaded) {
+        self.description = loaded.description;
+        self.model = loaded.model;
+        self.flaws = loaded.flaws;
+        self.decision_names = std::sync::OnceLock::new();
+    }
+
+    /// What is wrong with the model the window draws, `None` for one that can run.
+    pub fn flaws(&self) -> Option<&Flaws> {
+        self.flaws.as_ref()
+    }
+
+    /// How many problems the open model file has as it is now, which during a run may be a later
+    /// one than the run's.
+    pub fn problem_count(&self) -> usize {
+        self.latest_flaws().map_or(0, |flaws| flaws.issues.len())
+    }
+
+    /// The open file's flaws as it is now, waiting to be used or in use.
+    fn latest_flaws(&self) -> Option<&Flaws> {
+        self.pending.as_ref().map_or(self.flaws.as_ref(), |loaded| loaded.flaws.as_ref())
+    }
+
+    /// The open file's model as it is now, waiting to be used or in use.
+    fn latest(&self) -> &Model {
+        self.pending.as_ref().map_or(&self.model, |loaded| &loaded.model)
+    }
+
+    /// The lines the last rename couldn't be carried into, since crabsim can't read them, once.
+    pub fn take_not_renamed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.not_renamed)
     }
 
     // ---------- Stages and agreeing (ADR 0030) ----------
@@ -612,8 +655,7 @@ impl Workspace {
     /// How many of the open model's requests wait for the user's answer, from the model file as
     /// the window last read it, so the top bar says so without reading the status.
     pub fn waiting_for_user(&self) -> usize {
-        let model = self.pending.as_ref().map_or(&self.model, |(_, model)| model);
-        model.requests.iter().filter(|request| request.waiting_for() == Some(crabsim_model::WaitingFor::User)).count()
+        self.latest().requests.iter().filter(|request| request.waiting_for() == Some(crabsim_model::WaitingFor::User)).count()
     }
 
     /// Waits for the checks and runs this window started, for tests.
@@ -623,22 +665,29 @@ impl Workspace {
         }
     }
 
-    /// The model file at `path`, laid out, as its file has it, and what was read, or none with its
-    /// problems kept.
-    fn load(&mut self, path: &str) -> Option<(ModelDescription, Model, Read)> {
+    /// The model file at `path`, laid out, with what is wrong with it, and what was read. None if it
+    /// can't be read at all, why being kept.
+    fn load(&mut self, path: &str) -> Option<(Loaded, Read)> {
         let catalogue = self.catalogue.as_ref()?;
-        let stamp = catalogue.folder().model_file(path).ok().and_then(|file| stamp_of(&file));
-        let read = match catalogue.call("read_model", json!({ "path": path })) {
+        let stamp = || catalogue.folder().model_file(path).ok().and_then(|file| stamp_of(&file));
+        let mut stamped = stamp();
+        let mut read = catalogue.call("read_model", json!({ "path": path }));
+        // A file read while something writes it isn't JSON for that moment: it gets one more look.
+        if read.as_ref().is_ok_and(|read| serde_json::from_str::<Value>(read["text"].as_str().unwrap_or_default()).is_err()) {
+            std::thread::sleep(READ_AGAIN);
+            stamped = stamp();
+            read = catalogue.call("read_model", json!({ "path": path }));
+        }
+        let read = match read {
             Ok(read) => read,
             Err(error) => {
-                // The window's font has no arrow, so a connection's name reads "In to Mill" there.
-                self.problems = Some(ProblemReport { path: path.to_string(), summary: Vec::new(), problems: vec![error.to_string()] });
+                self.unread = Some(Unread { path: path.to_string(), why: error.to_string() });
                 return None;
             }
         };
         let text = read["text"].as_str().unwrap_or_default();
         let known = Read {
-            stamp,
+            stamp: stamped,
             hash: read["file_hash"].as_str().unwrap_or_default().to_string(),
             model_hash: read["model_hash"].as_str().map(str::to_owned),
             changed_outside: read["changed_outside"] == true,
@@ -646,52 +695,92 @@ impl Workspace {
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
-        let built = crabsim_model::load(text).and_then(|model| model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()).map(|description| (description, model)));
-        match built {
-            Ok((mut description, model)) => {
-                lay_out(&mut description);
-                Some((description, model, known))
-            }
-            Err(problems) => {
-                let summary = catalogue.call("describe_model", json!({ "path": path })).map_or_else(|error| vec![error.to_string()], |summary| summarise(&summary));
-                self.problems = Some(ProblemReport { path: path.to_string(), summary, problems: problems.iter().map(|problem| problem.to_string().replace(" → ", " to ")).collect() });
-                // What was read is kept, so the same broken file isn't reported again.
-                if self.opened.as_deref() == Some(path) {
-                    self.read = Some(known);
-                }
-                None
+        let (model, mut problems) = crabsim_model::load_with_libraries_what_can_be_read(text, &catalogue.library_places(Some(path)));
+        let not_json = serde_json::from_str::<Value>(text).is_err();
+        let mut built = None;
+        if problems.is_empty() {
+            match model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()) {
+                Ok(description) => built = Some(description),
+                Err(found) => problems = found,
             }
         }
+        let (mut description, flaws) = match built {
+            Some(description) => (description, None),
+            None => {
+                let sketch = model.sketch();
+                (sketch.description, Some(Flaws { not_json, ..Flaws::new(&problems, &model, sketch.placeholders, sketch.connections) }))
+            }
+        };
+        lay_out(&mut description);
+        // The list says the same as the model open, without counting every file again.
+        let count = flaws.as_ref().map_or(0, |flaws| flaws.issues.len());
+        if let Some(entry) = self.models.iter_mut().find(|entry| entry.path == path) {
+            entry.problems = count;
+        }
+        Some((Loaded { description, model, flaws }, known))
     }
 
     /// Whether the open model file changed since it was last read: cheap when it didn't, since it
-    /// compares the file's size and modified time first. A different model waits in `pending`
-    /// until the window uses it with `apply_pending`. Each change is reported once.
+    /// compares the file's size and modified time first. A different model, which may have
+    /// problems, waits in `pending` until the window uses it with `apply_pending`. Each change is
+    /// reported once.
     pub fn check(&mut self) -> Option<ModelChange> {
         let path = self.opened.clone()?;
         let file = self.watched_file()?;
         let stamp = stamp_of(&file);
+        let code_changed = self.its_code_changed();
         let read = self.read.as_mut()?;
-        if stamp.is_some() && read.stamp == stamp {
+        // A file gone, said once, waits to come back.
+        if (stamp.is_some() || read.hash.is_empty()) && read.stamp == stamp && !code_changed {
             return None;
         }
         read.stamp = stamp;
         let hash = self.catalogue.as_ref()?.call("read_model", json!({ "path": path })).ok().and_then(|read| read["file_hash"].as_str().map(str::to_string));
-        if hash.as_deref() == Some(self.read.as_ref()?.hash.as_str()) {
+        if !code_changed && hash.as_deref() == Some(self.read.as_ref()?.hash.as_str()) {
             return None;
         }
         match self.load(&path) {
-            Some((description, model, read)) => {
+            Some((loaded, read)) => {
+                // Its code changed but not what is wrong with it: there is nothing new to draw.
+                let same = code_changed && self.read.as_ref().is_some_and(|known| known.hash == read.hash) && self.latest_flaws() == loaded.flaws.as_ref();
                 self.read = Some(read);
-                self.pending = Some((description, model));
-                self.problems = None;
+                self.unread = None;
+                if same {
+                    return None;
+                }
+                self.pending = Some(loaded);
                 Some(ModelChange::Changed)
             }
             None => {
-                self.pending = None;
-                Some(ModelChange::NowHasProblems)
+                self.read.as_mut()?.hash = String::new();
+                Some(ModelChange::CantBeRead)
             }
         }
+    }
+
+    /// Whether the code of an open model with problems changed since it was last read, looked at
+    /// once a second: a module built mends a problem without the model file changing.
+    fn its_code_changed(&mut self) -> bool {
+        if self.latest_flaws().is_none() {
+            self.code_read = None;
+            return false;
+        }
+        let known = match &self.code_read {
+            Some((_, at)) if at.elapsed() < CODE_LOOKED_AT => return false,
+            Some((known, _)) => Some(*known),
+            None => None,
+        };
+        let now = self.code_stamp();
+        self.code_read = Some((now, std::time::Instant::now()));
+        known.is_some_and(|known| known != now)
+    }
+
+    /// The folders of code the window may watch for changes while the open model has problems: a
+    /// module built there can mend one.
+    pub fn watched_code(&self) -> Vec<PathBuf> {
+        let (Some(catalogue), Some(opened), Some(_)) = (self.catalogue.as_ref(), self.opened.as_deref(), self.latest_flaws()) else { return Vec::new() };
+        let root = catalogue.folder().root();
+        vec![root.join(crabsim_model::CODE_FOLDER), root.join(crabsim_model::model_code_folder(opened))]
     }
 
     /// The open model file's hash as last read, which changes with every change to it.
@@ -713,11 +802,9 @@ impl Workspace {
     /// Uses the changed model: `description` and `session` give it from now on. Gives the
     /// instances the change touched, by name, which the window lights up (spec issue 174, PR 2).
     pub fn apply_pending(&mut self) -> Vec<String> {
-        let Some((description, model)) = self.pending.take() else { return Vec::new() };
-        let touched = crate::history::touched(&self.model, &model);
-        self.description = description;
-        self.model = model;
-        self.decision_names = std::sync::OnceLock::new();
+        let Some(loaded) = self.pending.take() else { return Vec::new() };
+        let touched = crate::history::touched(&self.model, &loaded.model);
+        self.use_loaded(loaded);
         touched
     }
 
@@ -864,8 +951,9 @@ impl Workspace {
         let path = self.opened.clone().ok_or(Refusal::NoModel)?;
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         let read = catalogue.call("read_model", json!({ "path": path })).map_err(|error| Refusal::Invalid(error.to_string()))?;
-        let model = crabsim_model::load(read["text"].as_str().unwrap_or_default()).map_err(|_| Refusal::Invalid(format!("{path} has problems now")))?;
-        let in_file = model.to_description();
+        // As far as it can be read: a model with problems is moved about as any other.
+        let (model, _) = crabsim_model::load_with_libraries_what_can_be_read(read["text"].as_str().unwrap_or_default(), &catalogue.library_places(Some(&path)));
+        let in_file = model.sketch().description;
         // The window draws a conveyor from its centre, and a file places it where its path starts.
         let move_to = |name: &str, to: Position| {
             let placed = model.instances.iter().position(|instance| instance.name == name).map_or(to, |index| model.position_drawn_at(index, to));
@@ -935,35 +1023,19 @@ impl Workspace {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let validated = catalogue.call("validate_model", json!({ "path": path })).map_err(|error| error.to_string())?;
         let issues = |key: &str, warning: bool| -> Vec<Issue> {
-            validated[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|found| {
-                    let pointer = found["pointer"].as_str().unwrap_or_default().to_string();
-                    let mut parts = pointer.split('/').skip(1);
-                    let (list, index) = (parts.next(), parts.next().and_then(|index| index.parse::<usize>().ok()));
-                    let instance = match (list, index) {
-                        (Some("instances"), Some(index)) if index < self.model.instances.len() => Some(index as u32),
-                        _ => None,
-                    };
-                    let class = match (list, index) {
-                        (Some("classes"), Some(index)) => self.model.classes.get(index).map(|class| class.name.clone()),
-                        _ => None,
-                    };
-                    Issue {
-                        warning,
-                        pointer,
-                        name: found["name"].as_str().map(|name| name.replace(" \u{2192} ", " to ")),
-                        message: found["message"].as_str().unwrap_or_default().replace(" \u{2192} ", " to "),
-                        instance,
-                        class,
-                    }
-                })
-                .collect()
+            let found = validated[key].as_array().into_iter().flatten();
+            found.map(|found| Issue::new(warning, found["pointer"].as_str().unwrap_or_default(), found["name"].as_str(), found["message"].as_str().unwrap_or_default(), self.latest())).collect()
         };
         let mut found = issues("problems", false);
         found.extend(issues("warnings", true));
+        // During a run the file may be a later model than the one drawn, whose ids are others.
+        if let Some(pending) = &self.pending {
+            for issue in &mut found {
+                let drawn = |id: u32| self.model.instances.iter().position(|instance| instance.name == pending.model.instances[id as usize].name).map(|index| index as u32);
+                issue.instance = issue.instance.and_then(drawn);
+                issue.connection = issue.connection.and_then(|(from, to)| Some((drawn(from)?, drawn(to)?)));
+            }
+        }
         Ok(found)
     }
 
@@ -1079,9 +1151,11 @@ impl Workspace {
 
     /// The names the inspector's forms offer: Drains, MU classes and destinations.
     pub fn names(&self) -> crate::attributes::Names {
+        let mu_classes = self.mu_classes();
         crate::attributes::Names {
             drains: self.drains(),
-            mu_classes: self.mu_classes(),
+            mu_class_labels: self.names_apart(&mu_classes),
+            mu_classes,
             destinations: self.destinations(),
             functions: self.code_functions(),
             instances: self.model.instances.iter().map(|instance| instance.name.clone()).collect(),
@@ -1183,6 +1257,8 @@ impl Workspace {
             folders.push(root.join(crabsim_model::model_code_folder(model)));
         }
         folders.extend(std::fs::read_dir(code.join(crabsim_model::LIBRARIES)).into_iter().flatten().flatten().map(|entry| entry.path()));
+        // The copies of the libraries the model uses, each with its code in a folder of its name.
+        folders.extend(self.model.linked.iter().map(|linked| linked.folder.clone()));
         for folder in folders {
             folder.hash(&mut hasher);
             let mut entries: Vec<PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
@@ -1505,6 +1581,18 @@ impl Workspace {
         self.edit(changes, None, take_over)
     }
 
+    /// Makes the instance one of `class`, such as one whose own class doesn't exist, its own values
+    /// staying as they are.
+    pub fn set_class(&mut self, instance: &str, class: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "set_class", "name": instance, "class": class }), take_over)
+    }
+
+    /// Derives the class from another one, such as one whose own parent doesn't exist, its own
+    /// values staying as they are.
+    pub fn set_parent(&mut self, class: &str, parent: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "set_parent", "name": class, "parent": parent }), take_over)
+    }
+
     /// Renames the instance, and its connections with it.
     pub fn rename_instance(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
         self.change(json!({ "change": "rename_instance", "name": name, "to": to }), take_over)
@@ -1530,6 +1618,83 @@ impl Workspace {
     /// Renames the class, and every class and instance naming it.
     pub fn rename_class(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
         self.change(json!({ "change": "rename_class", "name": name, "to": to }), take_over)
+    }
+
+    // ---------- Libraries and folders (ADR 0040, spec issue 339, F3) ----------
+
+    /// Adds an empty folder for the model's own classes, by its path, which the file keeps.
+    pub fn add_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "add_folder", "folder": folder }), take_over)
+    }
+
+    /// Removes a folder of the model's own that nothing is in.
+    pub fn remove_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "remove_folder", "folder": folder }), take_over)
+    }
+
+    /// Renames the class to the path `to`, as moving it to another folder is (ADR 0040): every
+    /// line naming it follows, and the folder it left stays, though nothing may be in it now.
+    pub fn move_class(&mut self, class: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
+        let mut changes = vec![json!({ "change": "rename_class", "name": class, "to": to })];
+        if let Some(left) = crabsim_model::folder_of(class) {
+            let below = format!("{left}{}", crabsim_model::PATH_SEPARATOR);
+            let alone = !self.model.own_classes().any(|other| other.name != class && other.name.starts_with(&below));
+            // A kept folder in it names it already.
+            let named = self.model.folders().iter().any(|folder| folder.starts_with(&below)) || to.starts_with(&below);
+            if alone && !named {
+                changes.push(json!({ "change": "add_folder", "folder": left }));
+            }
+        }
+        self.edit(changes, None, take_over)
+    }
+
+    /// Renames the folder to the path `to`, with every class and folder in it; the folder it was
+    /// in stays.
+    pub fn move_folder(&mut self, folder: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "rename_folder", "folder": folder, "to": to }), take_over)
+    }
+
+    /// Copies a class of a library the model uses into the model, unlinked, with the classes of
+    /// that library it derives from. Its path in the model is its path in the library.
+    pub fn copy_into_model(&mut self, class: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change(json!({ "change": "copy_library_class", "name": class }), take_over)
+    }
+
+    /// Moves the model to a later version of a library it uses, the moves the versions recorded
+    /// rewriting what it names (`use_library`).
+    pub fn upgrade_library(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        let path = self.opened.clone().ok_or(Refusal::NoModel)?;
+        let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
+        catalogue.set_take_over(take_over);
+        let used = catalogue.call("use_library", json!({ "path": path, "library": library, "version": version }));
+        catalogue.set_take_over(false);
+        used.map(|_| ()).map_err(refusal_of)
+    }
+
+    /// The newest version installed of each library the model itself names, through `get_library`.
+    pub fn newest_libraries(&self) -> std::collections::HashMap<String, u32> {
+        let (Some(path), Some(catalogue)) = (self.opened.as_deref(), self.catalogue.as_ref()) else { return Default::default() };
+        self.model
+            .libraries
+            .iter()
+            .filter_map(|(name, _)| {
+                let library = catalogue.call("get_library", json!({ "path": path, "library": name })).ok()?;
+                let newest = library["installed"].as_array()?.iter().filter_map(Value::as_u64).max()?;
+                Some((name.clone(), newest as u32))
+            })
+            .collect()
+    }
+
+    /// The library a class comes from, as the window says it, such as "robots v2"; none for the
+    /// model's own and the built-in classes.
+    pub fn library_words(&self, class: &str) -> Option<String> {
+        self.model.library_of(class).map(|linked| format!("{} v{}", linked.library.name, linked.library.version))
+    }
+
+    /// Each class of `paths` as the window names it where they appear together.
+    pub fn names_apart(&self, paths: &[impl AsRef<str>]) -> Vec<String> {
+        let paths: Vec<&str> = paths.iter().map(AsRef::as_ref).collect();
+        crate::libraries::names_apart(&self.model, &paths)
     }
 
     /// What removing the class takes with it, as `remove_class` says: the classes deriving from
@@ -1597,7 +1762,9 @@ impl Workspace {
         catalogue.set_take_over(take_over);
         let changed = catalogue.call("edit_model", input);
         catalogue.set_take_over(false);
-        changed.map(|_| ()).map_err(refusal_of)
+        let changed = changed.map_err(refusal_of)?;
+        self.not_renamed = changed["not_renamed"].as_array().into_iter().flatten().filter_map(|line| line["text"].as_str().map(str::to_string)).collect();
+        Ok(())
     }
 
     // ---------- Undo and redo ----------
@@ -1636,8 +1803,8 @@ impl Workspace {
             _ => Refusal::Invalid(error.to_string()),
         })?;
         // What the window draws now, against the file as the step left it.
-        let before = self.pending.as_ref().map_or(&self.model, |(_, model)| model);
-        let after = catalogue.call("read_model", json!({ "path": path })).ok().and_then(|read| crabsim_model::load(read["text"].as_str().unwrap_or_default()).ok());
+        let before = self.latest();
+        let after = catalogue.call("read_model", json!({ "path": path })).ok().map(|read| crabsim_model::load_with_libraries_what_can_be_read(read["text"].as_str().unwrap_or_default(), &catalogue.library_places(Some(&path))).0);
         let touched = after.map_or_else(Vec::new, |after| crate::history::touched(before, &after));
         Ok(Stepped { entries: History::from_json(&json!({ "entries": stepped[field] })).entries, touched })
     }
@@ -1723,14 +1890,10 @@ impl Workspace {
         self.opened.as_deref()
     }
 
-    /// Why the model last chosen can't run, until one that can is opened.
-    pub fn problems(&self) -> Option<&ProblemReport> {
-        self.problems.as_ref()
-    }
-
-    /// Puts the problems away.
-    pub fn dismiss_problems(&mut self) {
-        self.problems = None;
+    /// The model file last chosen that couldn't be read, or the open one if it can't be read any
+    /// more, once.
+    pub fn take_unread(&mut self) -> Option<Unread> {
+        self.unread.take()
     }
 
     /// The model the window runs, with every object placed. Empty until one is opened.
@@ -1757,9 +1920,10 @@ impl Workspace {
         self.measuring_period = length;
     }
 
-    /// A live session on the model open, with the seed and measuring period, on `clock`.
+    /// A live session on the model open, with the seed and measuring period, on `clock`. A model
+    /// with problems is never run, so its session is on an empty one.
     pub fn session<C: Clock>(&self, clock: C) -> LiveSession {
-        let model = self.description.clone();
+        let model = if self.flaws.is_some() { ModelDescription::new() } else { self.description.clone() };
         let (seed, period) = (self.seed, self.measuring_period);
         LiveSession::new(
             move || {
@@ -1805,22 +1969,6 @@ fn with_json(path: &str) -> String {
 
 fn strings(list: &Value) -> Vec<String> {
     list.as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_string)).collect()
-}
-
-/// `describe_model`'s summary as short lines: size, Sources, Drains, and what is wrong with the flow.
-fn summarise(summary: &Value) -> Vec<String> {
-    let count = |what: &Value| what["count"].as_u64().unwrap_or_default();
-    let names = |what: &Value| strings(&what["names"]).join(", ");
-    let mut lines = vec![format!("{} instances", summary["instances"].as_u64().unwrap_or_default())];
-    for (label, key) in [("Sources", "sources"), ("Drains", "drains"), ("Nothing reaches", "unreachable"), ("Dead ends", "dead_ends")] {
-        let part = &summary[key];
-        if count(part) > 0 {
-            let more = count(part).saturating_sub(part["names"].as_array().map_or(0, |names| names.len() as u64));
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            lines.push(format!("{label}: {}{more}", names(part)));
-        }
-    }
-    lines
 }
 
 /// Each conveyor's path in `model` as the view draws it (spec issue 141), relative to its centre,

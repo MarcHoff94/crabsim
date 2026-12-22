@@ -1407,6 +1407,10 @@ pub struct RunCommandsOutput {
     /// What the commands removed beyond what they named, such as a removed instance's
     /// connections.
     pub also_removed: crate::edit::AlsoRemoved,
+    /// Whether the model is valid now.
+    pub valid: bool,
+    /// How many problems it has now: validate_model gives them.
+    pub problems: usize,
     /// For an agent, while nothing is agreed about the model and no request waits: what to do
     /// next, which is to read get_status and propose a request.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1415,7 +1419,7 @@ pub struct RunCommandsOutput {
 
 impl Operation for RunCommands {
     const NAME: &'static str = "run_commands";
-    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one edit_model batch, all or nothing. The line is `commands`, or `file`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) with one command a line, removed once the model is written. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [between exponential|constant|erlang <k>] [on working time] or add failure <profile> to <a> every <8h> repair <2:00> [on working time] (a constant repair time; the time between failures exponential unless between gives its shape, its mean following from the availability, or every gives it whole with its mean in place of the availability; on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for edit_model.";
+    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one step, all or nothing, saving the model even with problems, which its answer counts as the change operations' do. The line is `commands`, or `file`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) with one command a line, removed once the model is written. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [between exponential|constant|erlang <k>] [on working time] or add failure <profile> to <a> every <8h> repair <2:00> [on working time] (a constant repair time; the time between failures exponential unless between gives its shape, its mean following from the availability, or every gives it whole with its mean in place of the availability; on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for the change operations.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = RunCommandsInput;
@@ -1438,7 +1442,8 @@ fn commands_of_draft(text: &str) -> String {
 /// `run_commands` on the line `commands`.
 fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> Result<RunCommandsOutput, OperationError> {
     let (_, text) = read_file(catalogue, &input.path)?;
-    let model = crate::libraries::load(catalogue, &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
+    // A file with problems is read as far as it can be (spec issue 353).
+    let model = crate::edit::start_of(catalogue, &input.path, &text, "run_commands")?.read;
     let macros = crate::macros::Held::open(catalogue)?.macros.iter().map(|r#macro| (r#macro.name.clone(), r#macro.commands.clone())).collect();
     let context = Context { selected: input.selected, at: input.at.map(|[x, y]| (x, y)), macros };
     let planned = match parse(commands, &model, &context).map_err(OperationError::invalid_input)? {
@@ -1454,7 +1459,8 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
                 }
                 MacroCommand::Keep { .. } => return Err(OperationError::invalid_input("keeping a macro is the user's own: ask the user to keep it")),
             }
-            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), next: None });
+            let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().map_or(0, |problems| problems.len());
+            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), valid: problems == 0, problems, next: None });
         }
         Parsed::Sequence(_) => {
             return Err(OperationError::invalid_input("that macro also holds commands for the window, such as goto: run its model changes alone, or the macro in the window"));
@@ -1479,7 +1485,11 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
     }
     // The history words the line as it was typed, macros filled in.
     let wording = crate::edit::shortened(&planned.iter().map(|command| command.command.as_str()).collect::<Vec<_>>().join("; "), changes.len());
-    let edited = crate::edit::edit(catalogue, crate::edit::Batch { path: input.path, changes, expected_hash: input.expected_hash }, Some(wording)).map_err(|mut error| {
+    // Saved whatever problems it leaves, as the change operations are, but in the window
+    // (spec issue 353, PR E4); each change labelled as edit_model's, which `name_commands` reads.
+    let labelled = changes.into_iter().enumerate().map(|(place, change)| (format!("changes/{place} ({})", change.kind()), change)).collect();
+    let target = crate::edit::ChangeTarget { path: &input.path, expected_hash: input.expected_hash.as_deref(), operation: "run_commands" };
+    let edited = crate::edit::change_file(catalogue, target, labelled, Some(wording), catalogue.change_rule(), false).map_err(|mut error| {
         error.message = name_commands(&error.message, &from_command, &planned);
         for problem in &mut error.problems {
             if let Some(change) = &problem.change {
@@ -1493,12 +1503,14 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
         crate::macros::Held::open(catalogue)?.ran(&run);
     }
     Ok(RunCommandsOutput {
-        path: edited.path,
+        path: input.path,
         file_hash: edited.file_hash,
         commands: planned.len(),
         placed: planned.iter().filter_map(|command| command.placed.clone()).collect(),
         notes: planned.iter().flat_map(|command| command.notes.clone()).collect(),
-        also_removed: edited.also_removed,
+        also_removed: edited.also,
+        valid: edited.problems.is_empty(),
+        problems: edited.problems.len(),
         next: edited.next,
     })
 }

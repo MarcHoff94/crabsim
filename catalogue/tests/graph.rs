@@ -677,11 +677,15 @@ fn the_class_tree_below_one_class_can_name_the_instances() {
 // ---------- query_model: refusals, and a run's model ----------
 
 #[test]
-fn a_query_on_a_model_with_problems_or_an_unknown_name_is_refused() {
+fn a_query_on_a_model_with_problems_answers_from_what_can_be_read_and_an_unknown_name_is_refused() {
     let setup = setup("query-refused");
-    let broken = setup.err("query_model", json!({ "path": "broken.json", "query": { "kind": "neighbours", "name": "In" } }));
-    assert_eq!(broken["kind"], "invalid_model");
-    assert_eq!(broken["problems"].as_array().unwrap().len(), 3);
+    // A structure question answers, saying how many problems the model has (spec issue 353, PR E2);
+    // one following MUs by class is refused with them.
+    let broken = setup.ok("query_model", json!({ "path": "broken.json", "query": { "kind": "neighbours", "name": "In" } }));
+    assert_eq!(broken["model_problems"], 3, "{broken}");
+    let by_class = setup.err("query_model", json!({ "path": "broken.json", "query": { "kind": "distribution", "name": "In" } }));
+    assert_eq!(by_class["kind"], "invalid_model");
+    assert_eq!(by_class["problems"].as_array().unwrap().len(), 3);
     let unknown = setup.err("query_model", json!({ "path": "branch.json", "query": { "kind": "upstream", "name": "P9" } }));
     assert_eq!(unknown["kind"], "not_found");
     assert!(unknown["message"].as_str().unwrap().contains("P9"), "{unknown}");

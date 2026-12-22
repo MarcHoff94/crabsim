@@ -1,10 +1,13 @@
 //! Renaming a class in a model held in memory (ADR 0040, spec issue 339, PR M3): every place
 //! that names it, as the catalogue's `rename_class` does in a file. Linking a library prefixes its
 //! classes' paths with its name, and upgrading applies the moves its versions recorded, so both
-//! rename classes this way.
+//! rename classes this way. [`rename_in_file`] does it in a file's JSON, whatever its problems
+//! (ADR 0041).
 
 use crate::rules::{Line, TimeLine};
-use crate::{Attributes, Choose, DistributionStrategy, Model, RequestState, UnloadChoose, WorkStep};
+use crate::{Attributes, Choose, DistributionStrategy, Model, RequestState, UnloadChoose, WorkStep, PATH_SEPARATOR};
+use serde_json::Value;
+use std::collections::HashSet;
 
 /// Renames `from` to `to` where `name` is it.
 fn rename(name: &mut String, from: &str, to: &str) {
@@ -98,13 +101,7 @@ impl Model {
         }
         let rename_line = |text: &mut String| {
             let Ok(check) = crate::expect::Check::parse(text) else { return };
-            let renamed = check.renamed(from, to, true);
-            let renamed = match (mu_class, renamed) {
-                (true, Some(renamed)) => Some(renamed.renamed_mu_class(from, to).unwrap_or(renamed)),
-                (true, None) => check.renamed_mu_class(from, to),
-                (false, renamed) => renamed,
-            };
-            if let Some(renamed) = renamed {
+            if let Some(renamed) = renamed_check(&check, from, to, true, mu_class) {
                 *text = renamed.text();
             }
         };
@@ -171,5 +168,265 @@ impl Model {
         for instance in &mut self.instances {
             instance.attributes.rename_module(from, to);
         }
+    }
+}
+
+/// What [`rename_in_file`] renames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    Instance,
+    /// A class or MU class of the file's own, by its path.
+    Class,
+    /// A folder of the file's own classes, with every class and folder in it.
+    Folder,
+}
+
+/// A line a rename couldn't be carried into, because crabsim can't read it, though it seems to
+/// name the thing renamed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NotRenamed {
+    /// A JSON Pointer to the line.
+    pub pointer: String,
+    pub text: String,
+}
+
+/// Renames `from` to `to` in a model file's or library file's JSON, whatever its problems
+/// (ADR 0041): its own name, and every value and line naming it, as [`Model::rename_class`] does in
+/// a model held in memory. An answered request's drafts are its record and stay as they were.
+/// Whatever doesn't have the shape of a file is left alone, and so is a line crabsim can't read,
+/// which is given back when it holds the name.
+///
+/// Whether there is such a thing, whether `to` is free and sound, and whether a folder is still
+/// kept that only `from` named, is the caller's to look after. Of several things called `from`, which is a
+/// problem of its own, the first is renamed, and what names them follows it, as a view draws
+/// their connections at the first.
+pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> Vec<NotRenamed> {
+    if from == to {
+        return Vec::new();
+    }
+    let pairs = match what {
+        Renamed::Folder => rename_folder(file, from, to),
+        _ => {
+            let list = if what == Renamed::Instance { "instances" } else { "classes" };
+            if let Some(name) = items(file, list).filter_map(|(_, item)| item.get_mut("name")).find(|name| *name == from) {
+                *name = to.into();
+            }
+            vec![(from.to_string(), to.to_string())]
+        }
+    };
+    let class = what != Renamed::Instance;
+    // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless an
+    // instance has the name, which the line is then about.
+    let instances: HashSet<String> = items(file, "instances").filter_map(|(_, instance)| Some(instance.get("name")?.as_str()?.to_owned())).collect();
+    let mut renaming = FileRenaming { pairs: &pairs, class, instances, folder: (what == Renamed::Folder).then_some(from), not_renamed: Vec::new() };
+    if class {
+        for (_, owner) in items(file, "classes") {
+            renaming.value(owner.get_mut("parent"));
+        }
+        for (_, owner) in items(file, "instances") {
+            renaming.value(owner.get_mut("class"));
+        }
+    } else {
+        for (_, connection) in items(file, "connections") {
+            renaming.value(connection.get_mut("from"));
+            renaming.value(connection.get_mut("to"));
+        }
+    }
+    for list in ["classes", "instances"] {
+        for (index, owner) in items(file, list) {
+            if let Some(attributes) = owner.get_mut("attributes") {
+                renaming.attributes(attributes, &format!("/{list}/{index}/attributes"));
+            }
+        }
+    }
+    for (index, request) in items(file, "requests") {
+        if matches!(request.get("state").and_then(Value::as_str), Some("accepted" | "declined")) {
+            continue;
+        }
+        for (place, draft) in items(request, "drafts") {
+            renaming.expectation(draft, &format!("/requests/{index}/drafts/{place}"));
+        }
+    }
+    for (index, expectation) in items(file, "expectations") {
+        renaming.expectation(expectation, &format!("/expectations/{index}"));
+    }
+    renaming.not_renamed
+}
+
+/// The items of the list `key` in `owner`, by place, none if it isn't one.
+fn items<'v>(owner: &'v mut Value, key: &str) -> impl Iterator<Item = (usize, &'v mut Value)> {
+    owner.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().enumerate()
+}
+
+/// Renames the folder in every class's path and every folder kept, giving each class's old path
+/// and new one, in an order in which none is renamed twice.
+fn rename_folder(file: &mut Value, from: &str, to: &str) -> Vec<(String, String)> {
+    let moved = |path: &str| path.strip_prefix(from)?.strip_prefix(PATH_SEPARATOR).map(|rest| format!("{to}{PATH_SEPARATOR}{rest}"));
+    let mut pairs = Vec::new();
+    for (_, class) in items(file, "classes") {
+        if let Some(name) = class.get_mut("name")
+            && let Some((old, new)) = name.as_str().and_then(|path| Some((path.to_owned(), moved(path)?)))
+        {
+            *name = new.clone().into();
+            pairs.push((old, new));
+        }
+    }
+    for (_, folder) in items(file, "folders") {
+        if let Some(new) = folder.as_str().and_then(|path| if path == from { Some(to.to_owned()) } else { moved(path) }) {
+            *folder = new.into();
+        }
+    }
+    // A folder moved into itself or out again gives one class the path another had: that other
+    // one goes first.
+    pairs.sort_by_key(|(old, _)| old.len());
+    if to.len() > from.len() {
+        pairs.reverse();
+    }
+    pairs
+}
+
+/// Whether `text` seems to name `name`: it holds it, whatever spaces it is written with, with no
+/// letter or digit right before or after.
+fn seems_to_name(text: &str, name: &str) -> bool {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    !name.is_empty()
+        && text.match_indices(&name).any(|(at, _)| {
+            // A folder's name with its `/` goes on into the class's own.
+            edge(text[..at].chars().next_back()) && (name.ends_with(PATH_SEPARATOR) || edge(text[at + name.len()..].chars().next()))
+        })
+}
+
+/// A rename on its way through a file.
+struct FileRenaming<'r> {
+    /// Each old name and its new one.
+    pairs: &'r [(String, String)],
+    /// Classes, rather than an instance.
+    class: bool,
+    /// The names of the file's instances.
+    instances: HashSet<String>,
+    /// The folder renamed, if one is.
+    folder: Option<&'r str>,
+    not_renamed: Vec<NotRenamed>,
+}
+
+impl FileRenaming<'_> {
+    /// Renames a value that is a name as a whole.
+    fn value(&self, value: Option<&mut Value>) {
+        if let Some(value) = value
+            && let Some((_, to)) = value.as_str().and_then(|name| self.pairs.iter().find(|(from, _)| from == name))
+        {
+            *value = to.as_str().into();
+        }
+    }
+
+    fn values(&self, list: Option<&mut Value>) {
+        for value in list.and_then(Value::as_array_mut).into_iter().flatten() {
+            self.value(Some(value));
+        }
+    }
+
+    /// Renames in a line, which `renamed` reads and renames one name in: the line's new text, if
+    /// it named it, or `Err` for a line that can't be read.
+    fn line(&mut self, value: &mut Value, pointer: impl FnOnce() -> String, renamed: impl Fn(&str, &str, &str) -> Result<Option<String>, ()>) {
+        let Some(mut text) = value.as_str().map(str::to_owned) else { return };
+        let mut changed = false;
+        for (from, to) in self.pairs {
+            match renamed(&text, from, to) {
+                Ok(None) => {}
+                Ok(Some(new)) => {
+                    text = new;
+                    changed = true;
+                }
+                Err(()) => {
+                    let named = match self.folder {
+                        Some(folder) => seems_to_name(&text, &format!("{folder}{PATH_SEPARATOR}")),
+                        None => seems_to_name(&text, from),
+                    };
+                    if named {
+                        self.not_renamed.push(NotRenamed { pointer: pointer(), text });
+                    }
+                    return;
+                }
+            }
+        }
+        if changed {
+            *value = text.into();
+        }
+    }
+
+    fn work_plan(&self, plan: Option<&mut Value>) {
+        for step in plan.and_then(Value::as_array_mut).into_iter().flatten() {
+            self.value(step.get_mut("at"));
+        }
+    }
+
+    fn attributes(&mut self, attributes: &mut Value, pointer: &str) {
+        // Where MUs go: an instance or a class.
+        self.value(attributes.get_mut("detour"));
+        self.work_plan(attributes.get_mut("work_plan"));
+        self.work_plan(attributes.get_mut("mu_values").and_then(|values| values.get_mut("work_plan")));
+        for side in attributes.get_mut("exits").and_then(Value::as_object_mut).into_iter().flat_map(|exits| exits.values_mut()) {
+            self.values(Some(side));
+        }
+        if self.class {
+            self.value(attributes.get_mut("mu_class"));
+            self.value(attributes.get_mut("main").and_then(|main| main.get_mut("class")));
+            for key in ["parts", "unload"] {
+                for (_, entry) in items(attributes, key) {
+                    self.value(entry.get_mut("class"));
+                }
+            }
+        }
+        if let Some(distribution) = attributes.get_mut("distribution") {
+            self.distribution(distribution, &format!("{pointer}/distribution"));
+        }
+        let class = self.class;
+        for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
+            self.line(line, || format!("{pointer}/process_time/rules/{index}"), |text, from, to| {
+                TimeLine::parse(text).map(|line| line.renamed(from, to, class).map(|line| line.text())).map_err(drop)
+            });
+        }
+    }
+
+    fn distribution(&mut self, strategy: &mut Value, pointer: &str) {
+        let class = self.class;
+        for (index, line) in items(strategy, "rules") {
+            self.line(line, || format!("{pointer}/rules/{index}"), |text, from, to| {
+                Line::parse(text).map(|line| line.renamed(from, to, class).map(|line| line.text())).map_err(drop)
+            });
+        }
+        if !class {
+            self.values(strategy.get_mut("weighted").and_then(|weighted| weighted.get_mut("drains")));
+        }
+        if let Some(default) = strategy.get_mut("default") {
+            self.distribution(default, &format!("{pointer}/default"));
+        }
+        if let Some(then) = strategy.get_mut("by_destination").and_then(|by| by.get_mut("then")) {
+            self.distribution(then, &format!("{pointer}/by_destination/then"));
+        }
+    }
+
+    /// Renames in the line an expectation or a draft holds.
+    fn expectation(&mut self, owner: &mut Value, pointer: &str) {
+        let Some(text) = owner.get_mut("text") else { return };
+        let class = self.class;
+        let instances = std::mem::take(&mut self.instances);
+        self.line(text, || format!("{pointer}/text"), |text, from, to| {
+            let check = crate::expect::Check::parse(text).map_err(drop)?;
+            Ok(renamed_check(&check, from, to, class, class && !instances.contains(from)).map(|check| check.text()))
+        });
+        self.instances = instances;
+    }
+}
+
+/// An expectation's check naming `to` where it named `from`, an instance, with `class` a class,
+/// or with `mu_class` one a line can be about as an MU class. `None` if it didn't name it.
+fn renamed_check(check: &crate::expect::Check, from: &str, to: &str, class: bool, mu_class: bool) -> Option<crate::expect::Check> {
+    match (mu_class, check.renamed(from, to, class)) {
+        (true, Some(renamed)) => Some(renamed.renamed_mu_class(from, to).unwrap_or(renamed)),
+        (true, None) => check.renamed_mu_class(from, to),
+        (false, renamed) => renamed,
     }
 }

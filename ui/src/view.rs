@@ -2,11 +2,12 @@
 //! the window draws and which controls it offers. Bevy and egui only draw what it says.
 
 use crate::camera::Camera;
+use crate::flaws::{why_placeholder, Flaws};
 pub use crabsim::time::{format_time, format_time_exact, parse_time};
 use crate::marks::Marks;
 pub use crate::marks::{Intervention, Mark};
 use crabsim_catalogue::bottleneck::{likely_bottleneck, LikelyBottleneck, Shares};
-use crabsim_model::State;
+use crabsim_model::{NoKind, State};
 use crabsim::{
     ModelDescription, ObjectKind, ObjectStatistics, SessionOutput, Picture, ProcessState, RunState, SessionStatus,
     SimTime, Spread, Interruption, TimeMode, FillStatistics, Side};
@@ -165,6 +166,37 @@ pub struct Connection {
     pub to_side: Option<Side>,
 }
 
+/// About how long a dash of a placeholder's outline is, and the gap after it, in metres.
+const DASH: f64 = 0.2;
+
+/// What a mark of the problems of a model is on (spec issue 353, PR E3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MarkedOn {
+    Object(u32),
+    /// A connection, from and to.
+    Connection(u32, u32),
+}
+
+/// The problems of one object or connection, marked on the canvas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProblemMark {
+    pub on: MarkedOn,
+    /// What each says, in file order.
+    pub messages: Vec<String>,
+}
+
+impl ProblemMark {
+    /// What hovering over it says: its first problem, and how many more there are.
+    pub fn hover(&self) -> String {
+        let first = self.messages.first().map_or("", String::as_str);
+        match self.messages.len() {
+            0 | 1 => first.to_string(),
+            2 => format!("{first}\nand 1 more problem"),
+            several => format!("{first}\nand {} more problems", several - 1),
+        }
+    }
+}
+
 /// What an object's colour says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shade {
@@ -215,6 +247,8 @@ pub enum StepBack {
 /// Why a time typed in to jump to can't be gone to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JumpProblem {
+    /// The model has problems, so nothing runs.
+    HasProblems,
     /// There is no run to go back in until Init.
     NotInitialised,
     NotATime,
@@ -441,6 +475,12 @@ pub struct ViewState {
     /// The model's longest mean time between failures or repair time, which measuring periods
     /// should be long against.
     longest_failure_time: Option<SimTime>,
+    /// How many problems the model has: with any, it is drawn and edited but never run.
+    problems: usize,
+    /// The objects and connections those are about.
+    problem_marks: Vec<ProblemMark>,
+    /// The objects whose class can't be worked out, drawn as an outline, and why.
+    placeholders: Vec<(u32, NoKind)>,
 }
 
 /// What Delete removes.
@@ -1103,10 +1143,95 @@ impl ViewState {
             trip: None,
             trip_ended: false,
             longest_failure_time: model.longest_failure_time(),
+            problems: 0,
+            problem_marks: Vec::new(),
+            placeholders: Vec::new(),
             animate: true,
             statistics_open: false,
             watched: Vec::new(),
         }
+    }
+
+    /// Notes what is wrong with the model drawn (ADR 0041): nothing runs, its connections are
+    /// those of the file, also one a run can't have, and what each problem is about is marked.
+    pub fn set_flaws(&mut self, flaws: &Flaws) {
+        self.problems = flaws.issues.len();
+        self.placeholders = flaws.placeholders.iter().map(|placeholder| (placeholder.id, placeholder.why.clone())).collect();
+        self.connections.clear();
+        for object in &mut self.objects {
+            object.sides = object.sides.as_ref().map(|_| Default::default());
+        }
+        let count = self.objects.len() as u32;
+        for found in flaws.connections.iter().filter(|found| found.from < count && found.to < count && found.from != found.to) {
+            // Two between the same objects lie on one line.
+            if self.connections.iter().any(|known| (known.from, known.to) == (found.from, found.to)) {
+                continue;
+            }
+            if let Some(side) = found.from_side {
+                self.objects[found.from as usize].set_side(side, SideUse::Exit { to: found.to, destinations: Vec::new() });
+            }
+            if let Some(side) = found.to_side {
+                self.objects[found.to as usize].set_side(side, SideUse::Entry { from: found.from });
+            }
+            self.connections.push(Connection { from: found.from, to: found.to, start: Point::default(), end: Point::default(), from_side: found.from_side, to_side: found.to_side });
+        }
+        place_connections(&self.objects, &mut self.connections);
+        self.problem_marks.clear();
+        for issue in &flaws.issues {
+            let on = match (issue.connection, issue.instance) {
+                (Some((from, to)), _) => MarkedOn::Connection(from, to),
+                (None, Some(id)) => MarkedOn::Object(id),
+                (None, None) => continue,
+            };
+            match self.problem_marks.iter_mut().find(|mark| mark.on == on) {
+                Some(mark) => mark.messages.push(issue.message.clone()),
+                None => self.problem_marks.push(ProblemMark { on, messages: vec![issue.message.clone()] }),
+            }
+        }
+    }
+
+    /// How many problems the model drawn has: none for one that can run.
+    pub fn problems(&self) -> usize {
+        self.problems
+    }
+
+    /// Each object and connection a problem is about, with where its mark stands: at the top left
+    /// of an object, opposite its verdict badge, and in the middle of a connection's line.
+    pub fn problem_marks(&self) -> Vec<(Point, &ProblemMark)> {
+        self.problem_marks
+            .iter()
+            .filter_map(|mark| {
+                let at = match mark.on {
+                    MarkedOn::Object(id) => self.objects.get(id as usize)?.top_left(),
+                    MarkedOn::Connection(from, to) => {
+                        let line = self.connections.iter().find(|line| (line.from, line.to) == (from, to))?;
+                        Point { x: (line.start.x + line.end.x) / 2.0, y: (line.start.y + line.end.y) / 2.0 }
+                    }
+                };
+                Some((at, mark))
+            })
+            .collect()
+    }
+
+    /// The problems of one object, if it has any.
+    pub fn problem_mark_of(&self, id: u32) -> Option<&ProblemMark> {
+        self.problem_marks.iter().find(|mark| mark.on == MarkedOn::Object(id))
+    }
+
+    /// The objects whose class can't be worked out, each with why.
+    pub fn placeholders(&self) -> &[(u32, NoKind)] {
+        &self.placeholders
+    }
+
+    /// Why the class of this object can't be worked out, for one drawn as a placeholder.
+    pub fn placeholder(&self, id: u32) -> Option<&NoKind> {
+        self.placeholders.iter().find(|(placeholder, _)| *placeholder == id).map(|(_, why)| why)
+    }
+
+    /// Why nothing runs, such as "Fix the model's 3 problems to run it", for a model with
+    /// problems.
+    pub fn fix_first(&self) -> Option<String> {
+        (self.problems > 0).then(|| crate::flaws::fix_first(self.problems, "run"))
     }
 
     /// How each end of the conveyor `id` sits against each neighbour connected there, its
@@ -1475,6 +1600,9 @@ impl ViewState {
     /// The time to go to for `typed`, as the Go to field takes it, in the form shown time is
     /// written: earlier goes back, later goes on. Before Init there is nothing to go back in.
     pub fn jump_target(&self, typed: &str) -> Result<SimTime, JumpProblem> {
+        if self.problems > 0 {
+            return Err(JumpProblem::HasProblems);
+        }
         let to = parse_time(typed).ok_or(JumpProblem::NotATime)?;
         if !self.initialised && to <= self.picture.shown() {
             return Err(JumpProblem::NotInitialised);
@@ -1572,9 +1700,10 @@ impl ViewState {
         self.has_model() && (self.initialised || self.status == SessionStatus::Failed)
     }
 
-    /// Whether a control would do anything now. None does without a model.
+    /// Whether a control would do anything now. None does without a model, or with one that has
+    /// problems.
     pub fn allows(&self, control: Control) -> bool {
-        if !self.has_model() {
+        if !self.has_model() || self.problems > 0 {
             return false;
         }
         let failed = self.status == SessionStatus::Failed;
@@ -2017,7 +2146,10 @@ impl ViewState {
     /// "Station 5a: Failed".
     pub fn hover_text(&self, id: u32) -> String {
         let name = self.objects.get(id as usize).map_or("An unknown object", |object| object.name.as_str());
-        format!("{name}: {}", self.shade(id).label())
+        match self.placeholder(id) {
+            Some(why) => format!("{name}: {}", why_placeholder(why)),
+            None => format!("{name}: {}", self.shade(id).label()),
+        }
     }
 
     /// What the inspector says about the selected object.
@@ -2578,6 +2710,36 @@ impl ObjectView {
     /// How far down its footprint reaches on the floor, for its name drawn beneath it.
     pub fn lowest(&self) -> f64 {
         self.corners().iter().map(|corner| corner.y).fold(f64::MAX, f64::min)
+    }
+
+    /// Its footprint's outline as dashes, each a start and an end, a side beginning and ending with
+    /// one so its corners show.
+    pub fn dashed_outline(&self) -> Vec<(Point, Point)> {
+        let corners = self.outline(0.0);
+        let mut dashes = Vec::new();
+        for (at, &from) in corners.iter().enumerate() {
+            let to = corners[(at + 1) % corners.len()];
+            // An odd number of pieces, every other one drawn.
+            let pieces = ((distance(from, to) / DASH) as usize).clamp(3, 101) | 1;
+            let along = |piece: usize| {
+                let share = piece as f64 / pieces as f64;
+                Point { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }
+            };
+            dashes.extend((0..pieces).step_by(2).map(|piece| (along(piece), along(piece + 1))));
+        }
+        dashes
+    }
+
+    /// Half how wide and how tall its footprint is on the floor, as turned.
+    pub fn half_extent(&self) -> Point {
+        let (sin, cos) = self.rotation_degrees.to_radians().sin_cos();
+        Point { x: (cos.abs() * self.length + sin.abs() * self.width) / 2.0, y: (sin.abs() * self.length + cos.abs() * self.width) / 2.0 }
+    }
+
+    /// The corner of its footprint that lies furthest up and to the left on the floor.
+    pub fn top_left(&self) -> Point {
+        let corners = self.corners();
+        corners.into_iter().max_by(|a, b| (a.y - a.x).total_cmp(&(b.y - b.x))).unwrap_or(self.centre)
     }
 
     /// Where its MUs enter and leave a conveyor, on the floor, with the way they head there.

@@ -20,7 +20,7 @@ fn a_new_store_has_the_documented_tables() {
         [
             "number", "id", "model_path", "model_text", "model_hash", "seed", "length_s", "warm_up_s", "observations", "label", "source",
             "crabsim_version", "started", "finished", "state", "process", "crabsim_build", "agent", "deterministic", "stage", "check_number",
-            "checked_change", "expectations", "experiment", "variant"
+            "checked_change", "expectations", "experiment", "variant", "quick"
         ]
     );
     assert_eq!(columns("observations"), ["run", "number", "seed", "events", "wall_time_s", "error", "error_time_s"]);
@@ -37,7 +37,7 @@ fn a_new_store_has_the_documented_tables() {
     let path = crabsim_catalogue::write_results_tables(setup.catalogue.folder()).unwrap();
     let tables = std::fs::read_to_string(&path).unwrap();
     assert_eq!(columns("code_modules"), ["run", "module", "hash"]);
-    assert_eq!(columns("run_libraries"), ["run", "library", "version", "needed_by"]);
+    assert_eq!(columns("run_libraries"), ["run", "library", "version", "needed_by", "draft_file", "draft_hash"]);
     assert_eq!(columns("performance"), ["run", "observation", "part", "function", "object", "events", "simulated_s", "calls", "fuel", "wall_time_s"]);
     assert_eq!(columns("log_lines"), ["run", "observation", "time_s", "object", "function", "module_hash", "message"]);
     for table in ["runs", "observations", "statistics", "histograms", "failure_profiles", "expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines"] {

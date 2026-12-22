@@ -134,7 +134,7 @@ fn notes(notes: &[&str]) -> Vec<String> {
 pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
     let (what, form, examples, notes) = match kind {
         SyntaxKind::Expectation => (
-            "An expectation: one line crabsim judges after every run, the `text` of a model file's `expectations` or of a request's `drafts` (edit_model add_request), with its `id`, `stage` (verification, run without randomness, or validation), `assumptions` and `source`.",
+            "An expectation: one line crabsim judges after every run, the `text` of a model file's `expectations` or of a request's `drafts` (add_request), with its `id`, `stage` (verification, run without randomness, or validation), `assumptions` and `source`.",
             "[every|mean] <instance, class, model or MU class>.<figure> <scope> <comparison> <value> [± <tolerance>]",
             vec![
                 example("every Press.working_share since start >= 60%", "each instance of the class Press is busy at least 60% of the time since statistics began, after the warm-up"),
@@ -248,7 +248,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`time_basis` is what counts down to the next failure: `simulation`, all time, the default; `working`, all but paused time; or `processing`, only time busy, which only a Station or Source has.",
                 "`stream`, unique in the object, gives the profile its own random numbers, so adding or removing another changes nothing for it; without one, its place in the list.",
                 "The list is inherited as a whole, and at most 255 profiles. A verification run has no randomness, so no failures.",
-                "Set it with edit_model set_attribute, `attribute` failures and the list as its `value`.",
+                "Set it with set_instance_values or set_class_values, `attribute` failures and the list as its `value`.",
             ]),
         ),
         SyntaxKind::WorkPlan => (
@@ -304,7 +304,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "The function declares one parameter for the change, of the attribute's type (`change: Change<Bool>`, `Change<Int>`, `Change<Time>`, `Change<State>`, or an MU attribute's type), read as `change.old` and `change.new`; its other parameters go in `with`, as for any hook. A function may be on many rows of attributes of its type. Its module must be built with this crabsim's crabsim-guest.",
                 "Prefer a yes/no state to `state`: `failed` calls at failures and repairs only. There are no conditions: compare the new value in the function. `state`, the states and `mus` are read-only: observe them, never set them.",
                 "An instance gets every row of its classes and adds its own; its row on an attribute replaces the class's, and `\"off\"` switches it off. Calls come after the event, object by object in the order they changed; a value that changes and changes back within one event calls nothing, and nothing calls at Init.",
-                "Change one row with edit_model set_attribute, `attribute` `on_change.failed` and `value` the row or \"off\", and take it back with restore_inheritance on `on_change.failed` (on `on_change`, every row of its own); on the : line, `set F03.on_change.failed lines.down_or_up {\"group\": \"F03\"}` and `restore F03.on_change.failed`. get_attributes gives every row that applies, with the class it comes from.",
+                "Change one row with set_instance_values or set_class_values, `attribute` `on_change.failed` and `value` the row or \"off\", and take it back with `value` null on `on_change.failed` (on `on_change`, every row of its own); on the : line, `set F03.on_change.failed lines.down_or_up {\"group\": \"F03\"}` and `restore F03.on_change.failed`. get_attributes gives every row that applies, with the class it comes from.",
             ]),
         ),
     };

@@ -43,6 +43,24 @@ pub enum Operations {
     Named(Vec<String>),
 }
 
+impl Operations {
+    /// Whether they give an agent the operation `name`, for `audience` (spec issue 353, PR E4):
+    /// everyone's when `all` or named, those given by a profile only when named, the user's never.
+    /// `crabsim: [all, add_expectations]` gives everything and the one named.
+    pub fn gives(&self, name: &str, audience: crate::Audience) -> bool {
+        match (self, audience) {
+            (_, crate::Audience::User) => false,
+            (Operations::All, crate::Audience::Everyone) => true,
+            (Operations::All, crate::Audience::Profile) => false,
+            (Operations::Named(names), crate::Audience::Everyone) => names.iter().any(|named| named == name || named == "all"),
+            (Operations::Named(names), crate::Audience::Profile) => names.iter().any(|named| named == name),
+            // Whether the user switched it on is the front-end's to ask (`Catalogue::switched_on`).
+            (Operations::All, crate::Audience::Switched) => true,
+            (Operations::Named(names), crate::Audience::Switched) => names.iter().any(|named| named == name || named == "all"),
+        }
+    }
+}
+
 /// Another MCP server an agent has, beside crabsim's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
@@ -155,7 +173,7 @@ impl Profile {
                 problems.push("it gives none of crabsim's operations, which crabsim's chat needs for its cards, claims and answers: name at least one, or `crabsim: all`".to_string());
             }
             let known: Vec<_> = crate::Catalogue::all_operations().into_iter().filter(|operation| !operation.user_only).map(|operation| operation.name).collect();
-            for name in names.iter().filter(|name| *name != "none" && !known.contains(&name.as_str())) {
+            for name in names.iter().filter(|name| *name != "none" && *name != "all" && !known.contains(&name.as_str())) {
                 problems.push(format!("`{name}` isn't one of crabsim's operations an agent has"));
             }
         }

@@ -16,6 +16,41 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Library imports compare whole folders, and a change with problems is read once more (2026-12-22, ADR 0040 and 0041, spec issues 339 PR A3 and 353 PR E4)
+- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`draft_hash`), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
+- **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.
+- **Decided by** Claude: the first building #339's A3, the second for Marcus's rule that no one may give a Drain a successor.
+
+### The validated mark worked out when asked (2026-12-22, ADR 0041, spec issue 353 PR E5)
+- **Chosen:** the mark that a model passed validate_model is compared when an agent runs or checks it, by hashing the file's text and every file of its own code and library drafts, rather than cleared by each change, build or draft write, which would need every writer to know of it.
+- **Cost:** per agent's `start_run`, `check_stage` and `validate_model` with a path, reading those files once: nothing for a model without code, a few KB of sources and each module's `.wasm` (tens to hundreds of KB) for one with code. Not measured; nothing on the per-event path.
+- **Decided by** Claude, building #353's E5 as the spec settles it ("compared when asked for").
+
+### One change operation per action, each call a whole save (2026-12-22, ADR 0041, spec issue 353 PR E4)
+- **Chosen:** agents change a model through the change operations, one an action taking a list (`add_instances`, `connect`, `set_instance_values` and the rest), each call loading the file, applying its changes, saving it with whatever problems they leave and counting them for `valid` and `problems`. Chosen over one `edit_model` batch for agents, which made a model in one write but a long tool description and one refusal for the whole batch (ADR 0041). Nothing changes on the per-event path or in a headless run.
+- **Cost,** `the_change_operations_on_6006_objects_and_a_line_built_in_five_calls` (`catalogue/tests/edits.rs`, release, in the container): on 429 copies of the demo (6,006 objects, 2.3 MB) an agent's `set_instance_values` of one value takes 414 ms (median of 7), the user's the same call 268 ms and the user's `edit_model` of one `set_attribute` 299 ms, so the operation costs what the batch did; an agent's call adds about 140 ms for its claim, the agreed lines' comparison (`agreeing::touches`) and `next`, as its `edit_model` batches did before. The owner's battery line of 2026-12-02 (85 instances, 89 connections, 8 classes) built from an empty model in five calls (`add_classes`, `add_instances` twice, `connect`, `set_model_description`) takes 25.6 ms (median of 5) against 4.3 ms as one `edit_model` batch: each call pays the load, save, history and edit state once more. A whole model is better written with `write_model` or a `file`, which the descriptions say.
+- **Decided by** the owner in the edit tools round (#334, ADR 0041, Q1), measured by Claude.
+
+### Saving a model file orders its keys in one pass of its own (2026-12-22, ADR 0041, spec issue 353 PR E1)
+- **Chosen:** `write` builds the JSON and then passes it through `form::fixed_form`, the one place that knows the order of the keys, which the fixed form of a model with problems needs too. Chosen over leaving the order in `write.rs` and keeping a second list for files with problems, which could drift. A map already in order is only looked at, and only one out of order is built again.
+- **Cost,** `Model::save` on 6,020 instances and 7,740 connections (430 copies of the demo, 2.2 MB, release, 60 saves a time, three times each in turn, in the container): median 18.4, 19.0 and 18.4 ms before, 18.9, 19.5 and 17.9 ms after, no difference beyond the noise. Nothing per event or per run.
+- **Decided by** the modelling-language specialist building E1; Marcus reviews it in the PR.
+
+### A path's centreline has a most number of points (2026-12-22, spec issue 353 PR E1)
+- **Chosen:** at most 100,000 points along an arc or a helix and 1,000 along a transition curve, and at most 2,000 panels in a transition's integral, down from 100,000. A valid file with a helix of 1e300 turns made drawing it panic for want of memory. Chosen over refusing such a path, which is a change to what a file may say.
+- **Cost:** past about 270 turns at 1 degree a point, a drawn helix's points lie further apart, and a transition turning through hundreds of turns is worked out less exactly. No path of a real conveyor comes near either.
+- **Decided by** the modelling-language specialist building E1; Marcus reviews it in the PR.
+
+### Opening a models folder looks for one mark file (2026-12-22, ADR 0040, spec issue 339 PR A2c)
+- **Chosen:** `Catalogue::open` checks for `.crabsim/libraries-read-in`; a folder crabsim opened before without it has its phase 4 code read in as libraries once (`libraries::read_in`), a new folder is only marked. Chosen over checking `code/` on every open, which would read in modules a user puts there later, and over reading in on demand, which every operation reading code would have to ask for.
+- **Cost:** one file check per open; the read-in itself, once per folder, copies each version and reads each model file. Nothing per event or per run. Not measured.
+- **Decided by** the agent-interface specialist building A2c; Marcus reviews it in the PR.
+
+### A model finds its library drafts by looking in `libraries/` each time it is read (2026-12-22, ADR 0040, spec issue 339 PR A2)
+- **Chosen:** every catalogue read of a model file lists the models folder's `libraries/` and looks for `<library>/drafts/<model>/library.json` (`libraries::drafts_of`), so the model reads its drafts in place of the versions they started from. Chosen over recording the drafts in the model file (a format change for something the folder already says) and over a cache (a draft made or removed outside crabsim would be missed).
+- **Cost:** one directory listing and a file check per library in `libraries/`, per model read, before any run starts; nothing per event, since the draft's classes are linked at build as a version's are. Not measured: no library folder in the reference scenarios.
+- **Decided by** the agent-interface specialist building A2; Marcus reviews it in the PR.
+
 ### Observer rows call in the order objects changed, with old and new values (2026-12-21, ADR 0038 as amended, issue 338 PR 1)
 - **Chosen:** an observer is rows, one attribute and one function each, and a call carries the attribute's old and new value. After an event the run looks at the observed objects in the order the event's occurrences first name them, the event's own object where first named or first, rather than sorting them by id: each object is taken once through a mark per round (`Observing::take_note`), no sort and no dedup. After a call of code it puts the objects in the order code changed them, from the occurrences recorded since the call began and what it kept of process times set and MU attributes' calls (`order_after_code`), then looks at every other observed object as before. Within an object the rows are found by a short linear search per changed attribute (`Observer::function`), only when its values changed. The old and new value are read during the call through three new imports (`change_int`, `change_float`, `change_text`), so a call's four numbers stay as they were. All of it is on the cold path only runs with observers take.
 - **Chosen over** sorting by id as before (the owner wants calls in the order values change), and over calling code in the middle of an event's step as each value is written (the round's choice: code would see an event half done).

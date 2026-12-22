@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
+use common::TempFolder;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use serde_json::{json, Value};
 
@@ -62,13 +62,13 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   {"from":"Work","to":"Out","exit":1,"entrance":1}]}"#;
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    let output = catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
-    assert_fits_its_schema(catalogue, name, &output);
+    let output = common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+    common::assert_fits_unless_edited(catalogue, name, &output);
     output
 }
 
 fn refused(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    catalogue.call(name, input).expect_err("should be refused").to_json()
+    common::call(catalogue, name, input).expect_err("should be refused").to_json()
 }
 
 fn message(refusal: &Value) -> &str {
@@ -117,6 +117,12 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     assert_eq!(stale["kind"], "model_changed", "{stale}");
     ok(&agent, "read_model", json!({ "path": "line.json" }));
 
+    // Nor which versions it keeps where two meet, the user's choice too.
+    let keeping = place.folder.read("line.json").replacen("\"conveyors\": 1", "\"conveyors\": {\"version\": 1, \"kept\": [2]}", 1);
+    let kept = refused(&agent, "write_model", json!({ "path": "line.json", "text": keeping, "overwrite": true }));
+    assert_eq!(kept["kind"], "agreed", "{kept}");
+    assert!(message(&kept).contains("keeps or uses where two meet"), "{kept}");
+
     // The library as the model sees it, and one class's attributes as its file writes them.
     let library = ok(&agent, "get_library", json!({ "path": "line.json", "library": "conveyors" }));
     assert_eq!(library["version"], "1");
@@ -141,7 +147,7 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     let older = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "use_library": { "library": "conveyors", "version": 1 } }] }));
     assert!(message(&older).contains("uses `conveyors` version 1 already"), "{older}");
     let both = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "module": "routing" }, "use_library": { "library": "conveyors" } }] }));
-    assert!(message(&both).contains("not both"), "{both}");
+    assert!(message(&both).contains("only one of them"), "{both}");
     ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "newest belts", "use_library": { "library": "conveyors" } }] }));
     assert_eq!(ok(&agent, "get_status", json!({ "path": "line.json", "full": true }))["requests"][1]["use_library"]["version"], 2);
     ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));

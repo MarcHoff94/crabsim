@@ -1908,12 +1908,20 @@
           "$ref": "#/$defs/RequestStateFile"
         },
         "publish": {
-          "description": "A module of the agent's own model's code to publish as a version of a library, which accepting the request does: its sources are frozen in `code/lib/<library>/v<version>/`.",
+          "description": "What to publish as a version of a library, which accepting the request does: a module of the agent's own model's code, or without `module` the model's draft of the library, frozen in `libraries/<library>/v<version>/`; publishing the draft moves the model to that version.",
           "$ref": "#/$defs/PublishFile"
         },
         "use_library": {
           "description": "A library version the request asks the model to use (ADR 0040), which accepting the request does: added to `libraries`, or upgraded to from the version in use, the moves it recorded rewriting the model's lines.",
           "$ref": "#/$defs/UseLibraryFile"
+        },
+        "grant": {
+          "description": "A library the agent asks the right to edit, in the model's draft of it, while it holds the model's claim, which accepting the request grants.",
+          "$ref": "#/$defs/GrantFile"
+        },
+        "import_library": {
+          "description": "Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which accepting the request does, with a choice for each version installed already with other content.",
+          "$ref": "#/$defs/ImportLibraryFile"
         },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
@@ -2069,11 +2077,11 @@
       ]
     },
     "PublishFile": {
-      "description": "A request's publish entry (spec issue 156): a module of the model's own code to publish as a library's version.",
+      "description": "A request's publish entry: a module of the model's own code (spec issue 156), or without `module` the model's draft of the library (ADR 0040), to publish as the library's version.",
       "type": "object",
       "properties": {
         "module": {
-          "description": "The module, in the model's own code folder.",
+          "description": "The module, in the model's own code folder; left out to publish the model's draft of the library (ADR 0040).",
           "type": "string"
         },
         "library": {
@@ -2090,7 +2098,6 @@
       },
       "additionalProperties": false,
       "required": [
-        "module",
         "library",
         "version"
       ]
@@ -2109,12 +2116,115 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 1
+        },
+        "versions": {
+          "description": "Where versions of a library would then meet, which to use, by library name: a version, or `\"keep\"` for every one, a kept version's classes named `<library>@<version>/<path>`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/MeetingChoice"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
         "library",
         "version"
+      ]
+    },
+    "MeetingChoice": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "const": "keep"
+        }
+      ]
+    },
+    "GrantFile": {
+      "description": "A request's grant entry (ADR 0040): a library the agent asks the right to edit in the model's draft of it, while it holds the model's claim.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library"
+      ]
+    },
+    "ImportLibraryFile": {
+      "description": "A request's import_library entry (ADR 0040).",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The `.crablib`, or a folder, by its path in the models folder.",
+          "type": "string"
+        },
+        "clashes": {
+          "description": "For each version the import brings that is installed already with other content, what to do, one choice for each.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClashChoiceFile"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "ClashChoiceFile": {
+      "description": "A version an import brings that is installed already with other content, and what to do.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "version": {
+          "description": "The version the import brings.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "choice": {
+          "$ref": "#/$defs/ClashAnswerFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library",
+        "version",
+        "choice"
+      ]
+    },
+    "ClashAnswerFile": {
+      "description": "What to do with an imported version installed already with other content.",
+      "oneOf": [
+        {
+          "description": "Install the imported one too, as the library's next free version, what the import brings naming it there.",
+          "type": "string",
+          "const": "keep_both"
+        },
+        {
+          "description": "Install the imported one in place of the installed one.",
+          "type": "string",
+          "const": "replace"
+        },
+        {
+          "description": "Keep the installed one, and what the import brings uses it.",
+          "type": "string",
+          "const": "use_existing"
+        }
       ]
     },
     "ExpectationFile": {

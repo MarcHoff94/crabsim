@@ -29,12 +29,36 @@ pub struct LibraryPlaces {
     /// Folders of installed libraries after the models folder's own, each holding
     /// `<name>/v<N>/library.json`.
     pub installed: Vec<PathBuf>,
+    /// The drafts of libraries the model being read uses, by library name, each a folder holding
+    /// a `library.json` of the version it started from (ADR 0040): read in place of that version,
+    /// before any other place.
+    pub drafts: Vec<(String, PathBuf)>,
 }
 
 impl LibraryPlaces {
     /// Looking in the models folder alone.
     pub fn new(models_folder: impl Into<PathBuf>) -> LibraryPlaces {
-        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new() }
+        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new(), drafts: Vec::new() }
+    }
+
+    /// Also reading library `name` from its draft in `folder`, in place of the version the
+    /// draft's `library.json` names, wherever the model or a library it uses asks for that
+    /// version. A draft that isn't there, or names another library, is passed over.
+    pub fn and_draft(mut self, name: impl Into<String>, folder: impl Into<PathBuf>) -> LibraryPlaces {
+        self.drafts.push((name.into(), folder.into()));
+        self
+    }
+
+    /// The draft folder `read` takes for `name` at `version`, if any: one with a `library.json`
+    /// that doesn't plainly name another version, taken even with problems, so `read` reports
+    /// them rather than passing over the draft. A missing or mistyped version, or a file that
+    /// isn't JSON, is such a problem.
+    pub fn draft(&self, name: &str, version: u32) -> Option<&Path> {
+        self.drafts.iter().filter(|(library, _)| library == name).map(|(_, folder)| folder.as_path()).find(|folder| {
+            let Ok(text) = std::fs::read_to_string(folder.join(LIBRARY_FILE)) else { return false };
+            let said = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|file| file.get("version").and_then(serde_json::Value::as_u64));
+            said.is_none_or(|said| said == u64::from(version))
+        })
     }
 
     /// Also looking in `root` after the places before it.
@@ -59,12 +83,18 @@ impl LibraryPlaces {
     /// Reads a version: its `library.json`, or else phase 4's code library of that name and
     /// version, read as a library holding only its code module.
     fn read(&self, name: &str, version: u32) -> Result<(Library, PathBuf), String> {
-        if let Some(folder) = self.find(name, version) {
-            let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|error| format!("library `{name}` version {version} can't be read: {error}"))?;
+        let draft = self.draft(name, version).map(Path::to_path_buf);
+        if let Some(folder) = draft.clone().or_else(|| self.find(name, version)) {
+            // A draft's problems name the draft, not the version it started from.
+            let what = match &draft {
+                Some(folder) => format!("the model's draft of library `{name}` ({})", folder.strip_prefix(&self.models_folder).unwrap_or(folder).display()),
+                None => format!("library `{name}` version {version}"),
+            };
+            let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|error| format!("{what} can't be read: {error}"))?;
             let library = load_library(&text).map_err(|problems| {
                 let first: Vec<String> = problems.iter().take(3).map(|problem| format!("{} at {}", problem.message, if problem.pointer.is_empty() { "/" } else { &problem.pointer })).collect();
                 let more = if problems.len() > 3 { format!(" and {} more", problems.len() - 3) } else { String::new() };
-                format!("library `{name}` version {version} has problems in its {LIBRARY_FILE}: {}{more}", first.join("; "))
+                format!("{what} has problems in its {LIBRARY_FILE}: {}{more}", first.join("; "))
             })?;
             if (library.name.as_str(), library.version) != (name, version) {
                 return Err(format!("the {LIBRARY_FILE} in {} is library `{}` version {}, not `{name}` version {version}", folder.display(), library.name, library.version));
@@ -160,7 +190,8 @@ pub struct MeetingVersion {
     pub used_by: Vec<(Option<String>, String)>,
 }
 
-/// What to do where versions of a library meet.
+/// What to do where versions of a library meet. Written as a request's file and output write it:
+/// the version to use, or `"keep"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeetingChoice {
     /// Keep every version that meets, each a separate set of classes: the one the model names
@@ -168,6 +199,45 @@ pub enum MeetingChoice {
     KeepAll,
     /// Use this version everywhere the library is used.
     Use(u32),
+}
+
+/// The word a choice to keep every version is written as.
+pub const KEEP_ALL: &str = "keep";
+
+impl MeetingChoice {
+    /// A choice as written: a whole number from 1, or `"keep"`.
+    pub fn from_value(value: &serde_json::Value) -> Option<MeetingChoice> {
+        match value {
+            serde_json::Value::String(word) if word == KEEP_ALL => Some(MeetingChoice::KeepAll),
+            value => value.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)).map(|version| MeetingChoice::Use(version as u32)),
+        }
+    }
+}
+
+impl serde::Serialize for MeetingChoice {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            MeetingChoice::KeepAll => serializer.serialize_str(KEEP_ALL),
+            MeetingChoice::Use(version) => serializer.serialize_u32(*version),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for MeetingChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        MeetingChoice::from_value(&value).ok_or_else(|| serde::de::Error::custom(format!("a version to use, a whole number from 1, or \"{KEEP_ALL}\", not {value}")))
+    }
+}
+
+impl schemars::JsonSchema for MeetingChoice {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MeetingChoice".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "anyOf": [{ "type": "integer", "minimum": 1 }, { "const": KEEP_ALL }] })
+    }
 }
 
 /// An answer to where a library's versions meet.

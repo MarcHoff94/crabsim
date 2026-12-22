@@ -37,8 +37,7 @@ impl Both {
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         let agent = agent_named(&folder, "test-harness", timeout);
         agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();
-        agent
-            .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [
+        common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [
                 { "id": "busy", "text": "Press A.working_share since start >= 70%" }
             ] }] }))
             .unwrap();
@@ -89,8 +88,7 @@ fn waiting_returns_as_soon_as_the_user_answers() {
     let both = Both::new("answers-soon");
     // A second request still waits for the user after the first is answered, so only the answer
     // ends the wait.
-    both.agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] }] }))
+    common::edit(&both.agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] }] }))
         .unwrap();
     let folder = both.folder.path.clone();
     let answering = std::thread::spawn(move || {
@@ -146,7 +144,7 @@ fn waiting_ends_after_its_time_saying_it_still_waits_and_keeps_the_claim() {
     // Another catalogue sweeping the edit state finds the claim still held.
     let editors = both.user.call("get_editors", json!({ "path": "line.json" })).unwrap();
     assert_eq!(editors["files"][0]["claim"]["client"], json!("test-harness"), "{editors:#}");
-    assert!(both.agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "7" }] })).is_ok());
+    assert!(common::edit(&both.agent, json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "7" }] })).is_ok());
 }
 
 #[test]
@@ -155,8 +153,7 @@ fn get_status_lists_unseen_answers_and_the_users_draft_changes_to_their_agent_al
     let other = agent_named(&both.folder, "other-harness", crabsim_catalogue::EDIT_TIMEOUT);
     // The user changes a draft, which its agent is told of.
     both.user.set_take_over(true);
-    both.user
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "busy", "text": "Press A.working_share since start >= 75%" }] }))
+    common::edit(&both.user, json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "busy", "text": "Press A.working_share since start >= 75%" }] }))
         .unwrap();
     both.user.set_take_over(false);
     let status = both.status(&both.agent);
@@ -314,8 +311,7 @@ fn a_copy_of_a_model_brings_none_of_the_users_answers_as_new() {
     assert_eq!(answers(&take_from("line.json")).len(), 1, "the original still gives its own answer once");
 
     both.agent.call("claim_model", json!({ "path": "variant.json", "goal": "try a variant", "doing": "proposing" })).unwrap();
-    both.agent
-        .call("edit_model", json!({ "path": "variant.json", "changes": [{ "change": "add_request", "words": "a faster press", "drafts": [
+    common::edit(&both.agent, json!({ "path": "variant.json", "changes": [{ "change": "add_request", "words": "a faster press", "drafts": [
             { "id": "faster", "text": "Press A.working_share since start >= 75%" }
         ] }] }))
         .unwrap();

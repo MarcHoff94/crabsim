@@ -40,7 +40,7 @@ impl Both {
     }
 
     fn edit(catalogue: &Catalogue, changes: Value) -> Result<Value, OperationError> {
-        catalogue.call("edit_model", json!({ "path": "line.json", "changes": changes }))
+        common::edit(catalogue, json!({ "path": "line.json", "changes": changes }))
     }
 
     /// The agent's change, which must go through, reading the model first if someone changed it.
@@ -101,7 +101,8 @@ fn an_agent_proposes_only_through_a_request_with_drafts() {
         json!({ "change": "remove_expectation", "id": "e1" }),
     ] {
         let refused = Both::edit(&both.agent, json!([change])).unwrap_err();
-        assert!(refused.message.contains("an agent doesn't") && refused.message.contains("add_request"), "{refused}");
+        assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
+        assert!(refused.message.contains("profile names it") && refused.message.contains("add_request"), "{refused}");
     }
     for gone in ["question_expectation", "accept_expectation", "accept_request"] {
         let refused = Both::edit(&both.agent, json!([{ "change": gone, "id": "e1" }])).unwrap_err();
@@ -122,9 +123,13 @@ fn an_agent_proposes_only_through_a_request_with_drafts() {
     assert!(status["next"].as_str().unwrap().starts_with("ask the user to answer r1"), "{status:#}");
     // The agent's own suggestion has its reason instead of the user's words, and may only
     // replace or remove what is agreed.
-    let refused = Both::edit(&both.agent, json!([{ "change": "add_request", "reason": "300 leaves room for failures", "drafts": [{ "removes": "out" }] }])).unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::InvalidModel);
-    assert!(refused.problems.iter().any(|problem| problem.pointer == "/requests/1/drafts/0/removes" && problem.message.contains("no agreed line `out`: nothing is agreed yet")), "{refused:?}");
+    // A draft removing what isn't agreed is saved, as any change of an agent's is (spec issue 353,
+    // PR E4), and is the model's problem until the request goes.
+    let saved = Both::edit(&both.agent, json!([{ "change": "add_request", "reason": "300 leaves room for failures", "drafts": [{ "removes": "out" }] }])).unwrap();
+    assert_eq!((saved["valid"].clone(), saved["problems"].clone()), (json!(false), json!(1)), "{saved}");
+    let problems = both.agent.call("validate_model", json!({ "path": "line.json" })).unwrap()["problems"].clone();
+    assert!(problems.as_array().unwrap().iter().any(|problem| problem["pointer"] == "/requests/1/drafts/0/removes" && problem["message"].as_str().unwrap().contains("no agreed line `out`: nothing is agreed yet")), "{problems:#}");
+    both.agent.call("withdraw_request", json!({ "path": "line.json", "id": "r2" })).unwrap();
     both.agent_edits(json!([{ "change": "add_request", "reason": "the Source sends 360 an hour", "drafts": [{ "text": "In.mus_out since start >= 8000" }] }]));
     assert_eq!(both.model().requests[1].reason.as_deref(), Some("the Source sends 360 an hour"));
 }
@@ -181,7 +186,7 @@ fn only_its_agent_revises_a_request_the_user_asked_to_change_which_then_waits_ag
     both.agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     both.agent.wait_for_runs();
     other.call("claim_model", json!({ "path": "line.json", "goal": "help", "doing": "revising" })).unwrap();
-    let refused = other.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }] })).unwrap_err();
+    let refused = common::edit(&other, json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }] })).unwrap_err();
     assert!(refused.message.contains("test-harness's request: only the agent that wrote it revises it"), "{refused}");
     let written = other.call("write_model", json!({ "path": "line.json", "text": both.folder.read("line.json").replace("300/h", "320/h"), "overwrite": true })).unwrap_err();
     assert!(written.message.contains("changes the request `r1` of test-harness"), "{written}");
@@ -303,7 +308,7 @@ fn the_users_answers_since_an_agent_read_the_model_are_no_conflict_for_its_expec
     let both = Both::new("agreeing-answer-expected-hash");
     both.propose();
     let edit_from = |hash: &Value, x: u32| {
-        both.agent.call("edit_model", json!({ "path": "line.json", "expected_hash": hash, "changes": [{ "change": "move_instance", "name": "Out", "position": { "x": x, "y": 0 } }] }))
+        common::edit(&both.agent, json!({ "path": "line.json", "expected_hash": hash, "changes": [{ "change": "move_instance", "name": "Out", "position": { "x": x, "y": 0 } }] }))
     };
     // The agent read the model, then the user accepted its request: what it read is still good.
     let read = both.agent.call("read_model", json!({ "path": "line.json" })).unwrap()["file_hash"].clone();
@@ -312,7 +317,7 @@ fn the_users_answers_since_an_agent_read_the_model_are_no_conflict_for_its_expec
     // Several in a row, an answer and the user's change to the agent's draft, carry it too.
     let proposed = both.agent_edits(json!([{ "change": "add_request", "words": "and quicker", "drafts": [{ "id": "quick", "text": "Out.mean_lead_time_s since start <= 1min" }] }]))["file_hash"].clone();
     both.answer("r2", "ask_for_changes", Some("30 seconds")).unwrap();
-    both.user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r2", "id": "quick", "text": "Out.mean_lead_time_s since start <= 30s" }] })).unwrap();
+    common::edit(&both.user, json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r2", "id": "quick", "text": "Out.mean_lead_time_s since start <= 30s" }] })).unwrap();
     edit_from(&proposed, 2).unwrap_or_else(|error| panic!("{error}"));
     // A hash from before the agent's own later change is a conflict, as ever.
     assert_eq!(edit_from(&edited["file_hash"], 3).unwrap_err().kind, ErrorKind::Conflict);

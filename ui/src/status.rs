@@ -747,12 +747,10 @@ pub fn check_line(text: &str, model: &crabsim_model::Model) -> Result<(), String
     let id = "line-being-typed";
     trial.expectations.push(crabsim_model::Expectation::new(id, text));
     let pointer = format!("/expectations/{}", trial.expectations.len() - 1);
-    match crabsim_model::load(&trial.save()) {
-        Ok(_) => Ok(()),
-        Err(problems) => match problems.iter().find(|problem| problem.pointer.starts_with(&pointer)) {
-            Some(problem) => Err(capitalised(&problem.message)),
-            None => Ok(()),
-        },
+    // Checked as it is held, its libraries' classes linked, which its saved text wouldn't have.
+    match trial.check().iter().find(|problem| problem.pointer.starts_with(&pointer)) {
+        Some(problem) => Err(capitalised(&problem.message)),
+        None => Ok(()),
     }
 }
 
@@ -982,6 +980,8 @@ pub struct StatusTab {
     /// The field a pencil opened is to take the keyboard, once: a draft's by its request and id, a
     /// line's by its id, a stage's settings by the stage.
     field_wanted: Option<String>,
+    /// How many problems the model has: with any, nothing can be checked until they are fixed.
+    pub problems: usize,
     /// One of its controls had the keyboard on the last frame.
     pub had_keyboard: bool,
     /// What is typed on each waiting request's card, by its id.

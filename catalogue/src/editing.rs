@@ -90,6 +90,10 @@ struct State {
     /// agent's next session isn't given again what its last one was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     seen: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
+    /// Each model file as validate_model last found it valid, by its path (spec issue 353, PR
+    /// E5), compared when an agent runs it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    validated: BTreeMap<String, crate::validated::Mark>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -150,6 +154,10 @@ struct Claim {
     /// claim lasts while the user reads (spec issue 172's user story 9).
     #[serde(default)]
     awaits_user: u64,
+    /// The libraries the user granted the agent to edit, in this model's drafts of them, while it
+    /// holds this claim (ADR 0040, spec issue 339, PR A2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    libraries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,7 +195,7 @@ impl State {
                 if let Some(process) = old.process {
                     let goal = old.purpose.unwrap_or_default();
                     let hash = self.records.get(path).cloned();
-                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0 });
+                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0, libraries: Vec::new() });
                 }
             }
         }
@@ -265,6 +273,22 @@ pub(crate) struct Editing {
     key: Option<String>,
     /// The user changes past an agent's claim, for one command.
     take_over: bool,
+}
+
+impl Editing {
+    /// Marks the model file at `path` as validate_model found it valid (spec issue 353, PR E5).
+    pub(crate) fn set_mark(&mut self, catalogue: &Catalogue, path: &str, mark: crate::validated::Mark) -> Result<(), OperationError> {
+        let key = key(catalogue, path)?;
+        if self.held.state.validated.get(&key) != Some(&mark) {
+            self.state().validated.insert(key, mark);
+        }
+        Ok(())
+    }
+
+    /// The model file at `path`'s mark, if validate_model found it valid once.
+    pub(crate) fn mark(&self, catalogue: &Catalogue, path: &str) -> Result<Option<crate::validated::Mark>, OperationError> {
+        Ok(self.held.state.validated.get(&key(catalogue, path)?).cloned())
+    }
 }
 
 impl Catalogue {
@@ -408,6 +432,34 @@ impl Editing {
         Ok(())
     }
 
+    /// Grants `library` to the agent holding the claim on `path` whose harness is `client`, for as
+    /// long as it holds the claim (ADR 0040): false when no such agent holds it.
+    pub(crate) fn grant(&mut self, path: &str, client: &str, library: &str) -> bool {
+        let process = self.held.state.files.get(path).and_then(|file| file.claim.as_ref()).map(|claim| claim.process.clone());
+        let Some(process) = process.filter(|process| self.agent(process).is_some_and(|agent| agent.client == client)) else { return false };
+        if let Some(claim) = self.state().files.get_mut(path).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == process)
+            && !claim.libraries.iter().any(|granted| granted == library)
+        {
+            claim.libraries.push(library.to_string());
+        }
+        true
+    }
+
+    /// Whether the asker may change `path`'s draft of `library`: the user always, as for the
+    /// model; an agent while its claim on `path` holds the grant for it.
+    pub(crate) fn may_change_draft(&mut self, path: &str, library: &str) -> Result<(), OperationError> {
+        self.may_change(path)?;
+        let Asker::Agent(me) = &self.asker else { return Ok(()) };
+        let granted = self.held.state.files.get(path).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.process == *me && claim.libraries.iter().any(|granted| granted == library));
+        if granted {
+            return Ok(());
+        }
+        Err(OperationError::new(
+            ErrorKind::NotEditor,
+            format!("you may not edit library `{library}`: ask the user once for the right to, with add_request's `grant`, which lasts while you hold `{path}`'s claim"),
+        ))
+    }
+
     /// Whether the asker is an agent holding its claim on `path`, paused or not.
     pub(crate) fn holds(&self, path: &str) -> bool {
         let Asker::Agent(me) = &self.asker else { return false };
@@ -502,6 +554,7 @@ impl Editing {
                 since: iso(claim.since),
                 last_active: iso(claim.last_active),
                 paused: file.user.is_some(),
+                libraries: claim.libraries.clone(),
             }
         });
         let editor = match (&file.user, &claim) {
@@ -678,6 +731,10 @@ impl Editing {
     /// `after`, so its next change isn't refused with model_changed.
     pub(crate) fn carry_claim(&mut self, before: &str, after: &str) {
         let key = self.key.clone().expect("a change names its file");
+        // The mark that validate_model found it valid goes with it (spec issue 353, PR E5).
+        if self.held.state.validated.get(&key).is_some_and(|mark| mark.file == before) {
+            self.state().validated.get_mut(&key).expect("just found").file = after.to_string();
+        }
         let held = self.held.state.files.get(&key).and_then(|file| file.claim.as_ref()).is_some_and(|claim| claim.hash.as_deref() == Some(before));
         if held && let Some(claim) = self.state().files.get_mut(&key).and_then(|file| file.claim.as_mut()) {
             claim.carried.push(before.to_string());
@@ -760,6 +817,7 @@ impl Editing {
             claim.sees(None);
         }
         self.state().records.remove(&key);
+        self.state().validated.remove(&key);
     }
 }
 
@@ -773,6 +831,35 @@ fn awaits_user(file: &Path, client: &str) -> bool {
 
 pub(crate) fn key_of(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
     key(catalogue, path)
+}
+
+/// The edit state held for a step crabsim takes itself, not for a caller: reading in phase 4's
+/// code as libraries on a models folder's first open (ADR 0040). It changes only the files
+/// crabsim saved as they are, recording them as saved anew, so an agent holding one reads it
+/// again before its next change.
+pub(crate) struct CrabsimStep {
+    held: Held,
+    pub(crate) now: u64,
+}
+
+impl CrabsimStep {
+    pub(crate) fn open(catalogue: &Catalogue) -> Result<CrabsimStep, OperationError> {
+        Ok(CrabsimStep { held: Held::open(&catalogue.folder().crabsim_folder())?, now: now_ms() })
+    }
+
+    /// Whether the file at `key` is as crabsim last saved it.
+    pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
+        self.held.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
+    }
+
+    pub(crate) fn record(&mut self, key: &str, text: &str) {
+        self.held.state.records.insert(key.to_string(), crate::edit::hash(text));
+        self.held.changed = true;
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), OperationError> {
+        self.held.write()
+    }
 }
 
 fn user_only(catalogue: &Catalogue, operation: &str) -> Result<(), OperationError> {
@@ -812,6 +899,10 @@ pub struct ClaimView {
     pub last_active: String,
     /// The user has taken the file: the agent may not change it until the user releases it.
     pub paused: bool,
+    /// The libraries the user granted the agent to edit, in this model's drafts of them, while it
+    /// holds this claim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -869,6 +960,10 @@ impl Operation for AdoptModel {
         if !catalogue.source().is_user() {
             let before = saved.as_deref().and_then(|hash| crate::history::text_with(catalogue, &input.path, hash));
             crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
+            // Nor a connection that can never be right (Marcus, 2026-12-22). The user adopts the
+            // file as it is, to mend it in crabsim.
+            let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+            crate::edit::refuse_never_right(before.as_deref().map(read).as_ref(), &read(&text), "the file as it is now")?;
         }
         editing.record(&text);
         match &saved {
@@ -878,8 +973,9 @@ impl Operation for AdoptModel {
             }
             None => crate::history::forget(catalogue, &input.path),
         }
-        let problems = crate::libraries::load(catalogue, &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
-        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash: crate::edit::model_hash(catalogue, &text), problems })
+        let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
+        let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
+        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems })
     }
 }
 
@@ -910,7 +1006,7 @@ pub struct ClaimModelOutput {
 
 impl Operation for ClaimModel {
     const NAME: &'static str = "claim_model";
-    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: edit_model, write_model (also for a new file), delete_model and adopt_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
+    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: the change operations, run_commands, write_model (also for a new file), delete_model and adopt_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = ClaimModelInput;
@@ -954,7 +1050,7 @@ impl Operation for ClaimModel {
             }
             None => {
                 let trail = vec![Activity { doing: doing.clone(), since: now }];
-                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, carried: Vec::new(), awaits_user: 0 });
+                file.claim = Some(Claim { process: me, goal, doing, trail, since: now, last_active: now, hash, carried: Vec::new(), awaits_user: 0, libraries: Vec::new() });
             }
         }
         let file = editing.view(&path).expect("just claimed");
@@ -1095,7 +1191,7 @@ impl Operation for TakeModel {
     const DESCRIPTION: &'static str = "For the user: takes a model file now. An agent's claim on it is paused: its changes are refused until the user releases the file with release_model, which gives the claim back. The user's hold ends when the window or command that took it ends.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = PathInput;
     type Output = HeldOutput;
 
@@ -1130,7 +1226,7 @@ impl Operation for RevokeClaim {
     const DESCRIPTION: &'static str = "For the user: ends an agent's claim on a model file at once, paused or not. The agent may claim it again.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = PathInput;
     type Output = RevokeClaimOutput;
 
@@ -1181,7 +1277,7 @@ impl Operation for BlockAgent {
     const DESCRIPTION: &'static str = "For the user: blocks an agent session from changing models in this folder. Its claims end, and every claim or change it makes is refused as blocked, until unblock_agent or the end of its session.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AgentInput;
     type Output = BlockOutput;
 
@@ -1196,7 +1292,7 @@ impl Operation for UnblockAgent {
     const DESCRIPTION: &'static str = "For the user: lets a blocked agent claim and change models again. It gets back no claim it lost.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AgentInput;
     type Output = BlockOutput;
 

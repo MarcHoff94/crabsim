@@ -132,7 +132,7 @@ fn the_history_lists_who_changed_what_newest_first() {
     let mut workspace = open(&folder);
     workspace.set_attribute("Mill", "process_time", json!("0:20"), false).unwrap();
     let agent = folder.agent();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "connect", "from": "In", "to": "Drill" }] })).unwrap();
+    agent.call("connect", json!({ "path": "line.json", "connections": [{ "from": "In", "to": "Drill" }] })).unwrap();
 
     let history = workspace.history().unwrap();
     assert_eq!(whats(&history.entries), ["connect In > Drill", "set Mill.process_time 0:20"]);
@@ -149,7 +149,7 @@ fn undoing_past_an_agents_claim_is_refused_until_it_is_a_take_over() {
     let mut workspace = open(&folder);
     let before = folder.text();
     let agent = folder.agent();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "connect", "from": "In", "to": "Drill" }] })).unwrap();
+    agent.call("connect", json!({ "path": "line.json", "connections": [{ "from": "In", "to": "Drill" }] })).unwrap();
     pick_up(&mut workspace);
 
     let refused = workspace.undo(1, false).unwrap_err();

@@ -126,7 +126,7 @@ fn next(answers: &[NewAnswer], waiting: &[String]) -> String {
                 None => format!("the user changed {id}: {comment}"),
                 Some(Answer::Accept) if comment.is_empty() => format!("{id} is accepted: its drafts are agreed lines now, so build the model to them, then verify with check_stage"),
                 Some(Answer::Accept) => format!("{id} is accepted, saying \"{comment}\": its drafts are agreed lines now, so build the model to them, then verify with check_stage"),
-                Some(Answer::AskForChanges) => format!("revise {id} as the user asked: \"{comment}\" (edit_model set_request, add_draft, set_draft, remove_draft); it then waits for the user's answer again"),
+                Some(Answer::AskForChanges) => format!("revise {id} as the user asked: \"{comment}\" (revise_request, add_draft, set_draft, remove_draft); it then waits for the user's answer again"),
                 Some(Answer::Decline) => format!("{id} is declined: \"{comment}\". It stays as the record: don't propose it again without a new reason, and tell your user"),
             }
         })
@@ -285,7 +285,7 @@ impl Operation for TakeAnswers {
     const NAME: &'static str = "take_answers";
     const DESCRIPTION: &'static str = "For a front-end hosting an agent, such as crabsim's chat (spec issue 174): takes what the user said in the agent's requests in a model file that the agent hadn't been given, the answers and notes of the user's changes to drafts, as given to it, so the front-end passes them on as a message of its own and neither wait_for_answer nor get_status gives them again. `agent` is the name the requests give their agent. The user's alone.";
     const EFFECT: Effect = Effect::ReadOnly;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = TakeAnswersInput;
     type Output = TakeAnswersOutput;
 

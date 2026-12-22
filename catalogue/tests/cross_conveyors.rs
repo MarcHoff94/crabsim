@@ -84,11 +84,13 @@ fn completion_offers_a_cross_conveyors_sides_and_the_places_an_exit_can_list() {
 #[test]
 fn edit_model_connects_at_sides_and_moves_a_connection_to_another_side() {
     let setup = setup("connect_sides");
+    // The window's rule, refusing a result with a problem it didn't have (spec issue 353, PR E4).
+    setup.catalogue.set_no_new_problems(true);
     run_line(&setup, "disconnect Cross > Ahead; connect Cross.right > Ahead");
     let model = saved(&setup);
     let connection = model.connections.iter().find(|c| c.to == "Ahead").unwrap();
     assert_eq!(connection.from_side, Some(crabsim_model::Side::Right));
-    setup.ok("edit_model", json!({ "path": "fork.json", "changes": [{ "change": "set_connection", "from": "Cross", "to": "Ahead", "from_side": "front" }] }));
+    setup.edits(json!({ "path": "fork.json", "changes": [{ "change": "set_connection", "from": "Cross", "to": "Ahead", "from_side": "front" }] }));
     assert_eq!(saved(&setup).connections.iter().find(|c| c.to == "Ahead").unwrap().from_side, Some(crabsim_model::Side::Front));
     let refused = setup.err("run_commands", json!({ "path": "fork.json", "commands": "disconnect Cross > Ahead; connect Cross > Ahead" }));
     assert!(refused.to_string().contains("say which side the connection leaves by"), "{refused}");

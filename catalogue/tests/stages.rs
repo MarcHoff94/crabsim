@@ -60,7 +60,7 @@ impl Folder {
     }
 
     fn edit(&self, changes: Value) {
-        self.user.call("edit_model", json!({ "path": "line.json", "changes": changes })).unwrap();
+        common::edit(&self.user, json!({ "path": "line.json", "changes": changes })).unwrap();
     }
 
     fn runs(&self) -> usize {
@@ -124,8 +124,7 @@ fn only_what_is_agreed_makes_a_stage_and_validation_comes_after_verification() {
     let folder = Folder::new("stages-validate", json!([]));
     let agent = folder.agent();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a busy press", "doing": "agreeing" })).unwrap();
-    agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep it busy and shipping", "drafts": [
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep it busy and shipping", "drafts": [
             { "id": "busy", "text": "Press A.working_share since start >= 70%" },
             { "id": "rate", "text": "model.throughput_per_hour since start >= 300/h", "stage": "validation", "observations": 3 }
         ] }] }))
@@ -173,7 +172,7 @@ fn an_agent_releasing_its_claim_or_an_experiment_has_the_model_verified_if_it_is
     let folder = Folder::new("stages-milestones", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));
     let agent = folder.agent();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster press", "doing": "tuning" })).unwrap();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "9" }] })).unwrap();
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "9" }] })).unwrap();
     let released = agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     let verifying = released["verification"].as_array().expect("verifying").len();
     assert_eq!(verifying, 1, "{released:#}");
@@ -203,7 +202,7 @@ fn a_check_of_drafts_alone_says_how_they_went_and_that_nothing_is_agreed_yet() {
     let agent = folder.agent();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
     let propose = |words: &str, id: &str, text: &str| {
-        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
+        common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
     };
     propose("keep the press busy", "busy", "Press A.working_share since start >= 70%");
     let checked = folder.check("verification");
@@ -228,8 +227,7 @@ fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next
     let agent = folder.agent();
     assert!(folder.status(&agent)["next"].as_str().unwrap().starts_with("agree what the model must achieve"));
     agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
-    agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [
+    common::edit(&agent, json!({ "path": "line.json", "changes": [
             { "change": "add_request", "words": "keep the press busy", "restatement": "Press A working at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }
         ] }))
         .unwrap();
@@ -239,6 +237,9 @@ fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next
     folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     let status = folder.status(&agent);
     assert_eq!(status["requests"][0]["state"], "not_met_yet", "not checked yet");
+    assert_eq!(status["next_step"]["kind"], "validate", "{status:#}");
+    agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
+    let status = folder.status(&agent);
     assert!(status["next"].as_str().unwrap().starts_with("check the verification stage"), "{status:#}");
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     folder.settle(&agent);
@@ -275,7 +276,7 @@ fn a_store_of_the_eighth_version_gains_the_columns_of_stages_checks() {
     }
     let user = Catalogue::open(Settings::new(&folder.folder.path, Source::Cli)).unwrap();
     let version = user.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 14);
+    assert_eq!(version["rows"][0][0], 16);
     // The old run was an experiment, so the model is unchecked until checked again.
     let status = user.call("get_status", json!({ "path": "line.json" })).unwrap();
     assert_eq!(status["verification"]["summary"], "never checked");
@@ -292,14 +293,13 @@ fn the_next_step_says_what_kind_it_is_and_whose_move() {
     let step = |catalogue: &Catalogue| folder.status(catalogue)["next_step"].clone();
     assert_eq!(step(&folder.user), json!({ "kind": "agree", "whose": "anyone" }));
     agent.call("claim_model", json!({ "path": "line.json", "goal": "keep the press busy", "doing": "agreeing" })).unwrap();
-    agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] }))
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] }))
         .unwrap();
     assert_eq!(step(&folder.user), json!({ "kind": "answer", "whose": "user", "requests": ["r1"] }));
     assert_eq!(step(&agent), json!({ "kind": "answer", "whose": "user", "requests": ["r1"] }), "the same for the agent, whose sentence differs");
     folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "ask_for_changes", "comment": "75%" })).unwrap();
     assert_eq!(step(&folder.user), json!({ "kind": "revise", "whose": "agent", "agent": "test-harness", "requests": ["r1"] }));
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "busy", "text": "Press A.working_share since start >= 75%" }] })).unwrap();
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "busy", "text": "Press A.working_share since start >= 75%" }] })).unwrap();
     folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     folder.settle(&agent);
@@ -379,7 +379,7 @@ fn a_status_folds_what_is_finished_and_gives_whole_what_it_is_asked_for() {
         ("ship everything", "all", "Out.mus_in since start >= 9000"),
         ("keep the press idle now and then", "idle", "Press A.idle_share since start >= 10%"),
     ] {
-        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
+        common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
     }
     folder.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     folder.user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "decline", "comment": "a day has only 8640 s" })).unwrap();
@@ -435,7 +435,7 @@ fn status_sizes(finished: usize) -> (usize, usize) {
     for n in 1..=finished + 1 {
         let words = format!("ship at least {n}00 MUs a day, request {n} of a long conversation with the user about what the line must do");
         let draft = json!({ "id": format!("out{n}"), "text": format!("Out.mus_in since start >= {n}00"), "assumptions": "one shift", "source": "the user's words" });
-        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "restatement": words, "drafts": [draft] }] })).unwrap();
+        common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "restatement": words, "drafts": [draft] }] })).unwrap();
         if n <= finished {
             folder.user.call("answer_request", json!({ "path": "line.json", "request": format!("r{n}"), "answer": "accept", "comment": "yes, that is what I meant" })).unwrap();
         }

@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
+use common::TempFolder;
 use crabsim_catalogue::rust;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use serde_json::{json, Value};
@@ -43,13 +43,13 @@ impl Place {
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    let output = catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
-    assert_fits_its_schema(catalogue, name, &output);
+    let output = common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"));
+    common::assert_fits_unless_edited(catalogue, name, &output);
     output
 }
 
 fn refused(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    catalogue.call(name, input).expect_err("should be refused").to_json()
+    common::call(catalogue, name, input).expect_err("should be refused").to_json()
 }
 
 /// The agent writes module `routing` into `line.json`'s own code and proposes it as `library`.
@@ -87,12 +87,20 @@ fn accepting_a_request_to_publish_freezes_the_module_as_the_next_version() {
     let badly_named = refused(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "module": "routing", "library": "Sorting" } }] }));
     assert!(badly_named["message"].as_str().unwrap().contains("isn't a library's name"), "{badly_named}");
 
-    // The user accepts: the sources are frozen, unbuilt while Rust isn't installed.
+    // The user accepts: the sources are frozen as a library version (ADR 0040), the module named
+    // like the library, in the models folder and crabsim's home, unbuilt while Rust isn't
+    // installed.
     let user = place.open(Source::Cli);
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["published"], json!({ "library": "sorting", "version": 1, "built": false }));
-    assert_eq!(std::fs::read_to_string(place.folder.join("code/lib/sorting/v1/src/lib.rs")).unwrap(), ROUTING);
-    assert!(place.folder.join("code/lib/sorting/v1/Cargo.toml").is_file());
+    for root in [&place.folder.path, &place.home.path] {
+        let version = root.join("libraries/sorting/v1");
+        assert_eq!(std::fs::read_to_string(version.join("sorting/src/lib.rs")).unwrap(), ROUTING);
+        assert!(std::fs::read_to_string(version.join("sorting/Cargo.toml")).unwrap().contains("name = \"sorting\""));
+        let library: Value = serde_json::from_str(&std::fs::read_to_string(version.join("library.json")).unwrap()).unwrap();
+        assert_eq!((&library["name"], &library["version"], &library["code"]), (&json!("sorting"), &json!(1), &json!(["sorting"])), "{library}");
+    }
+    assert!(!place.folder.join("code/lib").exists());
 
     // Accepting r2 publishes version 2; a version taken meanwhile is refused and left waiting.
     std::fs::create_dir_all(place.folder.join("code/lib/sorting/v2")).unwrap();
@@ -126,7 +134,7 @@ fn accepting_a_request_to_publish_freezes_the_module_as_the_next_version() {
     let named = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
     assert_eq!(named["removed_from_folder"], false, "{named}");
     assert!(named["kept"].as_str().unwrap().contains("uses `sorting` version 1"), "{named}");
-    assert!(place.folder.join("code/lib/sorting/v1").exists());
+    assert!(place.folder.join("libraries/sorting/v1").exists());
     // A version kept beside another, or used in place of one, is named too (ADR 0040, PR M4).
     for libraries in ["{\"sorting\":{\"version\":2,\"kept\":[1]}}", "{\"sorting\":2,\"tools\":{\"version\":1,\"uses\":{\"sorting\":1}}}"] {
         let naming = LINE.replacen("{\"format_version\":3,", &format!("{{\"format_version\":3,\"libraries\":{libraries},"), 1);
@@ -138,7 +146,7 @@ fn accepting_a_request_to_publish_freezes_the_module_as_the_next_version() {
     let removed = ok(&user, "remove_library", json!({ "library": "sorting", "version": 1 }));
     assert_eq!(removed["removed_from_folder"], true, "{removed}");
     assert_eq!(removed["left"], json!([2]));
-    assert!(!place.folder.join("code/lib/sorting/v1").exists());
+    assert!(!place.folder.join("libraries/sorting/v1").exists());
 }
 
 #[test]
@@ -182,7 +190,8 @@ fn a_published_library_is_built_and_another_model_runs_with_it() {
     let user = place.open(Source::Cli);
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["published"]["built"], true, "{answered}");
-    assert!(place.folder.join("code/lib/sorting/v1.wasm").is_file());
+    assert!(place.folder.join("libraries/sorting/v1/sorting.wasm").is_file());
+    assert!(place.home.join("libraries/sorting/v1/sorting.wasm").is_file());
 
     // Another model uses it, which the user writes (an agent proposes it by a request), and an
     // agent runs it.

@@ -1,6 +1,7 @@
 //! crabsim's operations in crabsim's words, for the chat's tool call lines and permission cards,
-//! such as "Changed line.json: connect Split > Mill 2" (ADR 0031). An `edit_model` batch is worded
-//! in the command language, as the change history words it.
+//! such as "Changed line.json: connect Split > Mill 2" (ADR 0031). A call of a change operation,
+//! and an `edit_model` batch in a conversation recorded before them, is worded in the command
+//! language, as the change history words it (spec issue 353, PR E4).
 
 use serde_json::Value;
 
@@ -17,6 +18,9 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
     let path = text(input, "path");
     let run = text(input, "run");
     let same = |phrase: String| (phrase.clone(), phrase);
+    if crabsim_catalogue::change_operations().contains(&operation) {
+        return (format!("Change {path}"), format!("Changed {path}"));
+    }
     match operation {
         "edit_model" | "run_commands" => (format!("Change {path}"), format!("Changed {path}")),
         "write_model" => (format!("Write {path}"), format!("Wrote {path}")),
@@ -95,6 +99,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             Some(class) => same(format!("Read {class} in library {} of {path}", text(input, "library"))),
             None => same(format!("Read library {} of {path}", text(input, "library"))),
         },
+        "list_libraries" => same("Listed the installed libraries".to_string()),
         "get_code" => match (input["module"].as_str(), input["file"].as_str()) {
             (Some(module), Some(file)) => same(format!("Read {module}'s {file}")),
             (Some(module), None) => same(format!("Read code module {module}")),
@@ -128,13 +133,13 @@ pub fn changes(input: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What a change operation does, after its phrase: an `edit_model` batch's changes and
+/// What a change operation does, after its phrase: its changes, an `edit_model` batch's and
 /// `run_commands`' line.
 fn what(operation: &str, input: &Value) -> Option<String> {
     match operation {
         "edit_model" => Some(changes(input).join("; ")).filter(|changes| !changes.is_empty()),
         "run_commands" => input["commands"].as_str().map(str::to_string),
-        _ => None,
+        operation => crabsim_catalogue::word_call(operation, input).map(|changes| changes.join("; ")).filter(|changes| !changes.is_empty()),
     }
 }
 
@@ -170,13 +175,13 @@ pub fn asking(operation: &str, input: &Value) -> String {
     format!("{}?", phrases(operation, input).0)
 }
 
-/// What a permission card lists under its title: an `edit_model` batch's changes one a line,
-/// `run_commands`' line, or the other operations' input, a field a line.
+/// What a permission card lists under its title: a change operation's changes one a line, as
+/// an `edit_model` batch's, `run_commands`' line, or the other operations' input, a field a line.
 pub fn details(operation: &str, input: &Value) -> Vec<String> {
     match operation {
         "edit_model" => changes(input),
         "run_commands" => input["commands"].as_str().map(|line| vec![line.to_string()]).unwrap_or_default(),
-        _ => fields(input),
+        operation => crabsim_catalogue::word_call(operation, input).unwrap_or_else(|| fields(input)),
     }
 }
 

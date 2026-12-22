@@ -76,7 +76,19 @@ fn the_note_asks_the_agent_to_answer_each_message_sent_while_it_worked() {
 
 #[test]
 fn a_request_of_the_agents_is_a_card_and_its_answer_reaches_the_agent_once() {
-    let (mut conversation, mut replay) = replay("requests.acp");
+    a_request_is_a_card_and_its_answer_reaches_the_agent_once("requests-operations.acp");
+}
+
+#[test]
+fn a_request_made_by_edit_model_in_an_earlier_conversation_is_a_card_too() {
+    a_request_is_a_card_and_its_answer_reaches_the_agent_once("requests.acp");
+}
+
+/// The agent proposes r1, waits for the answer and is given it; proposes r2 and ends its turn;
+/// the user asks for changes on its card and crabsim sends the answer: in `recording`, whose calls
+/// are the change operations or edit_model batches before them.
+fn a_request_is_a_card_and_its_answer_reaches_the_agent_once(recording: &str) {
+    let (mut conversation, mut replay) = replay(recording);
     replay.exchange(&mut conversation).unwrap();
     conversation.send("Keep the press busy");
     // The claim, allowed for the conversation, and the request, allowed once.

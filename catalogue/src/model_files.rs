@@ -20,6 +20,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         entry::<ModelFileFormat>(),
     ];
     entries.extend(crate::edit::entries());
+    entries.extend(crate::edits::entries());
     entries.extend(crate::commands::entries());
     entries.extend(crate::macros::entries());
     entries.extend(crate::syntax::entries());
@@ -29,6 +30,8 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::code::entries());
     entries.extend(crate::code_files::entries());
     entries.extend(crate::libraries::entries());
+    entries.extend(crate::switches::entries());
+    entries.extend(crate::crablib::entries());
     entries.extend(crate::bottleneck::entries());
     entries.extend(crate::results::entries());
     entries.extend(crate::decisions::entries());
@@ -67,11 +70,38 @@ pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path:
 }
 
 /// A model's problems, and its warnings when it has none.
-fn problems_and_warnings(catalogue: &Catalogue, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
-    match crate::libraries::load(catalogue, text) {
-        Ok(model) => (Vec::new(), model.warnings().iter().map(ModelProblem::from).collect()),
+fn problems_and_warnings(catalogue: &Catalogue, path: Option<&str>, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
+    match crate::libraries::load(catalogue, path, text) {
+        Ok(model) => {
+            // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions
+            // they don't have and parameters that don't fit, as a run would refuse them.
+            let code = code_problems(catalogue, path, &model);
+            let warnings = if code.is_empty() { model.warnings().iter().map(ModelProblem::from).collect() } else { Vec::new() };
+            (code, warnings)
+        }
         Err(problems) => (problems.iter().map(ModelProblem::from).collect(), Vec::new()),
     }
+}
+
+/// The problems of the model file at `path` holding `text`, its code's included, as validate_model
+/// gives them, without working out warnings: list_models counts them so (spec issue 353).
+pub(crate) fn problems_of(catalogue: &Catalogue, path: &str, text: &str) -> Vec<ModelProblem> {
+    match crate::libraries::load(catalogue, Some(path), text) {
+        Ok(model) => code_problems(catalogue, Some(path), &model),
+        Err(problems) => problems.iter().map(ModelProblem::from).collect(),
+    }
+}
+
+/// The problems of a valid model's code: modules that can't be loaded, functions they don't have
+/// and parameters that don't fit.
+fn code_problems(catalogue: &Catalogue, path: Option<&str>, model: &crabsim_model::Model) -> Vec<ModelProblem> {
+    if !model.has_code() && model.libraries.is_empty() {
+        return Vec::new();
+    }
+    let (library, mut found) = model.load_code(catalogue.folder().root(), path);
+    let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
+    found.extend(more);
+    found.iter().map(ModelProblem::from).collect()
 }
 
 // --- validate_model ---
@@ -127,19 +157,25 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (mut problems, warnings) = problems_and_warnings(catalogue, &text);
-        // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions they
-        // don't have and parameters that don't fit, as a run would refuse them.
-        if problems.is_empty()
-            && let Ok(model) = crate::libraries::load(catalogue, &text)
-            && (model.has_code() || !model.libraries.is_empty())
-        {
-            let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
-            let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
-            found.extend(more);
-            problems.extend(found.iter().map(ModelProblem::from));
+        // A file's own code modules and library drafts changed since they were built are built
+        // first, as start_run builds them, so the mark holds for the run (spec issue 353, PR E5);
+        // one that doesn't build is one of its problems. Not for the window, whose Validate
+        // window follows the open file after every change: it would build on the window's thread
+        // and mark models the user merely looked at, and the user is never refused for a mark.
+        let marks = checked_path.is_some() && catalogue.source() != crate::Source::Ui;
+        let built = match &checked_path {
+            Some(path) if marks => crate::code_files::build_stale(catalogue, path).err(),
+            _ => None,
+        };
+        let (mut problems, mut warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
+        if let Some(error) = built {
+            problems.push(ModelProblem { pointer: String::new(), name: None, message: error.message, change: None, count: None, names: Vec::new() });
+            warnings.clear();
         }
-        let warnings = if problems.is_empty() { warnings } else { Vec::new() };
+        // Only validate_model with a path marks a model, and only a valid one: listing doesn't.
+        if let Some(path) = checked_path.as_deref().filter(|_| marks && problems.is_empty()) {
+            crate::validated::mark(catalogue, path, &text)?;
+        }
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
     }
 }
@@ -153,6 +189,16 @@ pub struct ListModels;
 pub struct ListModelsInput {
     /// A subfolder of the models folder to list, such as `plant`. Left out, the whole folder.
     pub folder: Option<String>,
+    /// Also count each one's problems.
+    #[serde(default)]
+    pub with_problems: bool,
+}
+
+// How many problems a model file has.
+#[derive(Serialize, JsonSchema)]
+pub struct ProblemCount {
+    pub path: String,
+    pub problems: usize,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -160,6 +206,9 @@ pub struct ListModelsOutput {
     /// The paths of the model files, relative to the models folder, sorted, including those in
     /// subfolders.
     pub models: Vec<String>,
+    /// With `with_problems`: each model's count, in the same order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<ProblemCount>>,
 }
 
 impl Operation for ListModels {
@@ -177,7 +226,17 @@ impl Operation for ListModels {
         if !start.is_dir() {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
-        Ok(ListModelsOutput { models: model_paths(catalogue, start)? })
+        let models = model_paths(catalogue, start)?;
+        let problems = input.with_problems.then(|| {
+            models
+                .iter()
+                .map(|path| {
+                    let text = catalogue.folder().model_file(path).ok().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+                    ProblemCount { path: path.clone(), problems: problems_of(catalogue, path, &text).len() }
+                })
+                .collect()
+        });
+        Ok(ListModelsOutput { models, problems })
     }
 }
 
@@ -249,7 +308,7 @@ pub struct ReadModelOutput {
 
 impl Operation for ReadModel {
     const NAME: &'static str = "read_model";
-    const DESCRIPTION: &'static str = "Reads a model file in the models folder and returns its text exactly as it is, its `file_hash` for edit_model's or write_model's `expected_hash`, its `model_hash`, which runs record, to tell whether a run ran this model, and `changed_outside`: true when the file was written outside crabsim since crabsim last saved it, or crabsim never saved it, so it must be adopted with adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Reads a model file in the models folder and returns its text exactly as it is, its `file_hash` for the change operations' or write_model's `expected_hash`, its `model_hash`, which runs record, to tell whether a run ran this model, and `changed_outside`: true when the file was written outside crabsim since crabsim last saved it, or crabsim never saved it, so it must be adopted with adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = PathInput;
     type Output = ReadModelOutput;
@@ -258,7 +317,7 @@ impl Operation for ReadModel {
         let (_, text) = read_file(catalogue, &input.path)?;
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         crate::editing::note_read(catalogue, &input.path, &text);
-        let model_hash = crate::edit::model_hash(catalogue, &text);
+        let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
         Ok(ReadModelOutput { file_hash: crate::edit::hash(&text), model_hash, changed_outside, path: input.path, text })
     }
 }
@@ -281,7 +340,7 @@ pub struct WriteModelInput {
     /// the model is written, kept if the write is refused.
     pub file: Option<String>,
     /// Replace a file already at `path`. Without it, an existing file is refused: change it with
-    /// edit_model instead.
+    /// run_commands or a change operation instead.
     #[serde(default)]
     pub overwrite: bool,
     /// With `overwrite`, the hash of the file as you read it: refused as a conflict if it has
@@ -320,7 +379,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, edit_model is usually better. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -335,7 +394,7 @@ impl Operation for WriteModel {
         if file.is_file() && !input.overwrite {
             return Err(OperationError::new(
                 ErrorKind::AlreadyExists,
-                format!("`{}` already exists: change it with edit_model, or give `overwrite: true` to replace it", input.path),
+                format!("`{}` already exists: change it with the change operations or run_commands, or give `overwrite: true` to replace it", input.path),
             ));
         }
         let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
@@ -344,9 +403,15 @@ impl Operation for WriteModel {
             Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
             None => given.value.clone(),
         };
-        let (text, saved, problems) = match crate::libraries::load(catalogue, &text) {
+        let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
-            Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
+            Err(problems) => {
+                // Saved as given, but never with a new connection that can never be right
+                // (Marcus, 2026-12-22).
+                let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+                crate::edit::refuse_never_right(before.as_deref().map(read).as_ref(), &read(&text), "this text")?;
+                (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
+            }
         };
         let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
@@ -361,7 +426,7 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
+        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), &text).0);
         Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
     }
 }
@@ -446,11 +511,14 @@ pub struct CopyModelOutput {
     /// and the agent holding the source's claim copy it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code_copied: bool,
+    /// The libraries whose drafts were copied with it, so the copy runs on them too (ADR 0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_copied: Vec<String>,
 }
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -481,16 +549,19 @@ impl Operation for CopyModel {
         if recorded {
             editing.record_at(copy.clone(), &text);
         }
-        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
+        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         crate::history::forget(catalogue, &input.to);
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
         let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
         let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
-        let code_copied = code_folder.is_dir() && !target_folder.exists() && crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
         if code_copied {
             crate::code_files::copy_folder(catalogue, &mut editing, &input.from, &input.to)?;
         }
-        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied })
+        // So are its library drafts, which the same people read.
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &input.from, &input.to)? } else { Vec::new() };
+        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied, drafts_copied })
     }
 }
 
@@ -586,7 +657,7 @@ pub(crate) fn pinned_commit() -> &'static str {
 
 /// The document's topics: the name `model_file_format` takes, the section's heading, and what it
 /// covers, in the document's order.
-pub const FORMAT_TOPICS: [(&str, &str, &str); 10] = [
+pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
     ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
     ("mu_classes", "MU classes and work plans", "MU classes, footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
@@ -596,7 +667,6 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 10] = [
     ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
     ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
     ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
-    ("changes", "Changes through edit_model", "every kind of change edit_model makes, with its fields; batches, refusals, expected_hash and streams"),
 ];
 
 /// The whole document, with its list of topics and its example filled in. Its line ends are
@@ -717,7 +787,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and ten topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured), code (user code and writing a module) and changes (every kind of change edit_model makes). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured) and code (user code and writing a module). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;

@@ -63,8 +63,8 @@ pub struct Row {
     /// The base, which the differences are from.
     pub base: bool,
     pub state: RunState,
-    /// The variant's edit_model changes and commands, to send on through edit_model or
-    /// run_commands with a claim when it wins.
+    /// For a run before variants took commands only, its changes; to send on through the
+    /// change operations with a claim when it wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,7 +98,7 @@ pub struct ExperimentTableOutput {
 
 impl Operation for ExperimentTable {
     const NAME: &'static str = "experiment_table";
-    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and whether it meets every agreed line over the experiment's settings, naming those `not_met` or `undecided`. Send the winner's changes on with edit_model.";
+    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and whether it meets every agreed line over the experiment's settings, naming those `not_met` or `undecided`. Send the winner's commands on with run_commands.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ExperimentTableInput;
     type Output = ExperimentTableOutput;
@@ -140,7 +140,7 @@ impl Operation for ExperimentTable {
         }
         drop(statement);
         let base = runs.first().filter(|run| run.id == experiment).ok_or_else(|| OperationError::not_found(format!("the experiment's base run `{experiment}` was forgotten")))?;
-        let base_model = crate::libraries::load(catalogue, &base.model_text).map_err(|_| OperationError::run_error(format!("the model `{experiment}` ran can't be read back")))?;
+        let base_model = crate::libraries::load(catalogue, Some(&base.model_path), &base.model_text).map_err(|_| OperationError::run_error(format!("the model `{experiment}` ran can't be read back")))?;
 
         // The columns: what was asked for, or each Drain's throughput.
         let figures: Vec<String> = match input.figures {
@@ -158,7 +158,7 @@ impl Operation for ExperimentTable {
             if !STATISTICS.contains(&statistic) {
                 return Err(OperationError::invalid_input(format!("`{statistic}` in `{figure}` isn't a statistic the store keeps: they are {}", STATISTICS.join(", "))));
             }
-            let in_some = runs.iter().any(|run| crate::libraries::load(catalogue, &run.model_text).is_ok_and(|model| model.instances.iter().any(|instance| instance.name == object)));
+            let in_some = runs.iter().any(|run| crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text).is_ok_and(|model| model.instances.iter().any(|instance| instance.name == object)));
             if !in_some {
                 return Err(OperationError::not_found(format!("no model of `{experiment}`'s experiment has an instance called `{object}`")));
             }
@@ -180,7 +180,7 @@ impl Operation for ExperimentTable {
         let mut rows = Vec::new();
         for run in &runs {
             let is_base = run.id == experiment;
-            let model = crate::libraries::load(catalogue, &run.model_text).ok();
+            let model = crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text).ok();
             let observed = ended(&run.id)?;
             let mut cells = Vec::new();
             for (column, (object, statistic)) in columns.iter().enumerate() {

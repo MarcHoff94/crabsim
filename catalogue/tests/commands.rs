@@ -401,7 +401,7 @@ fn a_command_refuses_as_a_whole_when_any_instance_already_has_the_name() {
 fn an_instance_inheriting_its_classs_profiles_gets_a_copy_first_and_is_told_so() {
     let setup = Setup::new("add-failure-inherited");
     setup.ok("write_model", json!({ "path": "line.json", "text": LINE }));
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "class": "Mill" }, "attribute": "failures",
+    setup.edits(json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "class": "Mill" }, "attribute": "failures",
         "value": [{ "name": "Wear", "availability": 0.9, "repair_time": { "constant": "1:00" } }, { "name": "Belt", "availability": 0.9, "repair_time": { "constant": "1:00" } }] }] }));
     let done = setup.ok("run_commands", json!({ "path": "line.json", "commands": "add failure Jam to Mill 1 availability 80% repair 0:20" }));
     assert_eq!(done["notes"], json!(["Mill 1 now has its own failures (2 copied from Mill)"]));
@@ -458,6 +458,8 @@ fn a_failure_command_written_wrongly_says_how_to_write_it() {
 #[test]
 fn add_failure_can_name_its_time_basis() {
     let setup = Setup::new("add-failure-basis");
+    // The window's rule, refusing a result with a problem it didn't have (spec issue 353, PR E4).
+    setup.catalogue.set_no_new_problems(true);
     setup.ok("write_model", json!({ "path": "line.json", "text": LINE }));
     setup.ok("run_commands", json!({ "path": "line.json", "commands": "add failure Wear to Mill 1 availability 90% repair 1:00 on processing time; add failure Jam to Mill 1 availability 95% repair 0:20 on working" }));
     let list = failures_of(&setup, "Mill 1")["value"].clone();
@@ -522,6 +524,8 @@ fn process_time_lines_are_written_in_the_command_language() {
 #[test]
 fn run_commands_saves_process_time_lines_keeping_the_stations_own_time() {
     let setup = Setup::new("process-time-lines");
+    // The window's rule, refusing a result with a problem it didn't have (spec issue 353, PR E4).
+    setup.catalogue.set_no_new_problems(true);
     let model = with_frames();
     setup.ok("write_model", json!({ "path": "line.json", "text": model.save() }));
     setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Mill 1.process_time when class = Frame then 30s | default 20s" }));

@@ -64,11 +64,9 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "proposing" })).unwrap();
+    agent.call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] })).unwrap();
     agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [
-            { "change": "add_request", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] },
-            { "change": "add_request", "reason": "the press could wear", "drafts": [{ "id": "wear", "text": "Press.failed_share since start <= 5%" }, { "removes": "busy" }] }
-        ] }))
+        .call("add_request", json!({ "path": "line.json", "reason": "the press could wear", "drafts": [{ "id": "wear", "text": "Press.failed_share since start <= 5%" }, { "removes": "busy" }] }))
         .unwrap();
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
@@ -91,7 +89,7 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     workspace.answer("r2", "ask_for_changes", Some("keep busy")).unwrap();
     let r2 = workspace.status().unwrap().requests[1].clone();
     assert_eq!((r2.state_text(), r2.thread[0].text()), ("waiting for its agent to work in your changes".to_string(), "user asked for changes: keep busy".to_string()));
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_draft", "request": "r2", "id": "busy" }] })).unwrap();
+    agent.call("remove_draft", json!({ "path": "line.json", "request": "r2", "id": "busy" })).unwrap();
     let status = workspace.status().unwrap();
     assert_eq!(status.to_answer(), ["r2"]);
     assert_eq!(status.requests[1].thread[1].text(), "test-harness: took out the removal of `busy`");
@@ -139,9 +137,7 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
     let folder = Folder::new("drafts");
     let agent = agent_on(&folder);
     agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [
-            { "change": "add_request", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }, { "id": "wear", "text": "Press.failed_share since start <= 5%" }] }
-        ] }))
+        .call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }, { "id": "wear", "text": "Press.failed_share since start <= 5%" }] }))
         .unwrap();
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
@@ -154,7 +150,7 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
     assert_eq!(r1.drafts.iter().map(|draft| draft.text.as_str()).collect::<Vec<_>>(), ["model.throughput_per_hour since start >= 340/h"]);
     assert_eq!(r1.thread.last().unwrap().text(), "user: took out `wear`");
     // The agent carries on, and revises the draft meanwhile.
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_draft", "request": "r1", "id": "out", "text": "model.throughput_per_hour since start >= 320/h" }] })).unwrap();
+    agent.call("set_draft", json!({ "path": "line.json", "request": "r1", "id": "out", "draft": { "text": "model.throughput_per_hour since start >= 320/h" } })).unwrap();
     let refused = workspace.change_draft("r1", "out", "model.throughput_per_hour since start >= 340/h", "model.throughput_per_hour since start >= 350/h").unwrap_err();
     assert_eq!(refused, DraftRefusal::Revised("model.throughput_per_hour since start >= 320/h".to_string()));
     // A line that can't be read is refused, saying why.
@@ -222,7 +218,7 @@ fn requests_are_removed_and_the_lines_of_one_that_stands_become_the_users_own() 
     let folder = Folder::new("remove-requests");
     let agent = agent_on(&folder);
     let propose = |words: &str, id: &str, text: &str| {
-        agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": words, "drafts": [{ "id": id, "text": text }] }] })).unwrap();
+        agent.call("add_request", json!({ "path": "line.json", "words": words, "drafts": [{ "id": id, "text": text }] })).unwrap();
     };
     propose("ship", "out", "model.throughput_per_hour since start >= 300/h");
     propose("faster", "fast", "Out.mean_lead_time_s since start <= 1min");

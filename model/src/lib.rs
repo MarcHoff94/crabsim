@@ -21,7 +21,7 @@ pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIB
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, Draft, Grant, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
+pub use agree::{Answer, ClashAnswer, ClashChoice, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 mod form;
 pub use form::{fixed_form, fixed_library_form};
@@ -41,7 +41,7 @@ pub use rename::{rename_in_file, NotRenamed, Renamed};
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;
-pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, VersionsMeeting, LIBRARIES_FOLDER};
+pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, KEEP_ALL, VersionsMeeting, LIBRARIES_FOLDER};
 pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod schema;

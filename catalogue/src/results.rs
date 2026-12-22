@@ -259,6 +259,9 @@ pub struct RunResultsOutput {
     pub observations: u32,
     /// A run without randomness, no object failing (ADR 0030).
     pub deterministic: bool,
+    /// A quick run, of a model not validated since its last change (start_run's `quick`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
     /// The libraries it ran from the model's drafts of them rather than published versions
     /// (ADR 0040): results of a draft, which may have changed since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -353,7 +356,7 @@ impl Operation for RunResults {
         let connection = store.connection();
         let run = connection
             .query_row(
-                "SELECT label, state, model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, source, crabsim_version, started, finished, coalesce(crabsim_build, 'unknown'), coalesce(agent, 'unknown'), deterministic FROM runs WHERE number = ?1",
+                "SELECT label, state, model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, source, crabsim_version, started, finished, coalesce(crabsim_build, 'unknown'), coalesce(agent, 'unknown'), deterministic, quick FROM runs WHERE number = ?1",
                 [number],
                 |row| {
                     Ok((
@@ -373,12 +376,13 @@ impl Operation for RunResults {
                         row.get::<_, String>(13)?,
                         row.get::<_, String>(14)?,
                         row.get::<_, bool>(15)?,
+                        row.get::<_, bool>(16)?,
                     ))
                 },
             )
             .optional()?
             .ok_or_else(|| OperationError::not_found(format!("there is no run `{id}` in the results store")))?;
-        let (label, state, model_path, model_text, model_hash, seed, length, warm_up, observations, source, version, started, finished, build, agent, deterministic) = run;
+        let (label, state, model_path, model_text, model_hash, seed, length, warm_up, observations, source, version, started, finished, build, agent, deterministic, quick) = run;
         let state = catalogue.jobs_status(&id).unwrap_or(RunState::from_name(&state));
 
         let mut statement =
@@ -489,6 +493,7 @@ impl Operation for RunResults {
             warm_up: format_time_exact(SimTime::from_secs_f64(warm_up)),
             observations,
             deterministic,
+            quick,
             drafts,
             source,
             crabsim_version: version,

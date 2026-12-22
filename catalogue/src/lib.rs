@@ -32,6 +32,7 @@ mod defaults;
 mod drafts;
 mod edit;
 mod editing;
+mod edits;
 mod error;
 mod expectations;
 mod experiments;
@@ -50,8 +51,12 @@ pub mod rust;
 mod stages;
 mod store;
 mod syntax;
+mod crablib;
+mod switches;
+mod validated;
 
 pub use crate::edit::word_change;
+pub use crate::edits::{change_operations, word_call};
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
@@ -136,14 +141,14 @@ pub trait Operation {
     /// Whether it only reads, or may change or delete what's there, for a harness deciding
     /// whether to ask the user first.
     const EFFECT: Effect;
-    /// Only for the user, through the UI or the CLI, such as revoking an agent's claim: the MCP
-    /// server doesn't offer it, and the catalogue refuses it to an agent (ADR 0011).
-    const USER_ONLY: bool = false;
+    /// Who may call it (spec issue 353, PR E4): every agent, an agent whose profile names it, or
+    /// only the user, through the UI or the CLI, such as revoking an agent's claim, which the MCP
+    /// server doesn't offer and the catalogue refuses an agent (ADR 0011).
+    const AUDIENCE: Audience = Audience::Everyone;
     /// Changes a model file or who may change it, which the CLI is refused while a UI has the folder.
     const CHANGES_MODELS: bool = false;
     /// Whether agents are given its input's field descriptions. False where its description and
-    /// a document say it all, as for edit_model, whose changes the model file format's `changes`
-    /// topic describes, so the schema an agent loads stays small (issue 58).
+    /// a document say it all, so the schema an agent loads stays small (issue 58).
     const FIELD_PROSE: bool = true;
     /// Always a JSON object.
     type Input: DeserializeOwned + JsonSchema;
@@ -158,6 +163,23 @@ pub trait Operation {
         let _ = cancelled;
         Self::run(catalogue, input)
     }
+}
+
+/// Who may call an operation (spec issue 353, PR E4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    /// The user and every agent.
+    Everyone,
+    /// The user, and an agent whose profile names it: the agreed-lines operations, which an
+    /// agent otherwise proposes as a request.
+    Profile,
+    /// Only the user.
+    User,
+    /// The user, and every agent while the user has switched it on for agents
+    /// (`switch_operation`): `list_libraries` (ADR 0040, spec issue 339, PR A3). Off, a front-end
+    /// for agents leaves it out, and the catalogue refuses an agent's call.
+    Switched,
 }
 
 /// What an operation does to what's already there.
@@ -180,6 +202,9 @@ pub struct OperationInfo {
     pub effect: Effect,
     /// Only for the user: a front-end for agents leaves it out.
     pub user_only: bool,
+    /// Who may call it: `user_only` is `Audience::User`, and a front-end for agents offers one
+    /// given by a profile only to an agent whose profile names it.
+    pub audience: Audience,
     /// The JSON Schema of its input, always an object.
     pub input_schema: Value,
     /// The same as a front-end for agents gives it (issue 58): without the keywords that tell a
@@ -206,7 +231,8 @@ fn entry<O: Operation>() -> Entry {
             name: O::NAME,
             description: O::DESCRIPTION,
             effect: O::EFFECT,
-            user_only: O::USER_ONLY,
+            user_only: O::AUDIENCE == Audience::User,
+            audience: O::AUDIENCE,
             input_schema: schema_for::<O::Input>(Nulls::Refuse),
             agent_input_schema: for_agents(schema_for::<O::Input>(Nulls::Refuse), O::FIELD_PROSE),
             output_schema: schema_for::<O::Output>(Nulls::Allow),
@@ -395,6 +421,11 @@ pub struct Catalogue {
     joined: Option<String>,
     /// For the user: changes go through even while an agent holds the right, which keeps it.
     take_over: std::sync::atomic::AtomicBool,
+    /// The window's rule for changes: none may leave a problem the model didn't have (spec issue
+    /// 353), where an agent's and the CLI's are saved whatever they leave.
+    no_new_problems: std::sync::atomic::AtomicBool,
+    /// The operations an agent's profile gives it beside everyone's (`Audience::Profile`).
+    given: Mutex<Vec<String>>,
     /// The change history, opened on first use.
     history: Mutex<Option<history::History>>,
     /// How many changes and bytes of text a file's history keeps.
@@ -486,6 +517,8 @@ impl Catalogue {
             [only] => Some(only.clone()),
             _ => None,
         });
+        // A CLI agent that is an MCP process's agent has what its profile gives it.
+        let given = joined.as_deref().map(|id| process::given_to(&folder.crabsim_folder(), id)).unwrap_or_default();
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
         let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
         let catalogue = Catalogue {
@@ -499,6 +532,8 @@ impl Catalogue {
             agent_name,
             joined,
             take_over: std::sync::atomic::AtomicBool::new(false),
+            no_new_problems: std::sync::atomic::AtomicBool::new(settings.source == Source::Ui),
+            given: Mutex::new(given),
             history: Mutex::new(None),
             history_limits: (settings.history_changes, settings.history_bytes),
             group: Mutex::new(None),
@@ -539,6 +574,15 @@ impl Catalogue {
         })?;
         if entry.info.user_only && !self.source.is_user() {
             return Err(OperationError::invalid_input(format!("`{name}` is only for the user, through the UI or the CLI")));
+        }
+        if entry.info.audience == Audience::Switched && !self.source.is_user() && !self.switched_on(name) {
+            return Err(OperationError::new(ErrorKind::NotAllowed, format!("`{name}` is switched off for agents: only the user switches it on, in Settings")));
+        }
+        if entry.info.audience == Audience::Profile && !self.source.is_user() && !self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|given| given == name) {
+            return Err(OperationError::new(
+                ErrorKind::NotAllowed,
+                format!("`{name}` is for an agent whose profile names it, and yours doesn't: propose the change as a request the user answers{}", edits::instead(name, &input).map(|call| format!(", instead: add_request {call}")).unwrap_or_else(|| " (add_request)".to_string())),
+            ));
         }
         if entry.changes_models && self.source == Source::Cli && ui_holds(&self.folder) {
             return Err(OperationError::new(
@@ -594,6 +638,46 @@ impl Catalogue {
     /// catalogue ignores it.
     pub fn set_take_over(&self, on: bool) {
         self.take_over.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the user's changes must leave no problem the model didn't have (ADR 0041, spec
+    /// issue 353, Q1): on from the start for the window (`Source::Ui`), so a typing mistake
+    /// can't stop a model from running; set here for a test of the window's rule. Otherwise the new change operations and run_commands save the model
+    /// whatever problems it has after them, as an agent's are.
+    pub fn set_no_new_problems(&self, on: bool) {
+        self.no_new_problems.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How the change operations and run_commands treat problems they leave.
+    pub(crate) fn change_rule(&self) -> edit::Rule {
+        match self.source.is_user() && self.no_new_problems.load(std::sync::atomic::Ordering::Relaxed) {
+            true => edit::Rule::NoNewProblems,
+            false => edit::Rule::SaveAny,
+        }
+    }
+
+    /// Gives an agent the operations its profile names that are only for those named
+    /// (`Audience::Profile`), as the MCP server does when it starts on a profile.
+    pub fn give_operations(&self, names: &[String]) {
+        let mut given = self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *given = names.iter().filter(|name| Catalogue::all_operations().iter().any(|operation| operation.name == name.as_str() && operation.audience == Audience::Profile)).cloned().collect();
+        // So the CLI in this agent's shell, the same agent, has them too.
+        if self.source == Source::Mcp
+            && let Ok(id) = self.process_lock()
+        {
+            process::note_given(&self.folder.crabsim_folder(), id, &given);
+        }
+    }
+
+    /// Whether the user has switched the operation `name` on for agents (`Audience::Switched`),
+    /// for every models folder: a file in crabsim's home, `switched-on/<name>`.
+    pub fn switched_on(&self, name: &str) -> bool {
+        switches::is_on(&self.home, name)
+    }
+
+    /// Whether the agent has been given `name` by its profile.
+    pub(crate) fn given(&self, name: &str) -> bool {
+        self.source.is_user() || self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|given| given == name)
     }
 
     pub(crate) fn take_over(&self) -> bool {

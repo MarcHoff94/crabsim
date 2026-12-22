@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const BUILT_IN_LIBRARY: &str = "crabsim";
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<GetLibrary>(), entry::<UseLibrary>()]
+    vec![entry::<GetLibrary>(), entry::<UseLibrary>(), entry::<ListLibraries>()]
 }
 
 /// The folder in crabsim's home holding the installed libraries, each `<name>/v<N>/`.
@@ -258,22 +258,20 @@ pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crab
     let mut changed = model.clone();
     let upgrading = changed.library_version(&using.library).is_some();
     let done = if upgrading {
-        changed.upgrade(&using.library, using.version, &[], &places)
+        changed.upgrade(&using.library, using.version, &using.answers(), &places)
     } else {
-        changed.use_library(&using.library, using.version, &[], &places)
+        changed.use_library(&using.library, using.version, &using.answers(), &places)
     };
     let what = format!("using library `{}` version {}", using.library, using.version);
     match done {
         Ok(()) => {}
         Err(crabsim_model::LibraryRefused::Problem(why)) => return Err(OperationError::invalid_input(format!("{what}: {why}{after}"))),
         Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
-            let said: Vec<String> = meetings.iter().map(crabsim_model::VersionsMeeting::message).collect();
-            // Only an upgrade rewrites what the versions moved, so writing the choice leaves it.
-            let moved = if upgrading { ", and rename by hand the classes the new version moved, which only an upgrade does for you" } else { "" };
-            return Err(OperationError::invalid_input(format!(
-                "{what}, versions of a library would meet: {}. crabsim can't ask which to use yet: write the version and the choice in the model file{moved}{after}",
-                said.join("; ")
-            )));
+            let how = match after {
+                "" => "answer them in `versions`",
+                _ => "ask for changes, and the agent proposes it again answering them in `versions`",
+            };
+            return Err(OperationError::invalid_input(format!("{what}: {}{after}", meetings_words(&meetings, how))));
         }
     }
     if let Err(problems) = crabsim_model::load_with_libraries(&changed.save(), &places) {
@@ -283,6 +281,38 @@ pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crab
     }
     *model = changed;
     Ok(())
+}
+
+/// Where versions of libraries would meet, in words, with the choices for each as `versions`
+/// writes them, and `how` to answer them.
+pub(crate) fn meetings_words(meetings: &[crabsim_model::VersionsMeeting], how: &str) -> String {
+    let said: Vec<String> = meetings
+        .iter()
+        .map(|meeting| {
+            let library = &meeting.library;
+            // The version kept by its own name first, as the model file's message has it.
+            let main = meeting.main_version();
+            let users: Vec<String> = meeting
+                .versions
+                .iter()
+                .filter(|version| version.version == main)
+                .chain(meeting.versions.iter().filter(|version| version.version != main))
+                .map(|version| {
+                    let who: Vec<String> = version.used_by.iter().map(|(user, _)| user.as_ref().map_or("the model".to_string(), |user| format!("`{user}`"))).collect();
+                    format!("{} version {}", who.join(" and "), version.version)
+                })
+                .collect();
+            let versions: Vec<u32> = meeting.versions.iter().map(|version| version.version).collect();
+            let kept = crabsim_model::kept_name(library, versions.iter().copied().find(|version| *version != main).unwrap_or(main));
+            format!(
+                "versions of `{library}` would meet ({}): `\"{library}\": \"{}\"` keeps them all, the others' classes named `{kept}/<path>`, or `\"{library}\": <version>` uses one of {}",
+                users.join(", "),
+                crabsim_model::KEEP_ALL,
+                listed(&versions)
+            )
+        })
+        .collect();
+    format!("{}; {how}", said.join("; "))
 }
 
 /// The versions of `name` in `places`, the models folder's copies and those installed, each
@@ -710,6 +740,10 @@ pub struct UseLibraryInput {
     pub library: String,
     /// The version to use: later than the one the model uses, if it uses one.
     pub version: u32,
+    /// Where versions of a library would then meet, which to use, by library: a version, or
+    /// `"keep"` for every one, the others' classes named `<library>@<version>/<path>`.
+    #[serde(default)]
+    pub versions: std::collections::BTreeMap<String, crabsim_model::MeetingChoice>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -729,10 +763,10 @@ pub struct UseLibrary;
 
 impl Operation for UseLibrary {
     const NAME: &'static str = "use_library";
-    const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the models folder's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet. An agent asks for it with a request's `use_library`.";
+    const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the models folder's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet that `versions` doesn't answer. An agent asks for it with a request's `use_library`.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = UseLibraryInput;
     type Output = UseLibraryOutput;
 
@@ -741,7 +775,7 @@ impl Operation for UseLibrary {
         let (file, text) = crate::model_files::read_file(catalogue, &input.path)?;
         let mut model = load(catalogue, Some(&input.path), &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
         let before = model.library_version(&input.library);
-        start_using(catalogue, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version }, "")?;
+        start_using(catalogue, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version, versions: input.versions }, "")?;
         let edited = model.save();
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         editing.record(&edited);
@@ -753,6 +787,71 @@ impl Operation for UseLibrary {
         crate::history::keep(catalogue, &editing, &input.path, change);
         Ok(UseLibraryOutput { path: input.path, file_hash: crate::edit::hash(&edited), library: input.library, version: input.version, before })
     }
+}
+
+// --- list_libraries ---
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListLibrariesInput {}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ListLibrariesOutput {
+    pub libraries: Vec<ListedLibrary>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ListedLibrary {
+    pub library: String,
+    pub versions: Vec<u32>,
+    /// The first line of the latest version's description.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// Every installed library, by name, for an agent only while the user lets it (ADR 0040).
+pub struct ListLibraries;
+
+impl Operation for ListLibraries {
+    const NAME: &'static str = "list_libraries";
+    const DESCRIPTION: &'static str = "Lists the installed libraries: each one's versions and what it is for. Propose using one with a request's `use_library`.";
+    const EFFECT: Effect = Effect::ReadOnly;
+    const AUDIENCE: crate::Audience = crate::Audience::Switched;
+    type Input = ListLibrariesInput;
+    type Output = ListLibrariesOutput;
+
+    fn run(catalogue: &Catalogue, _: ListLibrariesInput) -> Result<ListLibrariesOutput, OperationError> {
+        Ok(ListLibrariesOutput { libraries: installed_libraries(catalogue) })
+    }
+}
+
+/// The libraries installed in crabsim's home or copied into the models folder, by name.
+pub(crate) fn installed_libraries(catalogue: &Catalogue) -> Vec<ListedLibrary> {
+    let places = places(catalogue);
+    let mut names: Vec<String> = std::iter::once(places.models_folder.join(LIBRARIES_FOLDER))
+        .chain(places.installed.iter().cloned())
+        .filter_map(|root| std::fs::read_dir(root).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| crabsim_model::is_library_name(name))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .filter_map(|library| {
+            let versions = installed_versions(&places, &library);
+            let latest = *versions.last()?;
+            let description = places
+                .find(&library, latest)
+                .and_then(|folder| std::fs::read_to_string(folder.join(LIBRARY_FILE)).ok())
+                .and_then(|text| crabsim_model::load_library(&text).ok())
+                .and_then(|read| read.description)
+                .and_then(|description| description.lines().next().map(str::to_string))
+                .unwrap_or_default();
+            Some(ListedLibrary { library, versions, description })
+        })
+        .collect()
 }
 
 /// The class at `path` in a linked library's file, as the file holds it.

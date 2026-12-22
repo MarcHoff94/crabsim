@@ -15,19 +15,19 @@ Pin down what the system must do and what it may not do, as completely as you ca
 - limits: what may be added or changed, fixed sizes, the MUs a Station may take (`Press.entering_mu.class in Frame, Door`);
 - the product mix, shifts and breaks, and what counts as done.
 
-Propose them as a request: `edit_model` with an `add_request` change, the only way you propose. Give the user's own `words` exactly, or for your own suggestion its `reason`; your `restatement` in precise terms; and `drafts`, lines crabsim can judge. `syntax` gives the form of each kind of line with examples, and `list_figures` the figures. A constraint crabsim can't judge yet, such as no curves or a fixed pallet size, goes into the restatement, so the user agrees it and it stays in the model file. When something that matters is unknown, ask the user rather than guess, in one message.
+Propose them as a request with `add_request`, the only way you propose. Give the user's own `words` exactly, or for your own suggestion its `reason`; your `restatement` in precise terms; and `drafts`, lines crabsim can judge. `syntax` gives the form of each kind of line with examples, and `list_figures` the figures. A constraint crabsim can't judge yet, such as no curves or a fixed pallet size, goes into the restatement, so the user agrees it and it stays in the model file. When something that matters is unknown, ask the user rather than guess, in one message.
 
-Then the user answers: accept, ask for changes, or decline. Work asked-for changes into the same request (`set_request`, `add_draft`, `set_draft`, `remove_draft`), so it waits again. Only the user answers, in crabsim's Status window, its chat or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale. Outside crabsim's chat, call `wait_for_answer`, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat; in crabsim's chat, say that a request waits and end your turn.
+Then the user answers: accept, ask for changes, or decline. Work asked-for changes into the same request (`revise_request`, `add_draft`, `set_draft`, `remove_draft`), so it waits again. Only the user answers, in crabsim's Status window, its chat or with `crabsim answer`, and an answer neither refuses your next change nor makes a check stale. Outside crabsim's chat, call `wait_for_answer`, which returns as soon as the user answers and keeps your claim meanwhile, rather than asking the user to confirm in chat; in crabsim's chat, say that a request waits and end your turn.
 
 Before the user answers, read `get_status`: its `cannot_be_met` says which lines crabsim works out can't be met, without running anything. Revise those first. Skip this step only when the model already has agreed expectations for the work.
 
 ## 2. Build without randomness
 
-Build the model with no failures first, so a check says whether its logic does what was agreed.
+Build the model with no failures first, so a check says whether its logic does what was agreed. Each change saves it even with problems and counts them, so a model can be built over several calls; `start_run` with `quick: true` tries it as it is, one observation, without counting towards a stage.
 
 ## 3. Verify
 
-`check_stage` with stage `verification` runs the model deterministically and judges the verification lines, drafts too, though only agreed lines count. crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, `get_decisions` says what its rules or code read and answered.
+Call `validate_model` with the model's `path` once it is built: it checks the model and its code whole, building changed code, and marks it valid, which `check_stage` and `start_run` need after every change. `check_stage` with stage `verification` runs the model deterministically and judges the verification lines, drafts too, though only agreed lines count. crabsim also verifies when you release your claim and before an experiment. When an MU goes somewhere, or takes a process time, you didn't expect, `get_decisions` says what its rules or code read and answered.
 
 ## 4. Add randomness
 

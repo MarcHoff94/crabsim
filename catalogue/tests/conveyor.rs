@@ -37,14 +37,14 @@ fn a_conveyor_has_its_attributes_with_defaults_and_they_change_through_edit_mode
     assert_eq!(attribute(&setup, "speed"), json!({ "attribute": "speed", "value": 0.5, "from": "built_in" }));
     assert_eq!(attribute(&setup, "path"), json!({ "attribute": "path", "value": [{ "straight": 10.0 }], "from": "instance" }));
 
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+    setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "speed", "value": 1.0 },
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "accumulating", "value": false },
         { "change": "set_attribute", "target": { "class": "Conveyor" }, "attribute": "gap", "value": 0.2 } ] }));
     assert_eq!(attribute(&setup, "accumulating")["value"], false);
     assert_eq!(attribute(&setup, "speed")["value"], 1.0);
     assert_eq!(attribute(&setup, "gap"), json!({ "attribute": "gap", "value": 0.2, "from": "class", "class": "Conveyor" }));
-    let refused = setup.err("edit_model", json!({ "path": "line.json", "changes": [
+    let refused = setup.edits_err(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "path", "value": [{ "helix": { "turns": 2 } }] } ] }));
     assert!(refused.to_string().contains("`radius` is missing"), "{refused}");
     assert_eq!(attribute(&setup, "direction"), json!({ "attribute": "direction", "value": "forward", "from": "built_in" }));
@@ -66,7 +66,7 @@ fn the_command_line_places_a_conveyor_and_sets_its_values() {
 #[test]
 fn validate_model_warns_about_mus_too_wide_for_a_conveyor() {
     let setup = setup("conveyor-warning");
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+    setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "In" }, "attribute": "mu_values", "value": { "width": 0.9 } } ] }));
     let validated = setup.ok("validate_model", json!({ "path": "line.json" }));
     let warnings = validated["warnings"].to_string();
@@ -164,6 +164,8 @@ fn a_conveyor_that_is_full_all_the_time_is_the_likely_bottleneck_and_compare_run
 #[test]
 fn the_command_line_sets_a_path_in_its_short_form_and_says_what_is_wrong_with_one() {
     let setup = setup("conveyor-short-form");
+    // The window's rule, refusing a result with a problem it didn't have (spec issue 353, PR E4).
+    setup.catalogue.set_no_new_problems(true);
     setup.ok("run_commands", json!({ "path": "line.json", "commands": "set Belt.path 4, arc 1.5 90, transition 1 to straight, helix 1.2 2 rise 3; set Belt.direction backward" }));
     let model = crabsim_model::load(&setup.folder.read("line.json")).unwrap();
     let belt = model.resolve(1).unwrap().attributes;
@@ -191,7 +193,7 @@ fn completion_offers_a_paths_words_and_the_two_directions() {
 #[test]
 fn get_attributes_gives_a_conveyors_worked_out_path() {
     let setup = setup("conveyor-geometry");
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+    setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "move_instance", "name": "Belt", "position": { "x": 1, "y": 2, "z": 0.5 } },
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "path",
           "value": [{ "straight": 4 }, { "arc": { "radius": 2, "angle": 90, "rise": 1 } }] } ] }));

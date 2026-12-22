@@ -46,7 +46,7 @@ fn a_file_with_problems_is_changed_when_the_changes_add_no_problem_and_saved_in_
     assert_eq!(problems(&setup, "line.json").len(), 1);
 
     // A change that adds no problem is saved, the file keeping the one it had, in its fixed form.
-    let changed = setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+    let changed = setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "Out" }, "attribute": "description", "value": "shipping" },
         { "change": "add_instance", "name": "Spare", "class": "Station", "position": { "x": 3, "y": 3 } }
     ] }));
@@ -74,7 +74,7 @@ fn a_file_with_problems_is_changed_when_the_changes_add_no_problem_and_saved_in_
 
     // One that adds a problem is refused, saying it is new, and nothing is written.
     let before = setup.folder.read("line.json");
-    let refused = setup.err("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "In" }, "attribute": "interval", "value": "soon" }] }));
+    let refused = setup.edits_err(json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "In" }, "attribute": "interval", "value": "soon" }] }));
     assert_eq!(refused["kind"], "invalid_model", "{refused}");
     assert!(
         refused["message"]
@@ -91,7 +91,7 @@ fn a_file_with_problems_is_changed_when_the_changes_add_no_problem_and_saved_in_
     assert_eq!(setup.folder.read("line.json"), before);
 
     // A change that can't apply is named and nothing is written, as on a valid file.
-    let missing = setup.err("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Nowhere" }] }));
+    let missing = setup.edits_err(json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Nowhere" }] }));
     assert!(
         missing["message"]
             .as_str()
@@ -107,16 +107,16 @@ fn a_file_with_problems_is_changed_when_the_changes_add_no_problem_and_saved_in_
     );
 
     // Mending the problem makes the file valid again, saved as a valid model is.
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_class", "name": "Work", "class": "Station" }] }));
+    setup.edits(json!({ "path": "line.json", "changes": [{ "change": "set_class", "name": "Work", "class": "Station" }] }));
     assert!(problems(&setup, "line.json").is_empty());
 
     // Disconnect, add and connect across three calls, the model having problems in between.
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "disconnect", "from": "Work", "to": "Out" }] }));
+    setup.edits(json!({ "path": "line.json", "changes": [{ "change": "disconnect", "from": "Work", "to": "Out" }] }));
     setup.ok(
         "run_commands",
         json!({ "path": "line.json", "commands": "add Station as Check" }),
     );
-    setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+    setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "connect", "from": "Work", "to": "Check" }, { "change": "connect", "from": "Check", "to": "Out" }
     ] }));
     assert!(
@@ -142,7 +142,7 @@ fn a_file_with_problems_that_changes_cant_work_on_is_refused_naming_write_model(
     ] {
         setup.folder.write("odd.json", text);
         setup.ok("adopt_model", json!({ "path": "odd.json" }));
-        let refused = setup.err("edit_model", json!({ "path": "odd.json", "changes": [{ "change": "set_model_description", "description": "x" }] }));
+        let refused = setup.edits_err(json!({ "path": "odd.json", "changes": [{ "change": "set_model_description", "description": "x" }] }));
         let message = refused["message"].as_str().unwrap();
         assert!(
             message.contains(why) && message.contains("write_model"),
@@ -165,7 +165,7 @@ fn a_rename_in_a_file_with_problems_names_the_lines_it_couldnt_be_carried_into()
         "write_model",
         json!({ "path": "line.json", "text": text, "overwrite": true }),
     );
-    let renamed = setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "rename_instance", "name": "Out", "to": "Shipping" }] }));
+    let renamed = setup.edits(json!({ "path": "line.json", "changes": [{ "change": "rename_instance", "name": "Out", "to": "Shipping" }] }));
     assert_eq!(
         renamed["not_renamed"],
         json!([{ "pointer": "/expectations/1/text", "text": "Out.throughput since nonsense" }]),
@@ -190,7 +190,7 @@ const NAMED: &str = r#"{"format_version":3,"classes":[
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
   {"from":"In","to":"Work","exit":1,"entrance":1},
   {"from":"Work","to":"Out","exit":1,"entrance":1},
-  {"from":"Out","to":"Test","exit":1,"entrance":1}]}"#;
+  {"from":"Test","to":"Nowhere","exit":1,"entrance":1}]}"#;
 
 #[test]
 fn renaming_what_has_a_problem_keeps_the_problem_under_its_new_name() {
@@ -321,13 +321,19 @@ fn an_agreed_line_stays_guarded_in_a_file_with_problems_and_may_be_mended() {
         )
         .unwrap();
 
-    // Removing what an agreed line names stays refused, a problem the file didn't have.
-    let removed = agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Out" }] })).unwrap_err().to_json();
-    assert_eq!(removed["kind"], "invalid_model", "{removed}");
-    assert_eq!(
-        removed["problems"][0]["pointer"], "/expectations/0/text",
-        "{removed}"
-    );
+    // Removing what an agreed line names stays refused as changing what was agreed, though an
+    // agent's change is saved whatever problems it leaves (spec issue 353, PR E4).
+    let removed = agent.call("remove_instances", json!({ "path": "line.json", "names": ["Out"] })).unwrap_err().to_json();
+    assert_eq!(removed["kind"], "agreed", "{removed}");
+    assert!(removed["message"].as_str().unwrap().contains("names/0 (Out)"), "{removed}");
+    // The window, keeping no new problems, is refused it for the problem it would make.
+    user.set_no_new_problems(true);
+    user.set_take_over(true);
+    let by_hand = user.call("remove_instances", json!({ "path": "line.json", "names": ["Out"] })).unwrap_err().to_json();
+    assert_eq!(by_hand["kind"], "invalid_model", "{by_hand}");
+    assert_eq!(by_hand["problems"][0]["pointer"], "/expectations/0/text", "{by_hand}");
+    user.set_no_new_problems(false);
+    user.set_take_over(false);
     agent
         .call("release_model", json!({ "path": "line.json" }))
         .unwrap();
@@ -360,10 +366,10 @@ fn an_agreed_line_stays_guarded_in_a_file_with_problems_and_may_be_mended() {
     agent
         .call("read_model", json!({ "path": "line.json" }))
         .unwrap();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Out", "class": "Drain", "position": { "x": 6, "y": 0 } }] })).unwrap();
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Out", "class": "Drain", "position": { "x": 6, "y": 0 } }] })).unwrap();
     // The mended line is guarded again.
-    let removed = agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Out" }] })).unwrap_err().to_json();
-    assert_eq!(removed["kind"], "invalid_model", "{removed}");
+    let removed = agent.call("remove_instances", json!({ "path": "line.json", "names": ["Out"] })).unwrap_err().to_json();
+    assert_eq!(removed["kind"], "agreed", "{removed}");
 }
 
 #[test]
@@ -487,6 +493,29 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Works,
             false,
         ),
+        // The change operations (spec issue 353, PR E4), each saving whatever problems it leaves.
+        ("add_instances", json!({ "path": path, "instances": [{ "name": "Spare", "class": "Station", "position": { "x": 3, "y": 3 } }] }), Works, false),
+        ("move_instances", json!({ "path": path, "moves": [{ "name": "Spare", "position": { "x": 4, "y": 3 } }] }), Works, false),
+        ("rename_instance", json!({ "path": path, "name": "Spare", "to": "Spare 2" }), Works, false),
+        ("change_class", json!({ "path": path, "instances": [{ "name": "Spare 2", "class": "Buffer" }] }), Works, false),
+        ("set_instance_values", json!({ "path": path, "values": [{ "name": "Out", "attribute": "description", "value": "shipping" }] }), Works, false),
+        ("connect", json!({ "path": path, "connections": [{ "from": "Spare 2", "to": "Out" }] }), Works, false),
+        ("set_connection", json!({ "path": path, "from": "Spare 2", "to": "Out", "description": "spare" }), Works, false),
+        ("disconnect", json!({ "path": path, "connections": [{ "from": "Spare 2", "to": "Out" }] }), Works, false),
+        ("remove_instances", json!({ "path": path, "names": ["Spare 2"] }), Works, false),
+        ("set_model_description", json!({ "path": path, "description": "x" }), Works, false),
+        ("add_folder", json!({ "path": path, "folder": "Cells" }), Works, false),
+        ("add_classes", json!({ "path": path, "classes": [{ "name": "Cells/Mill", "parent": "Station" }, { "name": "Cells/Lathe", "parent": "Cells/Mill" }] }), Works, false),
+        ("set_class_values", json!({ "path": path, "values": [{ "name": "Cells/Mill", "attribute": "process_time", "value": "10" }] }), Works, false),
+        ("set_parent", json!({ "path": path, "classes": [{ "name": "Cells/Lathe", "parent": "Station" }] }), Works, false),
+        ("rename_class", json!({ "path": path, "name": "Cells/Lathe", "to": "Cells/Big lathe" }), Works, false),
+        ("move_to_folder", json!({ "path": path, "names": ["Cells/Big lathe"], "folder": "" }), Works, false),
+        ("remove_classes", json!({ "path": path, "names": ["Cells", "Big lathe"], "delete_dependents": true }), Works, false),
+        ("set_stage_settings", json!({ "path": path, "stage": "verification", "length": "1d" }), Works, false),
+        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), Works, false),
+        ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), Works, false),
+        ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), Works, false),
+        ("set_stream", json!({ "path": path, "name": "In", "stream": 3 }), Works, false),
         ("undo_model", json!({ "path": path }), Works, false),
         ("redo_model", json!({ "path": path }), Works, false),
         (
@@ -554,6 +583,12 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Works,
             true,
         ),
+        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), Works, true),
+        ("revise_request", json!({ "path": path, "id": "r2", "reason": "a faster line, soon" }), Works, true),
+        ("add_draft", json!({ "path": path, "request": "r2", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h" } }), Works, true),
+        ("set_draft", json!({ "path": path, "request": "r2", "id": "d2", "draft": { "text": "Out.throughput_per_hour since start >= 3/h" } }), Works, true),
+        ("remove_draft", json!({ "path": path, "request": "r2", "id": "d2" }), Works, true),
+        ("withdraw_request", json!({ "path": path, "id": "r2" }), Works, true),
         (
             "wait_for_answer",
             json!({ "path": path, "wait_s": 1 }),

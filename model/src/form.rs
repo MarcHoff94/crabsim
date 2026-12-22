@@ -19,12 +19,14 @@ pub(crate) const STAGES: [&str; 2] = ["verification", "validation"];
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 pub(crate) const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-pub(crate) const REQUEST: [&str; 13] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "publish", "use_library", "grant", "state", "expectations", "accepted"];
+pub(crate) const REQUEST: [&str; 14] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "publish", "use_library", "grant", "import_library", "state", "expectations", "accepted"];
 pub(crate) const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 pub(crate) const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 pub(crate) const PUBLISH: [&str; 3] = ["module", "library", "version"];
-pub(crate) const USE_LIBRARY: [&str; 2] = ["library", "version"];
+pub(crate) const USE_LIBRARY: [&str; 3] = ["library", "version", "versions"];
 pub(crate) const GRANT: [&str; 1] = ["library"];
+pub(crate) const IMPORT_LIBRARY: [&str; 2] = ["file", "clashes"];
+pub(crate) const CLASH: [&str; 3] = ["library", "version", "choice"];
 pub(crate) const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
 pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
@@ -239,6 +241,11 @@ fn request(value: &mut Value) {
         "publish" => leaf(value, &PUBLISH),
         "use_library" => leaf(value, &USE_LIBRARY),
         "grant" => leaf(value, &GRANT),
+        "import_library" => within(value, &IMPORT_LIBRARY, |key, value| {
+            if key == "clashes" {
+                each(value, |clash| leaf(clash, &CLASH));
+            }
+        }),
         _ => {}
     });
 }

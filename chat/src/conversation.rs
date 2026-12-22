@@ -529,7 +529,7 @@ pub struct Conversation {
     /// The requests the agent's own changes named, by file: they tell the name its requests give
     /// it, even when it released its claim before the window looked.
     marks: Vec<(String, Mark)>,
-    /// The `edit_model` calls already noted, by id.
+    /// The calls naming the agent's requests already noted, by id.
     edit_calls: HashSet<String>,
     /// The names the agent's requests give it, learnt from its claims.
     agents: Vec<String>,
@@ -1479,8 +1479,13 @@ impl Conversation {
         match operation {
             "claim_model" if status == ToolStatus::Completed && self.claim_calls.insert(id.to_string()) => self.claims.push(path),
             "wait_for_answer" if self.wait_calls.insert(id.to_string()) => self.reading = true,
-            "edit_model" if status == ToolStatus::Completed && self.edit_calls.insert(id.to_string()) => {
-                let marks: Vec<Mark> = input["changes"].as_array().into_iter().flatten().filter_map(Mark::of).collect();
+            // edit_model's batches in conversations recorded before the change operations
+            // (spec issue 353, PR E4), and those operations.
+            "edit_model" | "add_request" | "revise_request" | "withdraw_request" | "add_draft" | "set_draft" | "remove_draft" if status == ToolStatus::Completed && self.edit_calls.insert(id.to_string()) => {
+                let marks: Vec<Mark> = match operation {
+                    "edit_model" => input["changes"].as_array().into_iter().flatten().filter_map(Mark::of).collect(),
+                    operation => Mark::named(operation, input).into_iter().collect(),
+                };
                 if !marks.is_empty() {
                     self.marks.extend(marks.into_iter().map(|mark| (path.clone(), mark)));
                     self.reading = true;
@@ -1777,7 +1782,8 @@ impl Conversation {
     }
 }
 
-/// A request one of the agent's own `edit_model` changes named.
+/// A request one of the agent's own calls named: of add_request and the others on requests and
+/// their drafts, or a change of an `edit_model` batch recorded before them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     /// By its id, as revising one does.
@@ -1787,14 +1793,20 @@ enum Mark {
 }
 
 impl Mark {
+    /// The request an `edit_model` batch's change names.
     fn of(change: &Value) -> Option<Mark> {
-        let text = |key: &str| change[key].as_str().map(str::to_string);
-        match change["change"].as_str()? {
+        Mark::named(change["change"].as_str()?, change)
+    }
+
+    /// The request the operation or change `kind` names with `fields`.
+    fn named(kind: &str, fields: &Value) -> Option<Mark> {
+        let text = |key: &str| fields[key].as_str().map(str::to_string);
+        match kind {
             "add_request" => match text("id") {
                 Some(id) => Some(Mark::Id(id)),
                 None => Some(Mark::Said { words: text("words"), reason: text("reason") }),
             },
-            "set_request" | "remove_request" => text("id").map(Mark::Id),
+            "set_request" | "remove_request" | "revise_request" | "withdraw_request" => text("id").map(Mark::Id),
             "add_draft" | "set_draft" | "remove_draft" => text("request").map(Mark::Id),
             _ => None,
         }

@@ -65,6 +65,7 @@ pub(crate) fn is_alive(crabsim_folder: &Path, id: &str) -> bool {
             drop(file);
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(path.with_extension(AGENT_EXTENSION));
+            let _ = std::fs::remove_file(path.with_extension(GIVEN_EXTENSION));
             false
         }
         Err(_) => true,
@@ -89,6 +90,21 @@ const AGENT_EXTENSION: &str = "agent";
 /// named it, so the CLI in that agent's shell finds it and acts as the same agent (ADR 0033).
 pub(crate) fn note_agent(crabsim_folder: &Path, id: &str, name: &str) {
     let _ = std::fs::write(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{AGENT_EXTENSION}")), name);
+}
+
+/// The extension of the file beside an agent's process lock naming the operations its profile
+/// gives it beside everyone's (spec issue 353, PR E4), one a line.
+const GIVEN_EXTENSION: &str = "given";
+
+/// Notes beside the lock of the process `id` the operations its profile gives it, so the CLI in
+/// that agent's shell, acting as the same agent, has them too.
+pub(crate) fn note_given(crabsim_folder: &Path, id: &str, names: &[String]) {
+    let _ = std::fs::write(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}")), names.join("\n"));
+}
+
+/// The operations the process `id`'s profile gives it, as `note_given` noted them.
+pub(crate) fn given_to(crabsim_folder: &Path, id: &str) -> Vec<String> {
+    std::fs::read_to_string(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}"))).map(|text| text.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// The lock ids of the processes still alive that are the agent called `name`.

@@ -38,7 +38,7 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
     let cause = match renewed.as_slice() {
         [] => String::new(),
         names => format!(
-            ". {} {} removed and added again, so {} a new instance, with a stream of its own, and the agreed lines naming {} changed: move it with move_instance, or change it in place, rather than removing it",
+            ". {} {} removed and added again, so {} a new instance, with a stream of its own, and the agreed lines naming {} changed: move it with move_instances, or change it in place, rather than removing it",
             names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", "),
             if names.len() == 1 { "was" } else { "were" },
             if names.len() == 1 { "it is" } else { "each is" },
@@ -46,13 +46,13 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
         ),
     };
     let instead = match proposal(&before, &after) {
-        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: in an edit_model batch, {change}"),
+        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: add_request {change}"),
         None => String::new(),
     };
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (edit_model add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
+            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
             touched.join(", ")
         ),
     ))
@@ -69,9 +69,9 @@ pub(crate) fn next_step(catalogue: &Catalogue, model: &Model) -> Option<String> 
 }
 
 /// `next_step`'s words.
-pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (edit_model add_request, its drafts the lines) for the user to answer before you build on it.";
+pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (add_request, its drafts the lines) for the user to answer before you build on it.";
 
-/// The `add_request` change that would propose the expectations a change from `before` to
+/// The add_request input, but for its `path`, that would propose the expectations a change from `before` to
 /// `after` adds to the agreed ones, as an agent writing expectations into a file is shown it.
 fn proposal(before: &Model, after: &Model) -> Option<String> {
     let added: Vec<&Expectation> = after.expectations.iter().filter(|now| !before.expectations.iter().any(|was| was.id == now.id)).collect();
@@ -94,7 +94,7 @@ fn proposal(before: &Model, after: &Model) -> Option<String> {
             draft
         })
         .collect();
-    Some(serde_json::json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": drafts }).to_string())
+    Some(serde_json::json!({ "reason": "<why the model must do this>", "drafts": drafts }).to_string())
 }
 
 /// The instances an agreed expectation names that are in both `before` and `after` under the same
@@ -164,7 +164,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if others(was) != others(now) {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
-        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone());
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone(), request.import_library.clone());
         if content(was) != content(now) || !same_drafts(before, was, after, now) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
@@ -383,6 +383,9 @@ pub struct AnswerRequestOutput {
     /// holds the model's claim, and where the model's draft of it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<Granted>,
+    /// What accepting it imported into crabsim, for a request with `import_library`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<crate::crablib::ImportOutput>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -395,10 +398,10 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
-    const USER_ONLY: bool = true;
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AnswerRequestInput;
     type Output = AnswerRequestOutput;
 
@@ -425,6 +428,7 @@ impl Operation for AnswerRequest {
         let publish = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.publish.clone());
         let use_library = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.use_library.clone());
         let grant = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| Some((request.grant.clone()?, request.agent.clone()?)));
+        let import = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.import_library.clone());
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
         // Using a library, or publishing the model's draft of one, rewrites the model, which
         // needs it valid: the request stays waiting.
@@ -459,6 +463,11 @@ impl Operation for AnswerRequest {
         };
         let published = match (&publish, input.answer) {
             (Some(publish), Answer::Accept) => Some(crate::libraries::publish(catalogue, &input.path, &mut model, publish)?),
+            _ => None,
+        };
+        // Importing installs into crabsim's home and leaves the model as it is (spec issue 339, PR A3).
+        let imported = match (&import, input.answer) {
+            (Some(import), Answer::Accept) => Some(crate::crablib::accept_import(catalogue, import)?),
             _ => None,
         };
         let edited = if with_problems {
@@ -505,6 +514,7 @@ impl Operation for AnswerRequest {
             published,
             library_used,
             granted,
+            imported,
         })
     }
 }

@@ -51,7 +51,7 @@ fn timeout(typed: &str) -> Result<std::time::Duration, String> {
 }
 
 /// How an agent uses its drafts folder, after its path (spec issue 251).
-const DRAFTS: &str = "save a model or a batch a script of yours writes there and load it with write_model's, edit_model's or run_commands's `file`, rather than reading it into your context and sending it again.";
+const DRAFTS: &str = "save a model or a list a script of yours writes there and load it with an operation's `file`, rather than reading it into your context and sending it again.";
 
 struct Server {
     catalogue: Arc<Catalogue>,
@@ -60,9 +60,9 @@ struct Server {
     /// The agent's name once known, from `--agent` or the harness, which names its drafts folder.
     name: std::sync::Mutex<Option<String>>,
     tools: Vec<Tool>,
-    /// The operations the agent may call: all of an agent's unless its profile or `--operations`
-    /// narrows them.
-    allowed: Option<Vec<String>>,
+    /// The operations the agent may call, those its tools offer: all of everyone's unless its
+    /// profile or `--operations` narrows them, and those it names given only by a profile.
+    allowed: Vec<String>,
     /// The instructions for agents: the first message, with a warning first when this build is out
     /// of date (ADR 0035).
     instructions: String,
@@ -115,27 +115,29 @@ impl Server {
             return Err(format!("the agent profile `{}` can't be used: {}", profile.name, profile.problems.join("; ")));
         }
         let allowed = match operations {
-            Some(names) => Some(names.into_iter().map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect::<Vec<_>>()),
-            None => match &profile.operations {
-                crabsim_catalogue::Operations::All => None,
-                crabsim_catalogue::Operations::Named(names) => Some(names.clone()),
-            },
+            Some(names) => crabsim_catalogue::Operations::Named(names.into_iter().map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect::<Vec<_>>()),
+            None => profile.operations.clone(),
         };
-        if let Some(names) = &allowed {
+        if let crabsim_catalogue::Operations::Named(names) = &allowed {
             let known: Vec<_> = catalogue.operations().filter(|operation| !operation.user_only).map(|operation| operation.name).collect();
-            if let Some(unknown) = names.iter().find(|name| !known.contains(&name.as_str())) {
+            if let Some(unknown) = names.iter().find(|name| *name != "all" && !known.contains(&name.as_str())) {
                 return Err(format!("`{unknown}` isn't one of crabsim's operations an agent has"));
             }
             if names.is_empty() {
                 return Err("`--operations` names none of crabsim's operations".to_string());
             }
         }
+        // The operations given only to an agent whose profile names them (spec issue 353, PR E4),
+        // such as the agreed-lines ones, which the catalogue refuses other agents.
+        let given: Vec<String> = catalogue.operations().filter(|operation| operation.audience == crabsim_catalogue::Audience::Profile && allowed.gives(operation.name, operation.audience)).map(|operation| operation.name.to_string()).collect();
+        catalogue.give_operations(&given);
         // The user's own operations, such as revoking an agent's claim, are never offered to an
         // agent (ADR 0011, ADR 0013), nor those its profile leaves out.
-        let tools = catalogue
+        let tools: Vec<Tool> = catalogue
             .operations()
-            .filter(|operation| !operation.user_only)
-            .filter(|operation| allowed.as_ref().is_none_or(|names| names.iter().any(|name| name == operation.name)))
+            .filter(|operation| allowed.gives(operation.name, operation.audience))
+            // One the user switches for agents only while it is on (ADR 0040), as the server starts.
+            .filter(|operation| operation.audience != crabsim_catalogue::Audience::Switched || catalogue.switched_on(operation.name))
             .map(|operation| {
                 let annotations = match operation.effect {
                     Effect::ReadOnly => ToolAnnotations::new().read_only(true).open_world(false),
@@ -174,6 +176,7 @@ impl Server {
                 crabsim_catalogue::INSTRUCTIONS_LIMIT
             );
         }
+        let allowed = tools.iter().map(|tool| tool.name.to_string()).collect();
         Ok(Server { catalogue: Arc::new(catalogue), named: agent.is_some(), name: std::sync::Mutex::new(agent.map(str::to_string)), tools, allowed, instructions })
     }
 }
@@ -216,7 +219,7 @@ impl ServerHandler for Server {
             self.name_from_harness(&client.name);
         }
         let name = request.name.to_string();
-        if self.allowed.as_ref().is_some_and(|names| !names.contains(&name)) {
+        if !self.allowed.contains(&name) {
             let refused = crabsim_catalogue::OperationError::new(crabsim_catalogue::ErrorKind::NotAllowed, format!("{name} isn't among the operations this agent's profile gives it"));
             return Ok(CallToolResult::error(vec![ContentBlock::text(refused.to_json().to_string())]).into());
         }

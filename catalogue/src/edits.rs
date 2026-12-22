@@ -1,0 +1,1421 @@
+//! The change operations (ADR 0041, spec issue 353, PR E4): one action each, taking lists where
+//! an action is done to several things, each turned into the change core's `Change`s and applied
+//! through `edit::change_file`, all of a call or none of it. An agent's call is saved whatever
+//! problems it leaves, so a model may have problems between two calls; the answer says whether it
+//! is valid and how many problems it has, which validate_model gives. The window keeps *no new
+//! problems* (`Catalogue::set_no_new_problems`).
+
+use crate::drafts::Given;
+use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, DraftInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
+use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+/// Every change operation, for the catalogue's entries and for wording a call.
+macro_rules! change_operations {
+    ($($operation:ident),* $(,)?) => {
+        pub(crate) fn entries() -> Vec<Entry> {
+            vec![$(entry::<$operation>()),*]
+        }
+
+        /// A call of the change operation `name` in the command language, a line for each change
+        /// it asks for, as the change history words it, such as `connect Split > Drill`, for
+        /// front-ends showing what an agent asks to change, such as the chat's lines and
+        /// permission cards (ADR 0031). `None` for another operation, an input that isn't one, or a
+        /// list given as a draft file, which only the call reads.
+        pub fn word_call(name: &str, input: &Value) -> Option<Vec<String>> {
+            $(if name == <$operation as Operation>::NAME {
+                return worded::<$operation>(input);
+            })*
+            None
+        }
+    };
+}
+
+change_operations!(
+    AddInstances,
+    RemoveInstances,
+    RenameInstance,
+    MoveInstances,
+    ChangeClass,
+    SetInstanceValues,
+    Connect,
+    Disconnect,
+    SetConnection,
+    SetModelDescription,
+    AddClasses,
+    RemoveClasses,
+    RenameClass,
+    SetParent,
+    SetClassValues,
+    AddFolder,
+    MoveToFolder,
+    AddRequest,
+    ReviseRequest,
+    WithdrawRequest,
+    AddDraft,
+    SetDraft,
+    RemoveDraft,
+    SetStageSettings,
+    AddExpectations,
+    SetExpectation,
+    RemoveExpectations,
+    SetStream,
+);
+
+/// The operations that change a model file, by name, as the history, the chat and the CLI's
+/// `edit` know them: edit_model's and these.
+pub fn change_operations() -> Vec<&'static str> {
+    entries().into_iter().map(|entry| entry.info.name).collect()
+}
+
+/// The add_request input proposing what the agreed-lines operation `name` was called to do with
+/// `input`, for an agent its profile doesn't give it to.
+pub(crate) fn instead(name: &str, input: &Value) -> Option<Value> {
+    let reason = json!("<why the model must do this>");
+    let drafts: Vec<Value> = match name {
+        "add_expectations" => input["expectations"].as_array()?.clone(),
+        "set_expectation" => {
+            let mut draft = input.as_object()?.clone();
+            let id = draft.remove("id")?;
+            draft.retain(|field, _| !["path", "expected_hash"].contains(&field.as_str()));
+            draft.insert("replaces".to_string(), id);
+            vec![Value::Object(draft)]
+        }
+        "remove_expectations" => input["ids"].as_array()?.iter().map(|id| json!({ "removes": id })).collect(),
+        _ => return None,
+    };
+    Some(json!({ "path": input["path"], "reason": reason, "drafts": drafts }))
+}
+
+/// What a change operation did.
+#[derive(Serialize, JsonSchema)]
+pub struct ChangeOutput {
+    /// SHA-256 of the file as saved, for the next `expected_hash`.
+    pub file_hash: String,
+    /// How many of the items given were applied: all of them.
+    pub changed: usize,
+    /// Classes a copy brought with it beyond the one named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_added: Vec<String>,
+    /// What went with what was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_removed: Option<AlsoRemoved>,
+    /// Lines with problems a rename couldn't reach: change them yourself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_renamed: Vec<NotRenamedOutput>,
+    /// Whether the model is valid now.
+    pub valid: bool,
+    /// How many problems it has now: validate_model gives them.
+    pub problems: usize,
+    /// While nothing is agreed about the model and no request waits: what to do next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// What a call of a change operation asks for.
+pub(crate) struct Asked {
+    path: String,
+    expected_hash: Option<String>,
+    /// The changes, each labelled with the item it came from for a refusal, such as
+    /// `instances/2 (Mill)`.
+    labelled: Vec<(String, Change)>,
+    /// How many items it gave.
+    items: usize,
+}
+
+impl Asked {
+    fn new(path: &str, expected_hash: &Option<String>, labelled: Vec<(String, Change)>, items: usize) -> Asked {
+        Asked { path: path.to_string(), expected_hash: expected_hash.clone(), labelled, items }
+    }
+
+    /// One change, labelled with the operation's name.
+    fn one(name: &str, path: &str, expected_hash: &Option<String>, change: Change) -> Asked {
+        Asked::new(path, expected_hash, vec![(name.to_string(), change)], 1)
+    }
+}
+
+/// A change operation: what its input asks for as the change core's changes, so a call is applied
+/// and worded alike.
+trait Asks: Operation<Output = ChangeOutput> {
+    /// The changes `input` asks for. A list given as a draft `file` has been read into the input
+    /// by `read_draft` for a call.
+    fn asked(input: &Self::Input) -> Result<Asked, OperationError>;
+
+    /// Reads a list given as a draft file into `input`, giving the draft to remove once written.
+    fn read_draft(_catalogue: &Catalogue, _input: &mut Self::Input) -> Result<Option<Given<()>>, OperationError> {
+        Ok(None)
+    }
+
+    /// Whether the call is made as the user's: an agreed-lines operation by an agent its profile
+    /// gives it.
+    fn for_user(_catalogue: &Catalogue) -> bool {
+        false
+    }
+}
+
+/// A call of the change operation `O`.
+fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<ChangeOutput, OperationError> {
+    let draft = O::read_draft(catalogue, &mut input)?;
+    let asked = O::asked(&input)?;
+    let output = apply(catalogue, O::NAME, &asked.path, asked.expected_hash.as_deref(), asked.items, asked.labelled, O::for_user(catalogue))?;
+    if let Some(draft) = draft {
+        draft.written();
+    }
+    Ok(output)
+}
+
+/// `input` of the change operation `O` worded, a line a change.
+fn worded<O: Asks>(input: &Value) -> Option<Vec<String>> {
+    let input: O::Input = serde_json::from_value(input.clone()).ok()?;
+    let asked = O::asked(&input).ok()?;
+    Some(asked.labelled.iter().map(|(_, change)| change.wording()).collect())
+}
+
+/// The list `field` of a call, read from its draft `file` where it gave one.
+fn read_list<T: DeserializeOwned + Clone>(catalogue: &Catalogue, field: &'static str, items: &mut Option<Vec<T>>, file: &mut Option<String>) -> Result<Option<Given<()>>, OperationError> {
+    let (value, draft) = list(catalogue, field, items.take(), file.take().as_deref())?.split();
+    *items = Some(value);
+    Ok(Some(draft))
+}
+
+/// The list `field` of an input, which a draft file gives only to a call.
+fn inline<'a, T>(field: &str, items: &'a Option<Vec<T>>) -> Result<&'a [T], OperationError> {
+    items.as_deref().ok_or_else(|| OperationError::invalid_input(format!("`{field}` is in a draft file, read only by the call")))
+}
+
+/// Applies `labelled` as `operation`'s one step, `items` of them given.
+fn apply(catalogue: &Catalogue, operation: &str, path: &str, expected_hash: Option<&str>, items: usize, labelled: Vec<(String, Change)>, for_user: bool) -> Result<ChangeOutput, OperationError> {
+    let target = ChangeTarget { path, expected_hash, operation };
+    let changed = change_file(catalogue, target, labelled, None, catalogue.change_rule(), for_user)?;
+    let removed = changed.also.instances.len() + changed.also.classes.len() + changed.also.connections.len() + changed.also.mu_classes_from.len();
+    Ok(ChangeOutput {
+        file_hash: changed.file_hash,
+        changed: items,
+        also_added: changed.also_added,
+        also_removed: (removed > 0).then_some(changed.also),
+        not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
+        valid: changed.problems.is_empty(),
+        problems: changed.problems.len(),
+        next: changed.next,
+    })
+}
+
+/// The list `field`, given in the call or as `file`, a JSON array in the agent's drafts folder (or
+/// an object holding it as `field`), with the draft to remove once the model is written.
+fn list<T: DeserializeOwned>(catalogue: &Catalogue, field: &'static str, inline: Option<Vec<T>>, file: Option<&str>) -> Result<crate::drafts::Given<Vec<T>>, OperationError> {
+    crate::drafts::one_of(catalogue, field, inline, file, |text| {
+        let value: Value = serde_json::from_str(&text).map_err(|error| format!("isn't JSON: {error}"))?;
+        let items = match value {
+            Value::Object(mut fields) if fields.contains_key(field) => fields.remove(field).unwrap_or_default(),
+            value => value,
+        };
+        serde_json::from_value(items).map_err(|error| format!("isn't a JSON array of `{field}`: {error}"))
+    })
+}
+
+/// Refuses a call some of whose items can't be read, each named.
+fn refuse_bad(bad: Vec<String>) -> Result<(), OperationError> {
+    match bad.is_empty() {
+        true => Ok(()),
+        false => Err(OperationError::invalid_input(format!("{}. Nothing was changed", bad.join("; ")))),
+    }
+}
+
+/// Sets `attribute` on `target`, or with `null` restores its inheritance.
+fn set_or_restore(target: Target, attribute: String, value: Value) -> Change {
+    match value {
+        Value::Null => Change::RestoreInheritance { target, attribute },
+        value => Change::SetAttribute { target, attribute, value },
+    }
+}
+
+// --- The layout ---
+
+pub struct AddInstances;
+
+/// An instance to add.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewInstance {
+    pub name: String,
+    /// Its class, or else `copy_of`.
+    pub class: Option<String>,
+    /// An instance to copy: its class and own values, with no connections.
+    pub copy_of: Option<String>,
+    /// Left out: the original's for a copy, else beside the last.
+    pub position: Option<Position>,
+    /// Instances it passes MUs to, in the order of its exits, any of this call's.
+    pub successors: Option<Vec<String>>,
+    /// Values set on it, as in a model file.
+    pub attributes: Option<Map<String, Value>>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddInstancesInput {
+    pub path: String,
+    pub instances: Option<Vec<NewInstance>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddInstances {
+    const NAME: &'static str = "add_instances";
+    const DESCRIPTION: &'static str = "Adds instances to a model file at the end of its instances, each a stream of its own, then connects their successors. Claim the file first (claim_model). Every call of these change operations applies all of it or none, naming each item that can't apply, and saves the model even with problems, which its answer counts; with `expected_hash`, the file_hash you read, it is refused as a conflict if the file changed since.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddInstancesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddInstancesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddInstances {
+    fn asked(input: &AddInstancesInput) -> Result<Asked, OperationError> {
+        let items = inline("instances", &input.instances)?;
+        let (mut labelled, mut connections, mut bad) = (Vec::new(), Vec::new(), Vec::new());
+        for (place, item) in items.iter().enumerate() {
+            let label = format!("instances/{place} ({})", item.name);
+            match (&item.class, &item.copy_of) {
+                (Some(class), None) => labelled.push((label.clone(), Change::AddInstance { name: item.name.clone(), class: class.clone(), position: item.position, successors: None, attributes: item.attributes.clone() })),
+                (None, Some(original)) => {
+                    labelled.push((label.clone(), Change::DuplicateInstance { name: original.clone(), to: item.name.clone(), position: item.position }));
+                    for (attribute, value) in item.attributes.clone().unwrap_or_default() {
+                        labelled.push((label.clone(), set_or_restore(Target::Instance(item.name.clone()), attribute, value)));
+                    }
+                }
+                _ => bad.push(format!("{label}: give `class` or `copy_of`, one of them")),
+            }
+            for successor in item.successors.iter().flatten() {
+                connections.push((label.clone(), connect(&item.name, successor)));
+            }
+        }
+        refuse_bad(bad)?;
+        labelled.extend(connections);
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut AddInstancesInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "instances", &mut input.instances, &mut input.file)
+    }
+}
+
+fn connect(from: &str, to: &str) -> Change {
+    Change::Connect { from: from.to_string(), to: to.to_string(), exit: None, entrance: None, description: None, from_side: None, to_side: None }
+}
+
+pub struct RemoveInstances;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamesInput {
+    pub path: String,
+    pub names: Vec<String>,
+    pub expected_hash: Option<String>,
+}
+
+/// Each of `names` as `change` makes it, labelled `names/<place> (<name>)`.
+fn by_name(names: &[String], change: impl Fn(&str) -> Change) -> Vec<(String, Change)> {
+    names.iter().enumerate().map(|(place, name)| (format!("names/{place} ({name})"), change(name))).collect()
+}
+
+impl Operation for RemoveInstances {
+    const NAME: &'static str = "remove_instances";
+    const DESCRIPTION: &'static str = "Removes instances and every connection to and from them. Those after move up, so runs before and after aren't paired any more: change an instance in place rather than removing and adding it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = NamesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: NamesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RemoveInstances {
+    fn asked(input: &NamesInput) -> Result<Asked, OperationError> {
+        let labelled = by_name(&input.names, |name| Change::RemoveInstance { name: name.to_string() });
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()))
+    }
+}
+
+pub struct RenameInstance;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameInput {
+    pub path: String,
+    pub name: String,
+    pub to: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RenameInstance {
+    const NAME: &'static str = "rename_instance";
+    const DESCRIPTION: &'static str = "Renames an instance in every connection, line and value naming it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = RenameInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RenameInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RenameInstance {
+    fn asked(input: &RenameInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RenameInstance { name: input.name.clone(), to: input.to.clone() }))
+    }
+}
+
+pub struct MoveInstances;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Move {
+    pub name: String,
+    pub position: Position,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveInstancesInput {
+    pub path: String,
+    pub moves: Vec<Move>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for MoveInstances {
+    const NAME: &'static str = "move_instances";
+    const DESCRIPTION: &'static str = "Moves instances to new positions, `x` and `y` as in the file.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = MoveInstancesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: MoveInstancesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for MoveInstances {
+    fn asked(input: &MoveInstancesInput) -> Result<Asked, OperationError> {
+        let labelled = input.moves.iter().enumerate().map(|(place, item)| (format!("moves/{place} ({})", item.name), Change::MoveInstance { name: item.name.clone(), position: item.position })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.moves.len()))
+    }
+}
+
+pub struct ChangeClass;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceClass {
+    pub name: String,
+    pub class: String,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeClassInput {
+    pub path: String,
+    pub instances: Vec<InstanceClass>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for ChangeClass {
+    const NAME: &'static str = "change_class";
+    const DESCRIPTION: &'static str = "Makes instances ones of other classes. The values set on them stay.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = ChangeClassInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: ChangeClassInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for ChangeClass {
+    fn asked(input: &ChangeClassInput) -> Result<Asked, OperationError> {
+        let labelled = input.instances.iter().enumerate().map(|(place, item)| (format!("instances/{place} ({})", item.name), Change::SetClass { name: item.name.clone(), class: item.class.clone() })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.instances.len()))
+    }
+}
+
+/// A value to set, on an instance or a class.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamedValue {
+    pub name: String,
+    /// Such as `process_time`, or `on_change.failed` for one observer row.
+    pub attribute: String,
+    /// As in a model file, such as `"0:45"`; `null` restores inheritance.
+    pub value: Value,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValuesInput {
+    pub path: String,
+    pub values: Option<Vec<NamedValue>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+/// set_instance_values' and set_class_values' changes, `target` naming what each value is set on.
+fn values(input: &ValuesInput, target: fn(String) -> Target) -> Result<Asked, OperationError> {
+    let items = inline("values", &input.values)?;
+    let labelled = items.iter().enumerate().map(|(place, item)| (format!("values/{place} ({}.{})", item.name, item.attribute), set_or_restore(target(item.name.clone()), item.attribute.clone(), item.value.clone()))).collect();
+    Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+}
+
+pub struct SetInstanceValues;
+
+impl Operation for SetInstanceValues {
+    const NAME: &'static str = "set_instance_values";
+    const DESCRIPTION: &'static str = "Sets values on instances, cutting their inheritance of them; `null` restores it. model_file_format gives each class's attributes.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = ValuesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: ValuesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetInstanceValues {
+    fn asked(input: &ValuesInput) -> Result<Asked, OperationError> {
+        values(input, Target::Instance)
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut ValuesInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "values", &mut input.values, &mut input.file)
+    }
+}
+
+pub struct Connect;
+
+/// A connection, from an instance to its successor.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewConnection {
+    pub from: String,
+    pub to: String,
+    /// `from`'s exit, 1 first, the order MUs are offered on: its last if left out.
+    pub exit: Option<u64>,
+    /// `to`'s entrance: its last if left out.
+    pub entrance: Option<u64>,
+    pub description: Option<String>,
+    /// For a cross conveyor at that end: `front`, `back`, `left` or `right`.
+    pub from_side: Option<String>,
+    pub to_side: Option<String>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectInput {
+    pub path: String,
+    pub connections: Option<Vec<NewConnection>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for Connect {
+    const NAME: &'static str = "connect";
+    const DESCRIPTION: &'static str = "Connects instances, the other connections at both ends moving up to make room.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = ConnectInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: ConnectInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for Connect {
+    fn asked(input: &ConnectInput) -> Result<Asked, OperationError> {
+        let items = inline("connections", &input.connections)?;
+        let labelled = items
+            .iter()
+            .enumerate()
+            .map(|(place, item)| {
+                let change = Change::Connect { from: item.from.clone(), to: item.to.clone(), exit: item.exit, entrance: item.entrance, description: item.description.clone(), from_side: item.from_side.clone(), to_side: item.to_side.clone() };
+                (format!("connections/{place} ({} > {})", item.from, item.to), change)
+            })
+            .collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut ConnectInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "connections", &mut input.connections, &mut input.file)
+    }
+}
+
+pub struct Disconnect;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ends {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisconnectInput {
+    pub path: String,
+    pub connections: Vec<Ends>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for Disconnect {
+    const NAME: &'static str = "disconnect";
+    const DESCRIPTION: &'static str = "Removes connections, the others at both ends closing up.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = DisconnectInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: DisconnectInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for Disconnect {
+    fn asked(input: &DisconnectInput) -> Result<Asked, OperationError> {
+        let labelled = input.connections.iter().enumerate().map(|(place, item)| (format!("connections/{place} ({} > {})", item.from, item.to), Change::Disconnect { from: item.from.clone(), to: item.to.clone() })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.connections.len()))
+    }
+}
+
+pub struct SetConnection;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetConnectionInput {
+    pub path: String,
+    pub from: String,
+    pub to: String,
+    /// Moves it to this exit of `from`, the others making room.
+    pub exit: Option<u64>,
+    /// Moves it to this entrance of `to`.
+    pub entrance: Option<u64>,
+    /// `""` removes it.
+    pub description: Option<String>,
+    pub from_side: Option<String>,
+    pub to_side: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetConnection {
+    const NAME: &'static str = "set_connection";
+    const DESCRIPTION: &'static str = "Changes a connection: its exit, entrance, description, or a cross conveyor's side.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetConnectionInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetConnectionInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetConnection {
+    fn asked(input: &SetConnectionInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetConnection { from: input.from.clone(), to: input.to.clone(), exit: input.exit, entrance: input.entrance, description: input.description.clone(), from_side: input.from_side.clone(), to_side: input.to_side.clone() }))
+    }
+}
+
+pub struct SetModelDescription;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetModelDescriptionInput {
+    pub path: String,
+    /// `""` removes it.
+    pub description: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetModelDescription {
+    const NAME: &'static str = "set_model_description";
+    const DESCRIPTION: &'static str = "Sets the model's own description: what it is for, in a sentence or two.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetModelDescriptionInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetModelDescriptionInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetModelDescription {
+    fn asked(input: &SetModelDescriptionInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetModelDescription { description: (!input.description.is_empty()).then(|| input.description.clone()) }))
+    }
+}
+
+// --- Classes and MU classes ---
+
+pub struct AddClasses;
+
+/// A class to add.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewClass {
+    /// Its path, such as `Welding/Robot cell`.
+    pub name: String,
+    /// A built-in class, one of the model's, any of this call's or a library's; or else `copy_of`.
+    pub parent: Option<String>,
+    /// A class to copy, unlinked: the model's own with its parent and values, or a library's
+    /// with the classes of that library it derives from.
+    pub copy_of: Option<String>,
+    /// Values it changes from its parent, as in a model file.
+    pub attributes: Option<Map<String, Value>>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddClassesInput {
+    pub path: String,
+    pub classes: Option<Vec<NewClass>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddClasses {
+    const NAME: &'static str = "add_classes";
+    const DESCRIPTION: &'static str = "Adds classes, MU classes among them, to a model, each derived from a parent or a copy of a class.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddClassesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddClassesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddClasses {
+    fn asked(input: &AddClassesInput) -> Result<Asked, OperationError> {
+        let items = inline("classes", &input.classes)?;
+        // A parent or an original added in the same call comes first, whatever the order given.
+        let mut order: Vec<usize> = Vec::with_capacity(items.len());
+        while order.len() < items.len() {
+            let waits = |place: usize, on: &Option<String>| on.as_ref().is_some_and(|on| items.iter().enumerate().any(|(other, earlier)| other != place && earlier.name == *on && !order.contains(&other)));
+            let ready: Vec<usize> = (0..items.len())
+                .filter(|place| !order.contains(place))
+                .filter(|&place| !waits(place, &items[place].parent) && !waits(place, &items[place].copy_of))
+                .collect();
+            match ready.is_empty() {
+                // A circle: the rest in the order given, the core refusing what names a class
+                // that isn't there yet.
+                true => {
+                    let rest: Vec<usize> = (0..items.len()).filter(|place| !order.contains(place)).collect();
+                    order.extend(rest);
+                }
+                false => order.extend(ready),
+            }
+        }
+        let (mut labelled, mut bad) = (Vec::new(), Vec::new());
+        for place in order {
+            let item = &items[place];
+            let label = format!("classes/{place} ({})", item.name);
+            match (&item.parent, &item.copy_of) {
+                (Some(parent), None) => labelled.push((label, Change::AddClass { name: item.name.clone(), parent: parent.clone(), attributes: item.attributes.clone() })),
+                (None, Some(original)) => {
+                    labelled.push((label.clone(), Change::CopyClass { name: item.name.clone(), copy_of: original.clone() }));
+                    for (attribute, value) in item.attributes.clone().unwrap_or_default() {
+                        labelled.push((label.clone(), set_or_restore(Target::Class(item.name.clone()), attribute, value)));
+                    }
+                }
+                _ => bad.push(format!("{label}: give `parent` or `copy_of`, one of them")),
+            }
+        }
+        refuse_bad(bad)?;
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut AddClassesInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "classes", &mut input.classes, &mut input.file)
+    }
+}
+
+pub struct RemoveClasses;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveClassesInput {
+    pub path: String,
+    /// Classes and folders, by their paths.
+    pub names: Vec<String>,
+    /// Also removes what derives from them, their instances and what folders hold.
+    #[serde(default)]
+    pub delete_dependents: bool,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RemoveClasses {
+    const NAME: &'static str = "remove_classes";
+    const DESCRIPTION: &'static str = "Removes classes or folders, refused while something depends on them, listing it, unless `delete_dependents`. On a built-in's name it removes the model's own values for it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = RemoveClassesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RemoveClassesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RemoveClasses {
+    fn asked(input: &RemoveClassesInput) -> Result<Asked, OperationError> {
+        let labelled = by_name(&input.names, |name| Change::RemovePath { name: name.to_string(), delete_dependents: input.delete_dependents });
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()))
+    }
+}
+
+pub struct RenameClass;
+
+impl Operation for RenameClass {
+    const NAME: &'static str = "rename_class";
+    const DESCRIPTION: &'static str = "Renames a class or a folder, by its path, in everything naming it; a folder's classes with it. A new path moves it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = RenameInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RenameInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RenameClass {
+    fn asked(input: &RenameInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RenamePath { name: input.name.clone(), to: input.to.clone() }))
+    }
+}
+
+pub struct SetParent;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassParent {
+    pub name: String,
+    pub parent: String,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetParentInput {
+    pub path: String,
+    pub classes: Vec<ClassParent>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetParent {
+    const NAME: &'static str = "set_parent";
+    const DESCRIPTION: &'static str = "Makes classes derive from other parents, inheriting their values.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetParentInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetParentInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetParent {
+    fn asked(input: &SetParentInput) -> Result<Asked, OperationError> {
+        let labelled = input.classes.iter().enumerate().map(|(place, item)| (format!("classes/{place} ({})", item.name), Change::SetParent { name: item.name.clone(), parent: item.parent.clone() })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.classes.len()))
+    }
+}
+
+pub struct SetClassValues;
+
+impl Operation for SetClassValues {
+    const NAME: &'static str = "set_class_values";
+    const DESCRIPTION: &'static str = "Sets values on classes, which what derives from them inherits; `null` restores the parent's. On a built-in's name (`Station`), the model's own values for it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = ValuesInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: ValuesInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetClassValues {
+    fn asked(input: &ValuesInput) -> Result<Asked, OperationError> {
+        values(input, Target::Class)
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut ValuesInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "values", &mut input.values, &mut input.file)
+    }
+}
+
+pub struct AddFolder;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddFolderInput {
+    pub path: String,
+    /// Its path, such as `Welding/Cells`.
+    pub folder: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddFolder {
+    const NAME: &'static str = "add_folder";
+    const DESCRIPTION: &'static str = "Adds an empty folder for the model's classes. A class's path names its folders already.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddFolderInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddFolderInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddFolder {
+    fn asked(input: &AddFolderInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::AddFolder { folder: input.folder.clone() }))
+    }
+}
+
+pub struct MoveToFolder;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveToFolderInput {
+    pub path: String,
+    /// Classes and folders, by their paths.
+    pub names: Vec<String>,
+    /// `""` for the top.
+    pub folder: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for MoveToFolder {
+    const NAME: &'static str = "move_to_folder";
+    const DESCRIPTION: &'static str = "Moves classes and folders into a folder, keeping their own names.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = MoveToFolderInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: MoveToFolderInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for MoveToFolder {
+    fn asked(input: &MoveToFolderInput) -> Result<Asked, OperationError> {
+        let labelled = by_name(&input.names, |name| Change::MoveToFolder { name: name.to_string(), folder: input.folder.clone() });
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.names.len()))
+    }
+}
+
+// --- Requests ---
+
+pub struct AddRequest;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddRequestInput {
+    pub path: String,
+    /// Left out: the first free of `r1`, `r2`…
+    pub id: Option<String>,
+    /// What the user wants, exactly as they said it; or else `reason`, for your own suggestion.
+    pub words: Option<String>,
+    pub reason: Option<String>,
+    /// Your precise restatement.
+    pub restatement: Option<String>,
+    /// The lines proposed; syntax gives their form.
+    pub drafts: Option<Vec<DraftInput>>,
+    /// An own module, or your draft of `library`, as its next version.
+    pub publish: Option<PublishInput>,
+    /// A library to use, or a later version (get_library).
+    pub use_library: Option<UseLibraryInput>,
+    /// A library to edit, in its draft, while you hold the claim.
+    pub grant: Option<String>,
+    /// A `.crablib` or folder in the models folder to install into crabsim.
+    pub import_library: Option<ImportLibraryInput>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddRequest {
+    const NAME: &'static str = "add_request";
+    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its drafts become agreed lines with their ids, which crabsim judges after every run.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddRequestInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddRequestInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddRequest {
+    fn asked(input: &AddRequestInput) -> Result<Asked, OperationError> {
+        let change = Change::AddRequest {
+            id: input.id.clone(),
+            words: input.words.clone(),
+            reason: input.reason.clone(),
+            restatement: input.restatement.clone(),
+            drafts: input.drafts.clone(),
+            publish: input.publish.clone(),
+            use_library: input.use_library.clone(),
+            grant: input.grant.clone(),
+            import_library: input.import_library.clone(),
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
+    }
+}
+
+pub struct ReviseRequest;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviseRequestInput {
+    pub path: String,
+    pub id: String,
+    /// Giving `words` drops a `reason`, and the other way round.
+    pub words: Option<String>,
+    pub reason: Option<String>,
+    /// `""` removes it.
+    pub restatement: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for ReviseRequest {
+    const NAME: &'static str = "revise_request";
+    const DESCRIPTION: &'static str = "Changes a waiting request's words, reason or restatement: only its agent's, or the user's.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = ReviseRequestInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: ReviseRequestInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for ReviseRequest {
+    fn asked(input: &ReviseRequestInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetRequest { id: input.id.clone(), words: input.words.clone(), reason: input.reason.clone(), restatement: input.restatement.clone() }))
+    }
+}
+
+pub struct WithdrawRequest;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdInput {
+    pub path: String,
+    pub id: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for WithdrawRequest {
+    const NAME: &'static str = "withdraw_request";
+    const DESCRIPTION: &'static str = "Removes a request: an agent only its own waiting one the user hasn't answered yet, since an answered one stays as the record.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = IdInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: IdInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for WithdrawRequest {
+    fn asked(input: &IdInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RemoveRequest { id: input.id.clone() }))
+    }
+}
+
+pub struct AddDraft;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddDraftInput {
+    pub path: String,
+    /// The waiting request's id.
+    pub request: String,
+    /// The line, as add_request's `drafts` take it, whose schema gives its fields.
+    #[schemars(with = "Map<String, Value>")]
+    pub draft: DraftInput,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddDraft {
+    const NAME: &'static str = "add_draft";
+    const DESCRIPTION: &'static str = "Adds a draft line to a request still waiting for the user's answer.";
+    const EFFECT: Effect = Effect::Additive;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddDraftInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddDraftInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddDraft {
+    fn asked(input: &AddDraftInput) -> Result<Asked, OperationError> {
+        let draft = input.draft.clone();
+        let change = Change::AddDraft {
+            request: input.request.clone(),
+            id: draft.id,
+            text: draft.text,
+            stage: draft.stage,
+            assumptions: draft.assumptions,
+            source: draft.source,
+            length: draft.length,
+            warm_up: draft.warm_up,
+            observations: draft.observations,
+            replaces: draft.replaces,
+            removes: draft.removes,
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
+    }
+}
+
+pub struct SetDraft;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDraftInput {
+    pub path: String,
+    pub request: String,
+    /// The draft's id, or for a removal the line it removes.
+    pub id: String,
+    /// What changes, of the fields add_request's `drafts` take, `""` removing any but the text,
+    /// `0` the observations.
+    #[schemars(with = "Map<String, Value>")]
+    pub draft: DraftInput,
+    /// The draft's text as you read it: refused as a conflict if it reads otherwise now.
+    pub was: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetDraft {
+    const NAME: &'static str = "set_draft";
+    const DESCRIPTION: &'static str = "Changes a draft of a waiting request: only its agent, or the user, whose change its thread notes.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetDraftInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetDraftInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetDraft {
+    fn asked(input: &SetDraftInput) -> Result<Asked, OperationError> {
+        let draft = input.draft.clone();
+        if draft.removes.is_some() {
+            return Err(OperationError::invalid_input("a draft's `removes` doesn't change: remove the draft and add another"));
+        }
+        let change = Change::SetDraft {
+            request: input.request.clone(),
+            id: input.id.clone(),
+            text: draft.text,
+            stage: draft.stage,
+            assumptions: draft.assumptions,
+            source: draft.source,
+            length: draft.length,
+            warm_up: draft.warm_up,
+            observations: draft.observations,
+            replaces: draft.replaces,
+            was: input.was.clone(),
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
+    }
+}
+
+pub struct RemoveDraft;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveDraftInput {
+    pub path: String,
+    pub request: String,
+    /// The draft's id, or for a removal the line it removes.
+    pub id: String,
+    /// As for set_draft.
+    pub was: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RemoveDraft {
+    const NAME: &'static str = "remove_draft";
+    const DESCRIPTION: &'static str = "Removes a draft line of a request still waiting for the user's answer.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = RemoveDraftInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RemoveDraftInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RemoveDraft {
+    fn asked(input: &RemoveDraftInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RemoveDraft { request: input.request.clone(), id: input.id.clone(), was: input.was.clone() }))
+    }
+}
+
+pub struct SetStageSettings;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStageSettingsInput {
+    pub path: String,
+    /// `verification` or `validation`.
+    pub stage: String,
+    /// Each given replaces the stage's, `""` or `0` going back to the default.
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    pub observations: Option<u32>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetStageSettings {
+    const NAME: &'static str = "set_stage_settings";
+    const DESCRIPTION: &'static str = "Sets how a stage's checks run: by default a day, no warm-up, 1 observation for verification and 10 for validation. An agent may not change how an accepted line is checked.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetStageSettingsInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetStageSettingsInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetStageSettings {
+    fn asked(input: &SetStageSettingsInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetStageSettings { stage: input.stage.clone(), length: input.length.clone(), warm_up: input.warm_up.clone(), observations: input.observations }))
+    }
+}
+
+// --- Agreed lines: the user's, and an agent's whose profile names them ---
+
+pub struct AddExpectations;
+
+/// An agreed line.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewExpectation {
+    /// Left out: the first free of `e1`, `e2`…
+    pub id: Option<String>,
+    /// Such as `every Press.working_share since start >= 60%`: syntax gives the form.
+    pub text: String,
+    /// `verification`, the default, or `validation`.
+    pub stage: Option<String>,
+    pub assumptions: Option<String>,
+    pub source: Option<String>,
+    /// For a check unlike its stage's.
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    pub observations: Option<u32>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddExpectationsInput {
+    pub path: String,
+    pub expectations: Option<Vec<NewExpectation>>,
+    /// Instead of the list, a JSON file of it in your drafts folder.
+    pub file: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddExpectations {
+    const NAME: &'static str = "add_expectations";
+    const DESCRIPTION: &'static str = "For the user: adds expectations (ADR 0030), agreed at once, each a line crabsim judges after every run.";
+    const EFFECT: Effect = Effect::Additive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddExpectationsInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddExpectationsInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddExpectations {
+    fn asked(input: &AddExpectationsInput) -> Result<Asked, OperationError> {
+        let items = inline("expectations", &input.expectations)?;
+        let labelled = items
+            .iter()
+            .enumerate()
+            .map(|(place, line)| {
+                let label = format!("expectations/{place} ({})", line.id.as_deref().unwrap_or(&line.text));
+                let change = Change::AddExpectation {
+                    id: line.id.clone(),
+                    text: line.text.clone(),
+                    stage: line.stage.clone(),
+                    assumptions: line.assumptions.clone(),
+                    source: line.source.clone(),
+                    length: line.length.clone(),
+                    warm_up: line.warm_up.clone(),
+                    observations: line.observations,
+                };
+                (label, change)
+            })
+            .collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, items.len()))
+    }
+
+    fn read_draft(catalogue: &Catalogue, input: &mut AddExpectationsInput) -> Result<Option<Given<()>>, OperationError> {
+        read_list(catalogue, "expectations", &mut input.expectations, &mut input.file)
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+pub struct SetExpectation;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetExpectationInput {
+    pub path: String,
+    pub id: String,
+    /// What changes, `""` removing any but the text, `0` the observations.
+    pub text: Option<String>,
+    pub stage: Option<String>,
+    pub assumptions: Option<String>,
+    pub source: Option<String>,
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    pub observations: Option<u32>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetExpectation {
+    const NAME: &'static str = "set_expectation";
+    const DESCRIPTION: &'static str = "For the user: changes an agreed expectation.";
+    const EFFECT: Effect = Effect::Destructive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetExpectationInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetExpectationInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetExpectation {
+    fn asked(input: &SetExpectationInput) -> Result<Asked, OperationError> {
+        let change = Change::SetExpectation {
+            id: input.id.clone(),
+            text: input.text.clone(),
+            stage: input.stage.clone(),
+            assumptions: input.assumptions.clone(),
+            source: input.source.clone(),
+            length: input.length.clone(),
+            warm_up: input.warm_up.clone(),
+            observations: input.observations,
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+pub struct RemoveExpectations;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveExpectationsInput {
+    pub path: String,
+    pub ids: Vec<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RemoveExpectations {
+    const NAME: &'static str = "remove_expectations";
+    const DESCRIPTION: &'static str = "For the user: removes agreed expectations.";
+    const EFFECT: Effect = Effect::Destructive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = RemoveExpectationsInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RemoveExpectationsInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RemoveExpectations {
+    fn asked(input: &RemoveExpectationsInput) -> Result<Asked, OperationError> {
+        let labelled = input.ids.iter().enumerate().map(|(place, id)| (format!("ids/{place} ({id})"), Change::RemoveExpectation { id: id.clone() })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.ids.len()))
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+pub struct SetStream;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStreamInput {
+    pub path: String,
+    pub name: String,
+    pub stream: u64,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetStream {
+    const NAME: &'static str = "set_stream";
+    const DESCRIPTION: &'static str = "For the user: gives an instance another stream, which ends pairing with every earlier run of it. crabsim gives each instance its stream when it's placed.";
+    const EFFECT: Effect = Effect::Destructive;
+    const AUDIENCE: Audience = Audience::User;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetStreamInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetStreamInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetStream {
+    fn asked(input: &SetStreamInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetStream { name: input.name.clone(), stream: input.stream }))
+    }
+}

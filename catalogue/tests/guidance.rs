@@ -33,19 +33,18 @@ fn while_nothing_is_agreed_an_agents_changes_and_runs_say_to_propose_a_request()
     let agent = agent(&folder);
     let written = agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     assert!(next_of(&written).is_some_and(|next| next.contains("get_status") && next.contains("add_request")), "{written}");
-    let edited = agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Out", "position": { "x": 30, "y": 0 } }] })).unwrap();
+    let edited = common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "move_instance", "name": "Out", "position": { "x": 30, "y": 0 } }] })).unwrap();
     assert!(next_of(&edited).is_some(), "{edited}");
     let ran = agent.call("run_commands", json!({ "path": "line.json", "commands": "move Out by 1 0" })).unwrap();
     assert!(next_of(&ran).is_some(), "{ran}");
-    let started = agent.call("start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
+    let started = common::call(&agent, "start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
     assert!(next_of(&started).is_some(), "{started}");
 
     // Once a request waits for the user, nothing is added.
-    let proposed = agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "the press must keep up", "drafts": [{ "text": "Press A.working_share since start <= 90%" }] }] }))
+    let proposed = common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "the press must keep up", "drafts": [{ "text": "Press A.working_share since start <= 90%" }] }] }))
         .unwrap();
     assert_eq!(next_of(&proposed), None, "{proposed}");
-    let started = agent.call("start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
+    let started = common::call(&agent, "start_run", json!({ "model": "line.json", "length": "1h", "observations": 1 })).unwrap();
     assert_eq!(next_of(&started), None, "{started}");
     agent.wait_for_runs();
 }
@@ -63,15 +62,14 @@ fn an_agent_writing_expectations_into_the_file_is_shown_the_request_that_propose
     let folder = TempFolder::new("guidance-proposal");
     let agent = agent(&folder);
     agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-    let refused = agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }] }))
-        .unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::InvalidInput, "{refused}");
-    let (_, change) = refused.message.split_once("In this batch, instead: ").unwrap_or_else(|| panic!("{refused}"));
-    let change = change.trim_end_matches(". Nothing was changed");
-    let change: serde_json::Value = serde_json::from_str(change).unwrap_or_else(|error| panic!("{error}: {change}"));
-    assert_eq!(change["change"], "add_request");
-    assert_eq!(change["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }]));
+    // add_expectations isn't offered an agent whose profile doesn't name it (spec issue 353, PR
+    // E4); called anyway, it shows the request that proposes the same lines.
+    let refused = agent.call("add_expectations", json!({ "path": "line.json", "expectations": [{ "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }] })).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
+    let (_, call) = refused.message.split_once("instead: add_request ").unwrap_or_else(|| panic!("{refused}"));
+    let call: serde_json::Value = serde_json::from_str(call).unwrap_or_else(|error| panic!("{error}: {call}"));
+    assert_eq!(call["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }]));
+    assert!(agent.call("add_request", call).is_ok(), "the call shown goes through as it is");
 }
 
 #[test]
@@ -83,7 +81,7 @@ fn a_whole_model_adding_expectations_is_refused_showing_the_request() {
     written["expectations"] = json!([{ "id": "e1", "text": "Press A.working_share since start >= 70%", "stage": "validation" }]);
     let refused = agent.call("write_model", json!({ "path": "line.json", "text": written.to_string(), "overwrite": true })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Agreed, "{refused}");
-    let (_, change) = refused.message.split_once("in an edit_model batch, ").unwrap_or_else(|| panic!("{refused}"));
+    let (_, change) = refused.message.split_once("by answering it: add_request ").unwrap_or_else(|| panic!("{refused}"));
     let change: serde_json::Value = serde_json::from_str(change).unwrap_or_else(|error| panic!("{error}: {change}"));
     assert_eq!(change["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "stage": "validation" }]));
 }

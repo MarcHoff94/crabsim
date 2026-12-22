@@ -161,6 +161,10 @@ fn a_first_use_adds_the_library_and_versions_that_would_meet_are_refused() {
     assert_eq!(saved["libraries"], json!({ "conveyors": 1, "robots": 1 }));
 
     let refused = user.call("use_library", json!({ "path": "line.json", "library": "conveyors", "version": 2 })).unwrap_err().to_string();
-    assert!(refused.contains("would meet") && refused.contains("rename by hand"), "{refused}");
+    assert!(refused.contains("versions of `conveyors` would meet (the model version 2, `robots` version 1)") && refused.contains("in `versions`"), "{refused}");
     assert_eq!(place.saved(), saved);
+
+    // Answered in `versions`, keeping both (spec issue 339, PR A3).
+    user.call("use_library", json!({ "path": "line.json", "library": "conveyors", "version": 2, "versions": { "conveyors": "keep" } })).unwrap();
+    assert_eq!(place.saved()["libraries"], json!({ "conveyors": { "version": 2, "kept": [1] }, "robots": 1 }));
 }

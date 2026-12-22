@@ -56,7 +56,7 @@ impl Folder {
     /// The user agrees `text` about the line, as `e1`.
     fn agree(&self, text: &str) {
         self.user.set_take_over(true);
-        self.user.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "e1", "text": text }] })).unwrap();
+        common::edit(&self.user, json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "e1", "text": text }] })).unwrap();
         self.user.set_take_over(false);
         self.agent.call("read_model", json!({ "path": "line.json" })).unwrap();
     }
@@ -107,24 +107,28 @@ fn a_draft_with_problems_is_saved_as_given_and_removed() {
 }
 
 #[test]
-fn edit_model_loads_a_batch_from_a_draft() {
+fn a_change_operation_loads_its_list_from_a_draft() {
     let folder = Folder::new("drafts-edit");
-    let draft = folder.draft("batch.json", r#"[{"change": "set_attribute", "target": {"instance": "Press A"}, "attribute": "process_time", "value": "5"}]"#);
-    let edited = folder.agent.call("edit_model", json!({ "path": "line.json", "file": "batch.json" })).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(edited["changes"], 1);
+    let draft = folder.draft("values.json", r#"[{"name": "Press A", "attribute": "process_time", "value": "5"}]"#);
+    let edited = folder.agent.call("set_instance_values", json!({ "path": "line.json", "file": "values.json" })).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(edited["changed"], 1);
     assert_eq!(process_time(&folder.model()), Some(json!("00:00:05")));
     assert!(!draft.exists(), "removed once written");
+    // Or an object holding the list under the field's name.
+    folder.draft("values.json", r#"{"values": [{"name": "Press A", "attribute": "process_time", "value": "6"}]}"#);
+    folder.agent.call("set_instance_values", json!({ "path": "line.json", "file": "values.json" })).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(process_time(&folder.model()), Some(json!("00:00:06")));
 }
 
 #[test]
-fn a_refused_batch_keeps_its_draft() {
+fn a_refused_list_keeps_its_draft() {
     let folder = Folder::new("drafts-edit-refused");
-    let draft = folder.draft("batch.json", r#"[{"change": "remove_instance", "name": "Nobody"}]"#);
-    let refused = folder.agent.call("edit_model", json!({ "path": "line.json", "file": "batch.json" })).unwrap_err();
+    let draft = folder.draft("values.json", r#"[{"name": "Nobody", "attribute": "process_time", "value": "5"}]"#);
+    let refused = folder.agent.call("set_instance_values", json!({ "path": "line.json", "file": "values.json" })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidInput, "{refused}");
     assert!(draft.exists(), "kept, so the agent fixes it and sends it again");
-    let draft = folder.draft("not-json.json", "this isn't a batch");
-    let refused = folder.agent.call("edit_model", json!({ "path": "line.json", "file": "not-json.json" })).unwrap_err();
+    let draft = folder.draft("not-json.json", "this isn't a list");
+    let refused = folder.agent.call("set_instance_values", json!({ "path": "line.json", "file": "not-json.json" })).unwrap_err();
     assert!(refused.message.contains("the draft `not-json.json` isn't JSON"), "{refused}");
     assert!(draft.exists());
 }
@@ -144,7 +148,7 @@ fn run_commands_loads_a_draft_of_one_command_a_line() {
 fn exactly_one_of_the_text_and_a_draft_is_given() {
     let folder = Folder::new("drafts-one-of");
     folder.draft("line.json", LINE);
-    for (operation, inline) in [("write_model", json!({ "text": LINE, "overwrite": true })), ("edit_model", json!({ "changes": [] })), ("run_commands", json!({ "commands": "rename Out to Shipping" }))] {
+    for (operation, inline) in [("write_model", json!({ "text": LINE, "overwrite": true })), ("add_instances", json!({ "instances": [] })), ("run_commands", json!({ "commands": "rename Out to Shipping" }))] {
         let mut both = inline.clone();
         both["path"] = json!("line.json");
         both["file"] = json!("line.json");
@@ -182,7 +186,7 @@ fn an_agent_loads_only_from_its_own_drafts_folder() {
 fn a_regenerated_model_without_its_agreed_parts_keeps_the_files() {
     let folder = Folder::new("drafts-keep-agreed");
     folder.agree("Press A.working_share since start >= 70%");
-    folder.agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "a faster press", "drafts": [{ "text": "Out.throughput_per_hour since start >= 400/h" }] }] })).unwrap_or_else(|error| panic!("{error}"));
+    common::edit(&folder.agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "a faster press", "drafts": [{ "text": "Out.throughput_per_hour since start >= 400/h" }] }] })).unwrap_or_else(|error| panic!("{error}"));
     let before = folder.model();
     // The script's model knows nothing of streams, expectations or requests, and adds a Buffer
     // ahead of the press, so the instances' order changes.
@@ -221,21 +225,19 @@ fn a_regenerated_model_giving_agreed_parts_is_compared_as_ever() {
 }
 
 #[test]
-fn a_refusal_names_an_instance_removed_and_added_again() {
+fn an_agent_removing_an_instance_an_agreed_line_names_is_refused_though_it_would_add_it_again() {
     let folder = Folder::new("drafts-renewed");
     folder.agree("Press A.working_share since start >= 70%");
-    let refused = folder
-        .agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [
-            { "change": "remove_instance", "name": "Press A" },
-            { "change": "add_instance", "name": "Press A", "class": "Station", "attributes": { "process_time": "8" } },
-            { "change": "connect", "from": "In", "to": "Press A" },
-            { "change": "connect", "from": "Press A", "to": "Out" },
-        ] }))
-        .unwrap_err();
+    let before = folder.model();
+    // Each call is saved whatever problems it leaves (spec issue 353, PR E4), but removing what an
+    // agreed line names, meaning to add it again in the next call, stays refused.
+    let refused = folder.agent.call("remove_instances", json!({ "path": "line.json", "names": ["Press A"] })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Agreed, "{refused}");
-    assert!(refused.message.contains("`Press A` was removed and added again") && refused.message.contains("move_instance"), "{refused}");
-    // Changing it in place keeps it, and says nothing of the kind.
-    let refused = folder.agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_expectation", "id": "e1" }] })).unwrap_err();
-    assert!(!refused.message.contains("removed and added again"), "{refused}");
+    assert!(refused.message.contains("names/0 (Press A)"), "{refused}");
+    let again = folder.agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Press A", "class": "Station" }] })).unwrap_err();
+    assert_eq!(again.kind, ErrorKind::InvalidInput, "{again}");
+    assert_eq!(folder.model().instances.len(), before.instances.len(), "nothing was written");
+    // Removing the agreed line itself is the user's.
+    let refused = folder.agent.call("remove_expectations", json!({ "path": "line.json", "ids": ["e1"] })).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
 }

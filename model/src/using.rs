@@ -190,7 +190,8 @@ pub struct MeetingVersion {
     pub used_by: Vec<(Option<String>, String)>,
 }
 
-/// What to do where versions of a library meet.
+/// What to do where versions of a library meet. Written as a request's file and output write it:
+/// the version to use, or `"keep"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeetingChoice {
     /// Keep every version that meets, each a separate set of classes: the one the model names
@@ -198,6 +199,45 @@ pub enum MeetingChoice {
     KeepAll,
     /// Use this version everywhere the library is used.
     Use(u32),
+}
+
+/// The word a choice to keep every version is written as.
+pub const KEEP_ALL: &str = "keep";
+
+impl MeetingChoice {
+    /// A choice as written: a whole number from 1, or `"keep"`.
+    pub fn from_value(value: &serde_json::Value) -> Option<MeetingChoice> {
+        match value {
+            serde_json::Value::String(word) if word == KEEP_ALL => Some(MeetingChoice::KeepAll),
+            value => value.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)).map(|version| MeetingChoice::Use(version as u32)),
+        }
+    }
+}
+
+impl serde::Serialize for MeetingChoice {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            MeetingChoice::KeepAll => serializer.serialize_str(KEEP_ALL),
+            MeetingChoice::Use(version) => serializer.serialize_u32(*version),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for MeetingChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        MeetingChoice::from_value(&value).ok_or_else(|| serde::de::Error::custom(format!("a version to use, a whole number from 1, or \"{KEEP_ALL}\", not {value}")))
+    }
+}
+
+impl schemars::JsonSchema for MeetingChoice {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MeetingChoice".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "anyOf": [{ "type": "integer", "minimum": 1 }, { "const": KEEP_ALL }] })
+    }
 }
 
 /// An answer to where a library's versions meet.

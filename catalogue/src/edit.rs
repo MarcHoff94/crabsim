@@ -63,8 +63,8 @@ pub enum Target {
     Class(String),
 }
 
-/// A draft line of a request (ADR 0030): a line written as an expectation is, new or replacing
-/// an agreed line it names in `replaces`, or a removal of an agreed line, `removes` alone.
+/// A draft line (ADR 0030): new, replacing the agreed line `replaces` names, or removing one,
+/// `removes` alone.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftInput {
@@ -189,6 +189,27 @@ pub enum Change {
     /// library, with the classes of that library it derives from. The window's, as `add_folder`.
     #[schemars(skip)]
     CopyLibraryClass { name: String },
+    /// Renames a class, or a folder with everything in it, whichever `name` is (spec issue 353,
+    /// PR E4: `rename_class`). A class and a folder never share a path. Out of the schema, as
+    /// the three below: the new operations make them.
+    #[schemars(skip)]
+    RenamePath { name: String, to: String },
+    /// Removes a class, or a folder: an empty one, or with `delete_dependents` everything in it
+    /// and what depends on that (`remove_classes`).
+    #[schemars(skip)]
+    RemovePath {
+        name: String,
+        #[serde(default)]
+        delete_dependents: bool,
+    },
+    /// Moves a class or a folder into `folder`, `""` the root, keeping its own name
+    /// (`move_to_folder`).
+    #[schemars(skip)]
+    MoveToFolder { name: String, folder: String },
+    /// Adds `name`, a copy of the class `copy_of`: the model's own, with its parent and values, or
+    /// a library's, unlinked, with the classes of that library it derives from (`add_classes`).
+    #[schemars(skip)]
+    CopyClass { name: String, copy_of: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
     /// `on_change.failed`: one row.
     SetAttribute { target: Target, attribute: String, value: Value },
@@ -248,7 +269,8 @@ pub enum Change {
     /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
-    /// you hold the claim.
+    /// you hold the claim. `import_library`: a `.crablib` or folder in the models folder to
+    /// install into crabsim.
     AddRequest {
         id: Option<String>,
         words: Option<String>,
@@ -258,6 +280,7 @@ pub enum Change {
         publish: Option<PublishInput>,
         use_library: Option<UseLibraryInput>,
         grant: Option<String>,
+        import_library: Option<ImportLibraryInput>,
     },
     /// Changes a waiting request's `words`, `reason` or `restatement`, `""` removing the
     /// restatement; giving `words` drops a `reason` and the other way round. Only the agent that
@@ -315,7 +338,7 @@ pub enum Change {
 }
 
 impl Change {
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Change::AddInstance { .. } => "add_instance",
             Change::RemoveInstance { .. } => "remove_instance",
@@ -335,6 +358,10 @@ impl Change {
             Change::RemoveFolder { .. } => "remove_folder",
             Change::RenameFolder { .. } => "rename_folder",
             Change::CopyLibraryClass { .. } => "copy_library_class",
+            Change::RenamePath { .. } => "rename_class",
+            Change::RemovePath { .. } => "remove_classes",
+            Change::MoveToFolder { .. } => "move_to_folder",
+            Change::CopyClass { .. } => "add_classes",
             Change::SetAttribute { .. } => "set_attribute",
             Change::RestoreInheritance { .. } => "restore_inheritance",
             Change::SetModelDescription { .. } => "set_model_description",
@@ -380,7 +407,7 @@ pub(crate) fn shortened(wording: &str, changes: usize) -> String {
 impl Change {
     /// The change in the command language, as the change history words it, such as
     /// `connect Split > Drill`. Changes the language has no command for are worded like it.
-    fn wording(&self) -> String {
+    pub(crate) fn wording(&self) -> String {
         let place = |position: &Position| format!("{} {}", position.x, position.y);
         let name = |target: &Target| match target {
             Target::Instance(name) | Target::Class(name) => name.clone(),
@@ -407,6 +434,11 @@ impl Change {
             Change::RemoveFolder { folder } => format!("remove the folder {folder}"),
             Change::RenameFolder { folder, to } => format!("rename the folder {folder} to {to}"),
             Change::CopyLibraryClass { name } => format!("copy {name} into the model"),
+            Change::RenamePath { name, to } => format!("class rename {name} to {to}"),
+            Change::RemovePath { name, .. } => format!("class remove {name}"),
+            Change::MoveToFolder { name, folder } if folder.is_empty() => format!("move {name} to the top"),
+            Change::MoveToFolder { name, folder } => format!("move {name} into {folder}"),
+            Change::CopyClass { name, copy_of } => format!("class duplicate {copy_of} as {name}"),
             Change::SetAttribute { target, attribute, value } => {
                 // An observer's row as the command language writes it: its function, then its
                 // `with` as JSON.
@@ -453,9 +485,8 @@ impl Change {
     }
 }
 
-/// A module of the model's own code, or without `module` the model's draft of `library`, to
-/// publish as the library's next version (spec issue 156, ADR 0040): `library` defaults to the
-/// module's name.
+/// A module of the model's own code, or without `module` the model's draft of `library`, as the
+/// library's next version (ADR 0040): `library` defaults to the module's name.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublishInput {
@@ -469,6 +500,19 @@ pub struct PublishInput {
 pub struct UseLibraryInput {
     pub library: String,
     pub version: Option<u32>,
+    /// Where versions of a library meet: by library, a version or "keep" for all.
+    pub versions: Option<std::collections::BTreeMap<String, crabsim_model::MeetingChoice>>,
+}
+
+// Libraries to import into crabsim from a `.crablib` or a folder in the models folder (ADR 0040),
+// with a choice for each version installed already with other files. Plain comments, its schema
+// being in add_request's budgeted tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportLibraryInput {
+    pub file: String,
+    /// Each version installed already with other files.
+    pub clashes: Option<Vec<crabsim_model::ClashChoice>>,
 }
 
 /// A connection, from an instance to its successor.
@@ -496,6 +540,8 @@ pub struct AlsoRemoved {
 struct Draft {
     model: Value,
     also: AlsoRemoved,
+    /// Classes a copy brought beyond the one named: those a library's class derives from.
+    also_added: Vec<String>,
     /// The changes come from the user, who alone may set a stream and change what is agreed.
     user: bool,
     /// The agent making the changes, by the name its harness gave, which a request it adds
@@ -509,7 +555,7 @@ struct Draft {
     places: LibraryPlaces,
     /// The classes of the libraries the model uses, by their paths in it, with their library's
     /// name and version: read-only here (ADR 0040).
-    library_classes: Vec<(String, String)>,
+    library_classes: Vec<LibraryClass>,
     /// The file had problems before the changes: renames go through the model crate's renaming of
     /// a file with problems, which names the lines it couldn't carry them into (ADR 0041).
     with_problems: bool,
@@ -518,14 +564,18 @@ struct Draft {
 
 type Refusal = String;
 
-/// A model's library classes as a batch knows them: each path with `` library `robots` version 2 ``.
-fn library_classes(model: &crabsim_model::Model) -> Vec<(String, String)> {
+/// A library class as a batch knows it: its path, `` library `robots` version 2 ``, and the
+/// built-in class at the root of its chain.
+type LibraryClass = (String, String, Option<&'static str>);
+
+/// A model's library classes as a batch knows them.
+fn library_classes(model: &crabsim_model::Model) -> Vec<LibraryClass> {
     model
         .classes
         .iter()
         .filter_map(|class| {
             let linked = model.library_of(&class.name)?;
-            Some((class.name.clone(), format!("library `{}` version {}", linked.library.name, linked.library.version)))
+            Some((class.name.clone(), format!("library `{}` version {}", linked.library.name, linked.library.version), model.chain(&class.name).map(|(_, built_in)| built_in)))
         })
         .collect()
 }
@@ -590,13 +640,42 @@ impl Draft {
         if !installed.contains(&version) {
             return Err(format!("library `{library}` has no version {version} installed: its installed versions are {}", crate::libraries::listed(&installed)));
         }
-        let used = self.model["libraries"][&library].as_u64();
+        // An entry is a version, or an object with the version and the versions kept or used.
+        let entry = &self.model["libraries"][&library];
+        let used = entry.as_u64().or_else(|| entry["version"].as_u64());
         match used {
             Some(used) if used == u64::from(version) => return Err(format!("the model uses `{library}` version {version} already")),
             Some(used) if used > u64::from(version) => return Err(format!("the model uses `{library}` version {used}: a request moves only to a later version")),
             _ => {}
         }
-        Ok(json!({ "library": library, "version": version }))
+        let using = crabsim_model::UseLibrary { library, version, versions: using.versions.unwrap_or_default() };
+        // Where versions of a library would meet unanswered, the request couldn't be accepted:
+        // the agent chooses first (spec issue 339, PR A3). A model that can't be read now is
+        // tried when the user accepts.
+        if let Ok(mut model) = crabsim_model::load_with_libraries(&self.model.to_string(), &self.places) {
+            let tried = match used {
+                Some(_) => model.upgrade(&using.library, version, &using.answers(), &self.places),
+                None => model.use_library(&using.library, version, &using.answers(), &self.places),
+            };
+            if let Err(crabsim_model::LibraryRefused::Meetings(meetings)) = tried {
+                return Err(crate::libraries::meetings_words(&meetings, "answer them in the use_library entry's `versions`"));
+            }
+        }
+        Ok(serde_json::to_value(&using).expect("a use_library entry is JSON"))
+    }
+
+    /// A request's import_library entry: a `.crablib` or folder in the models folder that can be
+    /// imported, with every clash answered.
+    fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
+        let source = crate::crablib::in_models_folder(&self.folder, &import.file)?;
+        let installed = self.places.installed.first().cloned().unwrap_or_default();
+        let clashes = import.clashes.unwrap_or_default();
+        let bundle = crate::crablib::open(&source, &self.folder.join(crate::folder::CRABSIM_FOLDER), &self.places).map_err(|error| error.message)?;
+        let planned = crate::crablib::plan(&bundle, &installed, &self.places, &clashes).map_err(|error| error.message)?;
+        if let Some(said) = crate::crablib::unanswered(&planned, "answer each in the entry's `clashes`") {
+            return Err(said);
+        }
+        Ok(serde_json::to_value(crabsim_model::ImportLibrary { file: import.file, clashes }).expect("an import_library entry is JSON"))
     }
 
     /// A request's grant entry: an agent's, for a library the model uses at the version it names.
@@ -837,7 +916,7 @@ impl Draft {
         if BUILT_IN_CLASSES.contains(&name) {
             return Err(format!("`{name}` is a built-in class, which keeps its name and parent: only its values can change for this model"));
         }
-        if let Some((_, library)) = self.library_classes.iter().find(|(class, _)| class == name) {
+        if let Some((_, library, _)) = self.library_classes.iter().find(|(class, _, _)| class == name) {
             return Err(format!("`{name}` is a class of {library}, which a model can't change: add a class of the model's own with `{name}` as its parent and change that"));
         }
         self.classes().iter().position(|class| class["name"] == name).ok_or_else(|| format!("no class is called `{name}`"))
@@ -849,7 +928,7 @@ impl Draft {
     }
 
     fn class_exists(&mut self, name: &str) -> Result<(), Refusal> {
-        if BUILT_IN_CLASSES.contains(&name) || self.classes().iter().any(|class| class["name"] == name) || self.library_classes.iter().any(|(class, _)| class == name) {
+        if BUILT_IN_CLASSES.contains(&name) || self.classes().iter().any(|class| class["name"] == name) || self.library_classes.iter().any(|(class, _, _)| class == name) {
             Ok(())
         } else {
             Err(format!("no class is called `{name}`"))
@@ -960,6 +1039,17 @@ impl Draft {
         if self.connection(from, to).is_ok() {
             return Err(format!("`{from}` is already connected to `{to}`"));
         }
+        // What can never be right is refused for everyone, saved by no one as a problem: in the
+        // model file's own words (Marcus, 2026-12-22, on #353).
+        if from == to {
+            return Err("an object can't be its own successor".to_string());
+        }
+        if self.built_in_of(to) == Some("Source") {
+            return Err(format!("`{to}` is a Source, which creates MUs and can't take any in"));
+        }
+        if self.built_in_of(from) == Some("Drain") {
+            return Err(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it"));
+        }
         self.check_place("from", from, "exit", exit, None)?;
         self.check_place("to", to, "entrance", entrance, None)?;
         let mut connection = json!({ "from": from, "to": to, "exit": 0, "entrance": 0 });
@@ -976,6 +1066,23 @@ impl Draft {
         self.place(index, "from", from, "exit", exit);
         self.place(index, "to", to, "entrance", entrance);
         Ok(())
+    }
+
+    /// The built-in class at the root of the instance `name`'s chain, through the model's classes as
+    /// the batch has changed them and the library classes it uses, if it can be told.
+    fn built_in_of(&self, name: &str) -> Option<&'static str> {
+        let instance = self.model["instances"].as_array()?.iter().find(|instance| instance["name"] == name)?;
+        let mut class = instance["class"].as_str()?.to_string();
+        for _ in 0..=self.model["classes"].as_array().map_or(0, Vec::len) {
+            if let Some(built_in) = crabsim_model::BUILT_IN_CLASSES.iter().find(|built_in| **built_in == class) {
+                return Some(built_in);
+            }
+            if let Some((_, _, built_in)) = self.library_classes.iter().find(|(path, _, _)| *path == class) {
+                return *built_in;
+            }
+            class = self.model["classes"].as_array()?.iter().find(|found| found["name"] == class.as_str())?["parent"].as_str()?.to_string();
+        }
+        None
     }
 
     /// Removes the connection at `index`, closing up the exits and entrances at both its ends.
@@ -1352,8 +1459,54 @@ impl Draft {
             Change::CopyLibraryClass { name } => {
                 let mut model = crabsim_model::load_with_libraries(&self.model.to_string(), &self.places)
                     .map_err(|problems| format!("the model can't be read to copy into: {}", problems.first().map(ToString::to_string).unwrap_or_default()))?;
-                model.copy_into_model(&name)?;
+                let copies = model.copy_into_model(&name)?;
+                self.also_added.extend(copies.into_iter().skip(1));
                 self.model = serde_json::from_str(&model.save()).expect("a saved model is JSON");
+            }
+            Change::RenamePath { name, to } => match self.folders().contains(&name) {
+                true => self.apply(Change::RenameFolder { folder: name, to })?,
+                false => self.apply(Change::RenameClass { name, to })?,
+            },
+            Change::RemovePath { name, delete_dependents } => {
+                if !self.folders().contains(&name) {
+                    return self.apply(Change::RemoveClass { name, delete_dependents });
+                }
+                if delete_dependents {
+                    let below = format!("{name}{}", crabsim_model::PATH_SEPARATOR);
+                    let inside: Vec<String> = self.classes().iter().filter_map(|class| class["name"].as_str()).filter(|path| path.starts_with(&below)).map(str::to_string).collect();
+                    for class in inside {
+                        // A class an earlier one took with it is gone already.
+                        if self.classes().iter().any(|other| other["name"] == class.as_str()) {
+                            self.apply(Change::RemoveClass { name: class.clone(), delete_dependents: true })?;
+                            self.also.classes.push(class);
+                        }
+                    }
+                    self.kept_folders().retain(|kept| kept.as_str().is_none_or(|kept| kept != name && !kept.starts_with(&below)));
+                    self.keep_folder_of(&name);
+                    return Ok(());
+                }
+                self.apply(Change::RemoveFolder { folder: name })?;
+            }
+            Change::MoveToFolder { name, folder } => {
+                if !folder.is_empty() && !self.folders().contains(&folder) {
+                    return Err(format!("there is no folder `{folder}`: add it with add_folder"));
+                }
+                let own = name.rsplit(crabsim_model::PATH_SEPARATOR).next().unwrap_or(&name).to_string();
+                let to = if folder.is_empty() { own } else { format!("{folder}{}{own}", crabsim_model::PATH_SEPARATOR) };
+                if to != name {
+                    self.apply(Change::RenamePath { name, to })?;
+                }
+            }
+            Change::CopyClass { name, copy_of } => {
+                if !self.library_classes.iter().any(|(class, _, _)| *class == copy_of) {
+                    return self.apply(Change::DuplicateClass { name: copy_of, to: name });
+                }
+                self.apply(Change::CopyLibraryClass { name: copy_of.clone() })?;
+                // The copy sits at its path in the library, the library's name left off.
+                let at = copy_of.split_once(crabsim_model::PATH_SEPARATOR).map_or(copy_of.as_str(), |(_, rest)| rest).to_string();
+                if at != name {
+                    self.apply(Change::RenameClass { name: at, to: name })?;
+                }
             }
             Change::SetAttribute { target, attribute, value } => {
                 if let Some(problem) = crabsim_model::observe::read_only_problem(&attribute) {
@@ -1471,10 +1624,11 @@ impl Draft {
                 let index = self.expectation(&id)?;
                 self.expectations().remove(index);
             }
-            Change::AddRequest { id, words, reason, restatement, drafts, publish, use_library, grant } => {
-                if [publish.is_some(), use_library.is_some(), grant.is_some()].iter().filter(|given| **given).count() > 1 {
-                    return Err("a request publishes a module, uses a library or asks a grant, only one of them: add a request for each".to_string());
+            Change::AddRequest { id, words, reason, restatement, drafts, publish, use_library, grant, import_library } => {
+                if [publish.is_some(), use_library.is_some(), grant.is_some(), import_library.is_some()].iter().filter(|given| **given).count() > 1 {
+                    return Err("a request publishes a module, uses a library, asks a grant or imports libraries, only one of them: add a request for each".to_string());
                 }
+                let import_library = import_library.map(|import| self.import_library(import)).transpose()?;
                 let publish = publish.map(|publish| self.publish(publish)).transpose()?;
                 let use_library = use_library.map(|using| self.use_library(using)).transpose()?;
                 let grant = grant.map(|library| self.grant(library)).transpose()?;
@@ -1507,6 +1661,9 @@ impl Draft {
                 }
                 if let Some(grant) = grant {
                     request["grant"] = grant;
+                }
+                if let Some(import) = import_library {
+                    request["import_library"] = import;
                 }
                 self.requests().push(request);
                 let index = self.requests().len() - 1;
@@ -1727,8 +1884,11 @@ pub struct EditModelOutput {
 
 impl Operation for EditModel {
     const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "Changes a model file by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, or `file`, a JSON array of them in your drafts folder (`.crabsim/drafts/<your name>/`), removed once written. Each change names its kind in `change`, one of those its schema lists; model_file_format's topic `changes` says what each does and what its fields mean. Values are written as in a model file. Claim the file first (claim_model). You propose expectations only as a request's drafts (add_request), which the user answers, and never change what was agreed. Only the result is checked: a refusal names every change that can't apply (changes/2) or every problem of the result it didn't have, each with the change that made it, so you send that change again rather than the batch, and changes nothing. Alike problems about many instances come as one with their count and first 5 names (`full: true`: all). With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since, other than by the user answering your requests. Gives the new file_hash and what went with what was removed.";
+    const DESCRIPTION: &'static str = "For the user, through the window and the CLI; agents have the change operations (spec issue 353): changes a model file by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, each naming its kind in `change`, one of those its schema lists. Only the result is checked, and a result with a problem the file didn't have is refused: a refusal names every change that can't apply (changes/2) or every problem it would make, each with the change that made it, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since. Gives the new file_hash and what went with what was removed.";
     const EFFECT: Effect = Effect::Destructive;
+    // The window's until it calls the new change operations (spec issue 353, PR E7), and gone
+    // after (E8): agents have those.
+    const AUDIENCE: crate::Audience = crate::Audience::User;
     const FIELD_PROSE: bool = false;
     const CHANGES_MODELS: bool = true;
     type Input = EditModelInput;
@@ -1827,21 +1987,75 @@ fn assign_streams(json: &mut Value) {
 /// compared by what each is about and its message, since pointers move: on a valid file, the
 /// result must be valid, as before.
 pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
-    let wording = wording.unwrap_or_else(|| worded(&input.changes));
+    let count = input.changes.len();
+    let labelled = input.changes.into_iter().enumerate().map(|(place, change)| (format!("changes/{place} ({})", change.kind()), change)).collect();
+    let changed = change_file(catalogue, ChangeTarget { path: &input.path, expected_hash: input.expected_hash.as_deref(), operation: "edit_model" }, labelled, wording, Rule::NoNewProblems, false)?;
+    Ok(EditModelOutput {
+        path: input.path,
+        file_hash: changed.file_hash.clone(),
+        model_hash: changed.file_hash,
+        changes: count,
+        also_removed: changed.also,
+        not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
+        next: changed.next,
+    })
+}
+
+/// Which model file a change goes to, and the `expected_hash` it was given.
+#[derive(Clone, Copy)]
+pub(crate) struct ChangeTarget<'a> {
+    pub path: &'a str,
+    pub expected_hash: Option<&'a str>,
+    /// The operation's name, for a refusal of a file it can't work on.
+    pub operation: &'a str,
+}
+
+/// How a change treats problems in its result (ADR 0041, spec issue 353).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Rule {
+    /// Refused if the result has a problem the file didn't have: on a valid file, the result
+    /// must be valid. edit_model's, and the window's for every change (`set_no_new_problems`).
+    NoNewProblems,
+    /// Saved whatever the result is: the new operations' and run_commands', the model being
+    /// allowed problems between two calls.
+    SaveAny,
+}
+
+/// What a change did to a model file, as saved.
+pub(crate) struct Changed {
+    pub file_hash: String,
+    pub also: AlsoRemoved,
+    pub also_added: Vec<String>,
+    pub not_renamed: Vec<crabsim_model::NotRenamed>,
+    pub next: Option<String>,
+    /// The problems of the file as saved: none for a valid model.
+    pub problems: Vec<crabsim_model::Problem>,
+}
+
+/// Applies `labelled`, changes each with how a refusal names it (`instances/3 (Mill 2)`), to the
+/// model file `target.path`, all or nothing, as one step in its history worded as `wording` or
+/// else its changes in the command language, under `rule`. `for_user` makes the changes the
+/// user's in the agreed-lines guard, for an agent given the agreed-lines operations by its
+/// profile; its history names the agent still. The claim, a file changed outside crabsim and
+/// `expected_hash` are checked as for edit_model.
+pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, labelled: Vec<(String, Change)>, wording: Option<String>, rule: Rule, for_user: bool) -> Result<Changed, OperationError> {
+    let path = target.path;
+    let (labels, changes): (Vec<String>, Vec<Change>) = labelled.into_iter().unzip();
+    let wording = wording.unwrap_or_else(|| worded(&changes));
     // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
     // claim of the agent waiting for the answer, which keeps it, as an answer does.
-    let drafts_only = catalogue.source().is_user() && !input.changes.is_empty() && input.changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. }));
-    let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), drafts_only)?;
-    let (file, text) = read_file(catalogue, &input.path)?;
-    let start = start_of(catalogue, &input.path, &text, "edit_model")?;
-    let user = catalogue.source().is_user();
-    let agent = (!user).then(|| catalogue.client_name());
-    let places = crate::libraries::places_for(catalogue, Some(&input.path));
-    let count = input.changes.len();
+    let drafts_only = catalogue.source().is_user() && !changes.is_empty() && changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. }));
+    let mut editing = crate::editing::before_change_with(catalogue, path, target.expected_hash, drafts_only)?;
+    let (file, text) = read_file(catalogue, path)?;
+    let start = start_of(catalogue, path, &text, target.operation)?;
+    let user = catalogue.source().is_user() || for_user;
+    let agent = (!catalogue.source().is_user()).then(|| catalogue.client_name());
+    let places = crate::libraries::places_for(catalogue, Some(path));
+    let count = changes.len();
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
-    let changes = input.changes.clone();
+    let kept = changes.clone();
     let with_problems = !start.problems.is_empty();
-    let replay = |count: usize| Replay { start: &start.json, user, agent: &agent, places: &places, path: &input.path, library_classes: library_classes(&start.read), with_problems, changes: &changes[..count] };
+    let replay = |count: usize| Replay { start: &start.json, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), with_problems, changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems);
@@ -1849,9 +2063,17 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
         }
         error
     };
-    let had = had_problems(&start, &changes, user, &agent, (&places, &input.path));
-    let applied = apply_to(&start, input.changes, user, agent.clone(), (&places, input.path.clone())).map_err(blamed)?;
-    if let Err(after) = &applied.model {
+    let applied = apply_labelled(&start, labels.iter().cloned().zip(changes).collect(), user, agent.clone(), (&places, path.to_string())).map_err(blamed)?;
+    // A connection that can never be right is never saved, whatever made it: a class changed to
+    // a Drain's as much as a connection added (Marcus, 2026-12-22).
+    if applied.model.is_err() {
+        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places);
+        refuse_never_right(Some(&start.read), &after, "these changes")?;
+    }
+    if rule == Rule::NoNewProblems
+        && let Err(after) = &applied.model
+    {
+        let had = had_problems(&start, &kept, user, &agent, (&places, path));
         let new: Vec<crabsim_model::Problem> = after.iter().filter(|problem| !had.iter().any(|had| had.name == problem.name && had.message == problem.message)).cloned().collect();
         if !new.is_empty() {
             let mut error = OperationError::invalid_model("the model these changes would make", &new);
@@ -1866,10 +2088,10 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
     }
     let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     let at = crate::editing::iso(editing.now());
-    let (edited, next) = match applied.model {
+    let (edited, next, problems) = match applied.model {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
-            (model.save(), crate::agreeing::next_step(catalogue, &model))
+            (model.save(), crate::agreeing::next_step(catalogue, &model), Vec::new())
         }
         Err(problems) => {
             let mut json = applied.json;
@@ -1882,31 +2104,25 @@ pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>)
                 let saved: Value = serde_json::from_str(&read.save()).expect("a saved model is JSON");
                 json["requests"] = saved.get("requests").cloned().unwrap_or_else(|| json!([]));
             }
-            (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read))
+            (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
         }
     };
-    crate::agreeing::guard(catalogue, &input.path, Some(&text), Some(&edited)).map_err(|mut error| {
-        if error.kind == ErrorKind::Agreed {
-            error.message += &replay(count).agreed(&start.read, &catalogue.client_name());
-        }
-        error
-    })?;
-    std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+    if !for_user {
+        crate::agreeing::guard(catalogue, path, Some(&text), Some(&edited)).map_err(|mut error| {
+            if error.kind == ErrorKind::Agreed {
+                error.message += &replay(count).agreed(&start.read, &catalogue.client_name());
+            }
+            error
+        })?;
+    }
+    std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{path}` can't be written: {error}")))?;
     editing.record(&edited);
     if drafts_only {
         editing.carry_claim(&hash(&text), &hash(&edited));
     }
     let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-    crate::history::keep(catalogue, &editing, &input.path, change);
-    Ok(EditModelOutput {
-        path: input.path,
-        file_hash: hash(&edited),
-        model_hash: hash(&edited),
-        changes: count,
-        also_removed: applied.also,
-        not_renamed: applied.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
-        next,
-    })
+    crate::history::keep(catalogue, &editing, path, change);
+    Ok(Changed { file_hash: hash(&edited), also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems })
 }
 
 impl Catalogue {
@@ -1976,6 +2192,7 @@ pub(crate) struct Applied {
     pub json: Value,
     pub model: Result<crabsim_model::Model, Vec<crabsim_model::Problem>>,
     pub also: AlsoRemoved,
+    pub also_added: Vec<String>,
     pub not_renamed: Vec<crabsim_model::NotRenamed>,
 }
 
@@ -1990,14 +2207,14 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json.clone(), also: AlsoRemoved::default(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new() }
+    Draft { model: start.json.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new() }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
 /// rename things, the same problems under the new names, those of the file with only its renames
 /// made, so renaming what has a problem isn't refused for it (spec issue 353).
 pub(crate) fn had_problems(start: &Start, changes: &[Change], user: bool, agent: &Option<String>, (places, path): (&LibraryPlaces, &str)) -> Vec<crabsim_model::Problem> {
-    let renames: Vec<Change> = changes.iter().filter(|change| matches!(change, Change::RenameInstance { .. } | Change::RenameClass { .. } | Change::RenameFolder { .. })).cloned().collect();
+    let renames: Vec<Change> = changes.iter().filter(|change| matches!(change, Change::RenameInstance { .. } | Change::RenameClass { .. } | Change::RenameFolder { .. } | Change::RenamePath { .. } | Change::MoveToFolder { .. })).cloned().collect();
     if start.problems.is_empty() || renames.is_empty() {
         return start.problems.clone();
     }
@@ -2010,21 +2227,27 @@ pub(crate) fn had_problems(start: &Start, changes: &[Change], user: bool, agent:
 }
 
 /// What `changes` make of the file `start` holds, all or nothing: a refusal names every change
-/// that can't apply, with the problems of what the others would make. Whether the result may
-/// have problems is the caller's to say. Nothing is saved.
+/// that can't apply by its place (`changes/2 (connect)`), with the problems of what the others
+/// would make. Whether the result may have problems is the caller's to say. Nothing is saved.
 pub(crate) fn apply_to(start: &Start, changes: Vec<Change>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<Applied, OperationError> {
-    for change in &changes {
+    let labelled = changes.into_iter().enumerate().map(|(place, change)| (format!("changes/{place} ({})", change.kind()), change)).collect();
+    apply_labelled(start, labelled, user, agent, (places, path))
+}
+
+/// `apply_to`, each change with how a refusal names it.
+pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<Applied, OperationError> {
+    for (_, change) in &changes {
         revised_since(&start.read, change)?;
     }
-    let had = had_problems(start, &changes, user, &agent, (places, &path));
+    let plain: Vec<Change> = changes.iter().map(|(_, change)| change.clone()).collect();
+    let had = had_problems(start, &plain, user, &agent, (places, &path));
     let mut draft = draft_of(start, user, agent, (places, path));
     // Every change that can't apply, after which the rest still apply, so the result's own
     // problems can be reported along with them in one go.
     let mut refused = Vec::new();
-    for (place, change) in changes.into_iter().enumerate() {
-        let kind = change.kind();
+    for (label, change) in changes {
         if let Err(why) = draft.apply(change) {
-            refused.push(format!("changes/{place} ({kind}): {why}"));
+            refused.push(format!("{label}: {why}"));
         }
     }
     let model = crabsim_model::load_with_libraries(&draft.model.to_string(), places);
@@ -2040,7 +2263,7 @@ pub(crate) fn apply_to(start: &Start, changes: Vec<Change>, user: bool, agent: O
         }
         return Err(error);
     }
-    Ok(Applied { json: draft.model, model, also: draft.also, not_renamed: draft.not_renamed })
+    Ok(Applied { json: draft.model, model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
 }
 
 // A line a rename couldn't be carried into, by its JSON Pointer.
@@ -2062,9 +2285,11 @@ struct Replay<'a> {
     agent: &'a Option<String>,
     places: &'a LibraryPlaces,
     path: &'a str,
-    library_classes: Vec<(String, String)>,
+    library_classes: Vec<LibraryClass>,
     with_problems: bool,
     changes: &'a [Change],
+    /// How a refusal names each change, as `changes/2 (connect)`.
+    labels: &'a [String],
 }
 
 impl Replay<'_> {
@@ -2074,7 +2299,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new() };
+        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new() };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();
@@ -2087,7 +2312,7 @@ impl Replay<'_> {
     }
 
     fn named(&self, place: usize) -> String {
-        format!("changes/{place} ({})", self.changes[place].kind())
+        self.labels[place].clone()
     }
 
     /// Names on each problem the change that made it: the last change before which the model
@@ -2495,4 +2720,43 @@ pub(crate) fn at_side(name: &str, side: &Option<String>) -> String {
         Some(side) => format!("{name}.{side}"),
         None => name.to_string(),
     }
+}
+
+/// The connections in `model` that can never be right, in words: one out of a Drain, one into a
+/// Source and one from an object to itself (Marcus, 2026-12-22, on spec issue 353: crabsim must
+/// not let anyone give a Drain a successor).
+pub(crate) fn never_right(model: &crabsim_model::Model) -> Vec<String> {
+    let built_in = |name: &str| model.instances.iter().find(|instance| instance.name == name).and_then(|instance| model.chain(&instance.class)).map(|(_, built_in)| built_in);
+    model
+        .connections
+        .iter()
+        .filter_map(|connection| {
+            let (from, to) = (&connection.from, &connection.to);
+            if from == to {
+                Some(format!("`{from}` can't be its own successor"))
+            } else if built_in(from) == Some("Drain") {
+                Some(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it, as `{from}` > `{to}` does"))
+            } else if built_in(to) == Some("Source") {
+                Some(format!("`{to}` is a Source, which creates MUs and can't take any in, as `{from}` > `{to}` would have it"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Refuses `what` if the model it makes, `after`, has a connection that can never be right that
+/// `before` didn't have, so a file holding one stays open to mending.
+pub(crate) fn refuse_never_right(before: Option<&crabsim_model::Model>, after: &crabsim_model::Model, what: &str) -> Result<(), OperationError> {
+    // Counted, so a rename of what one names isn't taken for a new one.
+    let had = before.map(never_right).unwrap_or_default();
+    let now = never_right(after);
+    if now.len() <= had.len() {
+        return Ok(());
+    }
+    let mut new: Vec<String> = now.iter().filter(|said| !had.contains(said)).cloned().collect();
+    if new.is_empty() {
+        new = now;
+    }
+    Err(OperationError::invalid_input(format!("{what} would make a connection that can never be right, which crabsim never saves: {}. Nothing was changed", new.join("; "))))
 }

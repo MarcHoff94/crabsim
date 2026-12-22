@@ -1919,6 +1919,10 @@
           "description": "A library the agent asks the right to edit, in the model's draft of it, while it holds the model's claim, which accepting the request grants.",
           "$ref": "#/$defs/GrantFile"
         },
+        "import_library": {
+          "description": "Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which accepting the request does, with a choice for each version installed already with other content.",
+          "$ref": "#/$defs/ImportLibraryFile"
+        },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
@@ -2112,12 +2116,33 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 1
+        },
+        "versions": {
+          "description": "Where versions of a library would then meet, which to use, by library name: a version, or `\"keep\"` for every one, a kept version's classes named `<library>@<version>/<path>`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/MeetingChoice"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
         "library",
         "version"
+      ]
+    },
+    "MeetingChoice": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "const": "keep"
+        }
       ]
     },
     "GrantFile": {
@@ -2133,6 +2158,73 @@
       "additionalProperties": false,
       "required": [
         "library"
+      ]
+    },
+    "ImportLibraryFile": {
+      "description": "A request's import_library entry (ADR 0040).",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The `.crablib`, or a folder, by its path in the models folder.",
+          "type": "string"
+        },
+        "clashes": {
+          "description": "For each version the import brings that is installed already with other content, what to do, one choice for each.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClashChoiceFile"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "ClashChoiceFile": {
+      "description": "A version an import brings that is installed already with other content, and what to do.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "version": {
+          "description": "The version the import brings.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "choice": {
+          "$ref": "#/$defs/ClashAnswerFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library",
+        "version",
+        "choice"
+      ]
+    },
+    "ClashAnswerFile": {
+      "description": "What to do with an imported version installed already with other content.",
+      "oneOf": [
+        {
+          "description": "Install the imported one too, as the library's next free version, what the import brings naming it there.",
+          "type": "string",
+          "const": "keep_both"
+        },
+        {
+          "description": "Install the imported one in place of the installed one.",
+          "type": "string",
+          "const": "replace"
+        },
+        {
+          "description": "Keep the installed one, and what the import brings uses it.",
+          "type": "string",
+          "const": "use_existing"
+        }
       ]
     },
     "ExpectationFile": {

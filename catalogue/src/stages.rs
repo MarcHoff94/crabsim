@@ -228,7 +228,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
     let groups = prepared.model.checks_of(stage);
     if groups.is_empty() {
         return Err(OperationError::invalid_input(format!(
-            "`{path}` has no {} expectations to check, agreed or drafts of a waiting request: propose them in a request (edit_model add_request){}",
+            "`{path}` has no {} expectations to check, agreed or drafts of a waiting request: propose them in a request (add_request){}",
             stage.name(),
             if stage == CheckStage::Validation { ", with `stage` validation" } else { "" }
         )));
@@ -248,6 +248,7 @@ pub(crate) fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared
             code_log: false,
             experiment: None,
             variant: None,
+            quick: false,
         };
         let id = launch_run(catalogue, &key, prepared, launch)?;
         number = number.or_else(|| crate::jobs::run_number(&id).ok());
@@ -408,6 +409,10 @@ pub struct RequestStatus {
     /// The library the agent asks the right to edit, in the model's draft of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<crabsim_model::Grant>,
+    /// The `.crablib` or folder whose libraries the agent asks the user to import, with its
+    /// choice for each clash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_library: Option<crabsim_model::ImportLibrary>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in its
     /// stage's latest check, broken when one met in an earlier check isn't in the latest, and
     /// not_met_yet otherwise.
@@ -608,6 +613,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 publish: request.publish.clone(),
                 use_library: request.use_library.clone(),
                 grant: request.grant.clone(),
+                import_library: request.import_library.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone()))).collect(),
@@ -618,7 +624,9 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
             }
         })
         .collect();
-    let (next, next_step) = next_step(catalogue, path, &model, problems.len(), &verification, &validation, &requests, &expectations);
+    // An agent checks a model validate_model found valid since its last change (spec issue 353, PR E5).
+    let validated = catalogue.source().is_user() || problems.is_empty() && crate::validated::is_marked(catalogue, path, &text)?;
+    let (next, next_step) = next_step(catalogue, path, &model, problems.len(), validated, &verification, &validation, &requests, &expectations);
     let mut status = GetStatusOutput {
         path: path.to_string(),
         stage,
@@ -744,6 +752,9 @@ pub enum NextKind {
     Answer,
     /// A check of `stage` is going.
     WaitForCheck,
+    /// Validate the model before checking `stage`: it changed since validate_model last found it
+    /// valid (spec issue 353, PR E5).
+    Validate,
     /// Check `stage`: it wasn't checked as the model is now.
     Check,
     /// `lines` of `stage` are undecided: run more observations.
@@ -828,6 +839,7 @@ fn next_step(
     path: &str,
     model: &Model,
     problems: usize,
+    validated: bool,
     verification: &StageCheck,
     validation: &StageCheck,
     requests: &[RequestStatus],
@@ -844,9 +856,9 @@ fn next_step(
     let waiting: Vec<&RequestStatus> = requests.iter().filter(|request| request.state == Standing::Waiting).collect();
     if expectations.is_empty() && waiting.is_empty() {
         let next = if agent {
-            "agree what the model must achieve: propose a request (edit_model add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (syntax gives the form of a line, with `kind` expectation or entering_mu, and list_figures the figures), and ask the user to answer it".to_string()
+            "agree what the model must achieve: propose a request (add_request) with the user's own `words`, or your own suggestion with its `reason`, your restatement and `drafts` crabsim can judge (syntax gives the form of a line, with `kind` expectation or entering_mu, and list_figures the figures), and ask the user to answer it".to_string()
         } else {
-            "agree what the model must achieve: write expectations (edit_model add_expectation), or tell an agent what you want, and answer the request it proposes".to_string()
+            "agree what the model must achieve: write expectations (add_expectations), or tell an agent what you want, and answer the request it proposes".to_string()
         };
         return (next, NextStep::of(NextKind::Agree, Whose::Anyone));
     }
@@ -884,7 +896,7 @@ fn next_step(
     let for_agent: Vec<&RequestStatus> = waiting.iter().copied().filter(|request| request.waiting_for == Some(WaitingFor::Agent)).collect();
     if agent && let Some(request) = for_agent.iter().find(|request| request.agent.as_deref().is_none_or(|author| author == me)) {
         let asked = model.request(&request.id).and_then(|request| request.changes_asked()).unwrap_or_default();
-        let next = format!("revise {} as the user asked: \"{asked}\" (edit_model set_request, add_draft, set_draft, remove_draft; syntax gives the form of a line); then it waits for the user's answer again", request.id);
+        let next = format!("revise {} as the user asked: \"{asked}\" (revise_request, add_draft, set_draft, remove_draft; syntax gives the form of a line); then it waits for the user's answer again", request.id);
         return (next, NextStep::of(NextKind::Revise, Whose::Agent).by(request.agent.as_deref()).requests(&[request.id.as_str()]));
     }
     let for_user: Vec<&str> = waiting.iter().filter(|request| request.waiting_for == Some(WaitingFor::User)).map(|request| request.id.as_str()).collect();
@@ -913,6 +925,10 @@ fn next_step(
         if !check.running.is_empty() {
             let next = format!("wait for the {} runs {} to end (run_status), then read get_status again", stage.name(), check.running.join(", "));
             return Some((next, NextStep::of(NextKind::WaitForCheck, Whose::Crabsim).at(stage)));
+        }
+        if !check.current && !validated {
+            let next = format!("validate the model: validate_model with its `path` checks it and its code whole, as it changed since it was last found valid; then check the {} stage with check_stage", stage.name());
+            return Some((next, NextStep::of(NextKind::Validate, Whose::Anyone).at(stage)));
         }
         if !check.current {
             let next = format!("check the {} stage: check_stage with `stage` {}", stage.name(), stage.name());
@@ -1018,6 +1034,9 @@ impl Operation for CheckStageOperation {
         } else if let Some(finished) = checks.finished.filter(|finished| finished.current_for(&prepared.model, &part, stage)) {
             (finished.runs, false)
         } else {
+            // A new check is of a model validate_model found valid since its last change (spec
+            // issue 353, PR E5); one running or current is given as it is.
+            crate::validated::needed(catalogue, &input.path, &text, "checking it")?;
             (start_check(catalogue, &input.path, &prepared, stage)?, true)
         };
         if let Some(wait) = input.wait {

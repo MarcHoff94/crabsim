@@ -64,7 +64,7 @@ fn repository() -> PathBuf {
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
-    catalogue.call(name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"))
+    common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"))
 }
 
 /// A version read in holds only its code module, named like the library, in the models folder

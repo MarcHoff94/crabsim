@@ -48,9 +48,8 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "agreeing" })).unwrap();
-    agent
-        .call(
-            "edit_model",
+    common::edit(
+            &agent,
             json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "a faster line", "drafts": [
                 { "id": "fast", "text": "Out.throughput_per_hour since start >= 400/h" },
                 { "id": "busy", "text": "Press A.working_share since start >= 70%" }
@@ -81,12 +80,14 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     assert!(next.contains("change the model, or propose a request whose drafts replace or remove it, giving your reason"), "{next}");
     assert!(status(&user)["next"].as_str().unwrap().ends_with("change the model, or change or remove it"), "{:#}", status(&user));
     // The user's answer isn't a change, so the agent proposes at once.
-    agent
-        .call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": why, "drafts": [{ "id": "possible", "text": "Out.throughput_per_hour since start >= 350/h", "replaces": "fast" }] }] }))
+    common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": why, "drafts": [{ "id": "possible", "text": "Out.throughput_per_hour since start >= 350/h", "replaces": "fast" }] }] }))
         .unwrap();
     let next = status(&agent)["next"].as_str().unwrap().to_string();
     assert!(next.contains("propose a request whose drafts replace or remove it"), "fast is still agreed until the user answers r2: {next}");
     user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" })).unwrap();
+    let next = status(&agent)["next"].as_str().unwrap().to_string();
+    assert!(next.starts_with("validate the model"), "an agent validates before it checks (spec issue 353, PR E5): {next}");
+    agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
     let next = status(&agent)["next"].as_str().unwrap().to_string();
     assert!(next.starts_with("check the verification stage"), "{next}");
 }

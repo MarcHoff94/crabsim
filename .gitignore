@@ -1,4 +1,6 @@
 /target
+# Build folders beside it, such as one for comparing with master.
+/target-*/
 *.log
 # crabsim's own state in a models folder: locks, the edit state and the results store.
 .crabsim/

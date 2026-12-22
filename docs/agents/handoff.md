@@ -495,7 +495,17 @@ Built on 2026-12-22, stacked on E4.
 - **Texts:** the first message (within its 2,048 characters), agree-and-check and scripted-models say when to validate and what a quick run is for.
 - **Budget:** 85,060 (from 85,000): `quick` 57 bytes more, variants' `changes` leaving the schema.
 - **Tests:** `catalogue/tests/validated.rs`. `common::call`, which `Setup::ok` and the others use, validates before an agent's `start_run` or `check_stage`, as an agent does, so the tests of runs read as before.
-- **Not done:** quick runs in the Runs list (E7). The window's refresh counts with list_models since E3 (#363).
+- **Not done:** quick runs in the Runs list (since built, E7). The window's refresh counts with list_models since E3 (#363).
+
+### The window on the change operations (spec issue 353, PR E7)
+
+Built on 2026-12-22 on `claude/project-thread-ahytx7`, with E6 merged in, as #353 settles.
+- **Every change the window makes** is a call of a change operation (`Workspace::change`) or, for a gesture of several (placing the first Station, making a class of objects, moving the last class out of a folder, removing requests), several through `Catalogue::call_together` (`Workspace::together`), one write and one step of undo as before. No call of `edit_model` is left in `ui/`, so E8 can remove it.
+- **call_together** takes every change operation beside `run_commands`, no longer `edit_model`, answers what a change operation answers (`ChangeOutput`), and names an item that can't apply by its call and its place there (`calls/1 connections/0 (Mill > Out)`). A call with `library` goes alone, since it changes two files.
+- **The history by activity:** an entry keeps what its agent's claim said it was doing (`entries.doing`, added to an older history as it opens; `get_history`'s `doing`), and the History panel folds an agent's changes made one after the other under one activity into a row naming it. A change alone in its activity stands by itself.
+- **Quick runs** are marked in the Runs list and in their results, and a Quick runs tick hides them, there only while the list has any.
+- **Performance:** none on runs. An entry of the history is a few words longer.
+- **Tests:** `ui/tests/undo.rs`, `ui/tests/runs.rs`, `catalogue/tests/with_problems.rs`, `catalogue/tests/history.rs`; the window's building tests hold every gesture as one step.
 
 ### Exporting and importing libraries (spec issue 339, PR A3)
 

@@ -47,7 +47,7 @@ use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
-use crabsim_ui::history::{Entry, History, Jump};
+use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
 use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
 use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
@@ -453,6 +453,7 @@ fn main() {
             confirm_macro: None,
             pending_lines: std::collections::VecDeque::new(),
             history: None,
+            history_open: Vec::new(),
             runs: Runs::default(),
             verdicts,
             runs_read: None,
@@ -1198,6 +1199,8 @@ struct Ui {
     /// The open model's change history, as last read, while the Agents tab shows it. `None` reads
     /// it again.
     history: Option<Result<History, String>>,
+    /// The agents' activities unfolded in the History panel, by `Activity::id`.
+    history_open: Vec<i64>,
     /// The Runs tab: the runs as last read, the experiment whose table is open, and when they were
     /// read, in wall time, so they are read again while the tab shows them.
     runs: Runs,
@@ -1343,7 +1346,8 @@ enum Removal {
     Class { name: String, classes: Vec<String>, instances: Vec<String> },
 }
 
-/// A change to the model's structure, made with no run in progress, each one `edit_model` batch.
+/// A change to the model's structure, made with no run in progress, each one step of undo, all of
+/// it or none.
 #[derive(Clone, Debug)]
 enum Building {
     /// An instance of the class at this point on the floor.
@@ -2713,7 +2717,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         macros_asked = macros_panel(panel, &ui.macros);
                     }
                     Place::History if ui.workspace.opened().is_some() => {
-                        history_clicked = history_section(panel, ui.history.as_ref(), building);
+                        history_clicked = history_section(panel, ui.history.as_ref(), &mut ui.history_open, building);
                     }
                     Place::History => {
                         panel.weak("Open a model to see its changes.");
@@ -3264,6 +3268,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.paths = ui.paths.for_another_model();
         ui.status_tab.another_model();
         ui.runs.close_another_models(ui.workspace.opened());
+        ui.history_open.clear();
         ui.log_saved = None;
     }
     ui.history = None;
@@ -6523,9 +6528,10 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
 }
 
 /// The open model's change history, under the agents: every change newest first, with who made it
-/// and when, the undone ones greyed. Gives the number of the change clicked, to go back or on to
-/// the model as it was after it.
-fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>, building: bool) -> Option<i64> {
+/// and when, the undone ones greyed, an agent's changes folded under the activity its claim named
+/// unless `open` holds it. Gives the number of the change clicked, to go back or on to the model as
+/// it was after it.
+fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>, open: &mut Vec<i64>, building: bool) -> Option<i64> {
     let mut clicked = None;
     ui.add_space(8.0);
     ui.separator();
@@ -6545,7 +6551,7 @@ fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>,
         ui.label(egui::RichText::new("No changes yet. Every change made from now on is listed here, and u takes the latest back.").weak());
         return None;
     }
-    for entry in &history.entries {
+    let change = |ui: &mut egui::Ui, entry: &Entry, clicked: &mut Option<i64>| {
         let what = if entry.undone { egui::RichText::new(format!("{}  (undone)", entry.what)).weak() } else { egui::RichText::new(&entry.what) };
         let hint = if !building {
             RESET_FIRST
@@ -6556,9 +6562,37 @@ fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>,
         };
         let row = ui.add_enabled(building, egui::Label::new(what).selectable(false).sense(egui::Sense::click())).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST);
         if row.clicked() {
-            clicked = Some(entry.number);
+            *clicked = Some(entry.number);
         }
-        ui.label(egui::RichText::new(format!("{}, {}", entry.author, entry.at)).weak().small());
+        ui.label(egui::RichText::new(format!("{}, {}", entry.author, crabsim_ui::status::when(&entry.at))).weak().small());
+    };
+    for row in history.rows() {
+        let activity = match row {
+            HistoryRow::Change(entry) => {
+                change(ui, entry, &mut clicked);
+                continue;
+            }
+            HistoryRow::Activity(activity) => activity,
+        };
+        let id = activity.id();
+        let unfolded = open.contains(&id);
+        let title = egui::RichText::new(format!("{} {}", if unfolded { "\u{25be}" } else { "\u{25b8}" }, activity.title()));
+        let title = if activity.undone() { title.weak() } else { title.strong() };
+        let hint = "What the agent said it was doing when it made these changes. Click to show or hide them";
+        if ui.add(egui::Label::new(title).selectable(false).sense(egui::Sense::click())).on_hover_text(hint).clicked() {
+            match unfolded {
+                true => open.retain(|other| *other != id),
+                false => open.push(id),
+            }
+        }
+        ui.label(egui::RichText::new(activity.line()).weak().small());
+        if unfolded {
+            ui.indent(("activity", id), |inside| {
+                for entry in &activity.entries {
+                    change(inside, entry, &mut clicked);
+                }
+            });
+        }
     }
     if history.more {
         ui.label(egui::RichText::new("Older changes aren't shown.").weak().small());
@@ -12032,6 +12066,12 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
         if row.checkbox(&mut runs.all_models, "All models").on_hover_text("Lists every model's runs, not only the open model's").changed() {
             runs.close_another_models(model);
         }
+        if runs.any_quick(model) {
+            let mut shown = !runs.hide_quick;
+            if row.checkbox(&mut shown, "Quick runs").on_hover_text("Lists quick runs too: an agent's tries of a model it hadn't validated yet. They never count as a stage's check").changed() {
+                runs.hide_quick = !shown;
+            }
+        }
         row.add(egui::TextEdit::singleline(&mut runs.search).hint_text("Search by id or label").desired_width(180.0));
     });
     if let Some(refusal) = runs.refusal.clone() {
@@ -12048,7 +12088,9 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
         row.allocate_ui_with_layout(egui::vec2(list_width, height), egui::Layout::top_down(egui::Align::Min), |left| {
             egui::ScrollArea::vertical().id_salt("runs list").auto_shrink([false, false]).show(left, |left| {
                 if rows.is_empty() {
-                    let none = if runs.search.trim().is_empty() && !runs.all_models && model.is_some() {
+                    let none = if runs.search.trim().is_empty() && runs.hide_quick && runs.any_quick(model) {
+                        "Only quick runs, which are hidden."
+                    } else if runs.search.trim().is_empty() && !runs.all_models && model.is_some() {
                         "No runs of this model yet. An agent's or your start_run, or `crabsim run`, puts them here."
                     } else {
                         "No runs found."
@@ -12119,6 +12161,13 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
     asked
 }
 
+/// The mark of a quick run, where it is one.
+fn quick_mark(line: &mut egui::Ui, quick: bool) {
+    if quick {
+        line.colored_label(c32(pal().note), "quick").on_hover_text("A quick try of a model that wasn't validated since its last change. It never counts as a stage's check");
+    }
+}
+
 /// One run in the Runs tab's list, an experiment with its variants folded under it, with its
 /// right-click menu and, while it's being labelled, the field for its label.
 fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Option<&str>, asked: &mut Option<RunsAsk>) {
@@ -12129,6 +12178,7 @@ fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Optio
         let response = left
             .horizontal(|line| {
                 let response = line.selectable_label(chosen, text).on_hover_text(format!("Started {}. Right-click to label, cancel or forget it", crabsim_ui::status::when(&run.started)));
+                quick_mark(line, run.quick && !indent);
                 // A variant runs the model changed by its commands, so only its base tells.
                 if !indent && run.older(hash) {
                     line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
@@ -12153,6 +12203,7 @@ fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Optio
                 let model = if runs.all_models { format!("  {}", row.model) } else { String::new() };
                 let text = format!("{}{model}  {} variants, {}", row.name(), row.variants.len(), row.state);
                 let response = line.selectable_label(chosen, text).on_hover_text("Shows the experiment's table: each variant's figures beside the base's");
+                quick_mark(line, row.quick);
                 if row.older(hash) {
                     line.weak("older model").on_hover_text("It ran an earlier version of this model: the file changed since");
                 }
@@ -12256,6 +12307,7 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
     ui.horizontal_wrapped(|row| {
         row.heading(title);
         row.label(format!("{}, {}", run.model, run.state));
+        quick_mark(row, run.quick);
         if older {
             row.colored_label(c32(pal().note), "older model").on_hover_text("It ran an earlier version of this model: the file changed since");
         }

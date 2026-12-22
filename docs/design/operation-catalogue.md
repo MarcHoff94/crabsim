@@ -167,7 +167,7 @@ Spec issue 107 and ADR 0017: the catalogue and the CLI in its PR 1, the window's
 - **A step is a change by whoever made it,** so an agent holding the file gets `model_changed` once after the user's undo.
 - **Adoptions:** `adopt_model` makes an entry from the text crabsim last saved to the file as it is, so one undo takes an outside change back. A file crabsim never saved has nothing to go back to, and makes none.
 - **Files:** deleting a file drops its history, and a copy or a new file starts with none, whatever was at its path before.
-- **`get_history`** gives entries only: author, time, wording, kind, group, whether it's undone and whether it's the asker's. Never an earlier text. 50 entries if not told, at most 200.
+- **`get_history`** gives entries only: author, time, wording, kind, group, whether it's undone, whether it's the asker's and, for an agent's, what its claim said it was `doing`. Never an earlier text. 50 entries if not told, at most 200.
 - **A file keeps** its last 200 changes or 50 MB of text, whichever is less, and always its newest change. `Settings` can set both, which the tests use.
 - **A history that doesn't match the file** any more, such as one restored from a backup, is dropped when it's next used. One that can't be written is logged and never fails a change already saved.
 - **Asking first** is the front-end's part: the CLI's `undo` lists an agent's change or an adoption it would reverse and wants `--yes`, and the window asks in a dialog naming every change, also before a click on its History list goes back.

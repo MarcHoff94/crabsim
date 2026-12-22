@@ -6,7 +6,7 @@
 //! problems* (`Catalogue::set_no_new_problems`).
 
 use crate::drafts::Given;
-use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, DraftInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
+use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, Changed, DraftInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -28,6 +28,15 @@ macro_rules! change_operations {
         pub fn word_call(name: &str, input: &Value) -> Option<Vec<String>> {
             $(if name == <$operation as Operation>::NAME {
                 return worded::<$operation>(input);
+            })*
+            None
+        }
+
+        /// What a call of the change operation `name` with `input` asks for, for
+        /// `Catalogue::call_together`, or why it can't be read. `None` for another operation.
+        pub(crate) fn asked_of(name: &str, input: Value) -> Option<Result<Asked, String>> {
+            $(if name == <$operation as Operation>::NAME {
+                return Some(read_asked::<$operation>(input));
             })*
             None
         }
@@ -118,15 +127,15 @@ pub struct ChangeOutput {
 /// What a call of a change operation asks for.
 pub(crate) struct Asked {
     path: String,
-    expected_hash: Option<String>,
+    pub(crate) expected_hash: Option<String>,
     /// The changes, each labelled with the item it came from for a refusal, such as
     /// `instances/2 (Mill)`.
-    labelled: Vec<(String, Change)>,
+    pub(crate) labelled: Vec<(String, Change)>,
     /// How many items it gave.
-    items: usize,
+    pub(crate) items: usize,
     /// The library whose draft the class changes are to (spec issue 353, PR E6): none for the
     /// model file.
-    library: Option<String>,
+    pub(crate) library: Option<String>,
 }
 
 impl Asked {
@@ -175,6 +184,12 @@ fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<Change
     Ok(output)
 }
 
+/// `input` of the change operation `O` as the changes it asks for.
+fn read_asked<O: Asks>(input: Value) -> Result<Asked, String> {
+    let input: O::Input = serde_json::from_value(input).map_err(|error| format!("isn't {}'s input: {error}", O::NAME))?;
+    O::asked(&input).map_err(|error| error.message)
+}
+
 /// `input` of the change operation `O` worded, a line a change.
 fn worded<O: Asks>(input: &Value) -> Option<Vec<String>> {
     let input: O::Input = serde_json::from_value(input.clone()).ok()?;
@@ -205,17 +220,24 @@ fn apply(catalogue: &Catalogue, operation: &str, asked: &Asked, for_user: bool) 
         Some(library) => crate::draft_classes::change_draft(catalogue, target, library, labelled, catalogue.change_rule(), for_user)?,
         None => change_file(catalogue, target, labelled, None, catalogue.change_rule(), for_user)?,
     };
-    let removed = changed.also.instances.len() + changed.also.classes.len() + changed.also.connections.len() + changed.also.mu_classes_from.len();
-    Ok(ChangeOutput {
-        file_hash: changed.file_hash,
-        changed: items,
-        also_added: changed.also_added,
-        also_removed: (removed > 0).then_some(changed.also),
-        not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
-        valid: changed.problems.is_empty(),
-        problems: changed.problems.len(),
-        next: changed.next,
-    })
+    Ok(ChangeOutput::of(changed, items))
+}
+
+impl ChangeOutput {
+    /// What `changed` did, of `items` given.
+    pub(crate) fn of(changed: Changed, items: usize) -> ChangeOutput {
+        let removed = changed.also.instances.len() + changed.also.classes.len() + changed.also.connections.len() + changed.also.mu_classes_from.len();
+        ChangeOutput {
+            file_hash: changed.file_hash,
+            changed: items,
+            also_added: changed.also_added,
+            also_removed: (removed > 0).then_some(changed.also),
+            not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
+            valid: changed.problems.is_empty(),
+            problems: changed.problems.len(),
+            next: changed.next,
+        }
+    }
 }
 
 /// The list `field`, given in the call or as `file`, a JSON array in the agent's drafts folder (or

@@ -21,6 +21,9 @@ pub struct RunRow {
     pub ended: u64,
     /// When it started, as the store keeps it.
     pub started: String,
+    /// A quick run: started without the model being validated since its last change (spec issue
+    /// 353, PR E5). An experiment's variants are quick when its base is.
+    pub quick: bool,
     /// The variants run beside it, in the order given, for an experiment's base.
     pub variants: Vec<RunRow>,
 }
@@ -70,7 +73,7 @@ impl RunRow {
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
-        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
+        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash, quick FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
     )
 }
 
@@ -92,6 +95,7 @@ pub fn grouped(answer: &Value) -> Vec<RunRow> {
             ended: row[7].as_u64().unwrap_or_default(),
             model_hash: text(&row[8]).unwrap_or_default(),
             started: text(&row[5]).unwrap_or_default(),
+            quick: row[9].as_i64() == Some(1),
             variants: Vec::new(),
         };
         let experiment = text(&row[6]).filter(|experiment| *experiment != run.id);
@@ -267,6 +271,8 @@ pub struct Runs {
     pub rows: Option<Result<Vec<RunRow>, String>>,
     /// Every model's runs, not only the open model's.
     pub all_models: bool,
+    /// Quick runs are left out of the list.
+    pub hide_quick: bool,
     /// The search typed, by id or label.
     pub search: String,
     /// What shows on the right.
@@ -302,7 +308,7 @@ impl Runs {
     }
 
     /// Shows the run `id`, as a link to it does: an experiment's base shows its table. Unfolds the
-    /// experiment a variant is in, and lists every model's runs if it is another model's.
+    /// experiment a variant is in, and lists quick runs again if it is one.
     pub fn go_to(&mut self, id: &str) {
         let rows: Vec<RunRow> = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).cloned().unwrap_or_default();
         if let Some(experiment) = rows.iter().find(|row| row.variants.iter().any(|variant| variant.id == id))
@@ -316,6 +322,9 @@ impl Runs {
             self.show(Shown::Run(id.to_string()));
         }
         self.search.clear();
+        if rows.iter().any(|row| row.quick && (row.id == id || row.variants.iter().any(|variant| variant.id == id))) {
+            self.hide_quick = false;
+        }
     }
 
     /// Closes what shows on the right if it is a run of another model than `model`, the open one,
@@ -395,10 +404,17 @@ impl Runs {
     }
 
     /// The rows the list shows: the open model's (`model`, by its path) unless every model's are
-    /// asked for, found by the search.
+    /// asked for, quick ones unless hidden, found by the search.
     pub fn visible(&self, model: Option<&str>) -> Vec<RunRow> {
         let rows = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
-        rows.iter().filter(|row| self.all_models || model.is_none_or(|model| row.model == model)).filter(|row| row.found_by(&self.search)).cloned().collect()
+        rows.iter().filter(|row| self.all_models || model.is_none_or(|model| row.model == model)).filter(|row| !(self.hide_quick && row.quick)).filter(|row| row.found_by(&self.search)).cloned().collect()
+    }
+
+    /// Whether the list has quick runs to hide: the open model's (`model`) unless every model's are
+    /// asked for.
+    pub fn any_quick(&self, model: Option<&str>) -> bool {
+        let rows = self.rows.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        rows.iter().any(|row| row.quick && (self.all_models || model.is_none_or(|model| row.model == model)))
     }
 
     /// Folds an experiment's variants open or shut in the list.

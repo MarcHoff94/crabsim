@@ -2,8 +2,9 @@
 //! MU class, one row per observed attribute with the function it calls and that function's `with`.
 //! Every row that applies shows, its classes' too, each saying where it comes from: its own, a
 //! class's as it is, its own in place of a class's, or a class's switched off. Each row changes on
-//! its own, through `edit_model` on `on_change.<attribute>`, so a change to one never rewrites the
-//! others. Plain Rust with no egui types, so it is tested without a window.
+//! its own, through set_instance_values or set_class_values on `on_change.<attribute>`, so a change
+//! to one never rewrites the others. Plain Rust with no egui types, so it is tested without a
+//! window.
 
 use crate::attributes::{CodeFunction, HookForm};
 use crate::inspector::AttributeChange;
@@ -49,7 +50,7 @@ impl TableRow {
         TableRow { attribute, applies, given, code, problem: None }
     }
 
-    /// The path `edit_model` changes this row by, `on_change.failed`.
+    /// The path a change operation names this row by, `on_change.failed`.
     pub fn path(&self) -> String {
         format!("on_change.{}", self.attribute)
     }

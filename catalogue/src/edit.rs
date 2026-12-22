@@ -2148,13 +2148,13 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
 impl Catalogue {
     /// Carries out several change operations on the model file at `path` as one (spec issue 353,
     /// PR E2): one write, one step of undo in the history, one check of the claim or takeover, all
-    /// or none: a call that can't be read is named (`calls/1 (run_commands): …`), a change that
-    /// can't apply by its place among all the calls' changes (`changes/4`). For the user's
-    /// front-ends, beside [`Catalogue::begin_group`], so a gesture of several changes is one
-    /// step; an agent reaches the same through run_commands or several calls. Each call is an
-    /// operation's name and input, today `edit_model` and `run_commands`, each naming `path`; a
-    /// later call's commands read the model as the earlier calls leave it. `expected_hash` is the
-    /// first call's. Gives what edit_model gives.
+    /// or none: a call that can't be read is named (`calls/1 (run_commands): …`), and so is a
+    /// change that can't apply, by its call and its place there (`calls/0 connections/1 (A > B)`).
+    /// For the user's front-ends, beside [`Catalogue::begin_group`], so a gesture of several changes
+    /// is one step; an agent reaches the same through run_commands or several calls. Each call is
+    /// a change operation's name and input or `run_commands`', each naming `path`; a later call's
+    /// commands read the model as the earlier calls leave it. `expected_hash` is the first call's.
+    /// One of a library's draft (`library`) goes alone. Gives what a change operation gives.
     pub fn call_together(&self, path: &str, calls: Vec<(String, Value)>) -> Result<Value, OperationError> {
         if !self.source().is_user() {
             return Err(OperationError::invalid_input("call_together is for the user's front-ends: an agent makes a gesture's changes by run_commands or several calls"));
@@ -2165,45 +2165,46 @@ impl Catalogue {
         let (_, text) = read_file(self, path)?;
         let start = start_of(self, path, &text, "call_together")?;
         let places = crate::libraries::places_for(self, Some(path));
-        let mut changes: Vec<Change> = Vec::new();
+        let mut labelled: Vec<(String, Change)> = Vec::new();
         let mut words: Vec<String> = Vec::new();
         let mut expected_hash = None;
+        let mut items = 0;
         for (place, (name, input)) in calls.into_iter().enumerate() {
             let named = |why: String| OperationError::invalid_input(format!("calls/{place} ({name}): {why}"));
             let given_path = input.get("path").and_then(Value::as_str).map(str::to_owned);
             if given_path.as_deref() != Some(path) {
                 return Err(named(format!("every call names `{path}` as its `path`")));
             }
-            let hash = input.get("expected_hash").and_then(Value::as_str).map(str::to_owned);
             if place == 0 {
-                expected_hash = hash;
+                expected_hash = input.get("expected_hash").and_then(Value::as_str).map(str::to_owned);
             }
-            match name.as_str() {
-                "edit_model" => {
-                    let input: EditModelInput = serde_json::from_value(input).map_err(|error| named(format!("isn't edit_model's input: {error}")))?;
-                    let batch = input.changes.ok_or_else(|| named("give `changes`: a file of them is for agents".to_string()))?;
-                    words.push(worded(&batch));
-                    changes.extend(batch);
-                }
-                "run_commands" => {
-                    let commands = input.get("commands").and_then(Value::as_str).ok_or_else(|| named("give `commands`".to_string()))?.to_string();
-                    // The commands read the model as the calls before them leave it.
-                    let now = if changes.is_empty() {
-                        start.read.clone()
-                    } else {
-                        let applied = apply_to(&start, changes.clone(), true, None, (&places, path.to_string())).map_err(|error| named(error.message))?;
-                        applied.model.unwrap_or_else(|_| crabsim_model::load_what_can_be_read(&applied.json.to_string()).0)
-                    };
-                    let more = crate::commands::changes_of(&commands, &now).map_err(named)?;
-                    words.push(commands);
-                    changes.extend(more);
-                }
-                other => return Err(named(format!("call_together carries out edit_model and run_commands calls, not `{other}`"))),
+            if name == "run_commands" {
+                let commands = input.get("commands").and_then(Value::as_str).ok_or_else(|| named("give `commands`".to_string()))?.to_string();
+                // The commands read the model as the calls before them leave it.
+                let now = if labelled.is_empty() {
+                    start.read.clone()
+                } else {
+                    let applied = apply_labelled(&start, labelled.clone(), true, None, (&places, path.to_string())).map_err(|error| named(error.message))?;
+                    applied.model.unwrap_or_else(|_| crabsim_model::load_what_can_be_read(&applied.json.to_string()).0)
+                };
+                let more = crate::commands::changes_of(&commands, &now).map_err(named)?;
+                words.push(commands);
+                items += more.len();
+                labelled.extend(more.into_iter().enumerate().map(|(at, change)| (format!("calls/{place} changes/{at} ({})", change.kind()), change)));
+                continue;
             }
+            let asked = crate::edits::asked_of(&name, input).ok_or_else(|| named("call_together carries out the change operations and run_commands".to_string()))?.map_err(named)?;
+            if let Some(library) = &asked.library {
+                return Err(named(format!("a change to the model's draft of `{library}` goes in a call of its own")));
+            }
+            words.push(worded(&asked.labelled.iter().map(|(_, change)| change.clone()).collect::<Vec<_>>()));
+            items += asked.items;
+            labelled.extend(asked.labelled.into_iter().map(|(label, change)| (format!("calls/{place} {label}"), change)));
         }
-        let count = changes.len();
-        let edited = edit(self, Batch { path: path.to_string(), changes, expected_hash }, Some(shortened(&words.join("; "), count)))?;
-        Ok(serde_json::to_value(edited).expect("an output serialises"))
+        let wording = shortened(&words.join("; "), labelled.len());
+        let target = ChangeTarget { path, expected_hash: expected_hash.as_deref(), operation: "call_together" };
+        let changed = change_file(self, target, labelled, Some(wording), self.change_rule(), false)?;
+        Ok(serde_json::to_value(crate::edits::ChangeOutput::of(changed, items)).expect("an output serialises"))
     }
 }
 

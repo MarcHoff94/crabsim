@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS entries (
     grp INTEGER NOT NULL,
     before INTEGER NOT NULL,
     after INTEGER NOT NULL,
-    undone INTEGER NOT NULL DEFAULT 0
+    undone INTEGER NOT NULL DEFAULT 0,
+    doing TEXT
 );
 CREATE INDEX IF NOT EXISTS entries_by_path ON entries (path, id);
 CREATE INDEX IF NOT EXISTS versions_by_path ON versions (path);
@@ -116,6 +117,16 @@ pub(crate) struct Change<'a> {
     pub wording: String,
 }
 
+/// Who made a change, and when.
+struct By<'a> {
+    author: &'a str,
+    /// An agent's process lock id.
+    process: Option<&'a str>,
+    /// What an agent's claim said it was doing (spec issue 353, PR E7).
+    doing: Option<&'a str>,
+    at: u64,
+}
+
 /// An entry as stored.
 pub(crate) struct Row {
     id: i64,
@@ -128,9 +139,10 @@ pub(crate) struct Row {
     before: i64,
     after: i64,
     undone: bool,
+    doing: Option<String>,
 }
 
-const COLUMNS: &str = "id, at, author, process, kind, wording, grp, before, after, undone";
+const COLUMNS: &str = "id, at, author, process, kind, wording, grp, before, after, undone, doing";
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -144,6 +156,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         before: row.get(7)?,
         after: row.get(8)?,
         undone: row.get::<_, i64>(9)? != 0,
+        doing: row.get(10)?,
     })
 }
 
@@ -163,6 +176,7 @@ impl Row {
             group: self.group,
             undone: self.undone,
             yours: self.by(agent),
+            doing: self.doing.clone(),
         }
     }
 }
@@ -208,6 +222,15 @@ impl History {
         connection.busy_timeout(Duration::from_secs(10)).map_err(failed)?;
         connection.pragma_update(None, "journal_mode", "WAL").map_err(failed)?;
         connection.execute_batch(TABLES).map_err(failed)?;
+        // A history begun before entries kept what their agent was doing (spec issue 353, PR E7).
+        // Two processes may add it at once: the second finds it there.
+        let has = |connection: &Connection| connection.query_row("SELECT count(*) FROM pragma_table_info('entries') WHERE name = 'doing'", [], |row| row.get::<_, bool>(0)).map_err(failed);
+        if !has(&connection)?
+            && let Err(error) = connection.execute_batch("ALTER TABLE entries ADD COLUMN doing TEXT")
+            && !has(&connection)?
+        {
+            return Err(failed(error));
+        }
         Ok(History { connection })
     }
 
@@ -284,10 +307,9 @@ impl History {
     /// Keeps a change to `path` as its newest entry, dropping what could be redone, and the
     /// oldest entries past `changes` entries or `bytes` of text. A change that changed nothing
     /// isn't kept. Gives the entry's group: `group`, or its own number to start one.
-    #[allow(clippy::too_many_arguments)]
-    fn append(&mut self, path: &str, change: &Change<'_>, author: &str, process: Option<&str>, at: u64, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
+    fn append(&mut self, path: &str, change: &Change<'_>, by: &By<'_>, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let group = History::append_in(&transaction, path, change, author, process, at, group, (changes, bytes), false)?;
+        let group = History::append_in(&transaction, path, change, by, group, (changes, bytes), false)?;
         transaction.commit()?;
         Ok(group)
     }
@@ -295,12 +317,11 @@ impl History {
     /// Keeps changes to several files as one step (spec issue 353, PR E6): a model file and its
     /// draft of a library. The first, the model file's, is kept even when its text didn't change,
     /// so undoing the model's step finds the others. Gives the step's group.
-    #[allow(clippy::too_many_arguments)]
-    fn append_together(&mut self, parts: &[(&str, &Change<'_>)], author: &str, process: Option<&str>, at: u64, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
+    fn append_together(&mut self, parts: &[(&str, &Change<'_>)], by: &By<'_>, group: Option<i64>, changes: usize, bytes: u64) -> rusqlite::Result<Option<i64>> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut group = group;
         for (place, (path, change)) in parts.iter().enumerate() {
-            let kept = History::append_in(&transaction, path, change, author, process, at, group, (changes, bytes), place == 0)?;
+            let kept = History::append_in(&transaction, path, change, by, group, (changes, bytes), place == 0)?;
             group = group.or(kept);
         }
         transaction.commit()?;
@@ -308,8 +329,7 @@ impl History {
     }
 
     /// `append` within `transaction`, `unchanged_too` keeping a change that left the text as it was.
-    #[allow(clippy::too_many_arguments)]
-    fn append_in(transaction: &Transaction<'_>, path: &str, change: &Change<'_>, author: &str, process: Option<&str>, at: u64, group: Option<i64>, (changes, bytes): (usize, u64), unchanged_too: bool) -> rusqlite::Result<Option<i64>> {
+    fn append_in(transaction: &Transaction<'_>, path: &str, change: &Change<'_>, by: &By<'_>, group: Option<i64>, (changes, bytes): (usize, u64), unchanged_too: bool) -> rusqlite::Result<Option<i64>> {
         let head = History::head(transaction, path)?;
         let after_hash = crate::edit::hash(change.after);
         let before = match (&change.before, head) {
@@ -334,8 +354,8 @@ impl History {
         // A text that didn't change is kept once.
         let after = if before_hash == after_hash { before } else { History::insert_version(transaction, path, change.after)? };
         transaction.execute(
-            "INSERT INTO entries (path, at, author, process, kind, wording, grp, before, after) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
-            (path, at as i64, author, process, change.kind.name(), &change.wording, before, after),
+            "INSERT INTO entries (path, at, author, process, kind, wording, grp, before, after, doing) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9)",
+            (path, by.at as i64, by.author, by.process, change.kind.name(), &change.wording, before, after, by.doing),
         )?;
         let id = transaction.last_insert_rowid();
         let group = group.unwrap_or(id);
@@ -511,11 +531,13 @@ pub(crate) fn keep(catalogue: &Catalogue, editing: &Editing, path: &str, change:
     let kept = (|| -> Result<(), OperationError> {
         let key = crate::editing::key_of(catalogue, path)?;
         let (author, process) = editing.author();
+        let doing = editing.activity(&key);
+        let by = By { author: &author, process: process.as_deref(), doing: doing.as_deref(), at: editing.now() };
         let mut group = catalogue.group.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let open = group.is_some();
         let joined = (*group).flatten();
         let (changes, bytes) = catalogue.history_limits;
-        let started = catalogue.with_history(|history| history.append(&key, &change, &author, process.as_deref(), editing.now(), joined, changes, bytes).map_err(failed))?;
+        let started = catalogue.with_history(|history| history.append(&key, &change, &by, joined, changes, bytes).map_err(failed))?;
         if open && joined.is_none() {
             *group = Some(started);
         }
@@ -534,12 +556,14 @@ pub(crate) fn keep_together(catalogue: &Catalogue, editing: &Editing, path: &str
     let kept = (|| -> Result<(), OperationError> {
         let key = crate::editing::key_of(catalogue, path)?;
         let (author, process) = editing.author();
+        let doing = editing.activity(&key);
+        let by = By { author: &author, process: process.as_deref(), doing: doing.as_deref(), at: editing.now() };
         let mut group = catalogue.group.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let open = group.is_some();
         let joined = (*group).flatten();
         let (changes, bytes) = catalogue.history_limits;
         let parts: Vec<(&str, &Change<'_>)> = std::iter::once((key.as_str(), &change)).chain(others.iter().map(|(key, change)| (key.as_str(), change))).collect();
-        let started = catalogue.with_history(|history| history.append_together(&parts, &author, process.as_deref(), editing.now(), joined, changes, bytes).map_err(failed))?;
+        let started = catalogue.with_history(|history| history.append_together(&parts, &by, joined, changes, bytes).map_err(failed))?;
         if open && joined.is_none() {
             *group = Some(started);
         }
@@ -554,7 +578,8 @@ pub(crate) fn keep_together(catalogue: &Catalogue, editing: &Editing, path: &str
 /// code as libraries (ADR 0040), authored by crabsim. Logged, never failing, as `keep`.
 pub(crate) fn keep_by_crabsim(catalogue: &Catalogue, key: &str, at: u64, change: Change<'_>) {
     let (changes, bytes) = catalogue.history_limits;
-    if let Err(error) = catalogue.with_history(|history| history.append(key, &change, "crabsim", None, at, None, changes, bytes).map_err(failed)) {
+    let by = By { author: "crabsim", process: None, doing: None, at };
+    if let Err(error) = catalogue.with_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed)) {
         log::warn!("crabsim's change to `{key}` wasn't kept in its history: {error}");
     }
 }
@@ -583,8 +608,9 @@ pub(crate) fn text_with(catalogue: &Catalogue, path: &str, hash: &str) -> Option
 pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, change: Change<'_>) {
     let kept = (|| -> Result<(), OperationError> {
         let (author, process) = editing.author();
+        let by = By { author: &author, process: process.as_deref(), doing: None, at: editing.now() };
         let (changes, bytes) = catalogue.history_limits;
-        catalogue.with_history(|history| history.append(key, &change, &author, process.as_deref(), editing.now(), None, changes, bytes).map_err(failed))?;
+        catalogue.with_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed))?;
         Ok(())
     })();
     if let Err(error) = kept {
@@ -628,6 +654,9 @@ pub struct EntryView {
     pub undone: bool,
     /// You made it.
     pub yours: bool,
+    /// What the agent's claim said it was doing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
 }
 
 // --- get_history ---

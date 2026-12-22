@@ -668,7 +668,7 @@ One exchange between the user and a hosted agent in the chat, from New conversat
 _Avoid_: Session (an agent's session with crabsim, which its claims belong to), thread (a request's comments)
 
 **Operation**:
-One thing crabsim can do for a person or an agent, such as validating a model or starting a simulation run. Anything a person can do is an operation an agent can use too. Several changes to one model, such as adding an instance and connecting it, can be made together as one operation, all or nothing.
+One thing crabsim can do for a person or an agent, such as validating a model or starting a simulation run. Anything a person can do is an operation an agent can use too. Each operation that changes a model does one thing to one kind of thing, such as adding instances or connecting them, and takes a list of them. A model may have problems between two of them: `validate_model` lists them, and runs need it passed (ADR 0041).
 _Avoid_: Tool (the word one agent protocol uses for an operation), command (what a live session takes)
 
 **Editor**:
@@ -697,6 +697,10 @@ The one folder whose model files crabsim's operations may touch, given when the 
 **Job**:
 A simulation run started through the operation catalogue: the observations of one experiment, run in the background with an id, such as `run-3`, that can be asked for its status, cancelled and read.
 _Avoid_: Task, batch
+
+**Quick run**:
+A job an agent starts to try its model out before it has passed `validate_model`, marked as quick in the results store and the Runs list. Any other job, a stage check or a study's runs need the model to have passed `validate_model` since the last change to it or what it runs (ADR 0041).
+_Avoid_: Test run (a run of crabsim's own tests), draft run
 
 **Results store**:
 The database in a models folder that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.

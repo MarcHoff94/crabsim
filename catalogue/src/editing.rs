@@ -800,6 +800,14 @@ impl Editing {
         }
     }
 
+    /// What the asking agent's claim on the file at `key` says it is doing, for the change history.
+    /// The user claims nothing.
+    pub(crate) fn activity(&self, key: &str) -> Option<String> {
+        let Asker::Agent(process) = &self.asker else { return None };
+        let claim = self.held.state.files.get(key)?.claim.as_ref()?;
+        (claim.process == *process).then(|| claim.doing.clone()).filter(|doing| !doing.is_empty())
+    }
+
     /// When this call began, in milliseconds since 1970.
     pub(crate) fn now(&self) -> u64 {
         self.now

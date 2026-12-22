@@ -7,8 +7,9 @@
 //! compares the file's size and modified time, and only when they differ reads it again through
 //! the catalogue and compares its hash. A file watcher could take its place later.
 //!
-//! Building a model is a set of actions here, each exactly one `edit_model` batch, the unit
-//! undo steps through (spec issues 87 and 107). The window offers them only with no run in progress, and
+//! Building a model is a set of actions here, each one call of a change operation, or several in
+//! one through `Catalogue::call_together` (spec issue 353, PR E7), which is the unit undo steps
+//! through (spec issues 87 and 107). The window offers them only with no run in progress, and
 //! picks up what they saved through `check`, as it does an agent's change.
 
 use crate::editing::{ActRefusal, EditAction, Editors};
@@ -248,6 +249,29 @@ type Stamp = (u64, SystemTime);
 fn stamp_of(file: &Path) -> Option<Stamp> {
     let metadata = std::fs::metadata(file).ok()?;
     Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// A call of a change operation, its input without the model file's path.
+type Call = (&'static str, Value);
+
+/// set_instance_values' and set_class_values' input: each name's attribute with its value, `null`
+/// restoring inheritance.
+fn values_of<'v>(values: impl IntoIterator<Item = (&'v str, &'v str, Value)>) -> Value {
+    let values: Vec<Value> = values.into_iter().map(|(name, attribute, value)| json!({ "name": name, "attribute": attribute, "value": value })).collect();
+    json!({ "values": values })
+}
+
+/// The calls that make `instances` ones of the new class `added`, called `name`: the values it
+/// takes over, `moved`, come off them.
+fn made_a_class(added: Value, name: &str, instances: Vec<&str>, moved: &[Attribute]) -> Vec<Call> {
+    let mut calls = vec![("add_classes", json!({ "classes": [added] }))];
+    if !moved.is_empty() {
+        let restored = instances.iter().flat_map(|instance| moved.iter().map(|attribute| (*instance, attribute.name(), Value::Null)));
+        calls.push(("set_instance_values", values_of(restored)));
+    }
+    let classes: Vec<Value> = instances.iter().map(|instance| json!({ "name": instance, "class": name })).collect();
+    calls.push(("change_class", json!({ "instances": classes })));
+    calls
 }
 
 /// What the workspace knows about the open model file as it last read it.
@@ -560,18 +584,19 @@ impl Workspace {
     /// through the request's thread. Refused with the agent's new text if it revised the draft
     /// since.
     pub fn change_draft(&mut self, request: &str, id: &str, was: &str, text: &str) -> Result<(), DraftRefusal> {
-        self.draft_change(request, id, json!({ "change": "set_draft", "request": request, "id": id, "text": text, "was": was }))
+        self.draft_change(request, id, "set_draft", json!({ "request": request, "id": id, "draft": { "text": text }, "was": was }))
     }
 
     /// Removes the draft `id` of the waiting request `request`, as `change_draft` changes one.
     pub fn remove_draft(&mut self, request: &str, id: &str, was: &str) -> Result<(), DraftRefusal> {
-        self.draft_change(request, id, json!({ "change": "remove_draft", "request": request, "id": id, "was": was }))
+        self.draft_change(request, id, "remove_draft", json!({ "request": request, "id": id, "was": was }))
     }
 
-    fn draft_change(&mut self, request: &str, id: &str, change: Value) -> Result<(), DraftRefusal> {
+    fn draft_change(&mut self, request: &str, id: &str, operation: &str, mut input: Value) -> Result<(), DraftRefusal> {
         let path = self.opened.clone().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
         let catalogue = self.catalogue.as_ref().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
-        match catalogue.call("edit_model", json!({ "path": path, "changes": [change] })) {
+        input["path"] = json!(path);
+        match catalogue.call(operation, input) {
             Ok(_) => {}
             Err(error) if error.kind == ErrorKind::Conflict => {
                 let now = self.status().ok().and_then(|status| status.request(request)?.drafts.iter().find(|draft| draft.id == id).map(|draft| draft.text.clone()));
@@ -589,20 +614,20 @@ impl Workspace {
         Ok(())
     }
 
-    /// Adds a line of the user's own, agreed at once (`add_expectation`). `take_over` makes the
+    /// Adds a line of the user's own, agreed at once (`add_expectations`). `take_over` makes the
     /// change while an agent holds the model, which keeps its claim.
     pub fn add_line(&mut self, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
-        let mut change = json!({ "change": "add_expectation", "text": line.text.trim(), "stage": line.stage });
+        let mut added = json!({ "text": line.text.trim(), "stage": line.stage });
         let observations = line.observations().map_err(Refusal::Invalid)?;
         for (key, value) in [("source", &line.source), ("assumptions", &line.assumptions), ("length", &line.length), ("warm_up", &line.warm_up)] {
             if !value.trim().is_empty() {
-                change[key] = json!(value.trim());
+                added[key] = json!(value.trim());
             }
         }
         if let Some(observations) = observations {
-            change["observations"] = json!(observations);
+            added["observations"] = json!(observations);
         }
-        self.change(change, take_over)
+        self.change("add_expectations", json!({ "expectations": [added] }), take_over)
     }
 
     /// Changes the agreed line `id` to what `line` gives, its empty fields taking out what it had
@@ -610,30 +635,29 @@ impl Workspace {
     pub fn change_line(&mut self, id: &str, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
         let observations = line.observations().map_err(Refusal::Invalid)?;
         let change = json!({
-            "change": "set_expectation", "id": id, "text": line.text.trim(), "stage": line.stage,
+            "id": id, "text": line.text.trim(), "stage": line.stage,
             "source": line.source.trim(), "assumptions": line.assumptions.trim(),
             "length": line.length.trim(), "warm_up": line.warm_up.trim(), "observations": observations.unwrap_or(0),
         });
-        self.change(change, take_over)
+        self.change("set_expectation", change, take_over)
     }
 
-    /// Removes the agreed line `id` (`remove_expectation`).
+    /// Removes the agreed line `id` (`remove_expectations`).
     pub fn remove_line(&mut self, id: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "remove_expectation", "id": id }), take_over)
+        self.change("remove_expectations", json!({ "ids": [id] }), take_over)
     }
 
     /// Sets how a stage's checks run (`set_stage_settings`): `stage` is verification or
     /// validation.
     pub fn set_stage_settings(&mut self, stage: &str, edit: &SettingsEdit, take_over: bool) -> Result<(), Refusal> {
         let (length, warm_up, observations) = edit.checked().map_err(Refusal::Invalid)?;
-        self.change(json!({ "change": "set_stage_settings", "stage": stage, "length": length, "warm_up": warm_up, "observations": observations }), take_over)
+        self.change("set_stage_settings", json!({ "stage": stage, "length": length, "warm_up": warm_up, "observations": observations }), take_over)
     }
 
     /// Removes requests, in one change: a request that stands leaves its agreed lines to the user
-    /// as their own (`remove_request`).
+    /// as their own (`withdraw_request`).
     pub fn remove_requests(&mut self, ids: &[String], take_over: bool) -> Result<(), Refusal> {
-        let changes = ids.iter().map(|id| json!({ "change": "remove_request", "id": id })).collect();
-        self.edit(changes, None, take_over)
+        self.together(ids.iter().map(|id| ("withdraw_request", json!({ "id": id }))).collect(), take_over)
     }
 
     /// The forms of an expectation and of a line about each entering MU, with examples, as the
@@ -830,12 +854,12 @@ impl Workspace {
     /// Sets an attribute on a class of the model's own, which every instance following it and
     /// not setting it itself then takes.
     pub fn set_class_attribute(&mut self, class: &str, attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "set_attribute", "target": { "class": class }, "attribute": attribute, "value": value }), take_over)
+        self.change("set_class_values", values_of([(class, attribute, value)]), take_over)
     }
 
     /// Takes an attribute set on a class back to what its parent gives.
     pub fn restore_class_attribute(&mut self, class: &str, attribute: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "restore_inheritance", "target": { "class": class }, "attribute": attribute }), take_over)
+        self.change("set_class_values", values_of([(class, attribute, Value::Null)]), take_over)
     }
 
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
@@ -863,7 +887,7 @@ impl Workspace {
     /// `take_over` makes the one change while an agent holds the editor right, which it keeps.
     /// The window picks up the saved file through `check`.
     pub fn set_attribute(&mut self, instance: &str, attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "set_attribute", "target": { "instance": instance }, "attribute": attribute, "value": value }), take_over)
+        self.change("set_instance_values", values_of([(instance, attribute, value)]), take_over)
     }
 
     /// Saves values changed during the run to the model file, as Reset keeping changes does: each
@@ -874,7 +898,7 @@ impl Workspace {
         if changes.is_empty() {
             return Ok(());
         }
-        let batch = changes
+        let values: Vec<(&str, &str, Value)> = changes
             .iter()
             .map(|change| {
                 let time = json!(crabsim::time::format_time_exact(change.value));
@@ -887,16 +911,16 @@ impl Workspace {
                     Some(lines) => json!({ "rules": lines, "default": time }),
                     None => time,
                 };
-                json!({ "change": "set_attribute", "target": { "instance": change.name }, "attribute": change.attribute, "value": value })
+                (change.name.as_str(), change.attribute, value)
             })
             .collect();
-        self.edit(batch, None, take_over)
+        self.change("set_instance_values", values_of(values), take_over)
     }
 
     /// Takes one attribute set on the instance back to what its class gives, saving the model
     /// file. The instance's other attributes stay as they are.
     pub fn restore(&mut self, instance: &str, attribute: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "restore_inheritance", "target": { "instance": instance }, "attribute": attribute }), take_over)
+        self.change("set_instance_values", values_of([(instance, attribute, Value::Null)]), take_over)
     }
 
     /// The neighbours the instance `name` can be attached to (spec issue 141), in the order of
@@ -957,18 +981,18 @@ impl Workspace {
         // The window draws a conveyor from its centre, and a file places it where its path starts.
         let move_to = |name: &str, to: Position| {
             let placed = model.instances.iter().position(|instance| instance.name == name).map_or(to, |index| model.position_drawn_at(index, to));
-            json!({ "change": "move_instance", "name": name, "position": position_json(placed) })
+            json!({ "name": name, "position": position_json(placed) })
         };
-        let moved = |name: &str| moves.iter().any(|(moving, _)| moving == name);
-        let mut changes: Vec<Value> = (0..in_file.object_count())
+        let moved = |name: &str| moves.iter().any(|(moved, _)| moved == name);
+        let mut moving: Vec<Value> = (0..in_file.object_count())
             .filter(|&id| in_file.position(id).is_none())
             .filter_map(|id| Some((self.description.name(id)?, self.description.position(id)?)))
             .filter(|(name, _)| !moved(name))
             .map(|(name, drawn)| move_to(name, drawn))
             .collect();
-        changes.extend(moves.iter().map(|(name, to)| move_to(name, *to)));
+        moving.extend(moves.iter().map(|(name, to)| move_to(name, *to)));
         let expected = self.read.as_ref().map(|read| read.hash.clone());
-        self.edit(changes, expected, take_over)
+        self.change("move_instances", json!({ "moves": moving, "expected_hash": expected }), take_over)
     }
 
     // ---------- Building ----------
@@ -1399,23 +1423,28 @@ impl Workspace {
         let name = self.next_name(class);
         // A conveyor is placed where its path starts, so it is drawn centred where it is dropped.
         let placed = self.model.position_drawn_at_for_class(class, at);
-        let mut change = json!({ "change": "add_instance", "name": name, "class": class, "position": position_json(placed) });
-        let (mut changes, values) = self.starting_values(class);
+        let mut added = json!({ "name": name, "class": class, "position": position_json(placed) });
+        let (mut calls, values) = self.starting_values(class);
         if let Some(values) = values {
-            change["attributes"] = values;
+            added["attributes"] = values;
         }
-        changes.push(change);
-        self.edit(changes, None, take_over)?;
+        calls.push(("add_instances", json!({ "instances": [added] })));
+        self.together(calls, take_over)?;
         Ok(name)
     }
 
-    /// What building on `class` starts with, as the changes to make first and the values to set
+    /// What building on `class` starts with, as the calls to make first and the values to set
     /// on what is built. A Station works 10 s on each MU to start with: the model's own Station
     /// gets it, where nothing in the model is built on Station yet, so every Station placed
     /// later inherits it and changing it there changes them all. A model that already has
     /// Stations without it keeps their values, and what is built gets it set on itself.
-    fn starting_values(&self, class: &str) -> (Vec<Value>, Option<Value>) {
-        crabsim_catalogue::commands::starting_values(&self.model, class)
+    fn starting_values(&self, class: &str) -> (Vec<Call>, Option<Value>) {
+        let (first, values) = crabsim_catalogue::commands::starting_values(&self.model, class);
+        let first = first.map(|(built_in, values)| {
+            let values = values.as_object().into_iter().flatten().map(|(attribute, value)| (built_in, attribute.as_str(), value.clone()));
+            ("set_class_values", values_of(values))
+        });
+        (first.into_iter().collect(), values)
     }
 
     /// Carries out a line of model changes through `run_commands`, as one batch: `selected` is
@@ -1442,12 +1471,12 @@ impl Workspace {
     /// Connects `from` to `to`, as `from`'s last exit and `to`'s last entrance. One the file's
     /// rules refuse, such as out of a Drain, is refused with their message.
     pub fn connect(&mut self, from: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "connect", "from": from, "to": to }), take_over)
+        self.change("connect", json!({ "connections": [{ "from": from, "to": to }] }), take_over)
     }
 
     /// Removes the connection from `from` to `to`, closing up the places of the others.
     pub fn disconnect(&mut self, from: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "disconnect", "from": from, "to": to }), take_over)
+        self.change("disconnect", json!({ "connections": [{ "from": from, "to": to }] }), take_over)
     }
 
     /// Moves the connection from `from` to `to` to `place` among its object's exits, or its
@@ -1457,14 +1486,14 @@ impl Workspace {
             End::Exit => "exit",
             End::Entrance => "entrance",
         };
-        let mut change = json!({ "change": "set_connection", "from": from, "to": to });
+        let mut change = json!({ "from": from, "to": to });
         change[field] = json!(place);
-        self.change(change, take_over)
+        self.change("set_connection", change, take_over)
     }
 
     /// Sets the connection's description, or removes it when `description` is empty.
     pub fn describe_connection(&mut self, from: &str, to: &str, description: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "set_connection", "from": from, "to": to, "description": description }), take_over)
+        self.change("set_connection", json!({ "from": from, "to": to, "description": description }), take_over)
     }
 
     /// The connection from `from` to `to` as the inspector shows it, with its places and how many
@@ -1500,23 +1529,23 @@ impl Workspace {
     /// Connects `from` to `to` as `connect` does, at `from_side` of `from` and `to_side` of `to`,
     /// given where that end is a cross conveyor.
     pub fn connect_at(&mut self, from: &str, from_side: Option<Side>, to: &str, to_side: Option<Side>, take_over: bool) -> Result<(), Refusal> {
-        let mut change = json!({ "change": "connect", "from": from, "to": to });
+        let mut connection = json!({ "from": from, "to": to });
         if let Some(side) = from_side {
-            change["from_side"] = json!(side.name());
+            connection["from_side"] = json!(side.name());
         }
         if let Some(side) = to_side {
-            change["to_side"] = json!(side.name());
+            connection["to_side"] = json!(side.name());
         }
-        self.change(change, take_over)
+        self.change("connect", json!({ "connections": [connection] }), take_over)
     }
 
     /// Moves the connection from `from` to `to` to another side of the cross conveyor at one end:
     /// `from`'s when `at_from`, otherwise `to`'s.
     pub fn set_connection_side(&mut self, from: &str, to: &str, at_from: bool, side: Side, take_over: bool) -> Result<(), Refusal> {
         let key = if at_from { "from_side" } else { "to_side" };
-        let mut change = json!({ "change": "set_connection", "from": from, "to": to });
+        let mut change = json!({ "from": from, "to": to });
         change[key] = json!(side.name());
-        self.change(change, take_over)
+        self.change("set_connection", change, take_over)
     }
 
     /// Every connection to and from the instance called `name`, as (from, to), which removing it
@@ -1533,22 +1562,17 @@ impl Workspace {
     /// Removes the instance and its connections, closing up the places of the instances they
     /// joined it to.
     pub fn remove_instance(&mut self, name: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "remove_instance", "name": name }), take_over)
+        self.remove_instances(&[name.to_string()], take_over)
     }
 
     /// Removes these instances and all their connections in one change.
     pub fn remove_instances(&mut self, names: &[String], take_over: bool) -> Result<(), Refusal> {
-        let changes = names.iter().map(|name| json!({ "change": "remove_instance", "name": name })).collect();
-        self.edit(changes, None, take_over)
+        self.change("remove_instances", json!({ "names": names }), take_over)
     }
 
     /// Sets an attribute on each of these instances, in one change.
     pub fn set_attribute_on_all(&mut self, names: &[String], attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        let changes = names
-            .iter()
-            .map(|name| json!({ "change": "set_attribute", "target": { "instance": name }, "attribute": attribute, "value": value }))
-            .collect();
-        self.edit(changes, None, take_over)
+        self.change("set_instance_values", values_of(names.iter().map(|name| (name.as_str(), attribute, value.clone()))), take_over)
     }
 
     /// Makes a class called `name` from several instances of one class: derived from it, with the
@@ -1571,93 +1595,89 @@ impl Workspace {
             .collect();
         let values = first.attributes.to_json();
         let class_values: serde_json::Map<String, Value> = shared.iter().filter_map(|attribute| Some((attribute.name().to_string(), values.get(attribute.name())?.clone()))).collect();
-        let mut changes = vec![json!({ "change": "add_class", "name": name, "parent": first.class, "attributes": class_values })];
-        for instance in &found {
-            for attribute in &shared {
-                changes.push(json!({ "change": "restore_inheritance", "target": { "instance": instance.name }, "attribute": attribute.name() }));
-            }
-            changes.push(json!({ "change": "set_class", "name": instance.name, "class": name }));
-        }
-        self.edit(changes, None, take_over)
+        let added = json!({ "name": name, "parent": first.class, "attributes": class_values });
+        let calls = made_a_class(added, name, found.iter().map(|instance| instance.name.as_str()).collect(), &shared);
+        self.together(calls, take_over)
     }
 
     /// Makes the instance one of `class`, such as one whose own class doesn't exist, its own values
     /// staying as they are.
     pub fn set_class(&mut self, instance: &str, class: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "set_class", "name": instance, "class": class }), take_over)
+        self.change("change_class", json!({ "instances": [{ "name": instance, "class": class }] }), take_over)
     }
 
     /// Derives the class from another one, such as one whose own parent doesn't exist, its own
     /// values staying as they are.
     pub fn set_parent(&mut self, class: &str, parent: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "set_parent", "name": class, "parent": parent }), take_over)
+        self.change("set_parent", json!({ "classes": [{ "name": class, "parent": parent }] }), take_over)
     }
 
     /// Renames the instance, and its connections with it.
     pub fn rename_instance(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "rename_instance", "name": name, "to": to }), take_over)
+        self.change("rename_instance", json!({ "name": name, "to": to }), take_over)
     }
 
     /// Adds a class called `name` derived from `parent`, a built-in or another class, setting
     /// nothing, so it gives exactly what its parent gives.
     pub fn derive_class(&mut self, parent: &str, name: &str, take_over: bool) -> Result<(), Refusal> {
-        let mut change = json!({ "change": "add_class", "name": name, "parent": parent });
-        let (mut changes, values) = self.starting_values(parent);
+        let mut added = json!({ "name": name, "parent": parent });
+        let (mut calls, values) = self.starting_values(parent);
         if let Some(values) = values {
-            change["attributes"] = values;
+            added["attributes"] = values;
         }
-        changes.push(change);
-        self.edit(changes, None, take_over)
+        calls.push(("add_classes", json!({ "classes": [added] })));
+        self.together(calls, take_over)
     }
 
     /// Adds a copy of the class, with its parent and values, not linked to it.
     pub fn duplicate_class(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "duplicate_class", "name": name, "to": to }), take_over)
+        self.change("add_classes", json!({ "classes": [{ "name": to, "copy_of": name }] }), take_over)
     }
 
     /// Renames the class, and every class and instance naming it.
     pub fn rename_class(&mut self, name: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "rename_class", "name": name, "to": to }), take_over)
+        self.change("rename_class", json!({ "name": name, "to": to }), take_over)
     }
 
     // ---------- Libraries and folders (ADR 0040, spec issue 339, F3) ----------
 
     /// Adds an empty folder for the model's own classes, by its path, which the file keeps.
     pub fn add_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "add_folder", "folder": folder }), take_over)
+        self.change("add_folder", json!({ "folder": folder }), take_over)
     }
 
     /// Removes a folder of the model's own that nothing is in.
     pub fn remove_folder(&mut self, folder: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "remove_folder", "folder": folder }), take_over)
+        self.change("remove_classes", json!({ "names": [folder] }), take_over)
     }
 
     /// Renames the class to the path `to`, as moving it to another folder is (ADR 0040): every
     /// line naming it follows, and the folder it left stays, though nothing may be in it now.
     pub fn move_class(&mut self, class: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        let mut changes = vec![json!({ "change": "rename_class", "name": class, "to": to })];
+        let mut calls = vec![("rename_class", json!({ "name": class, "to": to }))];
         if let Some(left) = crabsim_model::folder_of(class) {
             let below = format!("{left}{}", crabsim_model::PATH_SEPARATOR);
             let alone = !self.model.own_classes().any(|other| other.name != class && other.name.starts_with(&below));
             // A kept folder in it names it already.
             let named = self.model.folders().iter().any(|folder| folder.starts_with(&below)) || to.starts_with(&below);
             if alone && !named {
-                changes.push(json!({ "change": "add_folder", "folder": left }));
+                calls.push(("add_folder", json!({ "folder": left })));
             }
         }
-        self.edit(changes, None, take_over)
+        self.together(calls, take_over)
     }
 
     /// Renames the folder to the path `to`, with every class and folder in it; the folder it was
     /// in stays.
     pub fn move_folder(&mut self, folder: &str, to: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "rename_folder", "folder": folder, "to": to }), take_over)
+        self.change("rename_class", json!({ "name": folder, "to": to }), take_over)
     }
 
     /// Copies a class of a library the model uses into the model, unlinked, with the classes of
     /// that library it derives from. Its path in the model is its path in the library.
     pub fn copy_into_model(&mut self, class: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "copy_library_class", "name": class }), take_over)
+        let to = class.split_once(crabsim_model::PATH_SEPARATOR).map_or(class, |(_, path)| path);
+        self.change("add_classes", json!({ "classes": [{ "name": to, "copy_of": class }] }), take_over)
     }
 
     /// Moves the model to a later version of a library it uses, the moves the versions recorded
@@ -1728,7 +1748,7 @@ impl Workspace {
     /// Removes the class with everything `class_dependents` names, and their connections, in one
     /// change. The window asks first, naming them.
     pub fn remove_class(&mut self, name: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change(json!({ "change": "remove_class", "name": name, "delete_dependents": true }), take_over)
+        self.change("remove_classes", json!({ "names": [name], "delete_dependents": true }), take_over)
     }
 
     /// Makes a class of the instance's tuned values: a class called `name`, derived from the
@@ -1737,30 +1757,38 @@ impl Workspace {
     /// nothing.
     pub fn make_class(&mut self, instance: &str, name: &str, take_over: bool) -> Result<(), Refusal> {
         let found = self.model.instances.iter().find(|candidate| candidate.name == instance).ok_or_else(|| Refusal::Invalid(format!("no instance is called `{instance}`")))?;
-        let mut changes = vec![json!({ "change": "add_class", "name": name, "parent": found.class, "attributes": found.attributes.to_json() })];
-        for attribute in Attribute::ALL.into_iter().filter(|&attribute| found.attributes.is_set(attribute)) {
-            changes.push(json!({ "change": "restore_inheritance", "target": { "instance": instance }, "attribute": attribute.name() }));
-        }
-        changes.push(json!({ "change": "set_class", "name": instance, "class": name }));
-        self.edit(changes, None, take_over)
+        let set: Vec<Attribute> = Attribute::ALL.into_iter().filter(|&attribute| found.attributes.is_set(attribute)).collect();
+        let added = json!({ "name": name, "parent": found.class, "attributes": found.attributes.to_json() });
+        self.together(made_a_class(added, name, vec![instance], &set), take_over)
     }
 
-    /// One change to the open model file, through `edit_model`.
-    fn change(&mut self, change: Value, take_over: bool) -> Result<(), Refusal> {
-        self.edit(vec![change], None, take_over)
-    }
-
-    /// A batch of changes to the open model file, through `edit_model`, refused if the file's
-    /// hash is no longer `expected_hash`.
-    fn edit(&mut self, changes: Vec<Value>, expected_hash: Option<String>, take_over: bool) -> Result<(), Refusal> {
+    /// One call of a change operation on the open model file, `input` without its path.
+    fn change(&mut self, operation: &str, mut input: Value, take_over: bool) -> Result<(), Refusal> {
         let path = self.opened.clone().ok_or(Refusal::NoModel)?;
+        input["path"] = json!(path);
+        self.changing(take_over, |catalogue| catalogue.call(operation, input))
+    }
+
+    /// Several calls of change operations on the open model file as one gesture: one write and one
+    /// step of undo, all of them or none (`Catalogue::call_together`).
+    fn together(&mut self, calls: Vec<Call>, take_over: bool) -> Result<(), Refusal> {
+        let path = self.opened.clone().ok_or(Refusal::NoModel)?;
+        let calls = calls
+            .into_iter()
+            .map(|(operation, mut input)| {
+                input["path"] = json!(path);
+                (operation.to_string(), input)
+            })
+            .collect();
+        self.changing(take_over, |catalogue| catalogue.call_together(&path, calls))
+    }
+
+    /// Makes a change to the open model file by `call`, past an agent's claim with `take_over`,
+    /// keeping the lines a rename couldn't be carried into for the window to say.
+    fn changing(&mut self, take_over: bool, call: impl FnOnce(&Catalogue) -> Result<Value, crabsim_catalogue::OperationError>) -> Result<(), Refusal> {
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
-        let mut input = json!({ "path": path, "changes": changes });
-        if let Some(hash) = expected_hash {
-            input["expected_hash"] = json!(hash);
-        }
         catalogue.set_take_over(take_over);
-        let changed = catalogue.call("edit_model", input);
+        let changed = call(catalogue);
         catalogue.set_take_over(false);
         let changed = changed.map_err(refusal_of)?;
         self.not_renamed = changed["not_renamed"].as_array().into_iter().flatten().filter_map(|line| line["text"].as_str().map(str::to_string)).collect();

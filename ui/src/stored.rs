@@ -203,6 +203,8 @@ pub struct StoredRun {
     /// How many of its observations have ended, failed ones too.
     pub ended: u64,
     pub deterministic: bool,
+    /// A quick run, of a model not validated since its last change (spec issue 353, PR E5).
+    pub quick: bool,
     /// Who started it: an agent, or the user.
     pub agent: String,
     pub started: String,
@@ -265,6 +267,7 @@ impl StoredRun {
             observations: deciding["observations"].as_u64().unwrap_or_default(),
             ended,
             deterministic: deciding["deterministic"] == true,
+            quick: deciding["quick"] == true,
             agent: text(&deciding["agent"]),
             started: text(&deciding["started"]),
             finished: optional(&deciding["finished"]),

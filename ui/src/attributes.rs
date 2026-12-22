@@ -1,7 +1,7 @@
 //! The inspector's fields for an instance's attributes: a model file's value as text to edit, and
 //! the text back as the value a model file writes, checked as far as the field can say. Whatever
-//! the field lets through, the model file's own rules check when `edit_model` saves it. Plain Rust
-//! with no egui types, so it is tested without a window. See spec issue 63.
+//! the field lets through, the model file's own rules check when a change operation saves it. Plain
+//! Rust with no egui types, so it is tested without a window. See spec issue 63.
 
 use crabsim::time::parse_time;
 use crabsim::Side;

@@ -718,3 +718,21 @@ _Avoid_: System prompt (the agent's own, which crabsim never replaces), note
 **Agent profile**:
 A Markdown file naming an agent to start in the chat, the skills and exactly the tools it gets, and its first message. crabsim ships one, "crabsim"; the user's own replace it by name (ADR 0035).
 _Avoid_: Agent (the AI itself), persona
+
+### Testing with a simulated user
+
+**User test**:
+A run in which a simulated user tries to reach a goal through crabsim's window alone, followed by its report. It reviews crabsim from a user's view, and doesn't check that features still work (ADR 0042).
+_Avoid_: Trial (the owner's own recorded modelling work, `docs/trials.md`), UI test
+
+**Simulated user**:
+An agent that plays a person meeting crabsim for the first time. It sees the window's picture and has a mouse, a keyboard and a notebook, and nothing else, so it can't reach the source (ADR 0042).
+_Avoid_: Tester, test agent
+
+**Character**:
+Who a simulated user plays: the engineer, who has simulation experience and can program but knows no particular tool, or the planner, who has never simulated.
+_Avoid_: Persona, role
+
+**Hurdle**:
+Something that stopped, slowed or annoyed a simulated user, noted with a picture as it happens. The thread leading the test repeats those that matter, and only a repeated one counts as confirmed.
+_Avoid_: Finding (what crabsim notes about a run), bug (a hurdle may also be a design that confuses)

@@ -349,7 +349,7 @@ impl Operation for DebugStart {
                     return Err(OperationError::invalid_input("`observation` goes with `run`"));
                 }
                 let (_, text) = crate::model_files::read_file(catalogue, path)?;
-                if let Ok(model) = crate::libraries::load(catalogue, &text) {
+                if let Ok(model) = crate::libraries::load(catalogue, Some(path), &text) {
                     own_code(catalogue, path, &model)?;
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
@@ -375,7 +375,8 @@ impl Operation for DebugStart {
                 if observation == 0 || observation > observations {
                     return Err(OperationError::invalid_input(format!("`{id}` has observations 1 to {observations}, not {observation}")));
                 }
-                let model = crate::libraries::load(catalogue, &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+                crate::libraries::same_drafts(catalogue, catalogue.store()?.connection(), id, &model_path)?;
+                let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
                 own_code(catalogue, &model_path, &model)?;
                 notes.push("The run's model runs with its code as it is in `code/` now.".to_string());
                 let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;

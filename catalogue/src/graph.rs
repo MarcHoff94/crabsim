@@ -61,22 +61,22 @@ pub struct WhichModel {
 }
 
 /// The model's text, and how to name it in a message.
-pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<(String, String), OperationError> {
+pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<(String, String, String), OperationError> {
     match (path, run) {
         (Some(path), None) => {
             let (_, text) = read_file(catalogue, &path)?;
             crate::editing::note_read(catalogue, &path, &text);
-            Ok((format!("`{path}`"), text))
+            Ok((format!("`{path}`"), text, path))
         }
         (None, Some(run)) => {
             let number = run_number(&run)?;
             let store = catalogue.store()?;
-            let text = store
+            let (text, path) = store
                 .connection()
-                .query_row("SELECT model_text FROM runs WHERE number = ?1", [number], |row| row.get::<_, String>(0))
+                .query_row("SELECT model_text, model_path FROM runs WHERE number = ?1", [number], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
                 .optional()?
                 .ok_or_else(|| OperationError::not_found(format!("there is no run `{run}` in the results store")))?;
-            Ok((format!("the model `{run}` ran"), text))
+            Ok((format!("the model `{run}` ran"), text, path))
         }
         _ => Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
     }
@@ -497,8 +497,8 @@ impl Operation for DescribeModel {
     type Output = DescribeModelOutput;
 
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
-        let (_, text) = model_text(catalogue, input.path, input.run)?;
-        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, &text);
+        let (_, text, path) = model_text(catalogue, input.path, input.run)?;
+        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
         Ok(describe(&model, &problems))
     }
 }
@@ -838,6 +838,16 @@ impl Op {
     }
 }
 
+/// The answer, with how many problems the model has when it has any.
+#[derive(Serialize, JsonSchema)]
+pub struct QueryModelAnswer {
+    #[serde(flatten)]
+    pub answer: QueryModelOutput,
+    /// How many problems the model has, which validate_model gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_problems: Option<usize>,
+}
+
 /// The answer, naming its kind in `kind`, as the question did.
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1079,22 +1089,29 @@ pub struct ClassNode {
 
 impl Operation for QueryModel {
     const NAME: &'static str = "query_model";
-    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?, mu_class?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0, and only the routes MUs of mu_class can travel (the Source's MU class when from is a Source) as rules settle them from the model by class, step and destination, giving mu_class and in depends_on_run each step on the routes taken only when a line on the time of day, a state or a figure holds, with its lines, or `code` where user code decides; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin, weighted (ADR 0016), rules or code, with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is refused with them: describe_model sums it up anyway. Pass the names it gives to run_results or compare_runs as `objects`.";
+    const DESCRIPTION: &'static str = "Answers a question about a model's structure, from a file in the models folder (`path`) or the one a run ran (`run`), without reading the whole model. `query` names its kind in `kind`: neighbours {name} gives predecessors and successors; upstream or downstream {name, steps?: unlimited if left out} every instance that can reach it or that it reaches, with distances; paths {from, to, weight?, order?, mu_class?} the shortest route, up to 20 others shortest first, and how many routes there are, counted up to 10,000, none passing an object twice, and with weight {\"attribute\": \"process_time\"} (also interval, starting_mus or capacity, resolved through inheritance, times in seconds) or, for a run's model, {\"figure\": \"working_share\"} (any statistic the results store keeps, the mean over the run's observations) or {\"values\": {\"Mill\": 0.8}} (given by name, none negative, an object left out weighing 0) up to 21 routes by the sum of their objects' weights, smallest first or with order \"largest\" largest first, as for a critical path, each with its total, naming the objects on them that have no value and so weigh 0, and only the routes MUs of mu_class can travel (the Source's MU class when from is a Source) as rules settle them from the model by class, step and destination, giving mu_class and in depends_on_run each step on the routes taken only when a line on the time of day, a state or a figure holds, with its lines, or `code` where user code decides; subgraph_around {name, steps?} the instances within steps (2 by default) following connections either way, and the connections between them, each with its exit, entrance and description; find_instances {name_contains?, class?, description_contains?, conditions?, set_on_instance?} the instances meeting every criterion, the parts of names and descriptions ignoring case, set_on_instance an attribute set on the instance itself rather than inherited, such as conditions [{\"attribute\": \"process_time\", \"op\": \">\", \"value\": \"0:30\"}] with op =, <, >, <= or >=, where class includes derived classes and built-in ones, such as Station; class_tree {class?, instances?} the classes from the built-ins down, or below `class`, with what each sets and how many instances follow it, and with `instances` its own instances by name; distribution {name} how a Source or Station picks the successor for its MU, round_robin, weighted (ADR 0016), rules or code, with its successors in the order it ranks them, each with its place and total, those sharing a place taking MUs in turn. Lists are capped (1,000 instances, 500 in a neighbourhood) and say so. A model with problems is answered from what can be read, with `model_problems`, but for distribution, mix and paths with mu_class. Pass the names it gives to run_results or compare_runs as `objects`.";
     const EFFECT: Effect = Effect::ReadOnly;
     const FIELD_PROSE: bool = false;
     type Input = QueryModelInput;
-    type Output = QueryModelOutput;
+    type Output = QueryModelAnswer;
 
-    fn run(catalogue: &Catalogue, input: QueryModelInput) -> Result<QueryModelOutput, OperationError> {
+    fn run(catalogue: &Catalogue, input: QueryModelInput) -> Result<QueryModelAnswer, OperationError> {
         let run = input.run.clone();
-        let (what, text) = model_text(catalogue, input.path, input.run)?;
-        let model = crate::libraries::load(catalogue, &text).map_err(|problems| {
-            let mut error = OperationError::invalid_model(&what, &problems);
-            error.message += ", so its structure can't be queried: describe_model sums it up anyway";
-            error
-        })?;
+        let (what, text, path) = model_text(catalogue, input.path, input.run)?;
+        // A question about structure is answered from what can be read of a model with problems
+        // (spec issue 353); one that follows MUs by their class needs the model valid.
+        let by_class = matches!(input.query, Query::Distribution { .. } | Query::Mix { .. } | Query::Paths { mu_class: Some(_), .. });
+        let (model, model_problems) = match crate::libraries::load(catalogue, Some(&path), &text) {
+            Ok(model) => (model, None),
+            Err(problems) if !by_class && serde_json::from_str::<serde_json::Value>(&text).is_ok() => (crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text).0, Some(problems.len())),
+            Err(problems) => {
+                let mut error = OperationError::invalid_model(&what, &problems);
+                error.message += if by_class { ", so MUs can't be followed by their class in it: fix it first" } else { ", so its structure can't be queried: describe_model sums it up anyway" };
+                return Err(error);
+            }
+        };
         let graph = Graph::new(&model);
-        match input.query {
+        let answer = (|| match input.query {
             Query::Neighbours { name } => {
                 let at = graph.find(&name, &what)?;
                 Ok(QueryModelOutput::Neighbours {
@@ -1117,7 +1134,8 @@ impl Operation for QueryModel {
                 if start == end {
                     return Err(OperationError::invalid_input("`from` and `to` are the same instance: give two different ones"));
                 }
-                let mu_class = mu_class.or_else(|| model.source_mu_class(start));
+                // A Source's own MU class is followed only in a valid model.
+                let mu_class = mu_class.or_else(|| model_problems.is_none().then(|| model.source_mu_class(start)).flatten());
                 let mut run_steps: HashMap<(usize, usize), Vec<String>> = HashMap::new();
                 let graph = match &mu_class {
                     Some(class) => {
@@ -1222,7 +1240,8 @@ impl Operation for QueryModel {
             }
             Query::Mix { to } => mix(&model, &what, to),
             Query::ClassTree { class, instances } => class_tree(&model, &what, class, instances),
-        }
+        })()?;
+        Ok(QueryModelAnswer { answer, model_problems })
     }
 }
 

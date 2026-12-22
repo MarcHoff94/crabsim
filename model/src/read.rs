@@ -3,6 +3,7 @@
 //! checks that follow don't report it a second time.
 
 use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, escape};
+use crate::form::*;
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
 use crabsim::{Dimensions, Position, SimTime};
@@ -39,68 +40,6 @@ pub(crate) struct Broken {
     pub moves: HashSet<usize>,
 }
 
-const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
-/// An agreed line's fields, and `state` and `question`, which files written before requests held
-/// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
-const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
-/// A request's fields, and `expectations` and `accepted`, which older files have.
-const REQUEST: [&str; 12] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "state", "publish", "use_library", "expectations", "accepted"];
-const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
-const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
-const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
-const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
-const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
-const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-const ATTRIBUTES: [&str; 48] = [
-    "interval",
-    "process_time",
-    "failures",
-    "starting_mus",
-    "capacity",
-    "start",
-    "limit",
-    "mu_attributes",
-    "main",
-    "parts",
-    "parts_time",
-    "unload",
-    "load_time",
-    "unload_time",
-    "places",
-    "load_place",
-    "unload_place",
-    "index_time",
-    "dwelling_time",
-    "exit_strategy",
-    "histogram_bar_width",
-    "stop_freezes_dwelling",
-    "dimensions",
-    "description",
-    "state_notes",
-    "distribution",
-    "mu_class",
-    "mu_values",
-    "length",
-    "width",
-    "booking_point",
-    "path",
-    "speed",
-    "gap",
-    "accumulating",
-    "direction",
-    "min_radius",
-    "max_incline",
-    "work_plan",
-    "detour",
-    "switch_time",
-    "release_time",
-    "turns",
-    "turn_time",
-    "exits",
-    "on_entry",
-    "on_exit",
-    "on_change",
-];
 /// Why an observer in the first form, `{"code": …, "when": […]}`, isn't read: the table it would
 /// be, with its own function on the attributes it watched.
 fn first_form_message(fields: &Map<String, Value>) -> String {
@@ -111,14 +50,6 @@ fn first_form_message(fields: &Map<String, Value>) -> String {
         Value::Object(rows)
     )
 }
-
-/// The kinds of segment a path has (ADR 0024).
-const SEGMENTS: [&str; 4] = ["straight", "arc", "transition", "helix"];
-/// The values a Source can change for the MUs it makes.
-const MU_VALUES: [&str; 4] = ["length", "width", "booking_point", "work_plan"];
-
-/// A library file's fields (ADR 0040, spec issue 339, PR M2).
-const LIBRARY_TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "folders", "classes", "code", "moves"];
 
 /// Reads a library file as far as it can, with every problem in its shape.
 pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>, Broken) {
@@ -337,7 +268,7 @@ impl Reader {
                 .enumerate()
                 .map(|(index, value)| {
                     let pointer = format!("/moves/{index}");
-                    let Some(fields) = self.object(value, &pointer, None, "a move", &["from", "to"]) else {
+                    let Some(fields) = self.object(value, &pointer, None, "a move", &MOVE) else {
                         self.broken.moves.insert(index);
                         return Move::default();
                     };
@@ -448,7 +379,7 @@ impl Reader {
         let (expectations, requests) = convert_older(expectations, requests);
         let mut stages = crate::Stages::default();
         if let Some(value) = fields.get("stages")
-            && let Some(fields) = self.object(value, "/stages", None, "`stages`", &["verification", "validation"]) {
+            && let Some(fields) = self.object(value, "/stages", None, "`stages`", &STAGES) {
                 for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
                     if let Some(value) = fields.get(stage.name()) {
                         let pointer = format!("/stages/{}", stage.name());
@@ -518,6 +449,9 @@ impl Reader {
         }
         if let Some(value) = fields.get("use_library") {
             request.use_library = self.use_library(&format!("{pointer}/use_library"), value, name);
+        }
+        if let Some(value) = fields.get("grant") {
+            request.grant = self.grant(&format!("{pointer}/grant"), value, name);
         }
         match fields.get("thread") {
             None => {}
@@ -596,7 +530,7 @@ impl Reader {
             let version_of = |value: &Value| value.as_u64().filter(|version| (1..=u64::from(u32::MAX)).contains(version)).map(|version| version as u32);
             let (version, at) = match entry {
                 Value::Object(_) if in_model => {
-                    let Some(choice) = self.object(entry, &pointer, None, "a library's entry", &["version", "kept", "uses"]) else { continue };
+                    let Some(choice) = self.object(entry, &pointer, None, "a library's entry", &LIBRARY_USE) else { continue };
                     (choice.get("version").and_then(version_of), format!("{pointer}/version"))
                 }
                 Value::Object(_) => {
@@ -647,18 +581,19 @@ impl Reader {
         (libraries, choices)
     }
 
-    /// What a request asks to publish: a module of its model's own code as a library's version.
+    /// What a request asks to publish as a library's version: a module of its model's own code,
+    /// or without `module` the model's draft of the library (ADR 0040).
     fn publish(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Publish> {
-        let fields = self.object(value, pointer, name, "a publish entry", &["module", "library", "version"])?;
-        let module = fields.get("module").and_then(|value| self.text(value, &format!("{pointer}/module"), name));
+        let fields = self.object(value, pointer, name, "a publish entry", &PUBLISH)?;
+        let module = fields.get("module").map(|value| self.text(value, &format!("{pointer}/module"), name));
         let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
         let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
         match (module, library, version) {
-            (Some(module), Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => {
-                Some(crate::Publish { module, library, version: version as u32 })
+            (module @ (None | Some(Some(_))), Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => {
+                Some(crate::Publish { module: module.flatten(), library, version: version as u32 })
             }
             _ => {
-                self.problem(pointer.to_string(), name, "a publish entry has `module`, the model's own module, `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                self.problem(pointer.to_string(), name, "a publish entry has `library`, a name of lowercase letters, digits and underscores, `version`, a whole number from 1, and `module`, the model's own module, unless it publishes the model's draft of the library");
                 None
             }
         }
@@ -666,13 +601,25 @@ impl Reader {
 
     /// What library version a request asks the model to use.
     fn use_library(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::UseLibrary> {
-        let fields = self.object(value, pointer, name, "a use_library entry", &["library", "version"])?;
+        let fields = self.object(value, pointer, name, "a use_library entry", &USE_LIBRARY)?;
         let library = fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name));
         let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
         match (library, version) {
             (Some(library), Some(version)) if crate::is_library_name(&library) && version >= 1 && version <= u64::from(u32::MAX) => Some(crate::UseLibrary { library, version: version as u32 }),
             _ => {
                 self.problem(pointer.to_string(), name, "a use_library entry has `library`, a name of lowercase letters, digits and underscores, and `version`, a whole number from 1");
+                None
+            }
+        }
+    }
+
+    /// What library a request asks the right to edit.
+    fn grant(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Grant> {
+        let fields = self.object(value, pointer, name, "a grant entry", &GRANT)?;
+        match fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name)) {
+            Some(library) if crate::is_library_name(&library) => Some(crate::Grant { library }),
+            _ => {
+                self.problem(pointer.to_string(), name, "a grant entry has `library`, a name of lowercase letters, digits and underscores");
                 None
             }
         }
@@ -1214,16 +1161,10 @@ impl Reader {
         if kind == "straight" && body.is_number() {
             return self.number_value(body, at, name).map(Segment::straight);
         }
-        let fields: &[&str] = match kind {
-            "straight" => &["length", "rise"],
-            "arc" => &["radius", "angle", "rise"],
-            "transition" => &["length", "to_radius", "rise"],
-            "helix" => &["radius", "turns", "rise"],
-            other => {
-                let guess = crate::suggest::did_you_mean(other, SEGMENTS);
-                self.problem(at.to_owned(), name, format!("unknown segment `{other}`{guess}: a segment is a straight, an arc, a transition or a helix"));
-                return None;
-            }
+        let Some((_, fields)) = SEGMENTS.iter().find(|(known, _)| *known == kind) else {
+            let guess = crate::suggest::did_you_mean(kind, SEGMENTS.map(|(known, _)| known));
+            self.problem(at.to_owned(), name, format!("unknown segment `{kind}`{guess}: a segment is a straight, an arc, a transition or a helix"));
+            return None;
         };
         let what = format!("a {kind}");
         let fields_read = self.object(body, at, name, &what, fields)?;
@@ -1313,7 +1254,7 @@ impl Reader {
 
     /// An MU class's carrier capacity, `{"x": 2, "y": 2, "z": 1}`, each from 1, 1 where left out.
     fn carrier(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::CarrierCapacity> {
-        let fields = self.object(value, pointer, name, "a carrier's capacity", &["x", "y", "z"])?;
+        let fields = self.object(value, pointer, name, "a carrier's capacity", &CARRIER)?;
         let mut ok = true;
         let mut read = |key: &str| match fields.get(key) {
             None => 1,
@@ -1346,7 +1287,7 @@ impl Reader {
                 ok = false;
                 continue;
             }
-            let Some(declaration) = self.object(value, &at, name, "an MU attribute", &["type", "default"]) else {
+            let Some(declaration) = self.object(value, &at, name, "an MU attribute", &MU_ATTRIBUTE) else {
                 ok = false;
                 continue;
             };
@@ -1406,7 +1347,7 @@ impl Reader {
     }
 
     fn choose(&mut self, value: &Value, pointer: &str, name: Option<&str>, what: &str) -> Option<crate::Choose> {
-        let fields = self.object(value, pointer, name, what, &["entrance", "class"])?;
+        let fields = self.object(value, pointer, name, what, &CHOOSE)?;
         self.choice(fields, pointer, name, what)
     }
 
@@ -1422,7 +1363,7 @@ impl Reader {
         let mut ok = true;
         for (index, item) in items.iter().enumerate() {
             let at = format!("{pointer}/{index}");
-            let Some(fields) = self.object(item, &at, name, "a part entry", &["entrance", "class", "count", "process_time", "match"]) else {
+            let Some(fields) = self.object(item, &at, name, "a part entry", &PART) else {
                 ok = false;
                 continue;
             };
@@ -1484,7 +1425,7 @@ impl Reader {
         let mut ok = true;
         for (index, item) in items.iter().enumerate() {
             let at = format!("{pointer}/{index}");
-            let Some(fields) = self.object(item, &at, name, "an unload entry", &["class", "where", "count", "exit"]) else {
+            let Some(fields) = self.object(item, &at, name, "an unload entry", &UNLOAD) else {
                 ok = false;
                 continue;
             };
@@ -1492,7 +1433,7 @@ impl Reader {
                 (Some(class), None) => self.text(class, &format!("{at}/class"), name).map(crate::UnloadChoose::Class),
                 (None, Some(condition)) => {
                     let pointer = format!("{at}/where");
-                    self.object(condition, &pointer, name, "an unload entry's `where`", &["attribute", "equals"]).and_then(|fields| {
+                    self.object(condition, &pointer, name, "an unload entry's `where`", &UNLOAD_WHERE).and_then(|fields| {
                         let attribute = match fields.get("attribute") {
                             Some(attribute) => self.text(attribute, &format!("{pointer}/attribute"), name),
                             None => {
@@ -1562,7 +1503,7 @@ impl Reader {
         let mut ok = true;
         for (index, item) in items.iter().enumerate() {
             let at = format!("{pointer}/{index}");
-            let Some(fields) = self.object(item, &at, name, "a work plan step", &["at", "process_time"]) else {
+            let Some(fields) = self.object(item, &at, name, "a work plan step", &WORK_STEP) else {
                 ok = false;
                 continue;
             };
@@ -1600,7 +1541,7 @@ impl Reader {
         let mut ok = true;
         for (index, item) in items.iter().enumerate() {
             let at = format!("{pointer}/{index}");
-            let Some(fields) = self.object(item, &at, name, "a place", &["process_time"]) else {
+            let Some(fields) = self.object(item, &at, name, "a place", &PLACE) else {
                 ok = false;
                 continue;
             };
@@ -1628,7 +1569,7 @@ impl Reader {
     }
 
     fn position(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Position> {
-        let fields = self.object(value, pointer, name, "a position", &["x", "y", "z"])?;
+        let fields = self.object(value, pointer, name, "a position", &POSITION)?;
         let x = self.number(fields, "x", pointer, name);
         let y = self.number(fields, "y", pointer, name);
         let z = if fields.contains_key("z") { self.number(fields, "z", pointer, name) } else { Some(0.0) };
@@ -1653,7 +1594,7 @@ impl Reader {
         if value.get("rules").is_some() {
             return self.rules_distribution(value, pointer, name);
         }
-        let fields = self.object(value, pointer, name, "a distribution", &["weighted", "by_destination"])?;
+        let fields = self.object(value, pointer, name, "a distribution", &DISTRIBUTION)?;
         if let Some(by_destination) = fields.get("by_destination") {
             let at = format!("{pointer}/by_destination");
             let fields = self.object(by_destination, &at, name, "a distribution by destination", &["then"])?;
@@ -1672,7 +1613,7 @@ impl Reader {
             return None;
         };
         let at = format!("{pointer}/weighted");
-        let fields = self.object(weighted, &at, name, "a weighted distribution", &["by", "order", "rank", "drains"])?;
+        let fields = self.object(weighted, &at, name, "a weighted distribution", &WEIGHTED)?;
         let by = match fields.get("by").map(|by| by.as_str()) {
             None => {
                 self.problem(at.clone(), name, "`by` is missing: weigh by process_time, interval, starting_mus or capacity");
@@ -1727,7 +1668,7 @@ impl Reader {
     /// no parameters. Whether the module has the function, and the values fit its parameters, is
     /// checked against the code (`Model::code_problems`).
     fn code_call(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::CodeCall> {
-        let fields = self.object(value, pointer, name, "a call of code", &["function", "with"])?;
+        let fields = self.object(value, pointer, name, "a call of code", &CODE_CALL)?;
         let function = match fields.get("function") {
             None => {
                 self.problem(pointer.to_owned(), name, "`function` is missing: name the code's function as \"<module>.<function>\"");
@@ -1753,7 +1694,7 @@ impl Reader {
     /// `{"code": {…}, "at": ["front", "booking_point", "rear"]}`, `at` optional and the booking
     /// point alone by default.
     fn code_hook(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::CodeHook> {
-        let fields = self.object(value, pointer, name, "a hook", &["code", "at"])?;
+        let fields = self.object(value, pointer, name, "a hook", &CODE_HOOK)?;
         let code = match fields.get("code") {
             None => {
                 self.problem(pointer.to_owned(), name, "`code` is missing: a hook is {\"code\": {\"function\": \"<module>.<function>\"}}");
@@ -1817,7 +1758,7 @@ impl Reader {
     /// `{"code": {…}, "default": <strategy>, "asked_on_entry": "booking_point"}`, the last two
     /// optional.
     fn code_distribution(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<DistributionStrategy> {
-        let fields = self.object(value, pointer, name, "a distribution by code", &["code", "default", "asked_on_entry"])?;
+        let fields = self.object(value, pointer, name, "a distribution by code", &CODE_DISTRIBUTION)?;
         let code = self.code_call(fields.get("code").expect("looked for"), &format!("{pointer}/code"), name);
         let default = match fields.get("default") {
             None => Some(DistributionStrategy::RoundRobin),
@@ -1845,7 +1786,7 @@ impl Reader {
     /// `{"rules": ["when … then …", …], "default": …}` (ADR 0030): each line read, its names
     /// checked against the model by `Model::rule_problems`.
     fn rules_distribution(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<DistributionStrategy> {
-        let fields = self.object(value, pointer, name, "a distribution by rules", &["rules", "default"])?;
+        let fields = self.object(value, pointer, name, "a distribution by rules", &RULES)?;
         let at = format!("{pointer}/rules");
         let lines = match fields.get("rules") {
             Some(Value::Array(lines)) if !lines.is_empty() => {
@@ -1881,7 +1822,7 @@ impl Reader {
     /// (ADR 0030): each line read, its names checked against the model by `Model::rule_problems`,
     /// and the Station's own time, which a line's `default` and no line holding fall back on.
     fn process_time_rules(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<(Vec<String>, SimTime)> {
-        let fields = self.object(value, pointer, name, "a process time by rules", &["rules", "default"])?;
+        let fields = self.object(value, pointer, name, "a process time by rules", &RULES)?;
         let at = format!("{pointer}/rules");
         let lines = match fields.get("rules") {
             Some(Value::Array(lines)) if !lines.is_empty() => {
@@ -1913,12 +1854,12 @@ impl Reader {
     /// `{"before_init": {"code": {…}}, "after_init": …, "before_reset": …, "after_reset": …}`.
     fn model_hooks(&mut self, value: &Value) -> crate::ModelHooks {
         let mut hooks = crate::ModelHooks::default();
-        let Some(fields) = self.object(value, "/hooks", None, "the model's hooks", &["before_init", "after_init", "before_reset", "after_reset"]) else {
+        let Some(fields) = self.object(value, "/hooks", None, "the model's hooks", &HOOKS) else {
             return hooks;
         };
         for (key, hook) in fields {
             let pointer = format!("/hooks/{key}");
-            let Some(hook_fields) = self.object(hook, &pointer, None, "a hook", &["code"]) else { continue };
+            let Some(hook_fields) = self.object(hook, &pointer, None, "a hook", &LIFECYCLE_HOOK) else { continue };
             let Some(code) = hook_fields.get("code") else {
                 self.problem(pointer, None, "`code` is missing: a hook is {\"code\": {\"function\": \"<module>.<function>\"}}");
                 continue;
@@ -1962,7 +1903,7 @@ impl Reader {
     }
 
     fn dimensions(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Dimensions> {
-        let fields = self.object(value, pointer, name, "dimensions", &["length", "width", "height", "rotation_degrees"])?;
+        let fields = self.object(value, pointer, name, "dimensions", &DIMENSIONS)?;
         let length = self.number(fields, "length", pointer, name);
         let width = self.number(fields, "width", pointer, name);
         let height = self.number(fields, "height", pointer, name);
@@ -1989,7 +1930,7 @@ impl Reader {
 
     fn failures(&mut self, value: &Value, pointer: &str, name: Option<&str>, named: bool) -> Option<Failures> {
         let known: &[&str] =
-            if named { &["name", "stream", "time_basis", "availability", "repair_time", "time_between_failures"] } else { &["availability", "repair_time"] };
+            if named { &FAILURES } else { &["availability", "repair_time"] };
         let fields = self.object(value, pointer, name, "failures", known)?;
         let profile_name = if named {
             match fields.get("name") {

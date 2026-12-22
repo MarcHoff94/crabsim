@@ -327,6 +327,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("wait_for_answer", json!({ "path": "line.json" })),
         ("take_answers", json!({ "path": "line.json", "agent": "claude-code" })),
         ("get_library", json!({ "path": "line.json", "library": "crabsim" })),
+        ("use_library", json!({ "path": "line.json", "library": "robots", "version": 1 })),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);
@@ -714,6 +715,8 @@ fn the_repositorys_own_models_folder_opens_but_the_repository_doesnt() {
 #[test]
 fn crabsims_own_folder_is_refused_even_before_it_exists() {
     let setup = Setup::new("no-own-folder-yet");
+    // Opening marks a new folder as read in (ADR 0040), so crabsim's folder is taken away again.
+    std::fs::remove_dir_all(setup.folder.join(".crabsim")).unwrap();
     let error = setup.err("write_model", json!({ "path": ".crabsim/results.json", "text": SMALL }));
     assert_eq!(error["kind"], "outside_models_folder");
     assert!(!setup.folder.join(".crabsim").exists());

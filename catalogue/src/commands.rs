@@ -1438,7 +1438,9 @@ fn commands_of_draft(text: &str) -> String {
 /// `run_commands` on the line `commands`.
 fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> Result<RunCommandsOutput, OperationError> {
     let (_, text) = read_file(catalogue, &input.path)?;
-    let model = crate::libraries::load(catalogue, &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
+    // A file with problems is read as far as it can be (spec issue 353), the changes then
+    // leaving no new problem.
+    let model = crate::edit::start_of(catalogue, &input.path, &text, "run_commands")?.read;
     let macros = crate::macros::Held::open(catalogue)?.macros.iter().map(|r#macro| (r#macro.name.clone(), r#macro.commands.clone())).collect();
     let context = Context { selected: input.selected, at: input.at.map(|[x, y]| (x, y)), macros };
     let planned = match parse(commands, &model, &context).map_err(OperationError::invalid_input)? {

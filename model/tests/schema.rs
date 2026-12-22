@@ -10,6 +10,9 @@ use crabsim_model::schema::{schema, schema_text};
 use crabsim_model::{load, Attribute};
 use serde_json::{json, Value};
 
+mod common;
+use common::valid_files;
+
 const SCHEMA_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../models/model-file.schema.json");
 
 fn validator() -> jsonschema::Validator {
@@ -18,132 +21,6 @@ fn validator() -> jsonschema::Validator {
 
 fn passes_schema(file: &Value) -> bool {
     validator().is_valid(file)
-}
-
-/// Files the reader accepts, covering every field and every kind of value.
-fn valid_files() -> Vec<Value> {
-    let demo: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../models/demo.json")).unwrap()).unwrap();
-    let everything = json!({
-        "$schema": "https://example.com/model-file.schema.json",
-        "format_version": 3,
-        "description": "every field there is",
-        "classes": [
-            { "name": "Mill", "parent": "Station", "attributes": {
-                "process_time": "1:30",
-                "failures": { "availability": 0.9, "repair_time": { "erlang": { "mean": "2d 06:00:00", "k": 3 } } },
-                "starting_mus": 1,
-                "dimensions": { "length": 2.5, "width": 1, "height": 1.5, "rotation_degrees": 90 },
-                "description": "a mill",
-                "distribution": { "weighted": { "by": "process_time", "order": "largest", "rank": "successor", "drains": ["Out"] } } } },
-            { "name": "Shaky mill", "parent": "Mill", "attributes": {
-                "failures": { "availability": 0.5, "repair_time": { "uniform": { "min": "10", "max": "0:00:20.5" } } } } },
-            { "name": "Odd mill", "parent": "Mill", "attributes": {
-                "failures": { "availability": 0.99, "repair_time": { "normal": { "mean": "1:00", "std": "0" } } } } },
-            { "name": "Steady mill", "parent": "Mill", "attributes": {
-                "failures": { "availability": 0.8, "repair_time": { "constant": "3d" } } } },
-            { "name": "Worn mill", "parent": "Mill", "attributes": { "failures": [
-                { "name": "Shaped", "availability": 0.9, "repair_time": { "exponential": { "mean": "1:00" } }, "time_between_failures": "constant" },
-                { "name": "Phased", "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 2 } } },
-                { "name": "Default", "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": "exponential" },
-                { "name": "Given", "repair_time": { "constant": "1:00" }, "time_between_failures": { "normal": { "mean": "8h", "std": "1h" } } },
-                { "name": "Given exponential", "repair_time": { "constant": "1:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } }
-            ] } },
-            { "name": "Store", "parent": "Buffer", "attributes": { "capacity": 4, "dwelling_time": "0:30", "exit_strategy": "last_in_first_out", "starting_mus": 3,
-                "state_notes": { "holding": "cooling down" } } },
-            { "name": "Open store", "parent": "Store", "attributes": { "capacity": "unlimited", "exit_strategy": "first_in_first_out" } },
-            { "name": "MU", "attributes": { "width": 0.5 } },
-            { "name": "Pallet", "parent": "MU", "attributes": { "length": 1.2, "width": 0.8, "booking_point": 0, "description": "a pallet" } },
-        ],
-        "instances": [
-            { "name": "In", "class": "Source", "position": { "x": -1.5, "y": 2, "z": 0.5 }, "attributes": { "interval": "0", "distribution": { "weighted": { "by": "interval" } }, "mu_class": "Pallet", "mu_values": { "length": 1.4, "booking_point": 1 } } },
-            { "name": "Plain", "class": "Station", "attributes": { "distribution": "round_robin" } },
-            { "name": "A", "class": "Mill" },
-            { "name": "B", "class": "Shaky mill", "attributes": { "starting_mus": 0 } },
-            { "name": "C", "class": "Odd mill" },
-            { "name": "D", "class": "Steady mill" },
-            { "name": "S", "class": "Store" },
-            { "name": "Out", "class": "Drain", "attributes": { "description": "the end" } },
-            { "name": "Yard", "class": "Open store", "attributes": { "capacity": -1 } },
-            { "name": "Belt", "class": "Conveyor", "attributes": { "path": [{ "straight": 6 }, { "straight": { "length": 1.5, "rise": 0.25 } }, { "transition": { "length": 1, "to_radius": 2 } },
-                { "arc": { "radius": 2, "angle": -90, "rise": 0.1 } }, { "transition": { "length": 1, "to_radius": "straight" } }, { "helix": { "radius": 1.5, "turns": -1.5, "rise": -1 } }],
-                "width": 0.8, "speed": 0.75, "gap": 0.05, "direction": "backward", "min_radius": 1, "max_incline": 25,
-                "state_notes": { "blocked": "the end waits" } } },
-        ],
-        "connections": [
-            { "from": "In", "to": "A", "exit": 1, "entrance": 1 },
-            { "from": "In", "to": "B", "exit": 2, "entrance": 1, "description": "the long way" },
-            { "from": "In", "to": "C", "exit": 3, "entrance": 1 },
-            { "from": "In", "to": "D", "exit": 4, "entrance": 1 },
-            { "from": "A", "to": "S", "exit": 1, "entrance": 4 },
-            { "from": "B", "to": "S", "exit": 1, "entrance": 3 },
-            { "from": "C", "to": "S", "exit": 1, "entrance": 2 },
-            { "from": "D", "to": "S", "exit": 1, "entrance": 1 },
-            { "from": "S", "to": "Belt", "exit": 1, "entrance": 1 },
-            { "from": "Belt", "to": "Out", "exit": 1, "entrance": 1 },
-        ],
-    });
-    let mut everything = everything;
-    everything["stages"] = json!({ "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } });
-    everything["requests"] = json!([
-        { "id": "r1", "words": "keep the mills busy", "agent": "claude-code", "restatement": "every Mill working at least half the time",
-          "drafts": [{ "id": "busy", "text": "every Mill.working_share since start >= 50%", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 }],
-          "thread": [{ "at": "2026-11-28T10:00:00Z", "by": "user", "answer": "accept" }], "state": "accepted" },
-        { "id": "r2", "reason": "the Store fills", "agent": "claude-code",
-          "drafts": [{ "id": "store", "text": "S.mus always <= 4", "stage": "validation", "replaces": "busy" }, { "removes": "out" }],
-          "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "less" }, { "at": "2026-11-28T11:05:00Z", "by": "claude-code", "comment": "changed store" }] },
-        { "id": "r3", "words": "faster", "state": "declined", "thread": [{ "at": "2026-11-28T12:00:00Z", "by": "user", "answer": "decline", "comment": "not now" }] },
-        { "id": "r4", "reason": "share the routing", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 1 } },
-        { "id": "r5", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } }
-    ]);
-    everything["expectations"] = json!([
-        { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },
-        { "id": "out", "text": "Out.throughput_per_hour since start = 100/h ± 3%", "stage": "validation", "source": "MES" },
-        { "id": "pallets-only", "text": "S.entering_mu.class in Pallet, MU" },
-        { "id": "no-mu", "text": "Belt.entering_mu.class != MU" },
-        { "id": "quick", "text": "Out.entering_mu.lead_time_s <= 1h" },
-        { "id": "older", "text": "every Mill.class always in Pallet" }
-    ]);
-    // A file of the older version, whose lines each had a state and whose requests listed them.
-    let older = json!({
-        "format_version": 2,
-        "instances": [{ "name": "In", "class": "Source", "attributes": { "interval": "10" } }, { "name": "Out", "class": "Drain" }],
-        "connections": [{ "from": "In", "to": "Out", "exit": 1, "entrance": 1 }],
-        "requests": [{ "id": "r1", "words": "ship", "restatement": "one at least", "expectations": ["out", "more"], "accepted": true, "state": "built" }, { "id": "r2", "words": "more", "state": "open" }],
-        "expectations": [
-            { "id": "out", "text": "Out.mus_in since start >= 1", "state": "accepted" },
-            { "id": "more", "text": "Out.mus_in since start >= 2", "state": "questioned", "question": "why?" },
-            { "id": "most", "text": "Out.mus_in since start >= 3", "state": "proposed" }
-        ]
-    });
-    let cross: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../models/cross-line.json")).unwrap()).unwrap();
-    let mut code: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../code-examples/routing/every-nth.json")).unwrap()).unwrap();
-    code["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "0:30" } }, "at": ["front", "rear"] });
-    code["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "routing.shortest_queue" } });
-    code["instances"][3]["attributes"]["distribution"] = json!({ "code": { "function": "routing.shortest_queue" }, "default": { "weighted": { "by": "process_time" } }, "asked_on_entry": "booking_point" });
-    code["hooks"]["before_reset"] = json!({ "code": { "function": "routing.report", "with": { "drain": "Drain", "every": "1:00" } } });
-    code["classes"] = json!([{ "name": "Press", "parent": "Station", "attributes": { "on_change": { "failed": { "function": "routing.watch", "with": {} }, "state": { "function": "lines.react" } } } }]);
-    code["instances"][2]["class"] = json!("Press");
-    code["instances"][2]["attributes"]["on_change"] = json!({ "failed": "off", "busy": { "function": "routing.watch" } });
-    // Classes in folders, named by their paths, and a folder kept empty (ADR 0040).
-    let folders = json!({
-        "format_version": 3,
-        "classes": [
-            { "name": "Parts/Frames/Frame", "parent": "MU" },
-            { "name": "Welding/Spot welding", "parent": "Station", "attributes": { "process_time": { "rules": ["when class = Parts/Frames/Frame then 30s"], "default": "20" } } },
-            { "name": "Welding/Station", "parent": "Station" }
-        ],
-        "folders": ["Welding/Robots"],
-        "instances": [
-            { "name": "In", "class": "Source", "attributes": { "interval": "60", "mu_class": "Parts/Frames/Frame" } },
-            { "name": "Weld 1", "class": "Welding/Spot welding" },
-            { "name": "Out", "class": "Drain" }
-        ],
-        "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Out", "exit": 1, "entrance": 1 }],
-        "expectations": [{ "id": "busy", "text": "every Welding/Spot welding.working_share since start <= 100%" }],
-        // Where versions of a library meet, the choices (ADR 0040, PR M4).
-        "libraries": { "conveyors": { "version": 4, "kept": [3] }, "robots": { "version": 2, "uses": { "conveyors": 4 } }, "paint": 1 }
-    });
-    vec![demo, everything, cross, code, older, folders]
 }
 
 // ---------- The committed file ----------

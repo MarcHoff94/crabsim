@@ -1,7 +1,7 @@
 //! The code window's logic (spec issue 339, F2): lines, folds, go to line, build problems at their
 //! lines, the editor command and the listing, without a window.
 
-use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
+use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
 use serde_json::json;
 use std::path::Path;
 
@@ -189,12 +189,21 @@ fn the_listing_names_each_modules_files_lib_rs_first_and_where_they_are() {
     ]});
     let listed = Listed::from_answer(&answer);
     assert_eq!(listed[0].files(), vec!["src/lib.rs", "src/a.rs", "Cargo.toml"]);
-    assert_eq!(listed.iter().map(Listed::heading).collect::<Vec<_>>(), vec!["seat_marriage", "routing (shared)", "sorting v2"]);
+    assert_eq!(listed.iter().map(|module| (module.module.as_str(), module.own, module.version)).collect::<Vec<_>>(), vec![("seat_marriage", true, None), ("routing", false, None), ("sorting", false, Some(2))]);
     let own = listed[0].key("src/lib.rs");
     assert_eq!(own.relative_path(Some("plant/line.json")).as_deref(), Some("code/models/plant/line/seat_marriage/src/lib.rs"));
     assert_eq!(own.relative_path(None), None);
     assert_eq!(listed[1].key("src/lib.rs").relative_path(None).as_deref(), Some("code/routing/src/lib.rs"));
     assert_eq!(listed[2].key("src/lib.rs").relative_path(None).as_deref(), Some("code/lib/sorting/v2/src/lib.rs"));
+    // A library a model uses has its code in the models folder's copy of it.
+    let root = std::env::temp_dir().join(format!("crabsim-ui-library-code-{}", std::process::id()));
+    let version = root.join("libraries/sorting/v2");
+    std::fs::create_dir_all(&version).unwrap();
+    let sorting = listed[2].key("src/lib.rs");
+    assert_eq!(path_on_disk(&root, &sorting, None), Some(root.join("code/lib/sorting/v2/src/lib.rs")), "a code library of phase 4 until it is read in");
+    std::fs::write(version.join("library.json"), "{}").unwrap();
+    assert_eq!(path_on_disk(&root, &sorting, None), Some(version.join("sorting/src/lib.rs")));
+    std::fs::remove_dir_all(&root).unwrap();
     assert!(own.buildable() && !listed[1].key("src/lib.rs").buildable());
     assert_eq!((own.name(), own.place().as_str()), ("lib.rs", "seat_marriage/src/lib.rs"));
 }
@@ -250,10 +259,10 @@ mod through_the_catalogue {
     fn the_window_lists_the_models_own_code_first_and_reads_a_whole_file_past_one_reading() {
         let folder = folder("listing");
         let mut workspace = Workspace::open(&folder.0);
-        assert!(workspace.open_model("line.json"), "{:?}", workspace.problems());
+        assert!(workspace.open_model("line.json"), "{:?}", workspace.take_unread());
+        assert_eq!(workspace.flaws(), None);
         let listed = workspace.code_listing().unwrap();
-        let headings: Vec<String> = listed.iter().map(|module| module.heading()).collect();
-        assert_eq!(headings, vec!["marry".to_string(), "routing (shared)".to_string()]);
+        assert_eq!(listed.iter().map(|module| (module.module.as_str(), module.own)).collect::<Vec<_>>(), vec![("marry", true), ("routing", false)]);
         assert_eq!(listed[0].files(), vec!["src/lib.rs", "Cargo.toml"]);
         let key = listed[0].key("src/lib.rs");
         let text = workspace.code_text(&key).unwrap();

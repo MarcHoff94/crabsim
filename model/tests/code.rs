@@ -146,12 +146,16 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     file["libraries"] = json!({ "sorting": 2, "routing_v": 1 });
     file["requests"] = json!([
         { "id": "r1", "reason": "share it", "agent": "claude-code", "publish": { "module": "routing", "library": "sorting", "version": 3 } },
-        { "id": "r2", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } }
+        { "id": "r2", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4 } },
+        { "id": "r3", "reason": "faster belts", "agent": "claude-code", "grant": { "library": "conveyors" } },
+        { "id": "r4", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } }
     ]);
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.library_version("sorting"), Some(2));
-    assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: "routing".into(), library: "sorting".into(), version: 3 }));
+    assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: Some("routing".into()), library: "sorting".into(), version: 3 }));
     assert_eq!(model.requests[1].use_library, Some(crabsim_model::UseLibrary { library: "conveyors".into(), version: 4 }));
+    assert_eq!(model.requests[2].grant, Some(crabsim_model::Grant { library: "conveyors".into() }));
+    assert_eq!(model.requests[3].publish, Some(crabsim_model::Publish { module: None, library: "conveyors".into(), version: 5 }), "a draft's publishing names no module");
     let saved = model.save();
     assert_eq!(load(&saved).unwrap(), model);
     assert!(saved.contains("\"libraries\""), "{saved}");
@@ -159,8 +163,10 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     file["libraries"] = json!({ "Sorting": 1, "fine": 0 });
     file["requests"][0]["publish"]["version"] = json!(0);
     file["requests"][1]["use_library"]["version"] = json!(0);
+    file["requests"][2]["grant"]["library"] = json!("Conveyors");
     let problems = messages(&load(&file.to_string()).unwrap_err());
-    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert_eq!(problems.len(), 5, "{problems:?}");
+    assert!(problems.iter().any(|problem| problem.contains("a grant entry has")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("a use_library entry has")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("`Sorting` isn't a library's name")), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.contains("library `fine` needs the version")), "{problems:?}");
@@ -170,9 +176,16 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     file["libraries"] = json!({ "sorting": 2 });
     file["requests"][0]["publish"]["version"] = json!(3);
     file["requests"][1]["use_library"] = json!({ "library": "Conveyors", "version": 4 });
+    file["requests"][2]["grant"]["library"] = json!("conveyors");
     let problems = messages(&load(&file.to_string()).unwrap_err());
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("a use_library entry has"), "{problems:?}");
+
+    // A mistyped module is refused, never read as publishing the draft.
+    file["requests"][1]["use_library"]["library"] = json!("conveyors");
+    file["requests"][3]["publish"]["module"] = json!(3);
+    let problems = messages(&load(&file.to_string()).unwrap_err());
+    assert!(!problems.is_empty() && problems.iter().all(|problem| problem.contains("publish") || problem.contains("text")), "{problems:?}");
 }
 
 #[test]

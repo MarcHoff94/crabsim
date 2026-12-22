@@ -67,11 +67,38 @@ pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path:
 }
 
 /// A model's problems, and its warnings when it has none.
-fn problems_and_warnings(catalogue: &Catalogue, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
-    match crate::libraries::load(catalogue, text) {
-        Ok(model) => (Vec::new(), model.warnings().iter().map(ModelProblem::from).collect()),
+fn problems_and_warnings(catalogue: &Catalogue, path: Option<&str>, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
+    match crate::libraries::load(catalogue, path, text) {
+        Ok(model) => {
+            // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions
+            // they don't have and parameters that don't fit, as a run would refuse them.
+            let code = code_problems(catalogue, path, &model);
+            let warnings = if code.is_empty() { model.warnings().iter().map(ModelProblem::from).collect() } else { Vec::new() };
+            (code, warnings)
+        }
         Err(problems) => (problems.iter().map(ModelProblem::from).collect(), Vec::new()),
     }
+}
+
+/// The problems of the model file at `path` holding `text`, its code's included, as validate_model
+/// gives them, without working out warnings: list_models counts them so (spec issue 353).
+pub(crate) fn problems_of(catalogue: &Catalogue, path: &str, text: &str) -> Vec<ModelProblem> {
+    match crate::libraries::load(catalogue, Some(path), text) {
+        Ok(model) => code_problems(catalogue, Some(path), &model),
+        Err(problems) => problems.iter().map(ModelProblem::from).collect(),
+    }
+}
+
+/// The problems of a valid model's code: modules that can't be loaded, functions they don't have
+/// and parameters that don't fit.
+fn code_problems(catalogue: &Catalogue, path: Option<&str>, model: &crabsim_model::Model) -> Vec<ModelProblem> {
+    if !model.has_code() && model.libraries.is_empty() {
+        return Vec::new();
+    }
+    let (library, mut found) = model.load_code(catalogue.folder().root(), path);
+    let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
+    found.extend(more);
+    found.iter().map(ModelProblem::from).collect()
 }
 
 // --- validate_model ---
@@ -127,19 +154,7 @@ impl Operation for ValidateModel {
             (None, Some(text)) => (text, None),
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
-        let (mut problems, warnings) = problems_and_warnings(catalogue, &text);
-        // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions they
-        // don't have and parameters that don't fit, as a run would refuse them.
-        if problems.is_empty()
-            && let Ok(model) = crate::libraries::load(catalogue, &text)
-            && (model.has_code() || !model.libraries.is_empty())
-        {
-            let (library, mut found) = model.load_code(catalogue.folder().root(), checked_path.as_deref());
-            let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
-            found.extend(more);
-            problems.extend(found.iter().map(ModelProblem::from));
-        }
-        let warnings = if problems.is_empty() { warnings } else { Vec::new() };
+        let (problems, warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
     }
 }
@@ -153,6 +168,16 @@ pub struct ListModels;
 pub struct ListModelsInput {
     /// A subfolder of the models folder to list, such as `plant`. Left out, the whole folder.
     pub folder: Option<String>,
+    /// Also count each one's problems.
+    #[serde(default)]
+    pub with_problems: bool,
+}
+
+// How many problems a model file has.
+#[derive(Serialize, JsonSchema)]
+pub struct ProblemCount {
+    pub path: String,
+    pub problems: usize,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -160,6 +185,9 @@ pub struct ListModelsOutput {
     /// The paths of the model files, relative to the models folder, sorted, including those in
     /// subfolders.
     pub models: Vec<String>,
+    /// With `with_problems`: each model's count, in the same order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<ProblemCount>>,
 }
 
 impl Operation for ListModels {
@@ -177,7 +205,17 @@ impl Operation for ListModels {
         if !start.is_dir() {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
-        Ok(ListModelsOutput { models: model_paths(catalogue, start)? })
+        let models = model_paths(catalogue, start)?;
+        let problems = input.with_problems.then(|| {
+            models
+                .iter()
+                .map(|path| {
+                    let text = catalogue.folder().model_file(path).ok().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+                    ProblemCount { path: path.clone(), problems: problems_of(catalogue, path, &text).len() }
+                })
+                .collect()
+        });
+        Ok(ListModelsOutput { models, problems })
     }
 }
 
@@ -258,7 +296,7 @@ impl Operation for ReadModel {
         let (_, text) = read_file(catalogue, &input.path)?;
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         crate::editing::note_read(catalogue, &input.path, &text);
-        let model_hash = crate::edit::model_hash(catalogue, &text);
+        let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
         Ok(ReadModelOutput { file_hash: crate::edit::hash(&text), model_hash, changed_outside, path: input.path, text })
     }
 }
@@ -344,7 +382,7 @@ impl Operation for WriteModel {
             Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
             None => given.value.clone(),
         };
-        let (text, saved, problems) = match crate::libraries::load(catalogue, &text) {
+        let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
             Err(problems) => (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect()),
         };
@@ -361,7 +399,7 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
+        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), &text).0);
         Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
     }
 }
@@ -446,11 +484,14 @@ pub struct CopyModelOutput {
     /// and the agent holding the source's claim copy it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code_copied: bool,
+    /// The libraries whose drafts were copied with it, so the copy runs on them too (ADR 0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_copied: Vec<String>,
 }
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -481,16 +522,19 @@ impl Operation for CopyModel {
         if recorded {
             editing.record_at(copy.clone(), &text);
         }
-        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, &text).0);
+        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         crate::history::forget(catalogue, &input.to);
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
         let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
         let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
-        let code_copied = code_folder.is_dir() && !target_folder.exists() && crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
         if code_copied {
             crate::code_files::copy_folder(catalogue, &mut editing, &input.from, &input.to)?;
         }
-        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied })
+        // So are its library drafts, which the same people read.
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &input.from, &input.to)? } else { Vec::new() };
+        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied, drafts_copied })
     }
 }
 

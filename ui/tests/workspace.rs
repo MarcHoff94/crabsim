@@ -183,7 +183,7 @@ fn opening_a_model_builds_it_with_its_names_and_positions() {
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("placed.json"));
     assert_eq!(workspace.opened(), Some("placed.json"));
-    assert_eq!(workspace.problems(), None);
+    assert_eq!(workspace.flaws(), None);
     let model = workspace.description();
     assert_eq!(model.object_count(), 3);
     assert_eq!(model.kind(id_of(model, "Work")), ObjectKind::Station);
@@ -251,21 +251,19 @@ fn moving_one_instance_of_a_model_laid_out_by_the_window_keeps_the_others_where_
 // ---------- A model with problems ----------
 
 #[test]
-fn a_model_with_problems_shows_them_and_the_open_model_stays() {
+fn a_model_with_problems_opens_with_them() {
     let folder = folder("problems");
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("placed.json"));
-    assert!(!workspace.open_model("plant/broken.json"));
-    assert_eq!(workspace.opened(), Some("placed.json"), "the model open before stays open");
-    assert_eq!(workspace.description().object_count(), 3);
-    let report = workspace.problems().expect("the problems are shown");
-    assert_eq!(report.path, "plant/broken.json");
-    assert_eq!(report.problems.len(), 3);
-    assert!(report.problems.iter().any(|problem| problem.contains("Nowhere")), "{:?}", report.problems);
-    assert!(report.summary.iter().any(|line| line.contains("2 instances")), "describe_model's summary: {:?}", report.summary);
+    assert!(workspace.open_model("plant/broken.json"));
+    assert_eq!(workspace.opened(), Some("plant/broken.json"));
+    assert_eq!(workspace.description().object_count(), 2, "both its instances are drawn");
+    let flaws = workspace.flaws().expect("it has problems");
+    assert_eq!(flaws.issues.len(), 3);
+    assert!(flaws.issues.iter().any(|issue| issue.message.contains("Nowhere")), "{:?}", flaws.issues);
 
     assert!(workspace.open_model("placed.json"));
-    assert_eq!(workspace.problems(), None, "opening a model that runs puts the problems away");
+    assert_eq!(workspace.flaws(), None);
 }
 
 // ---------- A second window ----------

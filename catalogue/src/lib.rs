@@ -60,7 +60,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
-pub use crate::libraries::{installed_root as installed_libraries, BUILT_IN_LIBRARY};
+pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
 pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,
@@ -421,6 +421,13 @@ impl Catalogue {
         &self.home
     }
 
+    /// Where the model at `path` finds the libraries it uses (ADR 0040): its library drafts, the
+    /// folder's own copies, then those installed in crabsim's home, for a front-end that reads a
+    /// model itself. Without a path, the copies and the installed ones.
+    pub fn library_places(&self, path: Option<&str>) -> crabsim_model::LibraryPlaces {
+        libraries::places_for(self, path)
+    }
+
     /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
     /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {
@@ -467,6 +474,8 @@ impl Catalogue {
             _ => None,
         };
         let folder = ModelsFolder::open(&settings.models)?;
+        // A folder crabsim opened before has its phase 4 code read in as libraries, once.
+        let older = folder.crabsim_folder().is_dir();
         let user_lock = if settings.source == Source::Ui { Some(hold_folder(&folder)?) } else { None };
         if let Some(name) = &agent_name {
             let _ = std::fs::create_dir_all(folder.drafts_folder(name));
@@ -479,7 +488,7 @@ impl Catalogue {
         });
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
         let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
-        Ok(Catalogue {
+        let catalogue = Catalogue {
             folder,
             source: settings.source,
             store: Mutex::new(None),
@@ -498,7 +507,9 @@ impl Catalogue {
             debug: Mutex::new(None),
             home: settings.home.unwrap_or_else(default_home),
             fetch: Mutex::new(std::sync::Arc::new(rust::Https::default())),
-        })
+        };
+        libraries::read_in(&catalogue, older);
+        Ok(catalogue)
     }
 
     /// Every operation, with its description and schemas, without a models folder, as

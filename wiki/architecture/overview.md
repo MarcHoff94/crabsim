@@ -127,7 +127,8 @@ src/
 model/src/
   lib.rs              Model, Instance, Attributes, Problem, load
   read.rs · check.rs  reading the JSON, then checking what it means
-  write.rs · build.rs canonical saving, building a ModelDescription
+  write.rs · form.rs  canonical saving, and the one order of the keys
+  build.rs · sketch.rs  building a ModelDescription, and a drawing of a model with problems
   warn.rs · overlap.rs · bounds.rs  warnings, overlapping objects, what can't be met
   path.rs             a conveyor's path
   rules.rs · code.rs  rule lines and code hooks in a file

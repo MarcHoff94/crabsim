@@ -67,6 +67,10 @@ pub struct CodeModule {
     /// A library's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
+    /// The model's draft of that library, started from `version`: the code operations change it
+    /// with `library`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     /// The SHA-256 of its `.wasm`, as runs record it, unless it can't be loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
@@ -138,9 +142,10 @@ impl Operation for GetCode {
             Some(path) => used_libraries(catalogue, path)?,
             None => Vec::new(),
         };
-        // Without the claim, an agent reads only a library the model uses, which is everyone's.
+        // Without the claim, an agent reads only a library the model uses, which is everyone's,
+        // and not the model's draft of one, which is the model's own (ADR 0040).
         if let Some(error) = not_yours
-            && !input.module.as_ref().is_some_and(|module| libraries.iter().any(|library| library.name == *module))
+            && !input.module.as_ref().is_some_and(|module| libraries.iter().any(|library| library.name == *module && !library.draft))
         {
             return Err(error);
         }
@@ -199,6 +204,8 @@ struct UsedLibrary {
     /// `code/lib/<name>`, which holds `v<N>.wasm` and the sources in `v<N>/`.
     place: String,
     phase_4: bool,
+    /// The model's draft of the library, which only those who may read the model's own code read.
+    draft: bool,
 }
 
 impl UsedLibrary {
@@ -211,7 +218,7 @@ impl UsedLibrary {
 /// The libraries holding code that the model at `path` uses, and those they build on.
 fn used_libraries(catalogue: &Catalogue, path: &str) -> Result<Vec<UsedLibrary>, OperationError> {
     let (_, text) = crate::model_files::read_file(catalogue, path)?;
-    let (model, _) = crate::libraries::load_what_can_be_read(catalogue, &text);
+    let (model, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &text);
     let root = catalogue.folder().root();
     Ok(model
         .linked
@@ -221,7 +228,8 @@ fn used_libraries(catalogue: &Catalogue, path: &str) -> Result<Vec<UsedLibrary>,
             let place = linked.folder.strip_prefix(root).ok()?;
             let place = place.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
             let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
-            Some(UsedLibrary { name: linked.library.name.clone(), version: linked.library.version, place, phase_4 })
+            let draft = place.contains(&format!("/{}/", crate::libraries::DRAFTS_FOLDER));
+            Some(UsedLibrary { name: linked.library.name.clone(), version: linked.library.version, place, phase_4, draft })
         })
         .collect())
 }
@@ -267,6 +275,7 @@ fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
     let mut described = describe_module(&root.join(&place), &folder);
     described.module = library.name.clone();
     described.version = Some(library.version);
+    described.draft = library.draft;
     for function in &mut described.functions {
         if let Some((_, name)) = function.function.split_once('.') {
             function.function = format!("{}.{name}", library.name);
@@ -330,7 +339,7 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
         }
         sources.sort();
     }
-    CodeModule { module: name.to_string(), own: false, version: None, hash, functions, problem, sources, more_sources }
+    CodeModule { module: name.to_string(), own: false, version: None, draft: false, hash, functions, problem, sources, more_sources }
 }
 
 /// A source file of `module`, from `from_line`, up to [`SOURCE_BYTES`].

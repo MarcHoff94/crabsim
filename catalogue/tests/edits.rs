@@ -400,3 +400,56 @@ fn the_window_keeps_no_new_problems_where_the_cli_user_saves_any() {
     let saved = cli.call("run_commands", mistake).unwrap();
     assert_eq!((&saved["valid"], &saved["problems"]), (&json!(false), &json!(1)), "{saved}");
 }
+
+#[test]
+fn a_connection_that_can_never_be_right_is_refused_for_everyone() {
+    let place = Place::new("edits-never");
+    // A class derived from Drain is a Drain.
+    place.ok("add_classes", json!({ "path": "line.json", "classes": [{ "name": "Scrap", "parent": "Drain" }] }));
+    place.ok("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Bin", "class": "Scrap", "position": { "x": 6, "y": 3 } }] }));
+    place.ok("add_classes", json!({ "path": "line.json", "classes": [{ "name": "Cell", "parent": "Station" }] }));
+    place.ok("change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "Cell" }] }));
+    let before = place.saved();
+    let never = [
+        (json!({ "from": "Out", "to": "Work" }), "`Out` is a Drain, which takes MUs out of the model, so no connection can leave it"),
+        (json!({ "from": "Bin", "to": "Work" }), "`Bin` is a Drain"),
+        (json!({ "from": "Work", "to": "In" }), "`In` is a Source, which creates MUs and can't take any in"),
+        (json!({ "from": "Work", "to": "Work" }), "an object can't be its own successor"),
+    ];
+    let refuse = |catalogue: &Catalogue| {
+        for (connection, why) in &never {
+            let input = json!({ "path": "line.json", "connections": [{ "from": "Work", "to": "Bin" }, connection] });
+            let refused = catalogue.call("connect", input).unwrap_err();
+            assert!(refused.message.contains(why), "{refused}");
+            assert_eq!(place.saved(), before, "nothing is written");
+        }
+        let refused = catalogue.call("run_commands", json!({ "path": "line.json", "commands": "connect Out > Work" })).unwrap_err();
+        assert!(refused.message.contains("is a Drain"), "{refused}");
+    };
+    refuse(&place.agent);
+
+    // Nor does a class changed to a Drain's, an instance added with successors, a whole text or
+    // an adopted file make one: a model may have problems between calls, but never this.
+    for (name, input) in [
+        ("change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "Drain" }] })),
+        ("set_parent", json!({ "path": "line.json", "classes": [{ "name": "Cell", "parent": "Drain" }] })),
+        ("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Bin 2", "class": "Scrap", "position": { "x": 9, "y": 3 }, "successors": ["Out"] }] })),
+    ] {
+        let refused = place.agent.call(name, input).unwrap_err();
+        assert!(refused.message.contains("can never be right") || refused.message.contains("is a Drain, which takes MUs out of the model"), "{name}: {refused}");
+        assert_eq!(place.saved(), before, "{name}");
+    }
+    let mut text = before.clone();
+    text["connections"].as_array_mut().unwrap().push(json!({ "from": "Out", "to": "Bin" }));
+    let written = place.agent.call("write_model", json!({ "path": "line.json", "text": text.to_string(), "overwrite": true })).unwrap_err();
+    assert!(written.message.contains("`Out` is a Drain, which takes MUs out of the model, so no connection can leave it, as `Out` > `Bin` does"), "{written}");
+    std::fs::write(place.folder.join("line.json"), text.to_string()).unwrap();
+    let adopted = place.agent.call("adopt_model", json!({ "path": "line.json" })).unwrap_err();
+    assert!(adopted.message.contains("can never be right"), "{adopted}");
+    std::fs::write(place.folder.join("line.json"), serde_json::to_string_pretty(&before).unwrap()).unwrap();
+    place.ok("adopt_model", json!({ "path": "line.json" }));
+
+    // The user too.
+    place.ok("release_model", json!({ "path": "line.json" }));
+    refuse(&Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap());
+}

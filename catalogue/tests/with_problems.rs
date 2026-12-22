@@ -190,7 +190,7 @@ const NAMED: &str = r#"{"format_version":3,"classes":[
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
   {"from":"In","to":"Work","exit":1,"entrance":1},
   {"from":"Work","to":"Out","exit":1,"entrance":1},
-  {"from":"Out","to":"Test","exit":1,"entrance":1}]}"#;
+  {"from":"Test","to":"Nowhere","exit":1,"entrance":1}]}"#;
 
 #[test]
 fn renaming_what_has_a_problem_keeps_the_problem_under_its_new_name() {

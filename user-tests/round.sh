@@ -59,6 +59,8 @@ lock() {
     cd /
     if [ -d "$here/.git" ]; then
         [ -z "$(git -C "$here" status --porcelain)" ] || fail "$here has changes that aren't committed"
+        local ignored; ignored=$(git -C "$here" status --porcelain --ignored | grep -v -e 'target/$' -e '__pycache__/$' || true)
+        [ -z "$ignored" ] || fail "$here has files git ignores, move away what you need first: $ignored"
         git -C "$here" fetch -q origin
         [ -n "$(git -C "$here" branch -r --contains HEAD)" ] || fail "$here has commits that aren't pushed"
         [ -z "$(git -C "$here" stash list)" ] || fail "$here has stashed changes"

@@ -540,7 +540,7 @@ struct Draft {
     places: LibraryPlaces,
     /// The classes of the libraries the model uses, by their paths in it, with their library's
     /// name and version: read-only here (ADR 0040).
-    library_classes: Vec<(String, String)>,
+    library_classes: Vec<LibraryClass>,
     /// The file had problems before the changes: renames go through the model crate's renaming of
     /// a file with problems, which names the lines it couldn't carry them into (ADR 0041).
     with_problems: bool,
@@ -549,14 +549,18 @@ struct Draft {
 
 type Refusal = String;
 
-/// A model's library classes as a batch knows them: each path with `` library `robots` version 2 ``.
-fn library_classes(model: &crabsim_model::Model) -> Vec<(String, String)> {
+/// A library class as a batch knows it: its path, `` library `robots` version 2 ``, and the
+/// built-in class at the root of its chain.
+type LibraryClass = (String, String, Option<&'static str>);
+
+/// A model's library classes as a batch knows them.
+fn library_classes(model: &crabsim_model::Model) -> Vec<LibraryClass> {
     model
         .classes
         .iter()
         .filter_map(|class| {
             let linked = model.library_of(&class.name)?;
-            Some((class.name.clone(), format!("library `{}` version {}", linked.library.name, linked.library.version)))
+            Some((class.name.clone(), format!("library `{}` version {}", linked.library.name, linked.library.version), model.chain(&class.name).map(|(_, built_in)| built_in)))
         })
         .collect()
 }
@@ -868,7 +872,7 @@ impl Draft {
         if BUILT_IN_CLASSES.contains(&name) {
             return Err(format!("`{name}` is a built-in class, which keeps its name and parent: only its values can change for this model"));
         }
-        if let Some((_, library)) = self.library_classes.iter().find(|(class, _)| class == name) {
+        if let Some((_, library, _)) = self.library_classes.iter().find(|(class, _, _)| class == name) {
             return Err(format!("`{name}` is a class of {library}, which a model can't change: add a class of the model's own with `{name}` as its parent and change that"));
         }
         self.classes().iter().position(|class| class["name"] == name).ok_or_else(|| format!("no class is called `{name}`"))
@@ -880,7 +884,7 @@ impl Draft {
     }
 
     fn class_exists(&mut self, name: &str) -> Result<(), Refusal> {
-        if BUILT_IN_CLASSES.contains(&name) || self.classes().iter().any(|class| class["name"] == name) || self.library_classes.iter().any(|(class, _)| class == name) {
+        if BUILT_IN_CLASSES.contains(&name) || self.classes().iter().any(|class| class["name"] == name) || self.library_classes.iter().any(|(class, _, _)| class == name) {
             Ok(())
         } else {
             Err(format!("no class is called `{name}`"))
@@ -991,6 +995,17 @@ impl Draft {
         if self.connection(from, to).is_ok() {
             return Err(format!("`{from}` is already connected to `{to}`"));
         }
+        // What can never be right is refused for everyone, saved by no one as a problem: in the
+        // model file's own words (Marcus, 2026-12-22, on #353).
+        if from == to {
+            return Err("an object can't be its own successor".to_string());
+        }
+        if self.built_in_of(to) == Some("Source") {
+            return Err(format!("`{to}` is a Source, which creates MUs and can't take any in"));
+        }
+        if self.built_in_of(from) == Some("Drain") {
+            return Err(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it"));
+        }
         self.check_place("from", from, "exit", exit, None)?;
         self.check_place("to", to, "entrance", entrance, None)?;
         let mut connection = json!({ "from": from, "to": to, "exit": 0, "entrance": 0 });
@@ -1007,6 +1022,23 @@ impl Draft {
         self.place(index, "from", from, "exit", exit);
         self.place(index, "to", to, "entrance", entrance);
         Ok(())
+    }
+
+    /// The built-in class at the root of the instance `name`'s chain, through the model's classes as
+    /// the batch has changed them and the library classes it uses, if it can be told.
+    fn built_in_of(&self, name: &str) -> Option<&'static str> {
+        let instance = self.model["instances"].as_array()?.iter().find(|instance| instance["name"] == name)?;
+        let mut class = instance["class"].as_str()?.to_string();
+        for _ in 0..=self.model["classes"].as_array().map_or(0, Vec::len) {
+            if let Some(built_in) = crabsim_model::BUILT_IN_CLASSES.iter().find(|built_in| **built_in == class) {
+                return Some(built_in);
+            }
+            if let Some((_, _, built_in)) = self.library_classes.iter().find(|(path, _, _)| *path == class) {
+                return *built_in;
+            }
+            class = self.model["classes"].as_array()?.iter().find(|found| found["name"] == class.as_str())?["parent"].as_str()?.to_string();
+        }
+        None
     }
 
     /// Removes the connection at `index`, closing up the exits and entrances at both its ends.
@@ -1422,7 +1454,7 @@ impl Draft {
                 }
             }
             Change::CopyClass { name, copy_of } => {
-                if !self.library_classes.iter().any(|(class, _)| *class == copy_of) {
+                if !self.library_classes.iter().any(|(class, _, _)| *class == copy_of) {
                     return self.apply(Change::DuplicateClass { name: copy_of, to: name });
                 }
                 self.apply(Change::CopyLibraryClass { name: copy_of.clone() })?;
@@ -1984,6 +2016,12 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         error
     };
     let applied = apply_labelled(&start, labels.iter().cloned().zip(changes).collect(), user, agent.clone(), (&places, path.to_string())).map_err(blamed)?;
+    // A connection that can never be right is never saved, whatever made it: a class changed to
+    // a Drain's as much as a connection added (Marcus, 2026-12-22).
+    if applied.model.is_err() {
+        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places);
+        refuse_never_right(Some(&start.read), &after, "these changes")?;
+    }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model
     {
@@ -2199,7 +2237,7 @@ struct Replay<'a> {
     agent: &'a Option<String>,
     places: &'a LibraryPlaces,
     path: &'a str,
-    library_classes: Vec<(String, String)>,
+    library_classes: Vec<LibraryClass>,
     with_problems: bool,
     changes: &'a [Change],
     /// How a refusal names each change, as `changes/2 (connect)`.
@@ -2634,4 +2672,43 @@ pub(crate) fn at_side(name: &str, side: &Option<String>) -> String {
         Some(side) => format!("{name}.{side}"),
         None => name.to_string(),
     }
+}
+
+/// The connections in `model` that can never be right, in words: one out of a Drain, one into a
+/// Source and one from an object to itself (Marcus, 2026-12-22, on spec issue 353: crabsim must
+/// not let anyone give a Drain a successor).
+pub(crate) fn never_right(model: &crabsim_model::Model) -> Vec<String> {
+    let built_in = |name: &str| model.instances.iter().find(|instance| instance.name == name).and_then(|instance| model.chain(&instance.class)).map(|(_, built_in)| built_in);
+    model
+        .connections
+        .iter()
+        .filter_map(|connection| {
+            let (from, to) = (&connection.from, &connection.to);
+            if from == to {
+                Some(format!("`{from}` can't be its own successor"))
+            } else if built_in(from) == Some("Drain") {
+                Some(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it, as `{from}` > `{to}` does"))
+            } else if built_in(to) == Some("Source") {
+                Some(format!("`{to}` is a Source, which creates MUs and can't take any in, as `{from}` > `{to}` would have it"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Refuses `what` if the model it makes, `after`, has a connection that can never be right that
+/// `before` didn't have, so a file holding one stays open to mending.
+pub(crate) fn refuse_never_right(before: Option<&crabsim_model::Model>, after: &crabsim_model::Model, what: &str) -> Result<(), OperationError> {
+    // Counted, so a rename of what one names isn't taken for a new one.
+    let had = before.map(never_right).unwrap_or_default();
+    let now = never_right(after);
+    if now.len() <= had.len() {
+        return Ok(());
+    }
+    let mut new: Vec<String> = now.iter().filter(|said| !had.contains(said)).cloned().collect();
+    if new.is_empty() {
+        new = now;
+    }
+    Err(OperationError::invalid_input(format!("{what} would make a connection that can never be right, which crabsim never saves: {}. Nothing was changed", new.join("; "))))
 }

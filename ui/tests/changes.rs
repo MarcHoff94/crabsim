@@ -63,7 +63,7 @@ fn open(folder: &Folder, path: &str) -> Workspace {
 
 fn add_spare(agent: &Catalogue) {
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a spare drain", "doing": "adding it" })).unwrap();
-    agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Spare", "class": "Drain" }] })).unwrap();
+    agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] })).unwrap();
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn a_file_changed_outside_crabsim_is_marked_until_adopted() {
     folder.write_by_hand("line.json", &LINE.replace("\"8\"", "\"9\""));
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     assert!(workspace.changed_outside(), "written past crabsim");
-    let refused = folder.agent().call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_instance", "name": "Spare", "class": "Drain" }] }));
+    let refused = folder.agent().call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] }));
     assert!(refused.is_err(), "agents can't change it until it's adopted");
 
     workspace.adopt().unwrap();

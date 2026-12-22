@@ -303,7 +303,7 @@ fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
     agent
-        .call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] }))
+        .call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }))
         .unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text.starts_with("r1 waits"))) && !chat.conversation().working());
@@ -355,7 +355,7 @@ fn an_answer_in_the_status_tab_goes_to_the_agent_and_onto_its_card() {
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
-    agent.call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] })).unwrap();
+    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] })).unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })) && !chat.conversation().working());
     workspace.sync_requests();
@@ -390,7 +390,7 @@ fn an_answer_reaches_an_agent_that_released_its_claim_and_ended_its_turn() {
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
-    agent.call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }] })).unwrap();
+    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] })).unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
     agent.call("release_model", serde_json::json!({ "path": "line.json" })).unwrap();
@@ -499,7 +499,7 @@ fn a_change_an_agent_makes_to_the_open_model_says_what_it_touched() {
     let agent = agents_crabsim(&folder);
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "a faster press", "doing": "changing it" })).unwrap();
     agent
-        .call("edit_model", serde_json::json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "12" }] }))
+        .call("set_instance_values", serde_json::json!({ "path": "line.json", "values": [{ "name": "Press A", "attribute": "process_time", "value": "12" }] }))
         .unwrap();
     assert!(matches!(workspace.check(), Some(crabsim_ui::workspace::ModelChange::Changed)));
     assert_eq!(workspace.apply_pending(), ["Press A"]);

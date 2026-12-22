@@ -726,7 +726,7 @@ A run in which a simulated user tries to reach a goal through crabsim's window a
 _Avoid_: Trial (the owner's own recorded modelling work, `docs/trials.md`), UI test
 
 **Simulated user**:
-An agent that plays a person meeting crabsim for the first time. It sees the window's picture and has a mouse, a keyboard and a notebook, and nothing else, so it can't reach the source (ADR 0042).
+An agent that plays a person meeting crabsim for the first time. It sees the window's picture and has a mouse, a keyboard and a notebook, and crabsim's source isn't on the machine while it plays (ADR 0042).
 _Avoid_: Tester, test agent
 
 **Character**:

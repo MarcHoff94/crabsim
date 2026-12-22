@@ -1,6 +1,7 @@
-//! Changing a model through operations: `edit_model` applies a batch of typed changes to a model
-//! file, all or nothing, and `get_attributes` shows an instance's or class's values and where
-//! each comes from. See `docs/design/operation-catalogue.md`.
+//! Changing a model through operations: the change core, which the change operations
+//! (`edits.rs`), `run_commands` and `call_together` apply a batch of typed changes through to a
+//! model file, all or nothing, and `get_attributes`, which shows an instance's or class's values
+//! and where each comes from. See `docs/design/operation-catalogue.md`.
 //!
 //! A batch applies to the file's JSON in canonical form, and only its result is checked, by the
 //! model file's own rules through `crabsim_model::load`. So a batch may pass through invalid
@@ -17,7 +18,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<EditModel>(), entry::<GetAttributes>()]
+    vec![entry::<GetAttributes>()]
 }
 
 /// The SHA-256 of a file's text, in hex. For a file crabsim saved, which is canonical, it equals
@@ -92,9 +93,11 @@ pub struct DraftInput {
     pub removes: Option<String>,
 }
 
-/// One change to a model. Names are instance or class names, and attribute values are written
-/// exactly as in a model file, such as `"0:45"` for a time.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+/// One change to a model, as the change operations, `run_commands` and `call_together` make
+/// them, and as stored variants and recorded batches give them as JSON. Names are instance or
+/// class names, and attribute values are written exactly as in a model file, such as `"0:45"`
+/// for a time.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     /// Adds an instance at the end of the instances, so runs stay paired with runs before.
@@ -174,29 +177,21 @@ pub enum Change {
     /// Its derived classes and instances aren't copied.
     DuplicateClass { name: String, to: String },
     /// Adds an empty folder for the model's own classes (ADR 0040), by its path. A class in a
-    /// folder names it already, so this keeps one nothing is in. The window's, and out of the
-    /// schema: ADR 0041's `add_folder` is to give it to agents.
-    #[schemars(skip)]
+    /// folder names it already, so this keeps one nothing is in (`add_folder`).
     AddFolder { folder: String },
     /// Removes a folder of the model's own that nothing is in, by its path, as `add_folder`.
-    #[schemars(skip)]
     RemoveFolder { folder: String },
     /// Renames a folder of the model's own to another path, with every class and folder in it, so
     /// moving it is renaming it, as `add_folder`.
-    #[schemars(skip)]
     RenameFolder { folder: String, to: String },
     /// Copies a class of a library the model uses into the model, unlinked, at its path in the
-    /// library, with the classes of that library it derives from. The window's, as `add_folder`.
-    #[schemars(skip)]
+    /// library, with the classes of that library it derives from (`add_classes`' `copy_of`).
     CopyLibraryClass { name: String },
     /// Renames a class, or a folder with everything in it, whichever `name` is (spec issue 353,
-    /// PR E4: `rename_class`). A class and a folder never share a path. Out of the schema, as
-    /// the three below: the new operations make them.
-    #[schemars(skip)]
+    /// PR E4: `rename_class`). A class and a folder never share a path.
     RenamePath { name: String, to: String },
     /// Removes a class, or a folder: an empty one, or with `delete_dependents` everything in it
     /// and what depends on that (`remove_classes`).
-    #[schemars(skip)]
     RemovePath {
         name: String,
         #[serde(default)]
@@ -204,11 +199,9 @@ pub enum Change {
     },
     /// Moves a class or a folder into `folder`, `""` the root, keeping its own name
     /// (`move_to_folder`).
-    #[schemars(skip)]
     MoveToFolder { name: String, folder: String },
     /// Adds `name`, a copy of the class `copy_of`: the model's own, with its parent and values, or
     /// a library's, unlinked, with the classes of that library it derives from (`add_classes`).
-    #[schemars(skip)]
     CopyClass { name: String, copy_of: String },
     /// Sets an attribute on an instance or class, which cuts its inheritance of it.
     /// `on_change.failed`: one row.
@@ -387,13 +380,6 @@ const WORDING_LENGTH: usize = 200;
 /// how many changes it was.
 pub(crate) fn worded(changes: &[Change]) -> String {
     shortened(&changes.iter().map(Change::wording).collect::<Vec<_>>().join("; "), changes.len())
-}
-
-/// One change of an `edit_model` batch, given as JSON, in the command language as the change
-/// history words it, such as `connect Split > Drill`, for front-ends showing what an agent asks to
-/// change, such as the chat's permission cards (ADR 0031). A change that isn't one gives why.
-pub fn word_change(change: &Value) -> Result<String, String> {
-    serde_json::from_value::<Change>(change.clone()).map(|change| change.wording()).map_err(|error| error.to_string())
 }
 
 /// `wording`, cut short past the length the history keeps, saying how many changes it was.
@@ -1838,91 +1824,6 @@ fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage:
     }
 }
 
-// --- edit_model ---
-
-pub struct EditModel;
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditModelInput {
-    /// The model file to change, in the models folder, such as `line.json`. It must be valid:
-    /// fix an invalid one with write_model.
-    pub path: String,
-    /// The changes, applied in order, all or nothing. Each names its kind in `change`.
-    pub changes: Option<Vec<Change>>,
-    /// Instead of `changes`, a file in your drafts folder holding them as a JSON array, removed
-    /// once the model is written.
-    pub file: Option<String>,
-    /// The hash of the file as you read it, from read_model or get_attributes: the batch is
-    /// refused as a conflict if the file has changed since, other than by the user's answers to
-    /// your requests and changes to your drafts.
-    pub expected_hash: Option<String>,
-    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
-    #[serde(default)]
-    #[allow(dead_code, reason = "read by Catalogue::call, which groups problems")]
-    pub full: bool,
-}
-
-/// A batch of changes to one model file, as `edit_model` applies it.
-pub(crate) struct Batch {
-    pub path: String,
-    pub changes: Vec<Change>,
-    pub expected_hash: Option<String>,
-}
-
-/// A JSON array of changes, or an object holding one as `changes`, as a draft gives a batch.
-fn read_batch(text: String) -> Result<Vec<Change>, String> {
-    let value: Value = serde_json::from_str(&text).map_err(|error| format!("isn't JSON: {error}"))?;
-    let changes = match value {
-        Value::Object(mut fields) if fields.contains_key("changes") => fields.remove("changes").unwrap_or_default(),
-        value => value,
-    };
-    serde_json::from_value(changes).map_err(|error| format!("isn't a batch of changes, a JSON array of them: {error}"))
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct EditModelOutput {
-    pub path: String,
-    /// SHA-256 of the file as saved, for the next `expected_hash`.
-    pub file_hash: String,
-    /// SHA-256 of the model in canonical form, as runs of it will record it: equal to
-    /// `file_hash`, since crabsim saved it.
-    pub model_hash: String,
-    /// How many changes were applied.
-    pub changes: usize,
-    /// What the changes removed beyond what they named: connections with an instance, and
-    /// instances and classes with a class.
-    pub also_removed: AlsoRemoved,
-    /// Lines with problems a rename couldn't reach: change them yourself.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_renamed: Vec<NotRenamedOutput>,
-    /// For an agent, while nothing is agreed about the model and no request waits: what to do
-    /// next, which is to read get_status and propose a request.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
-}
-
-impl Operation for EditModel {
-    const NAME: &'static str = "edit_model";
-    const DESCRIPTION: &'static str = "For the user, through the window and the CLI; agents have the change operations (spec issue 353): changes a model file by a batch of changes, applied in order, all or nothing, then saves it in canonical form. The batch is `changes`, each naming its kind in `change`, one of those its schema lists. Only the result is checked, and a result with a problem the file didn't have is refused: a refusal names every change that can't apply (changes/2) or every problem it would make, each with the change that made it, and changes nothing. With `expected_hash`, the file_hash you read, the batch is refused as a conflict if the file changed since. Gives the new file_hash and what went with what was removed.";
-    const EFFECT: Effect = Effect::Destructive;
-    // The window's until it calls the new change operations (spec issue 353, PR E7), and gone
-    // after (E8): agents have those.
-    const AUDIENCE: crate::Audience = crate::Audience::User;
-    const FIELD_PROSE: bool = false;
-    const CHANGES_MODELS: bool = true;
-    type Input = EditModelInput;
-    type Output = EditModelOutput;
-
-    fn run(catalogue: &Catalogue, input: EditModelInput) -> Result<EditModelOutput, OperationError> {
-        let given = crate::drafts::one_of(catalogue, "changes", input.changes, input.file.as_deref(), read_batch)?;
-        let batch = Batch { path: input.path, changes: given.value.clone(), expected_hash: input.expected_hash };
-        let edited = edit(catalogue, batch, None)?;
-        given.written();
-        Ok(edited)
-    }
-}
-
 /// A model file as a batch of changes starts from (ADR 0041, spec issue 353, PR E2): a valid
 /// file in canonical form, as before, or the JSON of a file with problems as it is, with those
 /// problems and what can be read of it.
@@ -2001,26 +1902,6 @@ pub(crate) fn assign_streams(json: &mut Value) {
     }
 }
 
-/// `edit_model`, with what the change history calls the batch: `wording`, such as the commands
-/// it came from, or else its changes in the command language. A file with problems is changed
-/// too, if the result has no problem the file didn't have (*no new problems*, spec issue 353),
-/// compared by what each is about and its message, since pointers move: on a valid file, the
-/// result must be valid, as before.
-pub(crate) fn edit(catalogue: &Catalogue, input: Batch, wording: Option<String>) -> Result<EditModelOutput, OperationError> {
-    let count = input.changes.len();
-    let labelled = input.changes.into_iter().enumerate().map(|(place, change)| (format!("changes/{place} ({})", change.kind()), change)).collect();
-    let changed = change_file(catalogue, ChangeTarget { path: &input.path, expected_hash: input.expected_hash.as_deref(), operation: "edit_model" }, labelled, wording, Rule::NoNewProblems, false)?;
-    Ok(EditModelOutput {
-        path: input.path,
-        file_hash: changed.file_hash.clone(),
-        model_hash: changed.file_hash,
-        changes: count,
-        also_removed: changed.also,
-        not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
-        next: changed.next,
-    })
-}
-
 /// Which model file a change goes to, and the `expected_hash` it was given.
 #[derive(Clone, Copy)]
 pub(crate) struct ChangeTarget<'a> {
@@ -2034,7 +1915,7 @@ pub(crate) struct ChangeTarget<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Rule {
     /// Refused if the result has a problem the file didn't have: on a valid file, the result
-    /// must be valid. edit_model's, and the window's for every change (`set_no_new_problems`).
+    /// must be valid. The window's for every change (`set_no_new_problems`).
     NoNewProblems,
     /// Saved whatever the result is: the new operations' and run_commands', the model being
     /// allowed problems between two calls.
@@ -2057,7 +1938,7 @@ pub(crate) struct Changed {
 /// else its changes in the command language, under `rule`. `for_user` makes the changes the
 /// user's in the agreed-lines guard, for an agent given the agreed-lines operations by its
 /// profile; its history names the agent still. The claim, a file changed outside crabsim and
-/// `expected_hash` are checked as for edit_model.
+/// `expected_hash` are checked as for any change.
 pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, labelled: Vec<(String, Change)>, wording: Option<String>, rule: Rule, for_user: bool) -> Result<Changed, OperationError> {
     let path = target.path;
     let (labels, changes): (Vec<String>, Vec<Change>) = labelled.into_iter().unzip();
@@ -2161,6 +2042,13 @@ impl Catalogue {
         }
         if calls.is_empty() {
             return Err(OperationError::invalid_input("call_together needs at least one call"));
+        }
+        // As `call` refuses a change operation from the CLI while a window holds the folder.
+        if self.source() == crate::Source::Cli && crate::ui_holds(&self.folder) {
+            return Err(OperationError::new(
+                ErrorKind::FolderInUse,
+                "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
+            ));
         }
         let (_, text) = read_file(self, path)?;
         let start = start_of(self, path, &text, "call_together")?;
@@ -2538,7 +2426,7 @@ pub struct AttributeValue {
 #[derive(Serialize, JsonSchema)]
 pub struct GetAttributesOutput {
     pub path: String,
-    /// SHA-256 of the file's bytes, for edit_model's `expected_hash`.
+    /// SHA-256 of the file's bytes, for a change's `expected_hash`.
     pub file_hash: String,
     /// SHA-256 of the model in canonical form, as runs record it: left out when it equals
     /// `file_hash`, as for every file crabsim saved, unless `all` asks for it.

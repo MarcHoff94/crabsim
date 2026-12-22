@@ -69,7 +69,7 @@ pub struct ModelProblem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub message: String,
-    /// For a problem an edit_model or run_commands batch made: the change that made it, by its
+    /// For a problem a change operation's or run_commands batch made: the change that made it, by its
     /// place in the batch and its kind, such as `changes/3 (set_attribute)`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<String>,

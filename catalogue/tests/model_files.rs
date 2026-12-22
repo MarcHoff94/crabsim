@@ -146,7 +146,7 @@ fn the_code_topic_shows_the_example_module_and_links_to_files_that_exist() {
 }
 
 /// The format's `changes` topic is gone (spec issue 353, PR E4): each change operation words its
-/// own fields in its schema, which edit_model's left to the topic.
+/// own fields in its schema, which edit_model's, gone since E8, left to the topic.
 #[test]
 fn each_change_operation_words_its_fields_in_its_schema_rather_than_a_format_topic() {
     let setup = Setup::new("format-changes");
@@ -250,8 +250,6 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("copy_model", json!({ "from": "line.json", "to": "copy.json" })),
         ("delete_model", json!({ "path": "line.json" })),
         ("model_file_format", json!({})),
-        ("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Mill" }] })),
-        ("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_attribute", "target": { "class": "Mill" }, "attribute": "process_time", "value": "1:00" }] })),
         ("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill" } })),
         ("run_commands", json!({ "path": "line.json", "commands": "remove Mill" })),
         ("list_macros", json!({})),
@@ -388,7 +386,7 @@ fn an_agents_input_schema_has_every_field_without_what_tells_a_model_nothing() {
             assert!(!agents_keywords.contains(keyword), "{}'s schema for agents has {keyword}", operation.name);
         }
         let prose = agents_keywords.contains("description");
-        assert_eq!(prose, !["edit_model", "query_model", "debug_continue", "debug_step", "debug_try", "debug_stop"].contains(&operation.name) && keywords.contains("description"), "{}", operation.name);
+        assert_eq!(prose, !["query_model", "debug_continue", "debug_step", "debug_try", "debug_stop"].contains(&operation.name) && keywords.contains("description"), "{}", operation.name);
     }
     let export = setup.catalogue.operations().find(|o| o.name == "export_model").unwrap();
     assert!(export.agent_input_schema["properties"]["format"].is_object(), "a field called format stays");

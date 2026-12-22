@@ -93,23 +93,25 @@ fn an_agents_changes_are_saved_with_the_problems_they_leave_which_are_counted() 
 fn a_refused_batch_names_the_change_behind_each_problem() {
     let folder = Folder::new("refusals-change");
     folder.user.set_take_over(true);
+    folder.user.set_no_new_problems(true);
     let error = folder
         .user
-        .call(
-            "edit_model",
-            json!({ "path": "line.json", "changes": [
-                { "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "7" },
-                { "change": "add_instance", "name": "Press B", "class": "Station", "successors": ["Out"] },
-                { "change": "set_attribute", "target": { "instance": "Press B" }, "attribute": "process_time", "value": "soon" }
-            ] }),
+        .call_together(
+            "line.json",
+            vec![
+                ("set_instance_values".to_string(), json!({ "path": "line.json", "values": [{ "name": "Press A", "attribute": "process_time", "value": "7" }] })),
+                ("add_instances".to_string(), json!({ "path": "line.json", "instances": [{ "name": "Press B", "class": "Station" }] })),
+                ("connect".to_string(), json!({ "path": "line.json", "connections": [{ "from": "Press B", "to": "Out" }] })),
+                ("set_instance_values".to_string(), json!({ "path": "line.json", "values": [{ "name": "Press B", "attribute": "process_time", "value": "soon" }] })),
+            ],
         )
         .unwrap_err();
     let json = error.to_json();
     let problem = about_mills(&json["problems"])[0];
-    assert_eq!(problem["change"], "changes/2 (set_attribute)", "{json:#}");
+    assert_eq!(problem["change"], "calls/3 values/0 (Press B.process_time)", "{json:#}");
     assert_eq!(problem["name"], "Press B");
     assert!(problem["pointer"].as_str().unwrap().starts_with("/instances/3"), "{problem}");
-    assert!(error.to_string().contains("(changes/2 (set_attribute))"), "{error}");
+    assert!(error.to_string().contains("(calls/3 values/0 (Press B.process_time))"), "{error}");
 
     // The window's change operation names its item.
     folder.user.set_no_new_problems(true);

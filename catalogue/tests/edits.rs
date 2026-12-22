@@ -112,16 +112,15 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
 }
 
 #[test]
-fn an_agent_is_never_offered_edit_model_nor_the_users_operations() {
+fn an_agent_is_never_offered_the_users_operations() {
     let place = Place::new("edits-offered");
     // What a front-end offers an agent: none of the user's, and of a profile's only those given.
     let offered: Vec<&str> = place.agent.operations().filter(|operation| !operation.user_only && operation.audience != Audience::Profile).map(|operation| operation.name).collect();
-    for name in ["edit_model", "set_stream", "add_expectations", "set_expectation", "remove_expectations"] {
+    for name in ["set_stream", "add_expectations", "set_expectation", "remove_expectations"] {
         assert!(!offered.contains(&name), "{name}");
     }
     assert!(offered.contains(&"add_instances") && offered.contains(&"run_commands"));
-    let refused = place.agent.call("edit_model", json!({ "path": "line.json", "changes": [{ "change": "set_model_description", "description": "x" }] })).unwrap_err();
-    assert!(refused.message.contains("only for the user"), "{refused}");
+    assert!(place.agent.operations().all(|operation| operation.name != "edit_model"), "edit_model is gone (spec issue 353, E8)");
     let refused = place.agent.call("set_stream", json!({ "path": "line.json", "name": "In", "stream": 3 })).unwrap_err();
     assert!(refused.message.contains("only for the user"), "{refused}");
 }

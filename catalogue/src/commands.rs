@@ -1,4 +1,4 @@
-//! The command language (spec issue 102): `edit_model`'s changes in people's words, such as
+//! The command language (spec issue 102): the change core's changes in people's words, such as
 //! `add Mill as Drill; connect Split > Drill`, and a few commands for the window, such as
 //! `goto 2d`. One parser, so the window's `:` line and agents (`run_commands`) read commands
 //! exactly alike. Names are matched like the window's search: exactly, or by a part only one name
@@ -48,7 +48,7 @@ pub enum MacroCommand {
     Keep { name: String },
 }
 
-/// One command of a line and the `edit_model` changes it makes.
+/// One command of a line and the changes it makes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planned {
     /// The command as typed.
@@ -374,7 +374,7 @@ fn two_numbers(text: &str) -> Option<(f64, f64)> {
 }
 
 /// Reads a line: commands separated by `;`. A line is either changes to the model, each command
-/// giving one or more `edit_model` changes, or one command for the window.
+/// giving one or more changes, or one command for the window.
 pub fn parse(line: &str, model: &Model, context: &Context) -> Result<Parsed, String> {
     if let Some(rest) = line.trim().strip_prefix("macro ") {
         return macro_command(rest.trim()).map(Parsed::Macro);
@@ -1483,13 +1483,13 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
     for (place, command) in planned.iter().enumerate() {
         for change in &command.changes {
             from_command.push(place);
-            changes.push(serde_json::from_value::<Change>(change.clone()).expect("the parser writes changes edit_model reads"));
+            changes.push(serde_json::from_value::<Change>(change.clone()).expect("the parser writes changes the change core reads"));
         }
     }
     // The history words the line as it was typed, macros filled in.
     let wording = crate::edit::shortened(&planned.iter().map(|command| command.command.as_str()).collect::<Vec<_>>().join("; "), changes.len());
     // Saved whatever problems it leaves, as the change operations are, but in the window
-    // (spec issue 353, PR E4); each change labelled as edit_model's, which `name_commands` reads.
+    // (spec issue 353, PR E4); each change labelled as a batch's, which `name_commands` reads.
     let labelled = changes.into_iter().enumerate().map(|(place, change)| (format!("changes/{place} ({})", change.kind()), change)).collect();
     let target = crate::edit::ChangeTarget { path: &input.path, expected_hash: input.expected_hash.as_deref(), operation: "run_commands" };
     let edited = crate::edit::change_file(catalogue, target, labelled, Some(wording), catalogue.change_rule(), false).map_err(|mut error| {
@@ -1518,7 +1518,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
     })
 }
 
-/// An `edit_model` refusal with each `changes/n (kind)` named by the command it came from.
+/// A refusal of a batch with each `changes/n (kind)` named by the command it came from.
 fn name_commands(message: &str, from_command: &[usize], planned: &[Planned]) -> String {
     let mut named = String::new();
     let mut rest = message;
@@ -1540,7 +1540,7 @@ fn name_commands(message: &str, from_command: &[usize], planned: &[Planned]) -> 
     named
 }
 
-/// The `edit_model` changes a line of commands makes of `model`, for changes that are never saved,
+/// The changes a line of commands makes of `model`, for changes that are never saved,
 /// such as an experiment's variants: macros aren't expanded, and window and macro commands are
 /// refused.
 pub(crate) fn changes_of(line: &str, model: &Model) -> Result<Vec<Change>, String> {
@@ -1548,7 +1548,7 @@ pub(crate) fn changes_of(line: &str, model: &Model) -> Result<Vec<Change>, Strin
         Parsed::Changes(planned) => Ok(planned
             .iter()
             .flat_map(|command| command.changes.iter())
-            .map(|change| serde_json::from_value::<Change>(change.clone()).expect("the parser writes changes edit_model reads"))
+            .map(|change| serde_json::from_value::<Change>(change.clone()).expect("the parser writes changes the change core reads"))
             .collect()),
         Parsed::Window(_) => Err("goto, speed, seed, open and validate are for the window".to_string()),
         Parsed::Macro(_) | Parsed::Sequence(_) => Err("macros can't be saved, removed or run here: write their commands out".to_string()),

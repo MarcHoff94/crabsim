@@ -533,12 +533,22 @@ Built on 2026-12-22, stacked on A3 (#339), as #353 settles.
 - **Choices made here, flag to Marcus:** removing a class from a draft goes ahead with `delete_dependents`, taking the model's dependents with it, as remove_classes does on the model; moves sit in a file beside the draft's `library.json` rather than in it; a draft that started from version 2 published as version 4 records its moves from 2, which an upgrade from 3 reads as from 3.
 - **Not done:** the window's Edit in library and dragging onto a draft (F4); renames carried into other models using the library, which follow when they upgrade.
 
+### edit_model removed (spec issue 353, PR E8)
+
+Built on 2026-12-22 from master with E7 merged, as #353 settles: `edit_model` and `word_change` are gone, so the change operations, `run_commands` and the window's `call_together` are the only ways to change a model in place.
+- **Kept inside:** the change core (`edit::Change`, no longer in any schema) stays under the operations, `run_commands`, variants and recorded batches.
+- **Recordings:** a conversation or a variant recorded before E8 may still hold `edit_model` changes. `recorded_call` (catalogue) turns one into the call that makes it now, and `word_call` words it, so the chat's older conversations and the Runs tab's older variants still read as before. The chat's permissions still know `edit_model` as a changing operation, for those recordings.
+- **Found on the way:** `call_together` didn't refuse the CLI while a window holds the folder, as `call` refuses every change operation; it does now.
+- **Tests:** `common::call` still takes the name `edit_model` with a batch in its old form, as shorthand. An agent's changes go each to its operation; the user's go as one `call_together` step that keeps no new problems, as edit_model did and the window does.
+- **Budget:** unchanged at 87,050 (87,039 measured), since edit_model was the user's alone and in no agent's list.
+- **Not done:** `crabsim edit` already took commands (E4). #329 (studies) planned edit_model changes and must use the change operations when its build starts.
+
 ### The Libraries panel (spec issue 339, PR F3)
 
 Built on 2026-12-22 on `claude/project-thread-gp6xe2`, from master with A1 merged, as ADR 0040 settles, with #339's recommendations for its open questions.
 - **Opening:** the window reads models with `Catalogue::library_places` (taking the model's path since the join with A2, so its drafts are read), so one that uses libraries opens, moves, checks a line and undoes as any other.
 - **The tree** (`ui/src/libraries.rs`, `libraries_tree` in `main.rs`): This model, crabsim, each library with its version and the libraries it brings. Code modules sit beside the classes, and the macros under the tree. What derives from what moved to the class window, as links.
-- **Changing:** classes and folders move by dragging or by typing a path; a library's class is derived from or copied in; Upgrade asks first and is one step of undo. In the catalogue: the user-only `use_library`, `get_library`'s `installed` for the user alone, and `edit_model`'s `add_folder`, `remove_folder`, `rename_folder` and `copy_library_class`, left out of the agents' schema until ADR 0041's operations (issue 353) replace them.
+- **Changing:** classes and folders move by dragging or by typing a path; a library's class is derived from or copied in; Upgrade asks first and is one step of undo. In the catalogue: the user-only `use_library`, `get_library`'s `installed` for the user alone, and `edit_model`'s `add_folder`, `remove_folder`, `rename_folder` and `copy_library_class`, which ADR 0041's operations replaced (issue 353, E4, E7, E8).
 - **Names:** a class by its own name, told apart where two share one (`names_apart`).
 - **Came with F4, below:** drafts, export and import, Add library, choosing where versions meet, and Edit in library.
 - **Known gap:** `get_code` names a kept version's module by the library's name, not `conveyors@3`.

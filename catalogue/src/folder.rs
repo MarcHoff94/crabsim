@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 pub const CRABSIM_FOLDER: &str = ".crabsim";
 
 /// The folder inside `.crabsim` holding each agent's drafts (spec issue 251): a folder per agent,
-/// named as its claims show it, from which `write_model`, `edit_model` and `run_commands` load a
+/// named as its claims show it, from which `write_model`, the change operations and `run_commands` load a
 /// `file`.
 pub const DRAFTS_FOLDER: &str = "drafts";
 

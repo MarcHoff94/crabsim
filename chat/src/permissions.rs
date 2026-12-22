@@ -16,10 +16,11 @@ pub struct Operations {
 
 impl Operations {
     /// Every operation of crabsim's catalogue, as an agent over MCP sees them, and `edit_model`,
-    /// the user's since the change operations (spec issue 353, PR E4), which an agent of an
-    /// earlier crabsim called, so a conversation it recorded still opens as crabsim's.
+    /// gone since the change operations took its place (spec issue 353, PRs E4 and E8), which an
+    /// agent of an earlier crabsim called, so a conversation it recorded still opens as crabsim's.
     pub fn crabsim() -> Operations {
-        Operations::new(crabsim_catalogue::Catalogue::all_operations().into_iter().filter(|operation| !operation.user_only || operation.name == "edit_model").map(|operation| (operation.name.to_string(), operation.effect == crabsim_catalogue::Effect::ReadOnly)))
+        let offered = crabsim_catalogue::Catalogue::all_operations().into_iter().filter(|operation| !operation.user_only).map(|operation| (operation.name.to_string(), operation.effect == crabsim_catalogue::Effect::ReadOnly));
+        Operations::new(offered.chain(std::iter::once(("edit_model".to_string(), false))))
     }
 
     /// The operations given, each with whether it only reads.

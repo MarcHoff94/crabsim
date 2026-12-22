@@ -16,7 +16,7 @@ name = "crabsim-measure"
 path = "src/bin/crabsim-measure.rs"
 
 [dependencies]
-# Which of crabsim's operations only read, and an edit_model change in crabsim's words.
+# Which of crabsim's operations only read, and a change operation's call in crabsim's words.
 crabsim-catalogue = { path = "../catalogue" }
 serde_json = "1"
 # The local time noted in the chat's log (spec issue 174, PR 6), already in the workspace through rmcp.

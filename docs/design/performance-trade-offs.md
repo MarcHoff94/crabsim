@@ -85,6 +85,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Cost on runs without them: none measured, none expected.** The per-event path is unchanged: the breakpoint check is in `make_calls`, which runs only for calls of code, and `Recording::includes` is unchanged. A live session checks one `Option` per slice of work.
 - **Decided by** Claude while building.
 
+### The log keeps every line computed ahead (2026-12-22)
+- **Chosen:** a live session's log (`CodeLog`) counts its 10,000 lines up to shown time only, and keeps every line computed ahead on top, where both shared the 10,000 before and a chatty model's lines at shown time were dropped before the user saw them.
+- **Cost:** memory, in a live session of a model whose code logs, never in a headless run: about 64 bytes and two short texts a line, so roughly 150 bytes, for as far as the session computes ahead (100,000 instants). A model logging one line an instant keeps about 15 MB, one logging more as many times that. A race has no such limit: its lines count as ahead until it next reports shown time, every 250 ms, or later while its outputs wait to be read. It stays flat as the run goes on. Worked out from the type's size, not measured. An occurrence's path is unchanged.
+- **If it ever matters:** let a session stop computing ahead at a number of lines as it does at a number of instants.
+- **Decided by** Claude while fixing the Log tab.
+
 ### Counting code's calls, PR 3a (2026-12-08, spec issue 156)
 - **Chosen:** every hook function's calls, fuel and wall time kept per object in the run's `Code` (`CallFigures`), for `get_performance` and the store's `performance` table. Calls and fuel are counted on every call. Wall time is read on one call in 16 (`TIMED_EVERY`, the first included) and scaled to the calls.
 - **Cost on models without code: none.** Nothing on the engine's path changed; `Hooks::as_any` is read once after a run.

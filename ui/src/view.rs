@@ -253,6 +253,9 @@ pub enum EndTimeProblem {
 /// How much simulation time passes per unit of wall time to start with: 60 times real time, which
 /// shows the demo at about 30 events a second.
 pub const DEFAULT_SPEED: f64 = 60.0;
+/// How many of the code log's lines computed ahead of shown time the Log tab lists, greyed, after
+/// those up to it: a few, so the lines at shown time stay in sight above them.
+const LOG_AHEAD_LISTED: usize = 3;
 pub const MIN_SPEED: f64 = 0.1;
 /// A simulated year in about half a minute.
 pub const MAX_SPEED: f64 = 1_000_000.0;
@@ -1352,8 +1355,8 @@ impl ViewState {
             SessionOutput::Occurrences(occurrences) => self.marks.saw_occurrences(occurrences),
             // The picture keeps them by MU.
             SessionOutput::Decisions(_) => {}
-            // The code log keeps them.
-            SessionOutput::LogLines(_) => {}
+            // The code log takes them.
+            SessionOutput::LogLines(_) | SessionOutput::FutureDropped(_) => {}
             SessionOutput::Performance(performance) => self.performance.observe(performance, wall),
             SessionOutput::Breakpoint(hit) => self.break_hit = Some(hit.clone()),
             SessionOutput::ShownTime(_) => {}
@@ -1495,6 +1498,14 @@ impl ViewState {
     /// User code's log lines, those after shown time computed ahead.
     pub fn code_log(&self) -> &crabsim::code_log::CodeLog {
         &self.code_log
+    }
+
+    /// Which of the code log's lines the Log tab lists, by their place in it: every line up to
+    /// shown time and the next few computed ahead of it, so the list's end, which it follows,
+    /// stays at shown time however far ahead the run computes.
+    pub fn log_listed(&self) -> std::ops::Range<usize> {
+        let total = self.code_log.lines().len();
+        0..total.min(self.code_log.shown_count() + LOG_AHEAD_LISTED)
     }
 
     /// The breakpoint on user code the session halted at, while it stands there.

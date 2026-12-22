@@ -215,3 +215,16 @@ fn a_variant_takes_commands_only() {
     let schema = place.agent.operations().find(|operation| operation.name == "start_run").unwrap().agent_input_schema.to_string();
     assert!(!schema.contains("\"changes\""), "variants' `changes` aren't offered: {schema}");
 }
+
+#[test]
+fn the_windows_validate_marks_nothing() {
+    let place = Place::new("validated-window");
+    let window = Catalogue::open(Settings::new(&place.folder.path, Source::Ui)).unwrap();
+    let valid = window.call("validate_model", json!({ "path": "line.json" })).unwrap();
+    assert_eq!(valid["valid"], true);
+    place.refused("validated only in the window");
+    drop(window);
+    // The CLI user's validate marks it, as an agent's does.
+    place.user.call("validate_model", json!({ "path": "line.json" })).unwrap();
+    place.run(&place.agent).unwrap();
+}

@@ -157,10 +157,13 @@ impl Operation for ValidateModel {
         };
         // A file's own code modules and library drafts changed since they were built are built
         // first, as start_run builds them, so the mark holds for the run (spec issue 353, PR E5);
-        // one that doesn't build is one of its problems.
+        // one that doesn't build is one of its problems. Not for the window, whose Validate
+        // window follows the open file after every change: it would build on the window's thread
+        // and mark models the user merely looked at, and the user is never refused for a mark.
+        let marks = checked_path.is_some() && catalogue.source() != crate::Source::Ui;
         let built = match &checked_path {
-            Some(path) => crate::code_files::build_stale(catalogue, path).err(),
-            None => None,
+            Some(path) if marks => crate::code_files::build_stale(catalogue, path).err(),
+            _ => None,
         };
         let (mut problems, mut warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
         if let Some(error) = built {
@@ -168,7 +171,7 @@ impl Operation for ValidateModel {
             warnings.clear();
         }
         // Only validate_model with a path marks a model, and only a valid one: listing doesn't.
-        if let Some(path) = checked_path.as_deref().filter(|_| problems.is_empty()) {
+        if let Some(path) = checked_path.as_deref().filter(|_| marks && problems.is_empty()) {
             crate::validated::mark(catalogue, path, &text)?;
         }
         Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })

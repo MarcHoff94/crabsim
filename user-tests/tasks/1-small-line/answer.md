@@ -1,4 +1,4 @@
-shortest way: TODO
+shortest way: 44
 
 # 522 parts, and the second machine holds the line back
 
@@ -15,3 +15,7 @@ shortest way: TODO
 - The Results tab gives MUs an hour. The count stands in the Drain's own window.
 - Without room for 20 set at the buffer, it has no limit. The count stays 522, but crabsim then names the first machine as the likely bottleneck.
 - A run without an end at 8 hours shows another figure.
+
+## The shortest way through the window
+
+Counted by doing it, on 2026-12-22: New model with its name (3), Libraries (1), five objects dragged onto the canvas (5), four connections dragged from the ring that shows beside an object (4), 50 s, 55 s and room for 20, each set in the object's own window (8 each, 24, with one closed before the next), Go to 8:00:00 behind the clock (5), the Results tab and the Drain's window (2).

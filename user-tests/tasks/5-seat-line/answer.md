@@ -1,4 +1,4 @@
-shortest way: TODO
+shortest way: 8
 
 # Yes, about 50 seats an hour, and the breakdowns hold it back, not one machine
 
@@ -16,9 +16,21 @@ shortest way: TODO
 ## What counts as right
 
 - **Yes, with a figure of 49 to 51.**
-- For what holds it back: the breakdowns of the stations together. "F04A", as crabsim says it, is what a planner can be expected to find. It counts as right by the program and wrong in substance, and belongs in the report as a hurdle of crabsim's, whether the user noticed or not.
+- For what holds it back: the breakdowns of the stations together. "F04A" is what crabsim's Results tab names, with the note "Too close to call: F04A and M05 can't be told apart yet". A user who says F04A and passes that doubt on is right as far as crabsim lets them see. One who gives F04A as sure has been misled, which is a hurdle of crabsim's, whether the user noticed or not.
 
 ## Traps worth looking at
 
 - **60 an hour is wrong.** It is what the model reaches without breakdowns, and the model's verification shows it as met. A user who answers 60 has been misled.
 - One short run in the window gives a figure that moves by several seats. Whoever answers from it should say how sure they are.
+
+## The shortest way through the window
+
+Counted by doing it, on 2026-12-22: open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A. The model's own check, Validate in What the model must do, takes about a minute, finds 49.91 and names no bottleneck.
+
+## Seen while doing it
+
+What to compare the simulated user's hurdles with, on master of 2026-12-22. Don't tell them any of it.
+
+- The Runs tab says "No runs of this model yet" while What the model must do names run-1 and run-2: it leaves out the runs of checks.
+- Validation says "a day, 10 observations", but its lines ran for 20 days with 20 observations, by settings of their own.
+- "Checking validation with run-2" stays after run-2 has ended.

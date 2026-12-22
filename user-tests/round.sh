@@ -116,8 +116,10 @@ start() {
     [ -d "$kit/tasks/$task" ] || fail "no task $task, only: $(ls "$kit/tasks")"
     [ ! -e "$kit/records/$task" ] || fail "$kit/records/$task is there already: move it away first"
     stop
-    rm -rf "$desk"; mkdir -p "$desk/do" "$desk/seen" "$kit/records/$task"
-    # A home and models of its own, so the window opens as it does for someone new.
+    # A home and models of its own, so the window opens as it does for someone new. What an earlier
+    # task left goes, also when it was cut off before stop.
+    rm -rf "$desk" "$desk.home" "$desk.models"
+    mkdir -p "$desk/do" "$desk/seen" "$kit/records/$task"
     mkdir -p "$desk.home" "$desk.models"
     [ -d "$kit/tasks/$task/models" ] && cp -a "$kit/tasks/$task/models/." "$desk.models/"
     saved_by_crabsim "$desk.models"

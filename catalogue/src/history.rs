@@ -443,6 +443,15 @@ pub(crate) fn keep(catalogue: &Catalogue, editing: &Editing, path: &str, change:
     }
 }
 
+/// Keeps a change crabsim made itself to the model file at `key`, such as reading in phase 4's
+/// code as libraries (ADR 0040), authored by crabsim. Logged, never failing, as `keep`.
+pub(crate) fn keep_by_crabsim(catalogue: &Catalogue, key: &str, at: u64, change: Change<'_>) {
+    let (changes, bytes) = catalogue.history_limits;
+    if let Err(error) = catalogue.with_history(|history| history.append(key, &change, "crabsim", None, at, None, changes, bytes).map_err(failed)) {
+        log::warn!("crabsim's change to `{key}` wasn't kept in its history: {error}");
+    }
+}
+
 /// The newest change to the model file at `path` still in effect, by its number.
 pub(crate) fn newest(catalogue: &Catalogue, path: &str) -> Option<i64> {
     let key = crate::editing::key_of(catalogue, path).ok()?;

@@ -266,3 +266,27 @@ fn a_draft_that_cant_be_read_isnt_published() {
     let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
     assert_eq!(model["libraries"], json!({ "conveyors": 1 }), "{model}");
 }
+
+#[test]
+fn a_copy_of_a_model_takes_its_library_drafts_along() {
+    let place = Place::new("copy-drafts");
+    let agent = place.open(Source::Mcp);
+    let user = place.open(Source::Cli);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "drafting conveyors" }));
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "grant": "conveyors" }] }));
+    ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
+    ok(&agent, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": LIB, "library": "conveyors" }));
+
+    // Another agent, which reads neither the model's code nor its drafts, copies the model alone.
+    let stranger = place.open(Source::Mcp);
+    let alone = ok(&stranger, "copy_model", json!({ "from": "line.json", "to": "stranger.json" }));
+    assert!(alone.get("drafts_copied").is_none(), "{alone}");
+    assert!(!place.folder.join("libraries/conveyors/drafts/stranger").exists());
+
+    // The agent holding it copies its drafts too, so the copy runs on them.
+    let copied = ok(&agent, "copy_model", json!({ "from": "line.json", "to": "variant.json" }));
+    assert_eq!(copied["drafts_copied"], json!(["conveyors"]), "{copied}");
+    assert_eq!(place.folder.read("libraries/conveyors/drafts/variant/conveyors/src/lib.rs"), LIB);
+    let library = ok(&agent, "get_library", json!({ "path": "variant.json", "library": "conveyors" }));
+    assert_eq!(library["draft"], "libraries/conveyors/drafts/variant", "{library}");
+}

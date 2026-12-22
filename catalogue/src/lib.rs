@@ -467,6 +467,8 @@ impl Catalogue {
             _ => None,
         };
         let folder = ModelsFolder::open(&settings.models)?;
+        // A folder crabsim opened before has its phase 4 code read in as libraries, once.
+        let older = folder.crabsim_folder().is_dir();
         let user_lock = if settings.source == Source::Ui { Some(hold_folder(&folder)?) } else { None };
         if let Some(name) = &agent_name {
             let _ = std::fs::create_dir_all(folder.drafts_folder(name));
@@ -479,7 +481,7 @@ impl Catalogue {
         });
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
         let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
-        Ok(Catalogue {
+        let catalogue = Catalogue {
             folder,
             source: settings.source,
             store: Mutex::new(None),
@@ -498,7 +500,9 @@ impl Catalogue {
             debug: Mutex::new(None),
             home: settings.home.unwrap_or_else(default_home),
             fetch: Mutex::new(std::sync::Arc::new(rust::Https::default())),
-        })
+        };
+        libraries::read_in(&catalogue, older);
+        Ok(catalogue)
     }
 
     /// Every operation, with its description and schemas, without a models folder, as

@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Opening a models folder looks for one mark file (2026-12-22, ADR 0040, spec issue 339 PR A2c)
+- **Chosen:** `Catalogue::open` checks for `.crabsim/libraries-read-in`; a folder crabsim opened before without it has its phase 4 code read in as libraries once (`libraries::read_in`), a new folder is only marked. Chosen over checking `code/` on every open, which would read in modules a user puts there later, and over reading in on demand, which every operation reading code would have to ask for.
+- **Cost:** one file check per open; the read-in itself, once per folder, copies each version and reads each model file. Nothing per event or per run. Not measured.
+- **Decided by** the agent-interface specialist building A2c; Marcus reviews it in the PR.
+
 ### A model finds its library drafts by looking in `libraries/` each time it is read (2026-12-22, ADR 0040, spec issue 339 PR A2)
 - **Chosen:** every catalogue read of a model file lists the models folder's `libraries/` and looks for `<library>/drafts/<model>/library.json` (`libraries::drafts_of`), so the model reads its drafts in place of the versions they started from. Chosen over recording the drafts in the model file (a format change for something the folder already says) and over a cache (a draft made or removed outside crabsim would be missed).
 - **Cost:** one directory listing and a file check per library in `libraries/`, per model read, before any run starts; nothing per event, since the draft's classes are linked at build as a version's are. Not measured: no library folder in the reference scenarios.

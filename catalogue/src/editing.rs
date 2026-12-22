@@ -808,6 +808,35 @@ pub(crate) fn key_of(catalogue: &Catalogue, path: &str) -> Result<String, Operat
     key(catalogue, path)
 }
 
+/// The edit state held for a step crabsim takes itself, not for a caller: reading in phase 4's
+/// code as libraries on a models folder's first open (ADR 0040). It changes only the files
+/// crabsim saved as they are, recording them as saved anew, so an agent holding one reads it
+/// again before its next change.
+pub(crate) struct CrabsimStep {
+    held: Held,
+    pub(crate) now: u64,
+}
+
+impl CrabsimStep {
+    pub(crate) fn open(catalogue: &Catalogue) -> Result<CrabsimStep, OperationError> {
+        Ok(CrabsimStep { held: Held::open(&catalogue.folder().crabsim_folder())?, now: now_ms() })
+    }
+
+    /// Whether the file at `key` is as crabsim last saved it.
+    pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
+        self.held.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
+    }
+
+    pub(crate) fn record(&mut self, key: &str, text: &str) {
+        self.held.state.records.insert(key.to_string(), crate::edit::hash(text));
+        self.held.changed = true;
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), OperationError> {
+        self.held.write()
+    }
+}
+
 fn user_only(catalogue: &Catalogue, operation: &str) -> Result<(), OperationError> {
     if !catalogue.source().is_user() {
         return Err(OperationError::invalid_input(format!("`{operation}` is only for the user, through the UI or the CLI")));

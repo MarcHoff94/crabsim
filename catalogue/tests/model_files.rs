@@ -714,6 +714,8 @@ fn the_repositorys_own_models_folder_opens_but_the_repository_doesnt() {
 #[test]
 fn crabsims_own_folder_is_refused_even_before_it_exists() {
     let setup = Setup::new("no-own-folder-yet");
+    // Opening marks a new folder as read in (ADR 0040), so crabsim's folder is taken away again.
+    std::fs::remove_dir_all(setup.folder.join(".crabsim")).unwrap();
     let error = setup.err("write_model", json!({ "path": ".crabsim/results.json", "text": SMALL }));
     assert_eq!(error["kind"], "outside_models_folder");
     assert!(!setup.folder.join(".crabsim").exists());

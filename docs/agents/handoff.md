@@ -428,6 +428,18 @@ Built on 2026-12-22, stacked on A2, with #339's recommendations for its open que
 - **Not done:** reading in `code/lib/` and the shared `code/` modules once (A2c); removing a draft, and drafts left when a model is renamed or deleted; a draft's class changes (#353).
 - **Tests:** `catalogue/tests/library_drafts.rs` (publishing a draft, a draft that can't be read), `catalogue/tests/libraries.rs` (a module frozen into `libraries/`, built), the request entry in `model/tests/code.rs` and `schema.rs`.
 
+### Reading in phase 4's code (spec issue 339, PR A2c)
+
+Built on 2026-12-22, stacked on A2b.
+- **When:** `Catalogue::open` (`libraries::read_in`), once per models folder, marked by `.crabsim/libraries-read-in`. A folder whose `.crabsim` was there before the open and has no mark is one made before libraries, and is read in; a new folder is only marked, so modules put in `code/` later stay shared as before. A failure is logged and tried again at the next open. The edit state's lock is held throughout (`editing::CrabsimStep`), so one process reads in.
+- **What:** each `code/lib/<name>/v<N>/` with its `v<N>.wasm` becomes library `<name>`'s version N, and each module shared in `code/` (a folder of sources or a `.wasm`, named as a library can be, not `lib` or `models`) library `<module>`'s version 1, unless the library has a version already. Each is a library holding only its code module (`library.json` with `code: [<name>]`, sources as `<name>/` with crabsim's manifest named like it, `<name>.wasm`), written by `write_version` without building, into `libraries/` and crabsim's home.
+- **Models:** a model naming `code/lib/`'s version needs no change. A model calling a shared module without naming it is changed to name its library at version 1 (`Model::use_library`), only if crabsim saved it as it is and it reads, recorded as saved (so an agent holding it reads it again) and kept in its history by author `crabsim` (`history::keep_by_crabsim`).
+- **Kept:** what was read in moves into `.crabsim/read-in/<time ms>/code/`, as it was. A shared module that a model crabsim couldn't change still calls (changed outside crabsim, or with problems) stays in `code/`, where the model crate reads it as before.
+- **Drafts:** `copy_model` copies the model's library drafts with it for whoever reads its own code (`libraries::copy_drafts`, `drafts_copied`), so the copy runs on them. `delete_model` leaves them, as it leaves the model's own code.
+- **Changed test:** `model_files.rs`'s `crabsims_own_folder_is_refused_even_before_it_exists` removes `.crabsim` after opening, since opening a new folder now marks it.
+- **Not done:** removing a draft by an operation; drafts of a deleted model; the window's code listing still shows what stays shared.
+- **Tests:** `catalogue/tests/library_read_in.rs`; the copy test in `library_drafts.rs`.
+
 ### Building agents' code with a pinned Rust (PR 3b-2)
 
 Built on 2026-12-09 on `claude/user-code-3b-build`, stacked on PR 3b-1 (spec issue 156, PR 3b, as settled with Marcus).

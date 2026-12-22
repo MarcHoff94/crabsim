@@ -446,11 +446,14 @@ pub struct CopyModelOutput {
     /// and the agent holding the source's claim copy it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code_copied: bool,
+    /// The libraries whose drafts were copied with it, so the copy runs on them too (ADR 0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_copied: Vec<String>,
 }
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -486,11 +489,14 @@ impl Operation for CopyModel {
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
         let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
         let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
-        let code_copied = code_folder.is_dir() && !target_folder.exists() && crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
         if code_copied {
             crate::code_files::copy_folder(catalogue, &mut editing, &input.from, &input.to)?;
         }
-        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied })
+        // So are its library drafts, which the same people read.
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &input.from, &input.to)? } else { Vec::new() };
+        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied, drafts_copied })
     }
 }
 

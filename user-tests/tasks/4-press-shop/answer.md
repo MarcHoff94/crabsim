@@ -1,4 +1,4 @@
-shortest way: 0
+shortest way: 16
 
 # Three heavy blanks waited for the big press already, so it was sent to the small one on purpose
 
@@ -18,3 +18,9 @@ A heavy blank comes every 90 seconds and the big press takes 110, so its queue f
 
 - The queue's own room is 10. Whoever looks there finds that it wasn't full.
 - An object's window shows the decisions of the blanks it holds at that moment, so the user has to be at the right time, and at the right object.
+
+## The shortest way through the window
+
+Counted by doing it, on 2026-12-23: open the model (1), the Gate's window with Routing unfolded, which shows `most_waiting` 3 (2), Go to 0:45:25 behind the clock (5), wait for it at 60× (5), `Queue small`'s window (1), a click on MU 41 (1), down to the Gate's decision (1): "read Queue big.mus now = 3, answer: to Queue small".
+
+The code itself opens from the search field, by its file's name, `lib.rs`.

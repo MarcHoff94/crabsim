@@ -38,7 +38,8 @@ prepare() {
     say "building the window (about 11 minutes on a fresh machine)"
     (cd "$here" && CARGO_INCREMENTAL=0 cargo build -q -p crabsim-ui --profile ui)
     local module name
-    for module in "$here"/user-tests/tasks/*/models/code/*/Cargo.toml; do
+    # Modules shared in code/, which crabsim reads in as libraries, and a model's own in code/models/<model>/.
+    for module in "$here"/user-tests/tasks/*/models/code/{*,models/*/*}/Cargo.toml; do
         [ -f "$module" ] || continue
         module=$(dirname "$module"); name=$(basename "$module")
         say "building the code module $name"
@@ -55,7 +56,7 @@ prepare() {
         cp -r "$task" "$kit/tasks/"
         rm -f "$kit/tasks/$(basename "$task")/answer.md"
         # A built module older than its source would make crabsim ask to build it again.
-        rm -rf "$kit/tasks/$(basename "$task")"/models/code/*/target
+        rm -rf "$kit/tasks/$(basename "$task")"/models/code/{*,models/*/*}/target
         find "$kit/tasks/$(basename "$task")" -name '*.wasm' -exec touch {} +
     done
     echo "$here" > "$kit/checkout"

@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-crabsim-guest = { path = "../../../../../../guest" }
+crabsim-guest = { path = "../../../../../../../../guest" }
 
 [profile.release]
 opt-level = "s"

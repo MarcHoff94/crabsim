@@ -94,6 +94,10 @@ class OnAScreen(unittest.TestCase):
         self.do({"press": "enter"})
         self.assertEqual(self.got.read_bytes(), b"8:00:00 Mill 1, 50s?\x01\r")
 
+    def test_a_line_break_in_a_text_is_the_enter_key(self):
+        self.do({"type": "one\ntwo\n"})
+        self.assertEqual(self.got.read_bytes(), b"one\rtwo\r")
+
     def test_what_cannot_be_done_is_refused_and_not_counted(self):
         for wrong in ["{", "[]", {"click": [1, 2], "look": True}, {"read": "a file"},
                       {"click": [900, 10]}, {"drag": [10, 10, 10, 900]}, {"click": "there"},

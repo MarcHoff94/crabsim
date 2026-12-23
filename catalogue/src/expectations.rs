@@ -7,7 +7,7 @@ use crabsim::figures::{Figure, Subject, Unit};
 use crabsim::time::format_time_exact;
 use crabsim::{ObjectKind, SimTime};
 use crabsim_model::expect::{self, Aggregate, CheckSubject, Observed, Verdict, Violation};
-use crabsim_model::{CheckStage, Model};
+use crabsim_model::Model;
 use rusqlite::{params, Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -154,7 +154,6 @@ pub struct ExpectationResults {
     pub id: String,
     /// The line, as the model the run used holds it.
     pub text: String,
-    pub stage: CheckStage,
     /// The waiting request it was a draft of in the run's model, or left out for an agreed line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_of: Option<String>,
@@ -199,22 +198,29 @@ pub struct ExpectationResults {
     /// What to do next, such as running more observations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
+    /// About how many observations in all would decide an undecided one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observations_needed: Option<u32>,
 }
 
 /// With `every`, a class of at most this many instances shows each of them.
 const FEW: usize = 10;
 
-/// Every expectation of the model a run used, judged on the observations that ran to their end.
+/// Every expectation a run judged, on the observations that ran to their end: those of its
+/// scenario, or of a run from before scenarios (ADR 0043), its model's or its stage's. An
+/// experiment without a scenario judges none.
 pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, deterministic: bool, length: SimTime) -> Result<Vec<ExpectationResults>, OperationError> {
+    let judged: Option<String> = connection.query_row("SELECT expectations FROM runs WHERE id = ?1", [run], |row| row.get(0)).optional()?.flatten();
+    let judged: Option<Vec<String>> = judged.and_then(|ids| serde_json::from_str(&ids).ok());
+    if judged.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
     let Ok(model) = crate::libraries::load_ran(connection, run, model_text) else {
         return Ok(Vec::new());
     };
     if model.lines().is_empty() {
         return Ok(Vec::new());
     }
-    // A stage's check judges only the expectations of its settings.
-    let judged: Option<String> = connection.query_row("SELECT expectations FROM runs WHERE id = ?1", [run], |row| row.get(0)).optional()?.flatten();
-    let judged: Option<Vec<String>> = judged.and_then(|ids| serde_json::from_str(&ids).ok());
     let names: HashMap<&str, u32> = model.instances.iter().enumerate().map(|(index, instance)| (instance.name.as_str(), index as u32)).collect();
     let ended: Vec<u32> = connection
         .prepare("SELECT number FROM observations WHERE run = ?1 AND error IS NULL ORDER BY number")?
@@ -273,7 +279,6 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
     let mut result = ExpectationResults {
         id: expectation.id.clone(),
         text: expectation.text.clone(),
-        stage: expectation.stage,
         draft_of: model.draft_of(bound.index).map(|request| request.id.clone()),
         subject: match &check.subject {
             CheckSubject::Named(name) => name.clone(),
@@ -305,6 +310,7 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
             step: violation.step.clone(),
         }),
         advice: judgement.advice.clone(),
+        observations_needed: judgement.subjects.iter().filter_map(|subject| subject.observations_needed).max(),
     };
     let judged = judgement.subjects.as_slice();
     match (check.aggregate, judged) {

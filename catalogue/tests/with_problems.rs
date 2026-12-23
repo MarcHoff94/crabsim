@@ -11,7 +11,7 @@ use crabsim_catalogue::{Catalogue, Settings, Source};
 use serde_json::{Value, json};
 
 /// A line whose Station `Work` names a class that isn't there: one problem.
-const BROKEN: &str = r#"{"format_version":3,"instances":[
+const BROKEN: &str = r#"{"format_version":4,"instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},
   {"name":"Work","class":"CNC mil","position":{"x":3,"y":0}},
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
@@ -132,8 +132,8 @@ fn a_file_with_problems_that_changes_cant_work_on_is_refused_naming_write_model(
     for (text, why) in [
         ("not JSON at all", "isn't JSON"),
         (
-            &BROKEN.replace("\"format_version\":3", "\"format_version\":2") as &str,
-            "format version 3",
+            &BROKEN.replace("\"format_version\":4", "\"format_version\":2") as &str,
+            "format version 4",
         ),
         (
             &BROKEN.replace("\"connections\":[", "\"connections\":[7,") as &str,
@@ -155,10 +155,10 @@ fn a_file_with_problems_that_changes_cant_work_on_is_refused_naming_write_model(
 fn a_rename_in_a_file_with_problems_names_the_lines_it_couldnt_be_carried_into() {
     let setup = Setup::new("problems-rename");
     let text = BROKEN.replacen(
-        "{\"format_version\":3,",
-        r#"{"format_version":3,"expectations":[
-      {"id":"e1","text":"Out.throughput_per_hour since start >= 300/h"},
-      {"id":"e2","text":"Out.throughput since nonsense"}],"#,
+        "{\"format_version\":4,",
+        r#"{"format_version":4,"scenarios":[{"name":"Without breakdowns"}],"expectations":[
+      {"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["Without breakdowns"]},
+      {"id":"e2","text":"Out.throughput since nonsense","scenarios":["Without breakdowns"]}],"#,
         1,
     );
     setup.ok(
@@ -182,7 +182,7 @@ fn a_rename_in_a_file_with_problems_names_the_lines_it_couldnt_be_carried_into()
 /// A line whose class `Mills/Mill` has a process time that can't be read, `Work` being one, and
 /// whose Station `Test` has one too and is fed from the Drain: three problems, each naming what has
 /// it.
-const NAMED: &str = r#"{"format_version":3,"classes":[
+const NAMED: &str = r#"{"format_version":4,"classes":[
   {"name":"Mills/Mill","parent":"Station","attributes":{"process_time":"soon"}}],"instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},
   {"name":"Work","class":"Mills/Mill","position":{"x":3,"y":0}},
@@ -284,8 +284,8 @@ fn the_reading_operations_answer_from_what_can_be_read() {
 #[test]
 fn the_user_answers_a_request_in_a_file_with_problems() {
     let setup = Setup::new("problems-answer");
-    let text = BROKEN.replacen("{\"format_version\":3,", r#"{"format_version":3,"requests":[
-      {"id":"r1","reason":"a check","agent":"claude-code","drafts":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h"}]}],"#, 1);
+    let text = BROKEN.replacen("{\"format_version\":4,", r#"{"format_version":4,"requests":[
+      {"id":"r1","reason":"a check","agent":"claude-code","drafts":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["Without breakdowns"]}]}],"#, 1);
     setup.ok(
         "write_model",
         json!({ "path": "line.json", "text": text, "overwrite": true }),
@@ -308,7 +308,7 @@ fn an_agreed_line_stays_guarded_in_a_file_with_problems_and_may_be_mended() {
     let folder = TempFolder::new("problems-agreed");
     let open = |source| Catalogue::open(Settings::new(&folder.path, source)).unwrap();
     let (user, agent) = (open(Source::Cli), open(Source::Mcp));
-    let text = BROKEN.replacen("{\"format_version\":3,", r#"{"format_version":3,"expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h"}],"#, 1);
+    let text = BROKEN.replacen("{\"format_version\":4,", r#"{"format_version":4,"scenarios":[{"name":"Without breakdowns"}],"expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["Without breakdowns"]}],"#, 1);
     user.call(
         "write_model",
         json!({ "path": "line.json", "text": text, "overwrite": true }),
@@ -351,7 +351,7 @@ fn an_agreed_line_stays_guarded_in_a_file_with_problems_and_may_be_mended() {
   {"from":"Work","to":"Out","exit":1,"entrance":1}"#,
             "",
         );
-    let without = without.replacen("{\"format_version\":3,", r#"{"format_version":3,"expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h"}],"#, 1);
+    let without = without.replacen("{\"format_version\":4,", r#"{"format_version":4,"scenarios":[{"name":"Without breakdowns"}],"expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["Without breakdowns"]}],"#, 1);
     user.call(
         "write_model",
         json!({ "path": "line.json", "text": without, "overwrite": true }),
@@ -462,8 +462,8 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
     use Row::*;
     let setup = Setup::new("problems-every");
     let text = BROKEN.replacen(
-        "{\"format_version\":3,",
-        r#"{"format_version":3,"requests":[{"id":"r1","reason":"a check","agent":"claude-code"}],"#,
+        "{\"format_version\":4,",
+        r#"{"format_version":4,"requests":[{"id":"r1","reason":"a check","agent":"claude-code"}],"#,
         1,
     );
     setup.ok(
@@ -523,8 +523,10 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         ("rename_class", json!({ "path": path, "name": "Cells/Lathe", "to": "Cells/Big lathe" }), Works, false),
         ("move_to_folder", json!({ "path": path, "names": ["Cells/Big lathe"], "folder": "" }), Works, false),
         ("remove_classes", json!({ "path": path, "names": ["Cells", "Big lathe"], "delete_dependents": true }), Works, false),
-        ("set_stage_settings", json!({ "path": path, "stage": "verification", "length": "1d" }), Works, false),
-        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), Works, false),
+        ("add_scenario", json!({ "path": path, "name": "Slow" }), Works, false),
+        ("set_scenario", json!({ "path": path, "name": "Slow", "length": "2d" }), Works, false),
+        ("remove_scenario", json!({ "path": path, "name": "Slow" }), Works, false),
+        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), Works, false),
         ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), Works, false),
         ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), Works, false),
         ("set_stream", json!({ "path": path, "name": "In", "stream": 3 }), Works, false),
@@ -561,7 +563,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Refuses,
             false,
         ),
-        ("check_stage", json!({ "path": path }), Refuses, false),
+        ("run_scenarios", json!({ "path": path }), Refuses, false),
         ("debug_start", json!({ "path": path }), Refuses, false),
         (
             "export_model",
@@ -595,9 +597,9 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Works,
             true,
         ),
-        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), Works, true),
+        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), Works, true),
         ("revise_request", json!({ "path": path, "id": "r2", "reason": "a faster line, soon" }), Works, true),
-        ("add_draft", json!({ "path": path, "request": "r2", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h" } }), Works, true),
+        ("add_draft", json!({ "path": path, "request": "r2", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h", "scenarios": ["Without breakdowns"] } }), Works, true),
         ("set_draft", json!({ "path": path, "request": "r2", "id": "d2", "draft": { "text": "Out.throughput_per_hour since start >= 3/h" } }), Works, true),
         ("remove_draft", json!({ "path": path, "request": "r2", "id": "d2" }), Works, true),
         ("withdraw_request", json!({ "path": path, "id": "r2" }), Works, true),

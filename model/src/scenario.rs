@@ -4,9 +4,6 @@
 //!
 //! A run never knows of them: [`Model::in_scenario`] gives the scenario's model, this one with its
 //! values changed on each object reached, and whatever runs a model runs that.
-//!
-//! Until format version 4 is switched on (spec issue 386, S2) the stages stay beside them: files
-//! hold scenarios only when read by [`load`] here and saved by [`Model::save_version_4`].
 
 use crate::agree::{run_problems, Settings};
 use crate::rules::TimeLine;
@@ -416,12 +413,6 @@ fn quoted<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 impl Model {
-    /// Whether the model is checked in scenarios rather than the stages files of format version 3
-    /// have.
-    pub(crate) fn uses_scenarios(&self) -> bool {
-        !self.scenarios.is_empty() || self.lines().iter().any(|line| !line.expectation.scenarios.is_empty())
-    }
-
     pub fn scenario(&self, name: &str) -> Option<&Scenario> {
         self.scenarios.iter().find(|scenario| scenario.name == name)
     }
@@ -1097,7 +1088,7 @@ impl Model {
     }
 
     /// Each line that counts in the scenario called `name` and can't be met there, or contradicts
-    /// another that does, as `expectation_bounds` finds them, worked out on the scenario's model.
+    /// another that does, worked out on the scenario's model.
     /// Empty when its rows aren't sound.
     pub fn scenario_bounds(&self, name: &str) -> Vec<Problem> {
         match (self.scenario(name), self.in_scenario(name)) {
@@ -1117,23 +1108,4 @@ impl Model {
         }
         found
     }
-}
-
-// ---------- Files of format version 4 ----------
-
-/// Reads a model file of format version 4, or an older one, whose stages become scenarios
-/// (`from_stages`), as [`crate::load`] will once version 4 is switched on.
-pub fn load(text: &str) -> Result<Model, Vec<Problem>> {
-    let (model, problems) = load_what_can_be_read(text);
-    if problems.is_empty() { Ok(model) } else { Err(problems) }
-}
-
-/// As [`crate::load_what_can_be_read`], reading as [`load`] here does.
-pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
-    crate::read_and_check(text, None, crate::SCENARIOS_VERSION)
-}
-
-/// As [`crate::load_with_libraries_what_can_be_read`], reading as [`load`] here does.
-pub fn load_with_libraries_what_can_be_read(text: &str, places: &crate::LibraryPlaces) -> (Model, Vec<Problem>) {
-    crate::read_and_check(text, Some(places), crate::SCENARIOS_VERSION)
 }

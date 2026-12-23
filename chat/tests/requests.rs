@@ -29,7 +29,7 @@ fn request(id: &str, agent: &str, waiting_for: Option<&str>, state: &str, drafts
         "agent": agent,
         "restatement": format!("{id} restated"),
         "state": state,
-        "drafts": drafts.iter().map(|(id, text)| json!({ "id": id, "text": text, "stage": "verification", "current": false })).collect::<Vec<_>>(),
+        "drafts": drafts.iter().map(|(id, text)| json!({ "id": id, "text": text, "current": false, "scenarios": [{ "scenario": "Without breakdowns", "current": false }] })).collect::<Vec<_>>(),
         "thread": thread,
     });
     if let Some(waiting_for) = waiting_for {
@@ -39,7 +39,7 @@ fn request(id: &str, agent: &str, waiting_for: Option<&str>, state: &str, drafts
 }
 
 fn status(requests: Vec<Value>) -> Value {
-    json!({ "path": "line.json", "stage": "draft", "requests": requests })
+    json!({ "path": "line.json", "summary": "nothing agreed yet", "requests": requests })
 }
 
 /// The cards in the conversation, in order.
@@ -252,7 +252,7 @@ fn an_answer_reaches_an_agent_that_made_its_request_through_the_cli() {
     conversation.answered_elsewhere("line.json");
     assert!(conversation.take_reading());
     assert!(conversation.ready_for_answers() && conversation.take_delivery());
-    assert!(conversation.tell(&[taken("r1", "accept", "good", "build the model to r1's lines, then verify")]));
+    assert!(conversation.tell(&[taken("r1", "accept", "good", "build the model to r1's lines, then check it")]));
     assert!(conversation.working(), "the agent carries on");
     replay.finished(&mut conversation).unwrap();
     assert_eq!(told(&conversation).len(), 1);

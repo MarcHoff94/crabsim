@@ -111,7 +111,7 @@ fn a_hand_written_file_is_saved_in_canonical_form_and_then_stays_the_same() {
     ]));
     let saved = load(&text).unwrap().save();
     let expected = r#"{
-  "format_version": 3,
+  "format_version": 4,
   "instances": [
     {
       "name": "In",
@@ -137,6 +137,21 @@ fn a_hand_written_file_is_saved_in_canonical_form_and_then_stays_the_same() {
       "to": "Out",
       "exit": 1,
       "entrance": 1
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "Without breakdowns",
+      "changes": [
+        {
+          "all": true,
+          "attribute": "breakdowns",
+          "value": "off"
+        }
+      ]
+    },
+    {
+      "name": "With breakdowns"
     }
   ]
 }
@@ -331,7 +346,7 @@ fn a_time_is_read_in_any_form_and_saved_as_the_window_shows_time() {
     assert_eq!(attributes(1)["process_time"], "00:02:00");
     assert_eq!(attributes(1)["failures"][0]["repair_time"]["constant"], "00:01:30");
     assert_eq!(attributes(2)["dwelling_time"], "01:30:00");
-    assert_eq!(saved["stages"], json!({ "verification": { "length": "1d 00:00:00", "warm_up": "02:00:00" }, "validation": { "length": "01:00:00" } }));
+    assert_eq!((&saved["scenarios"][0]["length"], &saved["scenarios"][0]["warm_up"], &saved["scenarios"][1]["length"]), (&json!("1d 00:00:00"), &json!("02:00:00"), &json!("01:00:00")));
 }
 
 #[test]
@@ -366,7 +381,7 @@ fn a_name_one_or_two_edits_from_a_known_one_gets_a_did_you_mean() {
 fn a_file_that_isnt_json_or_has_the_wrong_version_is_refused() {
     assert_found("{ \"format_version\": 2, ", "", "this isn't JSON");
     assert_found(&json!({ "instances": [] }).to_string(), "", "`format_version` is missing");
-    assert_found(&json!({ "format_version": 4, "instances": [] }).to_string(), "/format_version", "format version 4 isn't supported");
+    assert_found(&json!({ "format_version": 5, "instances": [] }).to_string(), "/format_version", "format version 5 isn't supported");
     assert_found(&json!({ "format_version": 2 }).to_string(), "", "`instances` is missing");
     assert_found(&json!({ "format_version": 2, "instances": [], "seed": 3 }).to_string(), "/seed", "unknown field `seed`");
 }

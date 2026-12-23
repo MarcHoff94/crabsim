@@ -61,12 +61,22 @@ impl Answer {
 pub struct DraftLine {
     pub id: String,
     pub text: String,
-    /// verification or validation.
-    pub stage: String,
+    /// The scenarios it counts in, by name (ADR 0043).
+    pub scenarios: Vec<String>,
     /// The agreed line it replaces, by id.
     pub replaces: Option<String>,
     /// Why crabsim works out without a run that it can't be met, or contradicts another.
     pub cannot_be_met: Option<String>,
+}
+
+/// A scenario a request proposes (ADR 0043).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScenarioLine {
+    pub name: String,
+    /// How it runs and its changed values, in words.
+    pub text: String,
+    /// The scenario it takes the place of, by name: its own when it changes that one.
+    pub replaces: Option<String>,
 }
 
 /// Where a card's request stands, as the card shows it.
@@ -101,6 +111,10 @@ pub struct RequestCard {
     pub drafts: Vec<DraftLine>,
     /// The agreed lines its drafts remove, by id.
     pub removes: Vec<String>,
+    /// The scenarios it proposes, new or changed.
+    pub scenarios: Vec<ScenarioLine>,
+    /// The model's scenarios it removes, by name.
+    pub removes_scenarios: Vec<String>,
     pub standing: Standing,
     /// Why crabsim refused the user's answer on it, such as the request having changed meanwhile.
     pub refusal: Option<String>,
@@ -171,14 +185,24 @@ pub fn library_words(request: &Value) -> Option<String> {
 impl RequestCard {
     /// A card for a request as `get_status` gives it, in the file at `path`.
     pub fn from_status(path: &str, request: &Value) -> RequestCard {
+        let names = |list: &Value| -> Vec<String> { list.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+        // A line counts in one or more scenarios, and why it can't be met may differ between them.
+        let cannot_be_met = |draft: &Value| draft["scenarios"].as_array().into_iter().flatten().find_map(|judged| optional(&judged["cannot_be_met"]));
         let drafts: Vec<DraftLine> = request["drafts"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|draft| DraftLine { id: text(&draft["id"]), text: text(&draft["text"]), stage: text(&draft["stage"]), replaces: optional(&draft["replaces"]), cannot_be_met: optional(&draft["cannot_be_met"]) })
+            .map(|draft| DraftLine { id: text(&draft["id"]), text: text(&draft["text"]), scenarios: draft["scenarios"].as_array().into_iter().flatten().map(|judged| text(&judged["scenario"])).collect(), replaces: optional(&draft["replaces"]), cannot_be_met: cannot_be_met(draft) })
             .collect();
-        let removes: Vec<String> = request["removes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["publish"], request["use_library"], request["grant"], request["import_library"], request["drafts"].as_array().map(|drafts| drafts.iter().map(|draft| serde_json::json!([draft["id"], draft["text"], draft["stage"], draft["replaces"]])).collect::<Vec<_>>()), removes]).to_string();
+        let removes = names(&request["removes"]);
+        let removes_scenarios = names(&request["removes_scenarios"]);
+        let scenarios: Vec<ScenarioLine> = request["scenarios"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|proposal| ScenarioLine { name: text(&proposal["scenario"]["name"]), text: crabsim_catalogue::scenario_words(&proposal["scenario"]), replaces: optional(&proposal["replaces"]) })
+            .collect();
+        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["publish"], request["use_library"], request["grant"], request["import_library"], drafts.iter().map(|draft| serde_json::json!([draft.id, draft.text, draft.scenarios, draft.replaces])).collect::<Vec<_>>(), removes, request["scenarios"], removes_scenarios]).to_string();
         RequestCard {
             path: path.to_string(),
             id: text(&request["id"]),
@@ -189,6 +213,8 @@ impl RequestCard {
             publish: library_words(request),
             drafts,
             removes,
+            scenarios,
+            removes_scenarios,
             standing: if waits_for_user(request) { Standing::Waiting } else { answered(request).unwrap_or(Standing::Gone) },
             refusal: None,
             signature,

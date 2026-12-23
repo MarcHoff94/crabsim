@@ -98,7 +98,7 @@ pub struct ExperimentTableOutput {
 
 impl Operation for ExperimentTable {
     const NAME: &'static str = "experiment_table";
-    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and whether it meets every agreed line over the experiment's settings, naming those `not_met` or `undecided`. Send the winner's commands on with run_commands.";
+    const DESCRIPTION: &'static str = "The table of an experiment start_run ran with `variants`: a row for the base and each variant, with its run, state, changes and commands, a column per figure (`<instance>.<statistic>`, by default each Drain's throughput_per_hour) with its mean, 95% interval and, for a variant, its paired difference from the base (`clear` when its interval leaves out 0), and, for an experiment in a `scenario`, whether it meets every agreed line counting there, naming those `not_met` or `undecided`. Send the winner's commands on with run_commands.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ExperimentTableInput;
     type Output = ExperimentTableOutput;

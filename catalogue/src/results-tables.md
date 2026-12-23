@@ -24,13 +24,16 @@ One row per run.
 - `crabsim_build`: the git commit crabsim was built from
 - `agent`: such as `'agent-3 (claude-code)'` or `'the user'`
 - `deterministic`: 1 for a run without randomness, no object failing
-- `stage`: `'verification'` or `'validation'` for a run checking a stage, NULL for an experiment
-- `check_number`: the number of the first run of the check it is part of, one run for each of the stage's settings
+- `scenario`: the scenario it ran (ADR 0043), by its name then; NULL for an experiment without one
+- `scenario_text`: that scenario as the model file wrote it, as JSON, its changed values included, which `model_text` holds applied already
+- `base_hash`: for a run of a scenario, the hash of the model it was made from, as `model_hash` is for the others
+- `stage`: `'verification'` or `'validation'` for a check from before scenarios, NULL for every other run
+- `check_number`: the number of the check it is, its own `number`; NULL for an experiment. A check of a stage had one run for each of the stage's settings, all with the first one's number
 - `checked_change`: the number of the newest change in the model file's history it checked
-- `expectations`: a JSON list of the ids of the expectations it judged, NULL for all
+- `expectations`: a JSON list of the ids of the expectations it judged, `[]` for an experiment without a scenario, NULL for all, in a run from before scenarios
 - `experiment`: for a run of an experiment with variants (start_run's `variants`), the id of its base run, the base's own included; NULL otherwise
 - `variant`: for a variant, its commands as JSON, `{"commands": "..."}`, and for one started before variants took commands only its `changes` too; its `label` is the variant's
-- `quick`: 1 for a quick run (start_run's `quick`), of a model not validated since its last change; never a stage's check
+- `quick`: 1 for a quick run (start_run's `quick`), of a model not validated since its last change; never a scenario's check
 
 ## observations
 

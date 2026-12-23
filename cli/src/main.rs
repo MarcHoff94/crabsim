@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
     about = "Runs a crabsim model file headless and prints its statistics, or, with a models folder, runs experiments and reads their results",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
-    after_help = "Example: crabsim --model models/demo.json --length 30d\n\nAgents with a shell use every operation through `crabsim operations` and `crabsim call --agent <name>`. The process: agree expectations with the user, build without randomness, verify, add randomness, validate: see `crabsim call --help`."
+    after_help = "Example: crabsim --model models/demo.json --length 30d\n\nAgents with a shell use every operation through `crabsim operations` and `crabsim call --agent <name>`. The process: agree expectations and the scenarios they are checked in with the user, build without breakdowns, check, add breakdowns, check again: see `crabsim call --help`."
 )]
 struct Opts {
     #[command(subcommand)]
@@ -53,15 +53,19 @@ struct SingleRun {
     #[arg(long, default_value_t = 0)]
     seed: u64,
     /// Simulated length, such as `300s`, `8h`, `365d`, `1:30`, `8:00:00`, `30d 12:00:00` or `300`
-    /// for seconds.
-    #[arg(long, default_value = "1d", value_parser = length)]
-    length: SimTime,
+    /// for seconds. A day if left out, or with --scenario the scenario's own.
+    #[arg(long, value_parser = length, conflicts_with = "scenario")]
+    length: Option<SimTime>,
+    /// Runs the model in one of its scenarios, by name: with its length, warm-up and changed
+    /// values, judging the expectations that count in it by this one run. `crabsim check` runs a
+    /// scenario's whole number of runs and keeps them.
+    #[arg(long, conflicts_with = "deterministic")]
+    scenario: Option<String>,
     /// Writes the lines the model's code logs to this file, each with its time, object and
     /// function. Without it, they go nowhere.
     #[arg(long)]
     code_log: Option<PathBuf>,
-    /// Runs without randomness, for verification: no object fails, and every random time is its
-    /// mean (ADR 0030).
+    /// Runs without randomness: no object fails (ADR 0030).
     #[arg(long)]
     deterministic: bool,
 }
@@ -99,8 +103,8 @@ enum Command {
         /// stdin. `{}` if left out.
         input: Option<String>,
     },
-    /// Says where a model stands: its stage, its requests with their drafts and what was said,
-    /// each agreed expectation's verdict and what to do next.
+    /// Says where a model stands: its scenarios, its requests with their drafts and what was said,
+    /// each agreed expectation's verdict in each scenario and what to do next.
     Status {
         #[arg(long)]
         models: PathBuf,
@@ -123,16 +127,16 @@ enum Command {
         #[arg(long)]
         comment: Option<String>,
     },
-    /// Checks a model's stage and waits for it: verification, deterministic, or validation, an
-    /// experiment with randomness. Then prints where the model stands.
+    /// Checks a model in its scenarios, every one or those named, and waits for them. Then prints
+    /// where the model stands, failing unless every scenario checked is met.
     Check {
         #[arg(long)]
         models: PathBuf,
         /// The model file, such as `line.json`.
         path: String,
-        /// `verification` or `validation`.
-        #[arg(long, default_value = "verification")]
-        stage: String,
+        /// A scenario's name, such as "With breakdowns"; again for more. Every one if left out.
+        #[arg(long = "scenario")]
+        scenarios: Vec<String>,
     },
     /// Debugs a model's user code: runs it, stopping just before a hook is called, or at a line
     /// of a module's sources, shows the call, the objects around it and what the call will do,
@@ -175,9 +179,15 @@ enum Command {
         /// The experiment's seed. Observation k gets its own seed from it.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Simulated length of each observation after the warm-up, such as `8h`, `8:00:00` or `30d`.
-        #[arg(long, default_value = "1d")]
-        length: String,
+        /// Runs it in one of the model's scenarios, by name: with the scenario's length, warm-up,
+        /// number of runs and changed values, judging the expectations that count in it. Without
+        /// one, nothing is judged.
+        #[arg(long, conflicts_with_all = ["length", "warm_up", "observations", "deterministic"])]
+        scenario: Option<String>,
+        /// Simulated length of each observation after the warm-up, such as `8h`, `8:00:00` or
+        /// `30d`. A day if left out.
+        #[arg(long)]
+        length: Option<String>,
         /// Simulated time at the start of each observation that its statistics leave out.
         #[arg(long)]
         warm_up: Option<String>,
@@ -188,7 +198,7 @@ enum Command {
         /// A name for the run, such as `baseline`.
         #[arg(long)]
         label: Option<String>,
-        /// Runs without randomness, for verification: no object fails. One observation unless
+        /// Runs without randomness: no object fails. One observation unless
         /// --observations says otherwise.
         #[arg(long)]
         deterministic: bool,
@@ -203,8 +213,8 @@ enum Command {
         of: Option<String>,
     },
     /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
-    /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time or
-    /// on_change.
+    /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
+    /// on_change or scenario.
     Syntax {
         #[arg(long)]
         models: PathBuf,
@@ -609,12 +619,20 @@ fn main() -> ExitCode {
                 AnswerArg::Accept => {
                     let agreed: Vec<&str> = answered["agreed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                     let taken: Vec<&str> = answered["taken_out"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let scenarios: Vec<&str> = answered["scenarios"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                     let mut said = format!("Accepted {request} in {path}");
                     if !agreed.is_empty() {
                         said += &format!(": {} agreed", agreed.join(", "));
                     }
                     if !taken.is_empty() {
                         said += &format!(", {} taken out", taken.join(", "));
+                    }
+                    if !scenarios.is_empty() {
+                        said += &format!(", scenario{} {} set", if scenarios.len() == 1 { "" } else { "s" }, scenarios.join(", "));
+                    }
+                    let gone: Vec<&str> = answered["scenarios_taken_out"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    if !gone.is_empty() {
+                        said += &format!(", scenario{} {} taken out", if gone.len() == 1 { "" } else { "s" }, gone.join(", "));
                     }
                     said
                 }
@@ -624,14 +642,20 @@ fn main() -> ExitCode {
             println!("{said}");
             Ok(true)
         }),
-        Some(Command::Check { models, path, stage }) => catalogue(&models).and_then(|catalogue| {
-            let checked = catalogue.call("check_stage", json!({ "path": path, "stage": stage }))?;
-            let runs: Vec<&str> = checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            eprintln!("{} {stage} by {}", if checked["started"] == true { "Checking" } else { "Already checked" }, runs.join(", "));
+        Some(Command::Check { models, path, scenarios }) => catalogue(&models).and_then(|catalogue| {
+            let checked = catalogue.call("run_scenarios", json!({ "path": path, "names": scenarios }))?;
+            let started = checked["started"].as_array().cloned().unwrap_or_default();
+            let mut names = Vec::new();
+            for run in checked["runs"].as_array().into_iter().flatten() {
+                eprintln!("{} \"{}\" by {}", if started.contains(&run["scenario"]) { "Checking" } else { "Already checked" }, run["scenario"].as_str().unwrap_or_default(), run["run"].as_str().unwrap_or_default());
+                names.push(run["scenario"].clone());
+            }
             catalogue.wait_for_runs();
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
-            Ok(status["stage"] != "draft")
+            // One without an agreed line has no verdict, and nothing in it is unmet.
+            let unmet = |scenario: &&Value| names.contains(&scenario["name"]) && scenario["verdict"].as_str().is_some_and(|verdict| verdict != "met");
+            Ok(!status["scenarios"].as_array().into_iter().flatten().any(|scenario| unmet(&scenario)))
         }),
         Some(Command::Debug { models, path, run, observation, seed, deterministic, to, breakpoints }) => catalogue(&models).and_then(|catalogue| {
             let mut input = which(path, run);
@@ -652,8 +676,14 @@ fn main() -> ExitCode {
             }
             debug::run(&catalogue, input, std::io::stdin().lock(), &mut std::io::stdout())
         }),
-        Some(Command::Run { models, model, seed, length, warm_up, observations, label, deterministic }) => catalogue(&models).and_then(|catalogue| {
-            let mut input = json!({ "model": model, "seed": seed, "length": length, "deterministic": deterministic });
+        Some(Command::Run { models, model, seed, scenario, length, warm_up, observations, label, deterministic }) => catalogue(&models).and_then(|catalogue| {
+            let mut input = json!({ "model": model, "seed": seed });
+            if let Some(scenario) = scenario {
+                input["scenario"] = json!(scenario);
+            } else {
+                input["length"] = json!(length.unwrap_or_else(|| "1d".to_string()));
+                input["deterministic"] = json!(deterministic);
+            }
             if let Some(observations) = observations {
                 input["observations"] = json!(observations);
             }
@@ -1145,8 +1175,8 @@ fn single_run(opts: &SingleRun) -> ExitCode {
             }
         },
     };
-    let ((file, model), which) = match read_model(path, log.clone()) {
-        Ok(model) => (model, path.display().to_string()),
+    let ReadModel { file, description: model, settings, deterministic, expectations } = match read_model(path, opts, log.clone()) {
+        Ok(model) => model,
         Err(problems) => {
             eprintln!("{} can't be run:", path.display());
             for problem in problems {
@@ -1155,16 +1185,21 @@ fn single_run(opts: &SingleRun) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut run = if opts.deterministic { model.build_deterministic(opts.seed) } else { model.build(opts.seed) };
-    let deterministic = if opts.deterministic { ", deterministic" } else { "" };
-    println!("crabsim: {which}, seed {}{deterministic}, for {}", opts.seed, format_time_exact(opts.length));
+    let (warm_up, length) = (settings.warm_up, settings.length);
+    let mut run = if deterministic { model.build_deterministic(opts.seed) } else { model.build(opts.seed) };
+    let how = match &opts.scenario {
+        Some(scenario) => format!(", in the scenario \"{scenario}\""),
+        None if deterministic => ", deterministic".to_string(),
+        None => String::new(),
+    };
+    let after = if warm_up > SimTime::ZERO { format!(" after a warm-up of {}", format_time_exact(warm_up)) } else { String::new() };
+    println!("crabsim: {}, seed {}{how}, for {}{after}", path.display(), opts.seed, format_time_exact(length));
     for (module, hash) in model_code(path) {
         println!("code: {module}, SHA-256 {hash}");
     }
 
     // It stops where a `last` stretch of an expectation begins, which changes nothing, and watches
     // the objects whose limits say which MUs they take.
-    let expectations = file.bound_expectations();
     let watches = file.entry_watches(&expectations);
     if !watches.list.is_empty() {
         run.watch(watches.list.clone());
@@ -1176,11 +1211,15 @@ fn single_run(opts: &SingleRun) -> ExitCode {
     let start = Instant::now();
     let mut snapshots = std::collections::BTreeMap::new();
     let outcome = run.init().and_then(|_| {
-        for time in crabsim_model::expect::snapshot_times(&expectations, SimTime::ZERO, opts.length) {
+        if warm_up > SimTime::ZERO {
+            run.advance_to(warm_up).map_err(|failure| failure.error)?;
+            run.clear_statistics();
+        }
+        for time in crabsim_model::expect::snapshot_times(&expectations, warm_up, length) {
             run.advance_to(time).map_err(|failure| failure.error)?;
             snapshots.insert(time, run.state());
         }
-        run.advance_to(opts.length).map_err(|failure| failure.error)
+        run.advance_to(warm_up + length).map_err(|failure| failure.error)
     });
     let wall = start.elapsed();
 
@@ -1201,10 +1240,10 @@ fn single_run(opts: &SingleRun) -> ExitCode {
         }
     }
     if outcome.is_ok() && !expectations.is_empty() {
-        let mut observed = crabsim_model::expect::observe(&expectations, &state, &snapshots, SimTime::ZERO, opts.length, &watches);
+        let mut observed = crabsim_model::expect::observe(&expectations, &state, &snapshots, warm_up, length, &watches);
         let broken = crabsim_model::expect::broken_limits(&expectations, &observed);
         let limits: Vec<&crabsim_model::expect::Bound> = broken.iter().map(|&at| &expectations[at]).collect();
-        let found = crabsim_model::expect::first_violations(&model, opts.seed, opts.deterministic, SimTime::ZERO, opts.length, &limits);
+        let found = crabsim_model::expect::first_violations(&model, opts.seed, deterministic, warm_up, length, &limits);
         for (&at, violation) in broken.iter().zip(found) {
             observed[at].violation = violation;
         }
@@ -1212,11 +1251,14 @@ fn single_run(opts: &SingleRun) -> ExitCode {
             .iter()
             .zip(&observed)
             .map(|(bound, observed)| {
-                let judgement = crabsim_model::expect::judge(bound, std::slice::from_ref(observed), opts.deterministic, opts.length);
+                let judgement = crabsim_model::expect::judge(bound, std::slice::from_ref(observed), deterministic, length);
                 serde_json::to_value(crabsim_catalogue::expectation_results(&file, bound, &judgement)).expect("results serialise")
             })
             .collect();
         print!("\n{}\n", tables::expectations(&Value::Array(results)));
+    } else if opts.scenario.is_none() && !file.expectations.is_empty() {
+        let names: Vec<String> = file.scenarios.iter().map(|scenario| format!("\"{}\"", scenario.name)).collect();
+        println!("\nIts expectations are judged in a scenario: give --scenario with one of {}", names.join(", "));
     }
     let events = run.events_processed();
     println!(
@@ -1277,12 +1319,37 @@ fn library_places(path: &std::path::Path) -> crabsim_model::LibraryPlaces {
     places
 }
 
+/// A model file read for a single run, and how that runs: in a scenario of it, or as it is.
+struct ReadModel {
+    /// The model that runs, a scenario's changed values in it.
+    file: crabsim_model::Model,
+    description: ModelDescription,
+    settings: crabsim_model::Settings,
+    deterministic: bool,
+    /// The lines the run judges: those counting in the scenario, none without one.
+    expectations: Vec<crabsim_model::expect::Bound>,
+}
+
 /// The model in the file at `path`, with its code from the `code/` folder beside it, or every
 /// problem with reading it.
-fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Model, ModelDescription), Vec<String>> {
+fn read_model(path: &PathBuf, opts: &SingleRun, log: Option<CodeLog>) -> Result<ReadModel, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("it can't be read: {error}")])?;
     let say = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ToString::to_string).collect::<Vec<_>>();
     let model = crabsim_model::load_with_libraries(&text, &library_places(path)).map_err(say)?;
+    let (model, settings, deterministic, expectations) = match &opts.scenario {
+        None => (model, crabsim_model::Settings { length: opts.length.unwrap_or(SimTime::from_millis(86_400_000)), warm_up: SimTime::ZERO, observations: 1 }, opts.deterministic, Vec::new()),
+        Some(name) => match model.in_scenario(name) {
+            None => {
+                let names: Vec<String> = model.scenarios.iter().map(|scenario| format!("\"{}\"", scenario.name)).collect();
+                return Err(vec![format!("it has no scenario \"{name}\": {}", if names.is_empty() { "it has none".to_string() } else { format!("it has {}", names.join(", ")) })]);
+            }
+            Some(Err(problems)) => return Err(say(problems)),
+            Some(Ok(inside)) => {
+                let expectations = inside.bound_expectations();
+                (inside.model, inside.settings, !inside.random, expectations)
+            }
+        },
+    };
     let mut options = crabsim_model::crabsim_code::Options::default();
     if let Some(log) = log {
         options.log = Some(std::sync::Arc::new(move |line: &crabsim_model::crabsim_code::LogLine| {
@@ -1291,7 +1358,7 @@ fn read_model(path: &PathBuf, log: Option<CodeLog>) -> Result<(crabsim_model::Mo
         }));
     }
     let description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
-    Ok((model, description))
+    Ok(ReadModel { file: model, description, settings, deterministic, expectations })
 }
 
 /// The code modules the model at `path` names, with their hashes, for the record of what ran.

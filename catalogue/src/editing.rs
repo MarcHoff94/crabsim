@@ -1082,15 +1082,15 @@ pub struct ReleaseModelOutput {
     /// user's release gave back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileView>,
-    /// The runs verifying the model as you leave it, started since it has verification
-    /// expectations and wasn't verified as it is now: get_status gives its stage once they end.
+    /// The checks of the model's scenarios that run by themselves, started as you leave it since
+    /// they weren't checked as they are now: get_status gives their verdicts once they end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub verification: Vec<String>,
+    pub checks: Vec<crate::scenarios::ScenarioRun>,
 }
 
 impl Operation for ReleaseModel {
     const NAME: &'static str = "release_model";
-    const DESCRIPTION: &'static str = "Ends your claim on a model file, so others may claim it. Call it when you're done changing a file you claimed. If the model has verification expectations and wasn't verified as it is now, crabsim verifies it then, deterministically, and gives the runs in `verification`: get_status says its stage once they end. For the user, it gives the file back to the agent whose claim it paused, if any.";
+    const DESCRIPTION: &'static str = "Ends your claim on a model file, so others may claim it. Call it when you're done changing a file you claimed. The model's scenarios that run by themselves, by default those where nothing is random, are then checked unless they were as they are now, their runs given in `checks`: get_status gives their verdicts once they end. For the user, it gives the file back to the agent whose claim it paused, if any.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -1125,10 +1125,10 @@ impl Operation for ReleaseModel {
         }
         let file = editing.view(&path);
         drop(editing);
-        // An agent done with a model has it verified as it is now, so the user never sees a
-        // stale stage (ADR 0030).
-        let verification = if released && matches!(asker, Asker::Agent(_)) { crate::stages::verify_at_milestone(catalogue, &input.path) } else { Vec::new() };
-        Ok(ReleaseModelOutput { released, file, verification })
+        // An agent done with a model has it checked as it is now, so the user never sees a stale
+        // verdict (ADR 0030, ADR 0043).
+        let checks = if released && matches!(asker, Asker::Agent(_)) { crate::scenarios::run_at_milestone(catalogue, &input.path) } else { Vec::new() };
+        Ok(ReleaseModelOutput { released, file, checks })
     }
 }
 

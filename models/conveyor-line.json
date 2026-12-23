@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 3,
+  "format_version": 4,
   "description": "Totes on conveyors between machines (spec issue 133): a feed conveyor fills up in front of a slow Mill, a Buffer between the Mill and the outfeed conveyor, and late totes, booked by their rear, joining at the Buffer.",
   "classes": [
     {
@@ -153,6 +153,21 @@
       "to": "Out",
       "exit": 1,
       "entrance": 1
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "Without breakdowns",
+      "changes": [
+        {
+          "all": true,
+          "attribute": "breakdowns",
+          "value": "off"
+        }
+      ]
+    },
+    {
+      "name": "With breakdowns"
     }
   ]
 }

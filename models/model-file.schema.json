@@ -14,6 +14,7 @@
       "format": "uint64",
       "minimum": 0,
       "enum": [
+        4,
         3,
         2
       ]
@@ -62,8 +63,16 @@
       }
     },
     "stages": {
-      "description": "How each stage's checks run (ADR 0030), where they differ from the defaults: verification a day after no warm-up, one deterministic observation; validation a day, ten observations.",
+      "description": "From a file of version 3 or older, checked in stages, which become scenarios. Not written again.",
+      "deprecated": true,
       "$ref": "#/$defs/StagesFile"
+    },
+    "scenarios": {
+      "description": "The conditions the model is checked under (ADR 0043), in the order people see them. Each expectation names the scenarios it counts in.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScenarioFile"
+      }
     },
     "requests": {
       "description": "What the user or an agent wants from the model, each with its draft lines and the user's answers (ADR 0030): the only way an agent proposes a line.",
@@ -1830,7 +1839,7 @@
       ]
     },
     "StagesFile": {
-      "description": "Each stage's run settings.",
+      "description": "Each stage's run settings, in a file older than scenarios.",
       "type": "object",
       "properties": {
         "verification": {
@@ -1864,6 +1873,175 @@
       },
       "additionalProperties": false
     },
+    "ScenarioFile": {
+      "description": "A scenario (ADR 0043): the conditions a model is checked under, the model itself staying as it is.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Unique among the model's scenarios, such as `A bad month`: expectations name it.",
+          "type": "string",
+          "pattern": "^\\S(.*\\S)?$"
+        },
+        "length": {
+          "description": "How long each run is after the warm-up, such as \"20d\". A day by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "warm_up": {
+          "description": "Simulated time at the start of each run that statistics leave out. None by default.",
+          "$ref": "#/$defs/Time"
+        },
+        "observations": {
+          "description": "How many runs, from 1 to 10,000. By default 10, or 1 where nothing is random, as with all breakdowns off.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "runs_by_itself": {
+          "description": "Whether it runs by itself when the window opens the model, when an agent releases it and before an experiment, each time only if its last check isn't current. By default only where nothing is random.",
+          "type": "boolean"
+        },
+        "changes": {
+          "description": "The values that differ from the model's. Applied in order, each row to what the rows before it left.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedValueFile"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "ChangedValueFile": {
+      "description": "A row of a scenario: which objects have which attribute at which value there, such as every Production station but M05 at 94% availability.",
+      "type": "object",
+      "properties": {
+        "all": {
+          "description": "Every object that has the attribute, without `objects` and `classes`.",
+          "type": "boolean"
+        },
+        "objects": {
+          "description": "Objects, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "classes": {
+          "description": "Classes of objects, each reaching every object of it or of a class derived from it, also one with a value of its own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "except": {
+          "description": "The objects left out again.",
+          "$ref": "#/$defs/ExceptFile"
+        },
+        "attribute": {
+          "description": "What it changes.",
+          "$ref": "#/$defs/ChangeableFile"
+        },
+        "profile": {
+          "description": "For `breakdowns`, `availability` and `repair_time`, the failure profile meant. All of an object's by default.",
+          "type": "string"
+        },
+        "value": {
+          "description": "A fixed value, as the attribute is written in the model, a share as \"94%\"; or for a time, `speed` or `gap` one relative to each object's own, with its sign, such as \"-10%\".",
+          "$ref": "#/$defs/NewValueFile"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attribute",
+        "value"
+      ]
+    },
+    "ExceptFile": {
+      "description": "The objects a row leaves out: by name, and every one of a class.",
+      "type": "object",
+      "properties": {
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "classes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangeableFile": {
+      "description": "What a row of a scenario can change.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "interval",
+            "load_time",
+            "unload_time",
+            "index_time",
+            "dwelling_time",
+            "switch_time",
+            "release_time",
+            "turn_time",
+            "speed",
+            "gap",
+            "starting_mus",
+            "limit",
+            "accumulating",
+            "stop_freezes_dwelling"
+          ]
+        },
+        {
+          "description": "\"off\": the objects never break down.",
+          "type": "string",
+          "const": "breakdowns"
+        },
+        {
+          "description": "Their failure profiles' availability, such as \"94%\", never relative.",
+          "type": "string",
+          "const": "availability"
+        },
+        {
+          "description": "Their failure profiles' mean repair time, the distribution keeping its shape.",
+          "type": "string",
+          "const": "repair_time"
+        },
+        {
+          "description": "A Station's time for every MU; relative, its own time and that of each of its lines.",
+          "type": "string",
+          "const": "process_time"
+        },
+        {
+          "description": "A whole number, or for a Buffer \"unlimited\".",
+          "type": "string",
+          "const": "capacity"
+        }
+      ]
+    },
+    "NewValueFile": {
+      "description": "A row's value: a text such as \"off\", \"94%\", \"45s\", \"-10%\" or \"unlimited\", a number, or true or false.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
     "RequestFile": {
       "description": "A request (ADR 0030): what the user or an agent wants from the model, with the draft lines that would check it, which become agreed expectations only once the user accepts it.",
       "type": "object",
@@ -1888,6 +2066,13 @@
         "restatement": {
           "description": "The agent's restatement in precise terms.",
           "type": "string"
+        },
+        "scenarios": {
+          "description": "The scenarios it proposes (ADR 0043): each new, taking the place of the one it names in `replaces`, or removing one, `removes` alone. Accepting the request applies them before its lines, which may count in them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScenarioDraftFile"
+          }
         },
         "drafts": {
           "description": "The lines it proposes: each new, replacing an agreed line it names in `replaces`, or removing one, `removes` alone. Accepted, they become agreed expectations with the same ids, and stay here as the record.",
@@ -1942,6 +2127,70 @@
         "id"
       ]
     },
+    "ScenarioDraftFile": {
+      "description": "A scenario a request proposes, or a removal of one of the model's.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProposedScenarioFile"
+        },
+        {
+          "$ref": "#/$defs/ScenarioRemovalFile"
+        }
+      ]
+    },
+    "ProposedScenarioFile": {
+      "description": "A proposed scenario, written as a scenario is.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^\\S(.*\\S)?$"
+        },
+        "length": {
+          "$ref": "#/$defs/Time"
+        },
+        "warm_up": {
+          "$ref": "#/$defs/Time"
+        },
+        "observations": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "runs_by_itself": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedValueFile"
+          }
+        },
+        "replaces": {
+          "description": "The scenario it takes the place of when the request is accepted. With another `name`, the expectations that count in it follow.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "ScenarioRemovalFile": {
+      "description": "A scenario to remove when the request is accepted. Not while an expectation counts in it alone.",
+      "type": "object",
+      "properties": {
+        "removes": {
+          "description": "The scenario's name.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "removes"
+      ]
+    },
     "DraftFile": {
       "description": "A line a request proposes, or a removal of an agreed line.",
       "anyOf": [
@@ -1966,7 +2215,16 @@
           "description": "The check as one line, as an expectation's `text`.",
           "type": "string"
         },
+        "scenarios": {
+          "description": "The scenarios it is to count in, by name, at least one: the model's or its request's own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "stage": {
+          "description": "From before scenarios, as are `length`, `warm_up` and `observations`: only a request answered then still has them, as its record.",
+          "deprecated": true,
           "$ref": "#/$defs/StageFile"
         },
         "assumptions": {
@@ -1976,16 +2234,19 @@
           "type": "string"
         },
         "length": {
+          "deprecated": true,
           "$ref": "#/$defs/Time"
         },
         "warm_up": {
+          "deprecated": true,
           "$ref": "#/$defs/Time"
         },
         "observations": {
           "type": "integer",
           "format": "uint32",
           "minimum": 1,
-          "maximum": 10000
+          "maximum": 10000,
+          "deprecated": true
         },
         "replaces": {
           "description": "The agreed expectation it replaces when the request is accepted.",
@@ -2240,8 +2501,16 @@
           "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. The figures are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
           "type": "string"
         },
+        "scenarios": {
+          "description": "The scenarios it counts in, by name, at least one, with a verdict for each.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "stage": {
-          "description": "The stage it belongs to: `verification`, the default, checked in a deterministic run, or `validation`, checked in runs with randomness.",
+          "description": "From an older file, as are `length`, `warm_up` and `observations`, which its scenarios have now. Not written again.",
+          "deprecated": true,
           "$ref": "#/$defs/StageFile"
         },
         "assumptions": {
@@ -2267,19 +2536,19 @@
           "deprecated": true
         },
         "length": {
-          "description": "How long its check runs after the warm-up, where it differs from its stage's.",
+          "deprecated": true,
           "$ref": "#/$defs/Time"
         },
         "warm_up": {
-          "description": "Its check's warm-up, where it differs from its stage's.",
+          "deprecated": true,
           "$ref": "#/$defs/Time"
         },
         "observations": {
-          "description": "Its check's observations, where they differ from its stage's.",
           "type": "integer",
           "format": "uint32",
           "minimum": 1,
-          "maximum": 10000
+          "maximum": 10000,
+          "deprecated": true
         }
       },
       "additionalProperties": false,

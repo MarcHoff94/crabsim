@@ -1,6 +1,6 @@
 //! What crabsim's operations sent an agent in a recorded session (issue 58): each operation's
 //! calls, bytes and largest answer, as a recording made with `--chat-log` holds them, and for
-//! `get_status` and `check_stage` a replay of what folding, and folding with a cache of what the
+//! `get_status` and `run_scenarios` a replay of what folding, and folding with a cache of what the
 //! agent was sent before, would have sent instead. The cache isn't built: this keeps the question
 //! open with numbers, for each new trial.
 //!
@@ -233,13 +233,17 @@ pub struct Replayed {
     pub cached: usize,
 }
 
-/// Every `get_status` and `check_stage` that gave a status, replayed.
+/// The operations whose answer has a status in it, `check_stage` in recordings from before
+/// scenarios (ADR 0043).
+const CHECKING: [&str; 2] = ["run_scenarios", "check_stage"];
+
+/// Every `get_status` and `run_scenarios` that gave a status, replayed.
 pub fn replay(calls: &[Call]) -> Vec<Replayed> {
     let mut before: Option<(usize, HashMap<String, Value>)> = None;
     let mut replayed = Vec::new();
-    for call in calls.iter().filter(|call| matches!(call.operation.as_str(), "get_status" | "check_stage")) {
+    for call in calls.iter().filter(|call| call.operation == "get_status" || CHECKING.contains(&call.operation.as_str())) {
         let Ok(output) = serde_json::from_str::<Value>(&call.text) else { continue };
-        let status = if call.operation == "check_stage" { &output["status"] } else { &output };
+        let status = if CHECKING.contains(&call.operation.as_str()) { &output["status"] } else { &output };
         if !status.is_object() {
             continue;
         }
@@ -268,7 +272,10 @@ fn fold(status: &Value, earlier: Option<&HashMap<String, Value>>) -> Value {
     let mut folded: Map<String, Value> = status.as_object().cloned().unwrap_or_default();
     for (list, into, finished, line) in [
         ("requests", "folded_requests", (|request: &Value| request["state"] != "waiting") as fn(&Value) -> bool, request_line as fn(&Value) -> String),
-        ("expectations", "folded_expectations", |line: &Value| line["verdict"] == "met" && line.get("cannot_be_met").is_none(), expectation_line),
+        ("expectations", "folded_expectations", |line: &Value| {
+            let cannot = |of: &Value| of.get("cannot_be_met").is_some();
+            line["verdict"] == "met" && !cannot(line) && !line["scenarios"].as_array().is_some_and(|judged| judged.iter().any(cannot))
+        }, expectation_line),
     ] {
         let mut whole = Vec::new();
         let mut lines: Vec<Value> = status[into].as_array().cloned().unwrap_or_default();
@@ -303,17 +310,15 @@ fn request_line(request: &Value) -> String {
     line
 }
 
-/// An agreed line in one line, as crabsim folds it.
+/// An agreed line in one line, as crabsim folds it; one from before scenarios with its one verdict.
 fn expectation_line(line: &Value) -> String {
-    let mut text = format!("{}: {};", line["id"].as_str().unwrap_or_default(), line["text"].as_str().unwrap_or_default());
-    if line["stage"] == "validation" {
-        text += " validation,";
-    }
-    text += &format!(" {}", line["verdict"].as_str().unwrap_or("not checked"));
-    if let Some(found) = line["found"].as_str() {
-        text += &format!(": {found}");
-    }
-    text
+    let judged = |of: &Value| format!("{}{}", of["verdict"].as_str().unwrap_or("not checked"), of["scenario"].as_str().map(|name| format!(" in \"{name}\"")).unwrap_or_default());
+    let found = |of: &Value| of["found"].as_str().map(|found| format!(": {found}")).unwrap_or_default();
+    let each: Vec<String> = match line["scenarios"].as_array() {
+        Some(scenarios) => scenarios.iter().map(|of| judged(of) + &found(of)).collect(),
+        None => vec![judged(line) + &found(line)],
+    };
+    format!("{}: {}; {}", line["id"].as_str().unwrap_or_default(), line["text"].as_str().unwrap_or_default(), each.join(", "))
 }
 
 /// A recording's report: each operation's calls, then the statuses replayed.
@@ -344,7 +349,7 @@ pub fn report(recording: &str) -> String {
     if !replayed.is_empty() {
         let [sent, folded, cached] = [|r: &Replayed| r.sent, |r: &Replayed| r.folded, |r: &Replayed| r.cached].map(|of| replayed.iter().map(of).sum::<usize>());
         text += &format!(
-            "\nget_status and check_stage, {} statuses: {} sent; folded {}; folded with a cache of the status before in the same session {}\n",
+            "\nget_status and run_scenarios, {} statuses: {} sent; folded {}; folded with a cache of the status before in the same session {}\n",
             replayed.len(),
             kb(sent),
             kb(folded),
@@ -410,13 +415,13 @@ mod tests {
             "-> {}\n{}{}{}",
             serde_json::json!({ "method": "session/new" }),
             update("1", "mcp__crabsim__get_status", status.clone()),
-            update("2", "mcp__crabsim__check_stage", serde_json::json!({ "runs": ["run-1"], "started": true, "status": status })),
+            update("2", "mcp__crabsim__run_scenarios", serde_json::json!({ "runs": [{ "scenario": "With breakdowns", "run": "run-1" }], "started": ["With breakdowns"], "status": status })),
             update("3", "Grep", serde_json::json!("demo.json:1"))
         );
         let calls = calls(&recording);
-        assert_eq!(calls.iter().map(|call| call.operation.as_str()).collect::<Vec<_>>(), ["get_status", "check_stage", "Grep"]);
+        assert_eq!(calls.iter().map(|call| call.operation.as_str()).collect::<Vec<_>>(), ["get_status", "run_scenarios", "Grep"]);
         let usage = by_operation(&calls);
-        assert_eq!(usage[0].0, "check_stage");
+        assert_eq!(usage[0].0, "run_scenarios");
         let replayed = replay(&calls);
         let folded = fold(&status, None);
         assert_eq!(folded["folded_requests"], serde_json::json!(["r1: met, lines e1"]));

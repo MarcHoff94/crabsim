@@ -756,9 +756,12 @@ pub fn operations(operations: &[crabsim_catalogue::OperationInfo]) -> String {
 
 /// Where a model stands, as `get_status` gives it.
 pub fn status(status: &Value) -> String {
-    let mut text = format!("{}: {}\n", cell(&status["path"]), cell(&status["stage"]));
-    for stage in ["verification", "validation"] {
-        text += &format!("  {stage}: {}\n", cell(&status[stage]["summary"]));
+    let mut text = format!("{}: {}\n", cell(&status["path"]), cell(&status["summary"]));
+    for scenario in status["scenarios"].as_array().into_iter().flatten() {
+        text += &format!("  {}: {}\n", cell(&scenario["name"]), cell(&scenario["summary"]));
+        for problem in scenario["problems"].as_array().into_iter().flatten() {
+            text += &format!("    {}\n", cell(&problem["message"]));
+        }
     }
     let requests: Vec<Vec<String>> = status["requests"]
         .as_array()
@@ -770,7 +773,10 @@ pub fn status(status: &Value) -> String {
                 None => cell(&request["state"]).replace('_', " "),
             };
             let lines: Vec<String> = match request["state"].as_str() {
-                Some("waiting" | "declined") => request["drafts"].as_array().into_iter().flatten().map(|draft| cell(&draft["id"])).chain(request["removes"].as_array().into_iter().flatten().map(|id| format!("-{}", cell(id)))).collect(),
+                Some("waiting" | "declined") => request["drafts"].as_array().into_iter().flatten().map(|draft| cell(&draft["id"])).chain(request["removes"].as_array().into_iter().flatten().map(|id| format!("-{}", cell(id))))
+                    .chain(request["scenarios"].as_array().into_iter().flatten().map(|proposal| cell(&proposal["scenario"]["name"])))
+                    .chain(request["removes_scenarios"].as_array().into_iter().flatten().map(|name| format!("-{}", cell(name))))
+                    .collect(),
                 _ => request["lines"].as_array().into_iter().flatten().map(cell).collect(),
             };
             let origin = match request["words"].as_str() {
@@ -794,21 +800,31 @@ pub fn status(status: &Value) -> String {
         .collect();
     if !requests.is_empty() {
         text += "\nRequests\n";
-        text += &table(&["Id", "State", "Lines", "Words and restatement", "Latest said"], &requests);
+        text += &table(&["Id", "State", "Lines and scenarios", "Words and restatement", "Latest said"], &requests);
     }
-    let line = |expectation: &Value, request: String| {
-        let verdict = match (expectation["verdict"].as_str(), expectation["current"] == true) {
-            (None, _) => "unchecked".to_string(),
-            (Some(verdict), true) => verdict.replace('_', " "),
-            (Some(verdict), false) => format!("{} before a change", verdict.replace('_', " ")),
-        };
-        let notes: Vec<String> = [&expectation["cannot_be_met"], &expectation["note"]].into_iter().filter(|value| value.is_string()).map(cell).collect();
-        vec![cell(&expectation["id"]), cell(&expectation["stage"]), request, verdict, cell(&expectation["found"]), cell(&expectation["text"]), notes.join("; ")]
+    // A row for each scenario a line counts in, the line's own cells on the first alone.
+    let line = |expectation: &Value, request: String| -> Vec<Vec<String>> {
+        let judged = expectation["scenarios"].as_array().cloned().unwrap_or_default();
+        judged
+            .iter()
+            .enumerate()
+            .map(|(place, judged)| {
+                let verdict = match (judged["verdict"].as_str(), judged["current"] == true) {
+                    (None, _) if judged["proposed"] == true => "runs once accepted".to_string(),
+                    (None, _) => "unchecked".to_string(),
+                    (Some(verdict), true) => verdict.replace('_', " "),
+                    (Some(verdict), false) => format!("{} before a change", verdict.replace('_', " ")),
+                };
+                let notes: Vec<String> = [&judged["cannot_be_met"], &judged["note"]].into_iter().filter(|value| value.is_string()).map(cell).collect();
+                let own = |text: String| if place == 0 { text } else { String::new() };
+                vec![own(cell(&expectation["id"])), own(request.clone()), own(cell(&expectation["text"])), cell(&judged["scenario"]), verdict, cell(&judged["found"]), notes.join("; ")]
+            })
+            .collect()
     };
-    let expectations: Vec<Vec<String>> = status["expectations"].as_array().into_iter().flatten().map(|expectation| line(expectation, expectation["request"].as_str().map_or_else(|| "yours".to_string(), str::to_string))).collect();
+    let expectations: Vec<Vec<String>> = status["expectations"].as_array().into_iter().flatten().flat_map(|expectation| line(expectation, expectation["request"].as_str().map_or_else(|| "yours".to_string(), str::to_string))).collect();
     if !expectations.is_empty() {
         text += "\nAgreed\n";
-        text += &table(&["Id", "Stage", "Request", "Verdict", "Found", "Expectation", "Notes"], &expectations);
+        text += &table(&["Id", "Request", "Expectation", "Scenario", "Verdict", "Found", "Notes"], &expectations);
     }
     let drafts: Vec<Vec<String>> = status["requests"]
         .as_array()
@@ -816,7 +832,7 @@ pub fn status(status: &Value) -> String {
         .flatten()
         .filter(|request| request["state"] == "waiting")
         .flat_map(|request| {
-            request["drafts"].as_array().into_iter().flatten().map(move |draft| {
+            request["drafts"].as_array().into_iter().flatten().flat_map(move |draft| {
                 let of = match draft["replaces"].as_str() {
                     Some(out) => format!("{}, replacing {out}", cell(&request["id"])),
                     None => cell(&request["id"]),
@@ -827,7 +843,26 @@ pub fn status(status: &Value) -> String {
         .collect();
     if !drafts.is_empty() {
         text += "\nDrafts\n";
-        text += &table(&["Id", "Stage", "Request", "Verdict", "Found", "Expectation", "Notes"], &drafts);
+        text += &table(&["Id", "Request", "Expectation", "Scenario", "Verdict", "Found", "Notes"], &drafts);
+    }
+    let proposed: Vec<Vec<String>> = status["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|request| request["state"] == "waiting")
+        .flat_map(|request| {
+            request["scenarios"].as_array().into_iter().flatten().map(move |proposal| {
+                let of = match proposal["replaces"].as_str() {
+                    Some(out) => format!("{}, replacing {out}", cell(&request["id"])),
+                    None => cell(&request["id"]),
+                };
+                vec![cell(&proposal["scenario"]["name"]), of, crabsim_catalogue::scenario_words(&proposal["scenario"])]
+            })
+        })
+        .collect();
+    if !proposed.is_empty() {
+        text += "\nProposed scenarios\n";
+        text += &table(&["Scenario", "Request", "How it runs"], &proposed);
     }
     text += &format!("\nNext: {}\n", cell(&status["next"]));
     text

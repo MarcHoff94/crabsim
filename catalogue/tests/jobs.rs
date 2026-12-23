@@ -75,7 +75,7 @@ fn a_start_with_only_a_model_and_a_length_has_seed_0_and_10_observations() {
     let input = &setup.catalogue.operations().find(|o| o.name == "start_run").unwrap().input_schema;
     assert_eq!(input["properties"]["seed"]["default"], 0, "the defaults are in the schema, for the agent");
     assert_eq!(input["properties"]["observations"]["default"], 10);
-    assert_eq!(input["required"], json!(["model", "length"]));
+    assert_eq!(input["required"], json!(["model"]), "a scenario brings its own length");
 }
 
 #[test]

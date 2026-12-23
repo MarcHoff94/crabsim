@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 3,
+  "format_version": 4,
   "description": "The demo model: a Source, a line that splits into two branches with parallel Stations, and a Drain. Every Station fails at random, available 90% of the time.",
   "classes": [
     {
@@ -298,6 +298,21 @@
       "to": "Drain",
       "exit": 1,
       "entrance": 4
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "Without breakdowns",
+      "changes": [
+        {
+          "all": true,
+          "attribute": "breakdowns",
+          "value": "off"
+        }
+      ]
+    },
+    {
+      "name": "With breakdowns"
     }
   ]
 }

@@ -66,7 +66,7 @@ fn an_expectation_can_be_about_every_indexing_table() {
             { "change": "add_expectation", "id": "quick", "text": "Rotor.mean_cycle_time_s since start <= 11s" }
         ] }),
     );
-    let checked = setup.ok("check_stage", json!({ "path": "rotor.json", "stage": "verification", "wait": 60, "full": true }));
+    let checked = setup.ok("run_scenarios", json!({ "path": "rotor.json", "names": ["Without breakdowns"], "wait": 60, "full": true }));
     let verdict = |id: &str| checked["status"]["expectations"].as_array().unwrap().iter().find(|line| line["id"] == id).map(|line| line["verdict"].clone()).unwrap_or_else(|| panic!("{id} in {checked}"));
     for id in ["busy", "cycle", "dwell"] {
         assert_eq!(verdict(id), "met", "{id}: {checked}");

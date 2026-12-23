@@ -48,7 +48,7 @@ mod process;
 mod profiles;
 mod results;
 pub mod rust;
-mod stages;
+mod scenarios;
 mod store;
 mod syntax;
 mod crablib;
@@ -65,6 +65,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
+pub use crate::scenarios::{changed_value_words, scenario_words};
 pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
 pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,

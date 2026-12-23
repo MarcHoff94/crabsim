@@ -4,7 +4,7 @@
 
 use crabsim::figures::{Figure, Scope};
 use crabsim::{ObjectKind, SimTime};
-use crabsim_model::{load, CheckStage, Expectation, Model};
+use crabsim_model::{load, Expectation, Model, Problem, RunSettings};
 use serde_json::{json, Value};
 
 /// Source every 10 s, Press A 8 s, Buffer, Press B 12 s, Drain: Press B is the slowest.
@@ -29,13 +29,20 @@ fn line(expectations: Value) -> Value {
     })
 }
 
+/// The bounds of every scenario, in the order of the file's lines.
+fn scenario_bounds(model: &Model) -> Vec<Problem> {
+    let mut found: Vec<Problem> = model.scenarios.iter().flat_map(|scenario| model.scenario_bounds(&scenario.name)).collect();
+    found.sort_by_key(|warning| model.lines().iter().position(|line| Some(&line.expectation.id) == warning.name.as_ref()));
+    found
+}
+
 /// The warnings about expectations, as `id: message`.
 fn bounds(file: &Value) -> Vec<String> {
     let model = load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}"));
-    model.expectation_bounds().iter().map(|warning| format!("{}: {}", warning.name.as_deref().unwrap_or(""), warning.message)).collect()
+    scenario_bounds(&model).iter().map(|warning| format!("{}: {}", warning.name.as_deref().unwrap_or(""), warning.message)).collect()
 }
 
-/// Expectations of the verification stage, by id `e1`, `e2` and so on.
+/// Expectations counting where nothing breaks down, by id `e1`, `e2` and so on.
 fn lines(texts: &[&str]) -> Value {
     Value::Array(texts.iter().enumerate().map(|(k, text)| json!({ "id": format!("e{}", k + 1), "text": text })).collect())
 }
@@ -115,7 +122,7 @@ fn what_never_happens_in_a_check_is_warned() {
     file["instances"][1]["attributes"]["failures"] = json!([{ "name": "wear", "availability": 0.9, "repair_time": { "constant": "60" } }]);
     assert_eq!(warned(&file), ["v-failed", "v-available", "no-profile", "paused", "receiving", "share"]);
     let warnings = bounds(&file);
-    assert!(warnings[0].contains("verification stage"), "{warnings:?}");
+    assert!(warnings[0].contains("never fails there, its breakdowns being off"), "{warnings:?}");
     assert!(warnings[2].contains("no failure profile"), "{warnings:?}");
 }
 
@@ -246,10 +253,9 @@ fn check_reached(path: &str, deterministic: bool, seed: u64, warm_up: SimTime, l
     let mut model = load(&text).unwrap();
     model.expectations.clear();
     model.requests.clear();
-    let stage = if deterministic { CheckStage::Verification } else { CheckStage::Validation };
-    let settings = model.stages.of_mut(stage);
-    settings.length = Some(length);
-    settings.warm_up = Some(warm_up);
+    let at = if deterministic { 0 } else { 1 };
+    model.scenarios[at].run = RunSettings { length: Some(length), warm_up: Some(warm_up), observations: None };
+    let scenario = model.scenarios[at].name.clone();
     let description = model.to_description();
     let mut run = if deterministic { description.build_deterministic(seed) } else { description.build(seed) };
     run.init().unwrap();
@@ -266,14 +272,13 @@ fn check_reached(path: &str, deterministic: bool, seed: u64, warm_up: SimTime, l
     texts.extend(reached(&model, &end, Scope::Last(stretch), Some(&before)));
     for (k, text) in texts.iter().enumerate() {
         let mut expectation = Expectation::new(format!("e{k}"), text.clone());
-        expectation.stage = stage;
+        expectation.scenarios = vec![scenario.clone()];
         expectation.source = Some("the run".into());
         model.expectations.push(expectation);
     }
     // Read back, so every line is checked against the model as a file's would be.
     let model = load(&model.save()).unwrap_or_else(|problems| panic!("{path}: {problems:?}"));
-    let warnings: Vec<String> = model
-        .expectation_bounds()
+    let warnings: Vec<String> = scenario_bounds(&model)
         .iter()
         .map(|warning| format!("{} ({}): {}", warning.name.as_deref().unwrap_or(""), model.expectations.iter().find(|e| Some(&e.id) == warning.name.as_ref()).map_or("", |e| e.text.as_str()), warning.message))
         .collect();
@@ -329,38 +334,18 @@ fn what_objects_hold_as_a_stretch_begins_can_pass_on_in_it() {
 
 #[test]
 fn a_reference_figure_has_a_tolerance_and_says_where_it_came_from() {
-    let file = line(json!([
+    let mut file = line(json!([
         { "id": "exact", "text": "Drain.mus_in since start = 7000", "stage": "validation", "source": "MES" },
         { "id": "no-source", "text": "Drain.mus_in since start = 7000 ± 3%", "stage": "validation" },
         { "id": "reference", "text": "Drain.mus_in since start = 7000 ± 3%", "stage": "validation", "source": "MES, October" },
         { "id": "verifying", "text": "Drain.mus_in since start = 7000", "source": "the plan" }
     ]));
+    file["instances"][1]["attributes"]["failures"] = json!([{ "name": "wear", "availability": 0.9, "repair_time": { "constant": "60" } }]);
     let model = load(&file.to_string()).unwrap();
     let warnings: Vec<String> = model.warnings().iter().filter(|warning| warning.pointer.starts_with("/expectations/")).map(|warning| format!("{} {}: {}", warning.pointer, warning.name.as_deref().unwrap(), warning.message)).collect();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings[0].starts_with("/expectations/0/text exact: ") && warnings[0].contains("give the reference figure its tolerance"), "{warnings:?}");
+    assert!(warnings[0].starts_with("/expectations/0/text exact: ") && warnings[0].contains("give it a tolerance"), "{warnings:?}");
     assert!(warnings[1].starts_with("/expectations/1 no-source: ") && warnings[1].contains("`source`"), "{warnings:?}");
-}
-
-#[test]
-fn a_bound_at_validation_is_a_target_rather_than_a_reference_figure() {
-    let file = line(json!([
-        { "id": "at-least", "text": "Drain.throughput_per_hour since start >= 48/h", "stage": "validation" },
-        { "id": "below", "text": "Buffer.mus always < 20", "stage": "validation" },
-        { "id": "entering", "text": "Drain.entering_mu.lead_time_s <= 1h", "stage": "validation" },
-        { "id": "reference", "text": "Drain.mus_in since start = 7000 ± 3%", "stage": "validation", "source": "MES, October" },
-        { "id": "verifying", "text": "Drain.throughput_per_hour since start >= 48/h" }
-    ]));
-    let model = load(&file.to_string()).unwrap();
-    let warned: Vec<String> = model
-        .warnings()
-        .iter()
-        .filter(|warning| warning.pointer.starts_with("/expectations/") && warning.message.contains("is a target"))
-        .map(|warning| format!("{} {}", warning.pointer, warning.name.as_deref().unwrap()))
-        .collect();
-    assert_eq!(warned, ["/expectations/0/text at-least", "/expectations/1/text below", "/expectations/2/text entering"]);
-    let message = &model.warnings().into_iter().find(|warning| warning.name.as_deref() == Some("at-least")).unwrap().message;
-    assert!(message.contains("`>=`") && message.contains("reference figure") && message.contains("move the line to verification"), "{message}");
 }
 
 #[test]

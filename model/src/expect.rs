@@ -24,10 +24,8 @@ pub struct Expectation {
     /// The check as one line, such as `every Press.working_share since start >= 60%`. Saved in its
     /// canonical form once it parses.
     pub text: String,
-    /// The scenarios it counts in, by name (ADR 0043). Empty for a line of a stage.
+    /// The scenarios it counts in, by name, at least one (ADR 0043).
     pub scenarios: Vec<String>,
-    /// Which stage it belongs to: verification, the default, or validation.
-    pub stage: CheckStage,
     /// What it takes for granted, such as "two shifts a day".
     pub assumptions: Option<String>,
     /// Where it comes from: a SysML element, a document or a person.
@@ -35,8 +33,9 @@ pub struct Expectation {
     /// As an agreed line, the request it came from, or none for the user's own. A draft names
     /// none: its request holds it.
     pub request: Option<String>,
-    /// How its check runs, where it differs from its stage's settings.
-    pub run: crate::RunSettings,
+    /// The stage it belonged to and how it was checked there, for a draft of a request answered
+    /// before models had scenarios, whose drafts stay as written, as its record.
+    pub in_stage: Option<crate::InStage>,
 }
 
 impl Expectation {
@@ -45,36 +44,11 @@ impl Expectation {
             id: id.into(),
             text: text.into(),
             scenarios: Vec::new(),
-            stage: CheckStage::Verification,
             assumptions: None,
             source: None,
             request: None,
-            run: crate::RunSettings::default(),
+            in_stage: None,
         }
-    }
-}
-
-/// The stage an expectation belongs to (ADR 0030).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStage {
-    /// What was specified, checked in a deterministic run.
-    #[default]
-    Verification,
-    /// How the real line behaves, checked in runs with randomness.
-    Validation,
-}
-
-impl CheckStage {
-    pub fn name(self) -> &'static str {
-        match self {
-            CheckStage::Verification => "verification",
-            CheckStage::Validation => "validation",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<CheckStage> {
-        [CheckStage::Verification, CheckStage::Validation].into_iter().find(|stage| stage.name() == name)
     }
 }
 
@@ -1705,6 +1679,9 @@ pub fn judge(bound: &Bound, observations: &[Observed], deterministic: bool, leng
         Verdict::Undecided => {
             let needed = judged.iter().filter_map(|subject| subject.observations_needed).max();
             Some(match needed {
+                Some(needed) if needed > crate::agree::MAX_OBSERVATIONS => {
+                    format!("its figure lies too close to its limit for {} observations to decide it: change the model, or the limit", crate::agree::MAX_OBSERVATIONS)
+                }
                 Some(needed) => format!("run more observations: about {needed} in all would decide it"),
                 None => "run more observations".into(),
             })

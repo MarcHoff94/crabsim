@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// The line agreed wants 300 an hour out.
 fn line() -> String {
     json!({
-        "format_version": 3,
+        "format_version": 4,
         "instances": [
             { "name": "In", "class": "Source", "attributes": { "interval": "10" } },
             { "name": "Mill", "class": "Station", "attributes": {
@@ -24,7 +24,8 @@ fn line() -> String {
             { "from": "In", "to": "Mill", "exit": 1, "entrance": 1 },
             { "from": "Mill", "to": "Out", "exit": 1, "entrance": 1 }
         ],
-        "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 300/h", "stage": "validation" }]
+        "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 300/h", "scenarios": ["With breakdowns"] }],
+        "scenarios": [{ "name": "With breakdowns", "length": "8h", "observations": 4 }]
     })
     .to_string()
 }
@@ -40,7 +41,7 @@ fn setup(name: &str) -> Setup {
 }
 
 fn experiment(setup: &Setup, variants: Value) -> Value {
-    let started = setup.ok("start_run", json!({ "model": "line.json", "length": "8h", "observations": 4, "seed": 5, "label": "as it is", "variants": variants }));
+    let started = setup.ok("start_run", json!({ "model": "line.json", "scenario": "With breakdowns", "seed": 5, "label": "as it is", "variants": variants }));
     setup.catalogue.wait_for_runs();
     started
 }

@@ -124,8 +124,8 @@ fn next(answers: &[NewAnswer], waiting: &[String]) -> String {
             let id = &said.request;
             match said.answer {
                 None => format!("the user changed {id}: {comment}"),
-                Some(Answer::Accept) if comment.is_empty() => format!("{id} is accepted: its drafts are agreed lines now, so build the model to them, then verify with check_stage"),
-                Some(Answer::Accept) => format!("{id} is accepted, saying \"{comment}\": its drafts are agreed lines now, so build the model to them, then verify with check_stage"),
+                Some(Answer::Accept) if comment.is_empty() => format!("{id} is accepted: its drafts are agreed lines now, so build the model to them, then check it with run_scenarios"),
+                Some(Answer::Accept) => format!("{id} is accepted, saying \"{comment}\": its drafts are agreed lines now, so build the model to them, then check it with run_scenarios"),
                 Some(Answer::AskForChanges) => format!("revise {id} as the user asked: \"{comment}\" (revise_request, add_draft, set_draft, remove_draft); it then waits for the user's answer again"),
                 Some(Answer::Decline) => format!("{id} is declined: \"{comment}\". It stays as the record: don't propose it again without a new reason, and tell your user"),
             }

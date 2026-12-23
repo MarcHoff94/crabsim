@@ -69,28 +69,105 @@ pub enum Target {
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftInput {
-    /// Left out for the first free of `e1`, `e2` and so on: its id once agreed, unique among
-    /// the agreed lines and the drafts of waiting requests.
+    /// Its id once agreed: left out, the first free of `e1`, `e2`…
     pub id: Option<String>,
-    /// The line, such as `every Press.working_share since start >= 60%`. list_figures gives the
-    /// figures with their units and scopes.
+    /// The line, such as `every Press.working_share since start >= 60%`.
     pub text: Option<String>,
-    /// `verification`, the default, or `validation`.
-    pub stage: Option<String>,
+    /// The scenarios it counts in, by name, at least one: the model's or this request's own. Left
+    /// out with `replaces`, those of the line it replaces.
+    pub scenarios: Option<Vec<String>>,
     /// What it takes for granted, such as "two shifts a day".
     pub assumptions: Option<String>,
     /// Where it comes from: a SysML element, a document or a person.
     pub source: Option<String>,
-    /// How long its check runs after the warm-up, such as "8h" or "8:00:00".
-    pub length: Option<String>,
-    /// Its check's warm-up, such as "1d".
-    pub warm_up: Option<String>,
-    /// Its check's observations, from 1 to 10,000.
-    pub observations: Option<u32>,
     /// The agreed line it replaces once accepted, by id.
     pub replaces: Option<String>,
     /// The agreed line it removes once accepted, by id: given alone.
     pub removes: Option<String>,
+}
+
+/// A row of a scenario (ADR 0043): which objects have which attribute at which value there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedValueInput {
+    /// Every object that has the attribute, instead of `objects` and `classes`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+    /// Each reaches every object of it, also one with a value of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    /// Those left out again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<ExceptInput>,
+    /// Such as `process_time`, `speed`, `breakdowns`, `availability` or `repair_time`.
+    pub attribute: String,
+    /// The failure profile meant, all of them by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Fixed, such as "45s" or "94%", relative, such as "-10%", or "off" for `breakdowns`.
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExceptInput {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+}
+
+/// A scenario as an operation gives it (ADR 0043): the conditions a model is checked under.
+/// Whatever is left out takes its default, or where it changes or replaces a scenario, stays as
+/// that has it.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioInput {
+    /// Such as `A bad month`: expectations name it.
+    pub name: String,
+    /// How long it runs after the warm-up, such as "30d": a day by default, which `""` goes back
+    /// to.
+    pub length: Option<String>,
+    /// None by default, which `""` goes back to.
+    pub warm_up: Option<String>,
+    /// Its number of runs, from 1 to 10,000: 10, or 1 where nothing is random, by default, which
+    /// `0` goes back to.
+    pub observations: Option<u32>,
+    /// Whether it runs by itself, when a model is opened, released or before an experiment: by
+    /// default only where nothing is random.
+    pub runs_by_itself: Option<bool>,
+    /// The values that differ from the model's, applied in order: every row, replacing those it
+    /// had.
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub changes: Option<Vec<ChangedValueInput>>,
+}
+
+/// A scenario a request proposes (ADR 0043): new, taking the place of the one `replaces` names, or
+/// removing one, `removes` alone.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioDraftInput {
+    /// Left out with `replaces`, that scenario's.
+    pub name: Option<String>,
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    pub observations: Option<u32>,
+    pub runs_by_itself: Option<bool>,
+    /// Every row, as syntax gives them with `kind` scenario.
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub changes: Option<Vec<ChangedValueInput>>,
+    /// The scenario whose place it takes once accepted, by name, keeping what you leave out.
+    pub replaces: Option<String>,
+    /// The scenario it removes once accepted, by name: given alone.
+    pub removes: Option<String>,
+}
+
+impl ScenarioDraftInput {
+    fn into_scenario(self) -> ScenarioInput {
+        ScenarioInput { name: self.name.unwrap_or_default(), length: self.length, warm_up: self.warm_up, observations: self.observations, runs_by_itself: self.runs_by_itself, changes: self.changes }
+    }
 }
 
 /// One change to a model, as the change operations, `run_commands` and `call_together` make
@@ -214,51 +291,47 @@ pub enum Change {
     /// run of it. Not advised: crabsim gives each instance its stream when it's placed.
     SetStream { name: String, stream: u64 },
     /// For the user only: adds an expectation (ADR 0030) after the others, agreed at once: one
-    /// line crabsim judges on its own after every run, such as `every Press.working_share since
-    /// start >= 60%` or `Buffer.mus always <= 20`. list_figures gives the figures with their units
-    /// and scopes. `id` is left out for the first free of `e1`, `e2` and so on. `stage` is
-    /// `verification`, the default, or `validation`. `length`, `warm_up` and `observations` are for
-    /// a check that must run otherwise than its stage's. An agent proposes lines as a request's
-    /// drafts instead.
+    /// line crabsim judges on its own in each of its `scenarios`, such as `every Press.working_share
+    /// since start >= 60%` or `Buffer.mus always <= 20`. list_figures gives the figures with their
+    /// units and scopes. `id` is left out for the first free of `e1`, `e2` and so on. An agent
+    /// proposes lines as a request's drafts instead.
     AddExpectation {
         id: Option<String>,
         text: String,
-        stage: Option<String>,
+        /// The scenarios it counts in, by name, at least one.
+        scenarios: Option<Vec<String>>,
         /// What it takes for granted, such as "two shifts a day".
         assumptions: Option<String>,
         /// Where it comes from: a SysML element, a document or a person.
         source: Option<String>,
-        /// How long its check runs after the warm-up, such as "8h" or "8:00:00".
-        length: Option<String>,
-        /// Its check's warm-up, such as "1d".
-        warm_up: Option<String>,
-        /// Its check's observations, from 1 to 10,000.
-        observations: Option<u32>,
     },
-    /// For the user only: changes what is given of an agreed expectation: its text, stage,
-    /// assumptions, source or check settings, `""` removing any but the text. An agent proposes
-    /// a change as a request whose draft `replaces` it.
-    SetExpectation {
-        id: String,
-        text: Option<String>,
-        stage: Option<String>,
-        assumptions: Option<String>,
-        source: Option<String>,
-        length: Option<String>,
-        warm_up: Option<String>,
-        /// `0` removes it.
-        observations: Option<u32>,
-    },
+    /// For the user only: changes what is given of an agreed expectation: its text, scenarios,
+    /// assumptions or source, `""` removing the last two. An agent proposes a change as a request
+    /// whose draft `replaces` it.
+    SetExpectation { id: String, text: Option<String>, scenarios: Option<Vec<String>>, assumptions: Option<String>, source: Option<String> },
     /// For the user only: removes an agreed expectation. An agent proposes it as a request with a
     /// draft that `removes` it.
     RemoveExpectation { id: String },
+    /// For the user only: adds a scenario (ADR 0043) after the others. An agent proposes one in a
+    /// request's `scenarios`.
+    AddScenario(ScenarioInput),
+    /// For the user only: changes what is given of the scenario `name`, `to` renaming it, in the
+    /// lines counting in it too.
+    SetScenario {
+        to: Option<String>,
+        scenario: ScenarioInput,
+    },
+    /// For the user only: removes a scenario, refused while an expectation counts in it alone.
+    RemoveScenario { name: String },
     /// Adds a request (ADR 0030), the only way an agent proposes lines: what the user wants, in
     /// `words`, exactly as the user said them, or for your own suggestion its `reason` instead;
     /// your precise `restatement`; and its `drafts`, each a line written as an expectation is,
-    /// new, replacing an agreed line it names in `replaces`, or removing one, `removes` alone. `id`
+    /// new, replacing an agreed line it names in `replaces`, or removing one, `removes` alone, and
+    /// its `scenarios`, the same way. `id`
     /// is left out for the first free of `r1`, `r2` and so on. It waits for the user, who accepts
     /// it whole, asks for changes or declines it; accepted, its drafts become agreed expectations
-    /// with the same ids. crabsim judges drafts in checks, but no stage rests on them until then.
+    /// with the same ids. crabsim judges drafts too, but no scenario's verdict rests on them until
+    /// then.
     /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
@@ -270,6 +343,7 @@ pub enum Change {
         reason: Option<String>,
         restatement: Option<String>,
         drafts: Option<Vec<DraftInput>>,
+        scenarios: Option<Vec<ScenarioDraftInput>>,
         publish: Option<PublishInput>,
         use_library: Option<UseLibraryInput>,
         grant: Option<String>,
@@ -288,18 +362,15 @@ pub enum Change {
         request: String,
         id: Option<String>,
         text: Option<String>,
-        stage: Option<String>,
+        scenarios: Option<Vec<String>>,
         assumptions: Option<String>,
         source: Option<String>,
-        length: Option<String>,
-        warm_up: Option<String>,
-        observations: Option<u32>,
         replaces: Option<String>,
         removes: Option<String>,
     },
     /// Changes what is given of a draft of the waiting request `request`, known by its `id`, or
-    /// for a removal by the line it removes: its text, stage, assumptions, source, check settings
-    /// or the agreed line it `replaces`, `""` removing any but the text. Only the agent that wrote
+    /// for a removal by the line it removes: its text, scenarios, assumptions, source or the agreed
+    /// line it `replaces`, `""` removing any but the text. Only the agent that wrote
     /// the request, or the user, changes it. The user's change is noted in the request's thread,
     /// so the agent learns of it, and a batch of only the user's changes to drafts goes through
     /// the claim of the agent holding the file, as an answer does, without refusing the agent's
@@ -308,13 +379,9 @@ pub enum Change {
         request: String,
         id: String,
         text: Option<String>,
-        stage: Option<String>,
+        scenarios: Option<Vec<String>>,
         assumptions: Option<String>,
         source: Option<String>,
-        length: Option<String>,
-        warm_up: Option<String>,
-        /// `0` removes it.
-        observations: Option<u32>,
         replaces: Option<String>,
         /// The draft's text as you read it: the batch is refused as a conflict if it reads
         /// otherwise now, such as when its agent revised it since.
@@ -323,14 +390,31 @@ pub enum Change {
     /// Removes a draft of the waiting request `request`, known by its `id`, or for a removal by
     /// the line it removes. `was` is as for set_draft.
     RemoveDraft { request: String, id: String, was: Option<String> },
-    /// Sets how a stage's checks run: `stage` is `verification` or `validation`, and each of
-    /// `length`, `warm_up` and `observations` given replaces the stage's, `""` or `0` going back
-    /// to the default (a day, no warm-up, 1 observation for verification and 10 for validation).
-    /// An agent may not change how an accepted expectation is checked.
-    SetStageSettings { stage: String, length: Option<String>, warm_up: Option<String>, observations: Option<u32> },
+    /// Adds a scenario to the waiting request `request`, as add_request's `scenarios` take it.
+    AddScenarioDraft { request: String, scenario: ScenarioDraftInput },
+    /// Changes what is given of the scenario `name` the waiting request `request` proposes, `to`
+    /// renaming it in the request's drafts too, as SetDraft does a line.
+    SetScenarioDraft {
+        request: String,
+        to: Option<String>,
+        /// The scenario it replaces, `""` making it a new one.
+        replaces: Option<String>,
+        scenario: ScenarioInput,
+    },
+    /// Takes the scenario `name` out of the waiting request `request`, or its removal.
+    RemoveScenarioDraft { request: String, name: String },
 }
 
 impl Change {
+    /// Whether it adds or changes a scenario, the model's or one a request proposes.
+    fn about_scenarios(&self) -> bool {
+        match self {
+            Change::AddScenario(_) | Change::SetScenario { .. } | Change::AddScenarioDraft { .. } | Change::SetScenarioDraft { .. } => true,
+            Change::AddRequest { scenarios, .. } => scenarios.is_some(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Change::AddInstance { .. } => "add_instance",
@@ -368,7 +452,12 @@ impl Change {
             Change::AddDraft { .. } => "add_draft",
             Change::SetDraft { .. } => "set_draft",
             Change::RemoveDraft { .. } => "remove_draft",
-            Change::SetStageSettings { .. } => "set_stage_settings",
+            Change::AddScenario(_) => "add_scenario",
+            Change::SetScenario { .. } => "set_scenario",
+            Change::RemoveScenario { .. } => "remove_scenario",
+            Change::AddScenarioDraft { .. } => "add_scenario_draft",
+            Change::SetScenarioDraft { .. } => "set_scenario_draft",
+            Change::RemoveScenarioDraft { .. } => "remove_scenario_draft",
         }
     }
 }
@@ -466,8 +555,76 @@ impl Change {
             Change::SetDraft { request, id, text: Some(text), .. } => format!("set the draft {id} of {request}: {text}"),
             Change::SetDraft { request, id, .. } => format!("set the draft {id} of {request}"),
             Change::RemoveDraft { request, id, .. } => format!("remove the draft {id} of {request}"),
-            Change::SetStageSettings { stage, .. } => format!("set the {stage} settings"),
+            Change::AddScenario(scenario) => format!("add the scenario {}", scenario.name),
+            Change::SetScenario { to: Some(to), scenario } if *to != scenario.name => format!("rename the scenario {} to {to}", scenario.name),
+            Change::SetScenario { scenario, .. } => format!("set the scenario {}{}", scenario.name, scenario.given()),
+            Change::RemoveScenario { name } => format!("remove the scenario {name}"),
+            Change::AddScenarioDraft { request, scenario } => match (&scenario.name, &scenario.replaces, &scenario.removes) {
+                (_, _, Some(removes)) => format!("scenario in {request}: remove {removes}"),
+                (Some(name), Some(replaces), _) if name != replaces => format!("scenario in {request}: {name}, replacing {replaces}"),
+                (_, Some(replaces), _) => format!("scenario in {request}: change {replaces}"),
+                (name, _, _) => format!("scenario in {request}: {}", name.as_deref().unwrap_or_default()),
+            },
+            Change::SetScenarioDraft { request, scenario, .. } => format!("set the scenario {} of {request}{}", scenario.name, scenario.given()),
+            Change::RemoveScenarioDraft { request, name } => format!("remove the scenario {name} of {request}"),
         }
+    }
+}
+
+impl ScenarioInput {
+    /// The settings it gives, as a change words them: ` length=30d observations=40`.
+    fn given(&self) -> String {
+        let mut words = String::new();
+        for (name, value) in [("length", &self.length), ("warm_up", &self.warm_up)] {
+            if let Some(value) = value {
+                words += &format!(" {name}={}", if value.is_empty() { "default" } else { value });
+            }
+        }
+        if let Some(observations) = self.observations {
+            words += &if observations == 0 { " observations=default".to_string() } else { format!(" observations={observations}") };
+        }
+        if let Some(by_itself) = self.runs_by_itself {
+            words += &format!(" runs_by_itself={by_itself}");
+        }
+        if let Some(changes) = &self.changes {
+            words += &format!(" with {} changed value{}", changes.len(), if changes.len() == 1 { "" } else { "s" });
+        }
+        words
+    }
+
+    /// Puts what it gives into `fields`, a scenario as the file writes it, or says which row can't
+    /// be right whatever the model holds.
+    fn put_into(self, fields: &mut Map<String, Value>) -> Result<(), Refusal> {
+        for (key, value) in [("length", self.length), ("warm_up", self.warm_up)] {
+            match value {
+                Some(value) if value.is_empty() => {
+                    fields.remove(key);
+                }
+                Some(value) => {
+                    fields.insert(key.into(), json!(value));
+                }
+                None => {}
+            }
+        }
+        match self.observations {
+            Some(0) => {
+                fields.remove("observations");
+            }
+            Some(observations) => {
+                fields.insert("observations".into(), json!(observations));
+            }
+            None => {}
+        }
+        if let Some(by_itself) = self.runs_by_itself {
+            fields.insert("runs_by_itself".into(), json!(by_itself));
+        }
+        if let Some(changes) = self.changes {
+            for (row, change) in changes.iter().enumerate() {
+                crabsim_model::Changeable::named(&change.attribute).and_then(|attribute| attribute.read(&change.value)).map_err(|why| format!("changes/{row}: {why}"))?;
+            }
+            fields.insert("changes".into(), json!(changes));
+        }
+        Ok(())
     }
 }
 
@@ -745,6 +902,107 @@ impl Draft {
         })
     }
 
+    fn scenarios(&mut self) -> &mut Vec<Value> {
+        let fields = self.model.as_object_mut().expect("a model is an object");
+        fields.entry("scenarios").or_insert_with(|| json!([])).as_array_mut().expect("scenarios are a list")
+    }
+
+    fn scenario_names(&mut self) -> Vec<String> {
+        self.scenarios().iter().filter_map(|scenario| scenario["name"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// The scenario called `name`, by its place in the list.
+    fn scenario(&mut self, name: &str) -> Result<usize, Refusal> {
+        let names = self.scenario_names();
+        names.iter().position(|found| found == name).ok_or_else(|| {
+            if names.is_empty() { format!("there is no scenario `{name}`: the model has none") } else { format!("there is no scenario `{name}`: there are {}", quoted(&names)) }
+        })
+    }
+
+    /// Refused for an agent, shown the request proposing it instead: the scenarios are the user's
+    /// to change, as the agreed lines are (ADR 0043).
+    fn scenarios_by_user(&self, what: &str, proposal: Value) -> Result<(), Refusal> {
+        if self.user {
+            return Ok(());
+        }
+        let instead = json!({ "change": "add_request", "reason": "<why>", "scenarios": [proposal] });
+        Err(format!("only the user may {what} a scenario, as it says how what they agreed is checked: propose it in a request instead, for the user to answer: {instead}"))
+    }
+
+    /// The scenarios of the request at `index`, made if it has none.
+    fn proposed_scenarios(&mut self, index: usize) -> &mut Vec<Value> {
+        let fields = self.requests()[index].as_object_mut().expect("a request is an object");
+        fields.entry("scenarios").or_insert_with(|| json!([])).as_array_mut().expect("scenarios are a list")
+    }
+
+    /// The scenario of the request at `index` called `name`, or its removal.
+    fn proposed_scenario(&mut self, index: usize, name: &str) -> Result<usize, Refusal> {
+        let request = self.requests()[index]["id"].as_str().unwrap_or_default().to_string();
+        let names: Vec<String> = self.proposed_scenarios(index).iter().filter_map(|draft| draft.get("name").or(draft.get("removes")).and_then(Value::as_str).map(str::to_owned)).collect();
+        names.iter().position(|found| found == name).ok_or_else(|| {
+            if names.is_empty() { format!("`{request}` proposes no scenario `{name}`: it proposes none") } else { format!("`{request}` proposes no scenario `{name}`: it proposes {}", quoted(&names)) }
+        })
+    }
+
+    /// A scenario a request proposes, as the file writes it. One that replaces another keeps of it
+    /// what isn't given.
+    fn scenario_draft_json(&mut self, input: ScenarioDraftInput) -> Result<Value, Refusal> {
+        if let Some(removes) = &input.removes {
+            if input.name.is_some() || input.replaces.is_some() || input.length.is_some() || input.warm_up.is_some() || input.observations.is_some() || input.runs_by_itself.is_some() || input.changes.is_some() {
+                return Err("a request that removes a scenario gives `removes` alone: to change the scenario instead, give what changes with `replaces`".to_string());
+            }
+            self.scenario(removes)?;
+            return Ok(json!({ "removes": removes }));
+        }
+        let mut fields = Map::new();
+        if let Some(replaces) = &input.replaces {
+            let index = self.scenario(replaces)?;
+            fields = self.scenarios()[index].as_object().cloned().unwrap_or_default();
+            fields.insert("replaces".into(), json!(replaces));
+        }
+        if let Some(name) = &input.name {
+            fields.insert("name".into(), json!(name));
+        }
+        if !fields.contains_key("name") {
+            return Err("a proposed scenario gives its `name`, or `replaces`, the scenario it changes, or `removes` alone".to_string());
+        }
+        input.into_scenario().put_into(&mut fields)?;
+        Ok(Value::Object(fields))
+    }
+
+    /// Renames an instance, or with `class` a class, in the rows of scenarios naming it, the
+    /// model's and those waiting requests propose, an answered request keeping its record.
+    fn rename_in_scenarios(&mut self, name: &str, to: &str, class: bool) {
+        let list = if class { "classes" } else { "objects" };
+        let rename = |scenario: &mut Value| {
+            for row in scenario.get_mut("changes").and_then(Value::as_array_mut).into_iter().flatten() {
+                for at in [format!("/{list}"), format!("/except/{list}")] {
+                    for named in row.pointer_mut(&at).and_then(Value::as_array_mut).into_iter().flatten().filter(|named| **named == name) {
+                        *named = json!(to);
+                    }
+                }
+            }
+        };
+        if self.model.get("scenarios").is_some() {
+            self.scenarios().iter_mut().for_each(rename);
+        }
+        for request in self.requests().iter_mut().filter(|request| request.get("state").is_none()) {
+            request.get_mut("scenarios").and_then(Value::as_array_mut).into_iter().flatten().for_each(rename);
+        }
+    }
+
+    /// The scenarios a new line counts in, at least one, or a refusal naming those there are.
+    fn counting_in(&mut self, scenarios: Option<Vec<String>>) -> Result<Vec<String>, Refusal> {
+        match scenarios {
+            Some(scenarios) if !scenarios.is_empty() => Ok(scenarios),
+            _ => {
+                let names = self.scenario_names();
+                let there = if names.is_empty() { "The model has none yet: add one first, or propose one in the same request".to_string() } else { format!("The model has {}", quoted(&names)) };
+                Err(format!("a line names the scenarios it counts in, in `scenarios`. {there}"))
+            }
+        }
+    }
+
     /// Refused for an agent: the agreed lines are the user's to change.
     fn agreed_by_user(&self, what: &str) -> Result<(), Refusal> {
         if self.user {
@@ -787,7 +1045,7 @@ impl Draft {
     /// A draft as the file writes it, given a free id if it has none.
     fn draft_json(&mut self, input: DraftInput) -> Result<Value, Refusal> {
         if let Some(removes) = input.removes {
-            if input.id.is_some() || input.text.is_some() || input.replaces.is_some() || input.stage.is_some() || input.assumptions.is_some() || input.source.is_some() || input.length.is_some() || input.warm_up.is_some() || input.observations.is_some() {
+            if input.id.is_some() || input.text.is_some() || input.replaces.is_some() || input.scenarios.is_some() || input.assumptions.is_some() || input.source.is_some() {
                 return Err("a draft that removes a line gives `removes` alone: to change the line instead, give its new `text` with `replaces`".to_string());
             }
             return Ok(json!({ "removes": removes }));
@@ -802,14 +1060,17 @@ impl Draft {
                 (1..).map(|n| format!("e{n}")).find(|id| !ids.contains(id)).expect("a free id")
             }
         };
-        let mut draft = json!({ "id": id, "text": text });
-        for (key, value) in [("stage", input.stage), ("assumptions", input.assumptions), ("source", input.source), ("length", input.length), ("warm_up", input.warm_up), ("replaces", input.replaces)] {
+        // A line that takes another's place counts where that did, unless it says otherwise.
+        let replaced = input.replaces.as_deref().and_then(|out| self.expectation(out).ok()).map(|at| self.expectations()[at]["scenarios"].clone());
+        let scenarios = match (input.scenarios, replaced.and_then(|scenarios| serde_json::from_value(scenarios).ok())) {
+            (None, Some(kept)) => kept,
+            (given, _) => self.counting_in(given)?,
+        };
+        let mut draft = json!({ "id": id, "text": text, "scenarios": scenarios });
+        for (key, value) in [("assumptions", input.assumptions), ("source", input.source), ("replaces", input.replaces)] {
             if let Some(value) = value {
                 draft[key] = json!(value);
             }
-        }
-        if let Some(observations) = input.observations {
-            draft["observations"] = json!(observations);
         }
         Ok(draft)
     }
@@ -1265,6 +1526,7 @@ impl Draft {
                 }
                 self.rename_destination(&name, &to);
                 self.rename_in_expectations(&name, &to, false);
+                self.rename_in_scenarios(&name, &to, false);
                 self.rename_in_rules(&name, &to, false);
             }
             Change::MoveInstance { name, position } => {
@@ -1396,6 +1658,7 @@ impl Draft {
                 self.classes().iter_mut().for_each(rename);
                 self.rename_destination(&name, &to);
                 self.rename_in_expectations(&name, &to, true);
+                self.rename_in_scenarios(&name, &to, true);
                 self.rename_in_rules(&name, &to, true);
             }
             Change::SetParent { name, parent } => {
@@ -1583,17 +1846,17 @@ impl Draft {
                     None => fields.remove("description"),
                 };
             }
-            Change::AddExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
+            Change::AddExpectation { id, text, scenarios, assumptions, source } => {
                 if !self.user {
                     // Shown the change that proposes it, filled from the line (spec issue 251).
                     let mut draft = json!({ "text": text });
-                    for (field, value) in [("stage", &stage), ("assumptions", &assumptions), ("source", &source), ("length", &length), ("warm_up", &warm_up)] {
+                    if let Some(scenarios) = &scenarios {
+                        draft["scenarios"] = json!(scenarios);
+                    }
+                    for (field, value) in [("assumptions", &assumptions), ("source", &source)] {
                         if let Some(value) = value {
                             draft[field] = json!(value);
                         }
-                    }
-                    if let Some(observations) = observations {
-                        draft["observations"] = json!(observations);
                     }
                     let change = json!({ "change": "add_request", "reason": "<why the model must do this>", "drafts": [draft] });
                     return Err(format!("{}. In this batch, instead: {change}", self.agreed_by_user("add").expect_err("refused to an agent")));
@@ -1608,29 +1871,77 @@ impl Draft {
                     }
                     None => (1..).map(|n| format!("e{n}")).find(|id| !ids.contains(id)).expect("a free id"),
                 };
-                let mut expectation = json!({ "id": id, "text": text });
-                for (key, value) in [("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
+                let mut expectation = json!({ "id": id, "text": text, "scenarios": self.counting_in(scenarios)? });
+                for (key, value) in [("assumptions", assumptions), ("source", source)] {
                     if let Some(value) = value {
                         expectation[key] = json!(value);
                     }
                 }
-                if let Some(observations) = observations {
-                    expectation["observations"] = json!(observations);
-                }
                 self.expectations().push(expectation);
             }
-            Change::SetExpectation { id, text, stage, assumptions, source, length, warm_up, observations } => {
+            Change::SetExpectation { id, text, scenarios, assumptions, source } => {
                 self.agreed_by_user("change")?;
                 let index = self.expectation(&id)?;
                 let fields = self.expectations()[index].as_object_mut().expect("an expectation is an object");
-                set_line_fields(fields, text, stage, assumptions, source, length, warm_up, observations);
+                set_line_fields(fields, text, scenarios, assumptions, source)?;
             }
             Change::RemoveExpectation { id } => {
                 self.agreed_by_user("remove")?;
                 let index = self.expectation(&id)?;
                 self.expectations().remove(index);
             }
-            Change::AddRequest { id, words, reason, restatement, drafts, publish, use_library, grant, import_library } => {
+            Change::AddScenario(scenario) => {
+                let mut fields = Map::from_iter([("name".to_string(), json!(scenario.name))]);
+                scenario.clone().put_into(&mut fields)?;
+                self.scenarios_by_user("add", Value::Object(fields.clone()))?;
+                if self.scenario(&scenario.name).is_ok() {
+                    return Err(format!("there is already a scenario `{}`: change it with set_scenario", scenario.name));
+                }
+                self.scenarios().push(Value::Object(fields));
+            }
+            Change::SetScenario { to, scenario } => {
+                let name = scenario.name.clone();
+                let mut given = Map::from_iter([("replaces".to_string(), json!(name))]);
+                if let Some(to) = &to {
+                    given.insert("name".into(), json!(to));
+                }
+                scenario.clone().put_into(&mut given)?;
+                self.scenarios_by_user("change", Value::Object(given))?;
+                let index = self.scenario(&name)?;
+                scenario.put_into(self.scenarios()[index].as_object_mut().expect("a scenario is an object"))?;
+                if let Some(to) = to.filter(|to| *to != name) {
+                    if to.trim().is_empty() {
+                        return Err("a scenario needs a name".to_string());
+                    }
+                    if self.scenario(&to).is_ok() {
+                        return Err(format!("there is already a scenario `{to}`"));
+                    }
+                    let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Scenario, &name, &to);
+                    self.not_renamed.extend(missed);
+                }
+            }
+            Change::RemoveScenario { name } => {
+                self.scenarios_by_user("remove", json!({ "removes": name }))?;
+                let index = self.scenario(&name)?;
+                let named = |line: &Value| line["scenarios"].as_array().is_some_and(|scenarios| scenarios.iter().any(|named| named == name.as_str()));
+                let alone = |line: &Value| named(line) && line["scenarios"].as_array().is_some_and(|scenarios| scenarios.iter().all(|named| named == name.as_str()));
+                let only: Vec<String> = self.expectations().iter().filter(|line| alone(line)).filter_map(|line| line["id"].as_str().map(str::to_owned)).collect();
+                if !only.is_empty() {
+                    let (counts, it) = if only.len() == 1 { ("counts", "it") } else { ("count", "them") };
+                    return Err(format!("{} {counts} in `{name}` alone: have {it} count in another scenario first (set_expectation), or remove {it}", quoted(&only)));
+                }
+                self.scenarios().remove(index);
+                let leave = |line: &mut Value| {
+                    if named(line) && !alone(line) {
+                        line["scenarios"].as_array_mut().expect("it names scenarios").retain(|named| named != name.as_str());
+                    }
+                };
+                self.expectations().iter_mut().for_each(leave);
+                for request in self.requests().iter_mut().filter(|request| request.get("state").is_none()) {
+                    request.get_mut("drafts").and_then(Value::as_array_mut).into_iter().flatten().for_each(leave);
+                }
+            }
+            Change::AddRequest { id, words, reason, restatement, drafts, scenarios, publish, use_library, grant, import_library } => {
                 if [publish.is_some(), use_library.is_some(), grant.is_some(), import_library.is_some()].iter().filter(|given| **given).count() > 1 {
                     return Err("a request publishes a module, uses a library, asks a grant or imports libraries, only one of them: add a request for each".to_string());
                 }
@@ -1673,6 +1984,10 @@ impl Draft {
                 }
                 self.requests().push(request);
                 let index = self.requests().len() - 1;
+                for scenario in scenarios.unwrap_or_default() {
+                    let scenario = self.scenario_draft_json(scenario)?;
+                    self.proposed_scenarios(index).push(scenario);
+                }
                 for draft in drafts.unwrap_or_default() {
                     let draft = self.draft_json(draft)?;
                     self.drafts(index).push(draft);
@@ -1718,19 +2033,19 @@ impl Draft {
                     }
                 }
             }
-            Change::AddDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces, removes } => {
+            Change::AddDraft { request, id, text, scenarios, assumptions, source, replaces, removes } => {
                 let index = self.revisable(&request)?;
-                let draft = self.draft_json(DraftInput { id, text, stage, assumptions, source, length, warm_up, observations, replaces, removes })?;
+                let draft = self.draft_json(DraftInput { id, text, scenarios, assumptions, source, replaces, removes })?;
                 self.drafts(index).push(draft);
             }
-            Change::SetDraft { request, id, text, stage, assumptions, source, length, warm_up, observations, replaces, was: _ } => {
+            Change::SetDraft { request, id, text, scenarios, assumptions, source, replaces, was: _ } => {
                 let index = self.revisable(&request)?;
                 let at = self.draft_at(index, &id)?;
                 let draft = self.drafts(index)[at].as_object_mut().expect("a draft is an object");
                 if draft.contains_key("removes") {
                     return Err(format!("the draft removing `{id}` has nothing more to change: remove it with remove_draft and add another"));
                 }
-                set_line_fields(draft, text, stage, assumptions, source, length, warm_up, observations);
+                set_line_fields(draft, text, scenarios, assumptions, source)?;
                 match replaces {
                     Some(replaces) if replaces.is_empty() => {
                         draft.remove("replaces");
@@ -1746,39 +2061,43 @@ impl Draft {
                 let at = self.draft_at(index, &id)?;
                 self.drafts(index).remove(at);
             }
-            Change::SetStageSettings { stage, length, warm_up, observations } => {
-                if crabsim_model::CheckStage::named(&stage).is_none() {
-                    return Err(format!("`stage` is `verification` or `validation`, not `{stage}`"));
+            Change::AddScenarioDraft { request, scenario } => {
+                let index = self.revisable(&request)?;
+                let scenario = self.scenario_draft_json(scenario)?;
+                self.proposed_scenarios(index).push(scenario);
+            }
+            Change::SetScenarioDraft { request, to, replaces, scenario } => {
+                let index = self.revisable(&request)?;
+                let name = scenario.name.clone();
+                let at = self.proposed_scenario(index, &name)?;
+                let fields = self.proposed_scenarios(index)[at].as_object_mut().expect("a scenario is an object");
+                if fields.contains_key("removes") {
+                    return Err(format!("the removal of the scenario `{name}` has nothing more to change: take it out with remove_draft and add another"));
                 }
-                let fields = self.model.as_object_mut().expect("a model is an object");
-                let stages = fields.entry("stages").or_insert_with(|| json!({})).as_object_mut().ok_or("`stages` isn't an object")?;
-                let settings = stages.entry(stage.clone()).or_insert_with(|| json!({})).as_object_mut().ok_or("the stage's settings aren't an object")?;
-                for (key, value) in [("length", length), ("warm_up", warm_up)] {
-                    match value {
-                        Some(value) if value.is_empty() => {
-                            settings.remove(key);
-                        }
-                        Some(value) => {
-                            settings.insert(key.into(), json!(value));
-                        }
-                        None => {}
+                scenario.put_into(fields)?;
+                match replaces {
+                    Some(replaces) if replaces.is_empty() => {
+                        fields.remove("replaces");
                     }
-                }
-                match observations {
-                    Some(0) => {
-                        settings.remove("observations");
-                    }
-                    Some(observations) => {
-                        settings.insert("observations".into(), json!(observations));
+                    Some(replaces) => {
+                        fields.insert("replaces".into(), json!(replaces));
                     }
                     None => {}
                 }
-                if settings.is_empty() {
-                    stages.remove(&stage);
+                if let Some(to) = to.filter(|to| *to != name) {
+                    fields.insert("name".into(), json!(to));
+                    // The request's own lines counting in it follow.
+                    for line in self.drafts(index).iter_mut() {
+                        for named in line.get_mut("scenarios").and_then(Value::as_array_mut).into_iter().flatten().filter(|named| **named == name.as_str()) {
+                            *named = json!(to);
+                        }
+                    }
                 }
-                if stages.is_empty() {
-                    fields.remove("stages");
-                }
+            }
+            Change::RemoveScenarioDraft { request, name } => {
+                let index = self.revisable(&request)?;
+                let at = self.proposed_scenario(index, &name)?;
+                self.proposed_scenarios(index).remove(at);
             }
         }
         Ok(())
@@ -1798,11 +2117,16 @@ fn observer_row(attribute: &str) -> Result<Option<&str>, String> {
     }
 }
 
-/// Sets what is given of an expectation's or a draft's line, `""` removing any but the text,
-/// and `0` the observations.
-#[allow(clippy::too_many_arguments)]
-fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage: Option<String>, assumptions: Option<String>, source: Option<String>, length: Option<String>, warm_up: Option<String>, observations: Option<u32>) {
-    for (key, value) in [("text", text), ("stage", stage), ("assumptions", assumptions), ("source", source), ("length", length), ("warm_up", warm_up)] {
+/// Sets what is given of an expectation's or a draft's line, `""` removing its assumptions or
+/// source.
+fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, scenarios: Option<Vec<String>>, assumptions: Option<String>, source: Option<String>) -> Result<(), Refusal> {
+    if let Some(scenarios) = scenarios {
+        if scenarios.is_empty() {
+            return Err("a line counts in one scenario at least: to take it out, remove it".to_string());
+        }
+        fields.insert("scenarios".into(), json!(scenarios));
+    }
+    for (key, value) in [("text", text), ("assumptions", assumptions), ("source", source)] {
         match value {
             Some(value) if value.is_empty() && key != "text" => {
                 fields.remove(key);
@@ -1813,15 +2137,12 @@ fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, stage:
             None => {}
         }
     }
-    match observations {
-        Some(0) => {
-            fields.remove("observations");
-        }
-        Some(observations) => {
-            fields.insert("observations".into(), json!(observations));
-        }
-        None => {}
-    }
+    Ok(())
+}
+
+/// Names in backquotes, with commas between.
+pub(crate) fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
 }
 
 /// A model file as a batch of changes starts from (ADR 0041, spec issue 353, PR E2): a valid
@@ -1855,25 +2176,64 @@ pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation:
         error.message = format!("{}, and {why}, so {operation} can't change it: fix it with write_model", error.message);
         error
     };
-    let json: Value = serde_json::from_str(text).map_err(|_| refuse("it isn't JSON".to_string()))?;
+    let mut json: Value = serde_json::from_str(text).map_err(|_| refuse("it isn't JSON".to_string()))?;
+    let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), text);
+    scenarios_for_stages(&mut json, &read, &problems);
     if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
         return Err(refuse(format!("it isn't in format version {}, which only a valid file is converted to", crabsim_model::FORMAT_VERSION)));
     }
     if let Some(part) = misshapen(&json) {
         return Err(refuse(format!("`{part}` hasn't the shape a model's has")));
     }
-    let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), text);
     Ok(Start { json, read, problems })
 }
 
+/// The model `text` as JSON in the current format version, read as the file at `path`: converted
+/// when it is an older one, also version 3 with problems, and otherwise as it is. `None` when it
+/// isn't a JSON object.
+pub(crate) fn in_current_form(catalogue: &Catalogue, path: &str, text: &str) -> Option<serde_json::Map<String, Value>> {
+    let mut json: Value = serde_json::from_str(text).ok()?;
+    if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
+        match crate::libraries::load(catalogue, Some(path), text) {
+            Ok(model) => json = serde_json::from_str(&model.save()).expect("a saved model is JSON"),
+            Err(problems) => scenarios_for_stages(&mut json, &crate::libraries::load_what_can_be_read(catalogue, Some(path), text).0, &problems),
+        }
+    }
+    match json {
+        Value::Object(fields) => Some(fields),
+        _ => None,
+    }
+}
+
+/// Gives a file of format version 3 with problems, which only a valid file is otherwise converted
+/// from, the scenarios its stages become (ADR 0043), so work on it goes on: that is all version 4
+/// changed. Not while something is wrong in what is converted, which would be lost.
+fn scenarios_for_stages(json: &mut Value, read: &crabsim_model::Model, problems: &[crabsim_model::Problem]) {
+    const CONVERTED: [&str; 3] = ["expectations", "requests", "scenarios"];
+    let in_converted = |problem: &crabsim_model::Problem| ["/expectations", "/requests", "/scenarios", "/stages"].iter().any(|part| problem.pointer.starts_with(part));
+    if json.get("format_version").and_then(Value::as_u64) != Some(3) || misshapen(json).is_some() || problems.iter().any(in_converted) {
+        return;
+    }
+    let mut converted: Value = serde_json::from_str(&read.save()).expect("a saved model is JSON");
+    let fields = json.as_object_mut().expect("an object has a format version");
+    fields.insert("format_version".into(), json!(crabsim_model::FORMAT_VERSION));
+    fields.remove("stages");
+    for part in CONVERTED {
+        fields.remove(part);
+        if let Some(value) = converted.get_mut(part) {
+            fields.insert(part.to_string(), value.take());
+        }
+    }
+}
+
 /// The first part of a file with problems that changes can't work on, by its pointer: the file
-/// isn't an object, a list of instances, classes, connections, expectations or requests isn't a
-/// list of objects, an item's `attributes` aren't an object, or a request's `drafts` or `thread`
-/// aren't a list of objects. Whatever else is wrong is a problem changes may leave or mend.
+/// isn't an object, a list of instances, classes, connections, expectations, requests or scenarios
+/// isn't a list of objects, an item's `attributes` aren't an object, or a request's `drafts`,
+/// `thread` or `scenarios` aren't a list of objects. Whatever else is wrong is a problem changes may leave or mend.
 fn misshapen(json: &Value) -> Option<String> {
     let Some(root) = json.as_object() else { return Some(String::new()) };
     let list_of_objects = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(Value::is_object));
-    for list in ["instances", "classes", "connections", "expectations", "requests"] {
+    for list in ["instances", "classes", "connections", "expectations", "requests", "scenarios"] {
         let Some(value) = root.get(list) else { continue };
         if !list_of_objects(value) {
             return Some(format!("/{list}"));
@@ -1882,7 +2242,7 @@ fn misshapen(json: &Value) -> Option<String> {
             if item.get("attributes").is_some_and(|attributes| !attributes.is_object()) {
                 return Some(format!("/{list}/{place}/attributes"));
             }
-            for inner in ["drafts", "thread"].iter().filter(|_| list == "requests") {
+            for inner in ["drafts", "thread", "scenarios"].iter().filter(|_| list == "requests") {
                 if item.get(*inner).is_some_and(|value| !list_of_objects(value)) {
                     return Some(format!("/{list}/{place}/{inner}"));
                 }
@@ -1931,6 +2291,8 @@ pub(crate) struct Changed {
     pub next: Option<String>,
     /// The problems of the file as saved: none for a valid model.
     pub problems: Vec<crabsim_model::Problem>,
+    /// Of a valid model whose scenarios the changes touched: what keeps those from running.
+    pub scenario_problems: Vec<crabsim_model::Problem>,
 }
 
 /// Applies `labelled`, changes each with how a refusal names it (`instances/3 (Mill 2)`), to the
@@ -1945,7 +2307,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     let wording = wording.unwrap_or_else(|| worded(&changes));
     // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
     // claim of the agent waiting for the answer, which keeps it, as an answer does.
-    let drafts_only = catalogue.source().is_user() && !changes.is_empty() && changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. }));
+    let drafts_only = catalogue.source().is_user() && !changes.is_empty() && changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. } | Change::SetScenarioDraft { .. } | Change::RemoveScenarioDraft { .. }));
     let mut editing = crate::editing::before_change_with(catalogue, path, target.expected_hash, drafts_only)?;
     let (file, text) = read_file(catalogue, path)?;
     let start = start_of(catalogue, path, &text, target.operation)?;
@@ -1989,9 +2351,14 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     }
     let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     let at = crate::editing::iso(editing.now());
+    let about_scenarios = kept.iter().any(Change::about_scenarios);
+    let mut scenario_problems = Vec::new();
     let (edited, next, problems) = match applied.model {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
+            if about_scenarios {
+                scenario_problems = model.scenario_problems();
+            }
             (model.save(), crate::agreeing::next_step(catalogue, &model), Vec::new())
         }
         Err(problems) => {
@@ -2023,7 +2390,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     }
     let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
     crate::history::keep(catalogue, &editing, path, change);
-    Ok(Changed { file_hash: hash(&edited), also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems })
+    Ok(Changed { file_hash: hash(&edited), also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems })
 }
 
 impl Catalogue {

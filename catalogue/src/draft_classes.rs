@@ -130,7 +130,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let mut also = model_also;
     also.classes.splice(0..0, applied.also.classes.into_iter().map(in_model));
     also.mu_classes_from.extend(applied.also.mu_classes_from.into_iter().map(in_model));
-    Ok(Changed { file_hash: crate::edit::hash(&edited), also, also_added: Vec::new(), not_renamed, next, problems })
+    Ok(Changed { file_hash: crate::edit::hash(&edited), also, also_added: Vec::new(), not_renamed, next, problems, scenario_problems: Vec::new() })
 }
 
 /// The name the class `name` ends with after `renamed`, followed in order.

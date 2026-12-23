@@ -37,7 +37,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::decisions::entries());
     entries.extend(crate::debug::entries());
     entries.extend(crate::expectations::entries());
-    entries.extend(crate::stages::entries());
+    entries.extend(crate::scenarios::entries());
     entries.extend(crate::agreeing::entries());
     entries.extend(crate::answers::entries());
     entries.extend(crate::compare::entries());
@@ -54,7 +54,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
-        "description": "A crabsim model file's text: JSON with `format_version` 3, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
+        "description": "A crabsim model file's text: JSON with `format_version` 4, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
         "contentMediaType": "application/json",
     })
 }
@@ -69,17 +69,28 @@ pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path:
     Ok((file, text))
 }
 
-/// A model's problems, and its warnings when it has none.
-fn problems_and_warnings(catalogue: &Catalogue, path: Option<&str>, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
+/// What validate_model finds in a model: its problems, and its warnings and its scenarios'
+/// problems when it has none.
+#[derive(Default)]
+struct Found {
+    problems: Vec<ModelProblem>,
+    warnings: Vec<ModelProblem>,
+    scenario_problems: Vec<ModelProblem>,
+}
+
+fn look_through(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Found {
     match crate::libraries::load(catalogue, path, text) {
         Ok(model) => {
             // Its code too (spec issue 156): modules in `code/` that can't be loaded, functions
             // they don't have and parameters that don't fit, as a run would refuse them.
             let code = code_problems(catalogue, path, &model);
-            let warnings = if code.is_empty() { model.warnings().iter().map(ModelProblem::from).collect() } else { Vec::new() };
-            (code, warnings)
+            if !code.is_empty() {
+                return Found { problems: code, ..Found::default() };
+            }
+            let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect();
+            Found { problems: Vec::new(), warnings: given(model.warnings()), scenario_problems: given(model.scenario_problems()) }
         }
-        Err(problems) => (problems.iter().map(ModelProblem::from).collect(), Vec::new()),
+        Err(problems) => Found { problems: problems.iter().map(ModelProblem::from).collect(), ..Found::default() },
     }
 }
 
@@ -134,6 +145,11 @@ pub struct ValidateModelOutput {
     /// Drain list naming something that isn't a Drain, and a weighted object whose weight is
     /// nothing on every route onward. Warnings never stop a run.
     pub warnings: Vec<ModelProblem>,
+    /// What keeps the model's scenarios from running (ADR 0043), and those waiting requests
+    /// propose, though the model itself can: a changed value naming what isn't there, reaching no
+    /// object or making the model invalid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenario_problems: Vec<ModelProblem>,
     /// For a file: it was changed outside crabsim, or crabsim never saved it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_outside: Option<bool>,
@@ -141,7 +157,7 @@ pub struct ValidateModelOutput {
 
 impl Operation for ValidateModel {
     const NAME: &'static str = "validate_model";
-    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a weighted distribution's Drain list naming something that isn't a Drain, a weight that is nothing on every route onward, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it (a throughput above what its Sources and Stations can pass, a share above what the MUs reaching a Station allow, a lead time below the work on the shortest way, more than an object holds, a failure where none can happen) or that contradicts another, and a validation-stage reference figure without a tolerance or a source. Warnings never stop a run.";
+    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a weighted distribution's Drain list naming something that isn't a Drain, a weight that is nothing on every route onward, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it (a throughput above what its Sources and Stations can pass, a share above what the MUs reaching a Station allow, a lead time below the work on the shortest way, more than an object holds, a failure where none can happen) or that contradicts another, worked out in each scenario it counts in (ADR 0043), and a reference figure without a tolerance or a source. Warnings never stop a run. `scenario_problems` are what keeps its scenarios, and those waiting requests propose, from running, such as a changed value naming what isn't there: the model itself can still run.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ValidateModelInput;
     type Output = ValidateModelOutput;
@@ -167,16 +183,17 @@ impl Operation for ValidateModel {
             Some(path) if marks => crate::code_files::build_stale(catalogue, path).err(),
             _ => None,
         };
-        let (mut problems, mut warnings) = problems_and_warnings(catalogue, checked_path.as_deref(), &text);
+        let Found { mut problems, mut warnings, mut scenario_problems } = look_through(catalogue, checked_path.as_deref(), &text);
         if let Some(error) = built {
             problems.push(ModelProblem { pointer: String::new(), name: None, message: error.message, change: None, count: None, names: Vec::new() });
             warnings.clear();
+            scenario_problems.clear();
         }
         // Only validate_model with a path marks a model, and only a valid one: listing doesn't.
         if let Some(path) = checked_path.as_deref().filter(|_| marks && problems.is_empty()) {
             crate::validated::mark(catalogue, path, &text)?;
         }
-        Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, changed_outside })
+        Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, scenario_problems, changed_outside })
     }
 }
 
@@ -331,7 +348,7 @@ pub struct WriteModel;
 pub struct WriteModelInput {
     /// Where to save it in the models folder, such as `line.json`. Missing subfolders are made.
     pub path: String,
-    // Without `expectations`, `requests` and `stages`, the file's own are kept (spec issue 251).
+    // Without `expectations`, `requests` and `scenarios`, the file's own are kept (spec issue 251).
     #[serde(default)]
     #[schemars(schema_with = "model_text_schema")]
     pub text: Option<String>,
@@ -379,7 +396,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `stages` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A valid model is saved in crabsim's canonical form. A model with problems is otherwise saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -400,8 +417,8 @@ impl Operation for WriteModel {
         let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
         let before = std::fs::read_to_string(&file).ok();
         let text = match &before {
-            Some(before) => keep_agreed(before, &given.value).unwrap_or_else(|| given.value.clone()),
-            None => given.value.clone(),
+            Some(before) => keep_agreed(catalogue, &input.path, before, &given.value).unwrap_or_else(|| given.value.clone()),
+            None => with_starting_scenarios(&given.value).unwrap_or_else(|| given.value.clone()),
         };
         let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
@@ -432,19 +449,39 @@ impl Operation for WriteModel {
 }
 
 /// The parts of a model that hold what the user agreed and how it is checked (ADR 0030).
-const AGREED_PARTS: [&str; 3] = ["expectations", "requests", "stages"];
+const AGREED_PARTS: [&str; 3] = ["expectations", "requests", "scenarios"];
 
 /// `text`, a whole new model for a file now holding `before`, with what it leaves out of the
-/// file's kept (spec issue 251): the file's `expectations`, `requests` and `stages` when it gives
+/// file's kept (spec issue 251): the file's `expectations`, `requests` and `scenarios` when it gives
 /// none of them, and the stream of the file's instance of the same name for each instance it
 /// gives none, so a regenerated model keeps what the user agreed and its instances' random
-/// numbers. `None` when there is nothing to keep, or either isn't a JSON object, which is then
+/// numbers. Either may be of an older format version, whose stages became scenarios. `None` when there is nothing to keep, or either isn't a JSON object, which is then
 /// written or refused as given.
-fn keep_agreed(before: &str, text: &str) -> Option<String> {
-    let serde_json::Value::Object(old) = serde_json::from_str::<serde_json::Value>(before).ok()? else { return None };
-    let serde_json::Value::Object(mut new) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
+fn keep_agreed(catalogue: &Catalogue, path: &str, before: &str, text: &str) -> Option<String> {
+    let old = crate::edit::in_current_form(catalogue, path, before)?;
+    let given = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let gives_none = AGREED_PARTS.iter().chain(&["stages"]).all(|part| given.get(part).is_none());
+    let mut new = crate::edit::in_current_form(catalogue, path, text)?;
+    // Nor is a stream it gave an instance as it was read.
+    let without_stream: std::collections::HashSet<&str> = given
+        .get("instances")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|instance| instance.get("stream").is_none())
+        .filter_map(|instance| instance.get("name")?.as_str())
+        .collect();
+    for instance in new.get_mut("instances").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+        if instance.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| without_stream.contains(name)) && let Some(fields) = instance.as_object_mut() {
+            fields.remove("stream");
+        }
+    }
     let mut kept = false;
-    if AGREED_PARTS.iter().all(|part| !new.contains_key(*part)) {
+    if gives_none {
+        // The scenarios an older one gets as it is converted aren't its own.
+        for part in AGREED_PARTS {
+            new.remove(part);
+        }
         for part in AGREED_PARTS {
             if let Some(value) = old.get(part) {
                 new.insert(part.to_string(), value.clone());
@@ -475,6 +512,20 @@ fn keep_agreed(before: &str, text: &str) -> Option<String> {
         }
     }
     kept.then(|| serde_json::Value::Object(new).to_string())
+}
+
+/// `text`, a new model, with the scenarios a new model starts with (ADR 0043) when it says nothing
+/// about scenarios. `None` when it does, or isn't a model of this format version, which is then
+/// written as given: an older one gets its scenarios as it is converted.
+fn with_starting_scenarios(text: &str) -> Option<String> {
+    let serde_json::Value::Object(mut model) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
+    if model.contains_key("scenarios") || model.get("format_version")?.as_u64() != Some(crabsim_model::FORMAT_VERSION) {
+        return None;
+    }
+    let starting = crabsim_model::Model { scenarios: crabsim_model::Scenario::starting(), ..Default::default() }.save();
+    let mut starting: serde_json::Value = serde_json::from_str(&starting).ok()?;
+    model.insert("scenarios".to_string(), starting["scenarios"].take());
+    serde_json::to_string_pretty(&serde_json::Value::Object(model)).ok()
 }
 
 fn write(file: &Path, text: &str) -> std::io::Result<()> {
@@ -601,7 +652,11 @@ pub struct ModelFileFormat;
 /// A small model that uses every part of the format an agent starts with: a derived class with
 /// failures, instances that inherit from it or set their own values, positions and connections.
 const EXAMPLE: &str = r#"{
-  "format_version": 3,
+  "format_version": 4,
+  "scenarios": [
+    { "name": "Without breakdowns", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] },
+    { "name": "With breakdowns" }
+  ],
   "description": "A Source, two mills of one class in parallel, an inspection and a Drain",
   "classes": [
     {
@@ -664,7 +719,7 @@ pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
     ("carriers", "Carriers, joining and MU attributes", "an MU class's capacity as a carrier; Assembly and Disassembly stations, their main MU, parts and unload entries; carrier loops and a Source's limit; MU attributes, their types and values"),
     ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride and are handed over; a cross conveyor's sides, exits, switch and release times"),
     ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
-    ("expectations", "Expectations, requests and stages", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; stages' settings"),
+    ("expectations", "Expectations, requests and scenarios", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; scenarios, their changed values"),
     ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
     ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
 ];
@@ -787,7 +842,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and stages), statistics (what is measured) and code (user code and writing a module). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and scenarios), statistics (what is measured) and code (user code and writing a module). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;

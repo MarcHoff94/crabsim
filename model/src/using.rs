@@ -320,7 +320,7 @@ pub fn load_with_libraries(text: &str, places: &LibraryPlaces) -> Result<Model, 
 /// As `load_what_can_be_read`, with the libraries the model uses linked in where they can be
 /// found and read.
 pub fn load_with_libraries_what_can_be_read(text: &str, places: &LibraryPlaces) -> (Model, Vec<Problem>) {
-    crate::read_and_check(text, Some(places), crate::FORMAT_VERSION)
+    crate::read_and_check(text, Some(places))
 }
 
 impl Model {

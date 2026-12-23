@@ -110,12 +110,12 @@ fn a_change_to_the_models_code_a_build_or_a_draft_leaves_the_mark_behind() {
 #[test]
 fn the_users_answer_carries_the_mark_over() {
     let place = Place::new("validated-answer");
-    place.agent.call("add_request", json!({ "path": "line.json", "reason": "a faster line", "drafts": [{ "id": "e2", "text": "Out.throughput_per_hour since start >= 200/h" }] })).unwrap();
+    place.agent.call("add_request", json!({ "path": "line.json", "reason": "a faster line", "drafts": [{ "id": "e2", "text": "Out.throughput_per_hour since start >= 200/h", "scenarios": ["Without breakdowns"] }] })).unwrap();
     place.validate();
     place.user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     place.run(&place.agent).unwrap();
     // The user's change to a draft too.
-    place.agent.call("add_request", json!({ "path": "line.json", "reason": "still faster", "drafts": [{ "id": "e3", "text": "Out.throughput_per_hour since start >= 250/h" }] })).unwrap();
+    place.agent.call("add_request", json!({ "path": "line.json", "reason": "still faster", "drafts": [{ "id": "e3", "text": "Out.throughput_per_hour since start >= 250/h", "scenarios": ["Without breakdowns"] }] })).unwrap();
     place.validate();
     place.user.call("set_draft", json!({ "path": "line.json", "request": "r2", "id": "e3", "draft": { "text": "Out.throughput_per_hour since start >= 240/h" } })).unwrap();
     place.run(&place.agent).unwrap();
@@ -139,24 +139,24 @@ fn the_mark_lasts_from_one_cli_command_to_the_next() {
 #[test]
 fn a_check_needs_the_mark_but_one_current_is_given() {
     let place = Place::new("validated-check");
-    let check = json!({ "path": "line.json", "stage": "verification", "wait": 30 });
-    let refused = place.agent.call("check_stage", check.clone()).unwrap_err();
+    let check = json!({ "path": "line.json", "names": ["Without breakdowns"], "wait": 30 });
+    let refused = place.agent.call("run_scenarios", check.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::NotValidated, "{refused}");
     place.validate();
-    let checked = place.agent.call("check_stage", check.clone()).unwrap();
-    assert_fits_its_schema(&place.agent, "check_stage", &checked);
-    // A request of the other stage changes the file but leaves the check current, so it is
+    let checked = place.agent.call("run_scenarios", check.clone()).unwrap();
+    assert_fits_its_schema(&place.agent, "run_scenarios", &checked);
+    // A request with a line for another scenario changes the file but leaves the check current, so it is
     // given as it is.
-    place.agent.call("add_request", json!({ "path": "line.json", "reason": "a faster line", "drafts": [{ "id": "e2", "text": "Out.throughput_per_hour since start >= 200/h", "stage": "validation" }] })).unwrap();
-    place.agent.call("check_stage", check).unwrap();
+    place.agent.call("add_request", json!({ "path": "line.json", "reason": "a faster line", "drafts": [{ "id": "e2", "text": "Out.throughput_per_hour since start >= 200/h", "scenarios": ["With breakdowns"] }] })).unwrap();
+    place.agent.call("run_scenarios", check).unwrap();
 }
 
 #[test]
-fn a_quick_run_needs_no_mark_takes_one_observation_and_starts_no_verification() {
+fn a_quick_run_needs_no_mark_takes_one_observation_and_starts_no_check() {
     let place = Place::new("validated-quick");
     let quick = place.agent.call("start_run", json!({ "model": "line.json", "length": "1h", "quick": true, "wait": 30 })).unwrap();
     assert_fits_its_schema(&place.agent, "start_run", &quick);
-    assert!(quick.get("verification").is_none_or(|runs| runs.as_array().is_some_and(Vec::is_empty)), "no verification: {quick}");
+    assert!(quick.get("checks").is_none_or(|runs| runs.as_array().is_some_and(Vec::is_empty)), "no check: {quick}");
     let run = quick["run"].as_str().unwrap();
     let status = place.agent.call("run_status", json!({ "run": run })).unwrap();
     assert_eq!((&status["quick"], &status["observations"]), (&json!(true), &json!(1)), "{status}");
@@ -174,9 +174,9 @@ fn a_quick_run_needs_no_mark_takes_one_observation_and_starts_no_verification() 
     let full = place.run(&place.agent).unwrap();
     let status = place.agent.call("run_status", json!({ "run": full["run"] })).unwrap();
     assert!(status.get("quick").is_none(), "{status}");
-    // No quick run counts as a stage's check.
-    let stages = place.user.call("query_results", json!({ "sql": "SELECT count(*) FROM runs WHERE quick = 1 AND stage IS NOT NULL" })).unwrap();
-    assert_eq!(stages["rows"][0][0], 0);
+    // No quick run counts as a scenario's check.
+    let checks = place.user.call("query_results", json!({ "sql": "SELECT count(*) FROM runs WHERE quick = 1 AND check_number IS NOT NULL" })).unwrap();
+    assert_eq!(checks["rows"][0][0], 0);
     let quick_runs = place.user.call("query_results", json!({ "sql": "SELECT count(*) FROM runs WHERE quick = 1" })).unwrap();
     assert_eq!(quick_runs["rows"][0][0], 3);
 

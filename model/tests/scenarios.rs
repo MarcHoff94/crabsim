@@ -1,11 +1,10 @@
 //! Scenarios in a model file (ADR 0043, spec issue 386, S1): read, checked row by row, saved
-//! canonical, applied to the model, with their bounds, and older files' stages converted. Files
-//! hold them only when read by `scenario::load` and saved by `save_version_4` until S2.
+//! canonical, applied to the model, with their bounds, and older files' stages converted.
 
 use crabsim::{Capacity, SimTime};
-use crabsim_model::scenario::{self, WITHOUT_BREAKDOWNS, WITH_BREAKDOWNS};
-use crabsim_model::schema::version_4_schema;
-use crabsim_model::{fixed_form, rename_in_file, Answer, Attributes, Changeable, InScenario, Model, Problem, Renamed, RequestState, RunSettings, Scenario, TimeBetweenFailures, TimeDistribution};
+use crabsim_model::scenario::{WITHOUT_BREAKDOWNS, WITH_BREAKDOWNS};
+use crabsim_model::schema::schema;
+use crabsim_model::{fixed_form, InStage, rename_in_file, Answer, Attributes, Changeable, InScenario, Model, Problem, Renamed, RequestState, RunSettings, Scenario, Settings, TimeBetweenFailures, TimeDistribution};
 use serde_json::{json, Value};
 
 /// A line: a Source, two Presses, of which M2 has its own time and time lines, a conveyor, a
@@ -45,7 +44,7 @@ fn file(scenarios: Value, expectations: Value) -> Value {
 }
 
 fn load(file: &Value) -> Model {
-    scenario::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:#?}"))
+    crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:#?}"))
 }
 
 /// The model with one scenario, `Test`, of these rows.
@@ -124,7 +123,7 @@ fn a_file_with_scenarios_is_read_saved_canonical_and_passes_its_schema() {
     let bad = model.scenario("A bad month").unwrap();
     assert_eq!((bad.run.length, bad.run.warm_up, bad.run.observations, bad.runs_by_itself), (Some(secs(20 * 86_400)), None, Some(20), Some(true)));
     assert_eq!(model.expectations[0].scenarios, ["Without breakdowns", "A bad month"]);
-    let saved = model.save_version_4();
+    let saved = model.save();
     assert_eq!(load(&serde_json::from_str(&saved).unwrap()), model);
     let written: Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(written["scenarios"], file["scenarios"], "as it was given, which is canonical");
@@ -138,7 +137,7 @@ fn a_file_with_scenarios_is_read_saved_canonical_and_passes_its_schema() {
     mixed["scenarios"][1]["changes"][0] = turned(&written["scenarios"][1]["changes"][0]);
     mixed["requests"][1]["scenarios"][1] = turned(&written["requests"][1]["scenarios"][1]);
     assert_eq!(fixed_form(mixed), saved);
-    let validator = jsonschema::validator_for(&version_4_schema()).unwrap();
+    let validator = jsonschema::validator_for(&schema()).unwrap();
     let errors: Vec<String> = validator.iter_errors(&file).map(|error| format!("{error} at {}", error.instance_path())).collect();
     assert!(errors.is_empty(), "{errors:#?}");
 }
@@ -147,7 +146,7 @@ fn a_file_with_scenarios_is_read_saved_canonical_and_passes_its_schema() {
 fn values_are_saved_in_one_form_however_they_are_typed() {
     let one_form = |attribute: &str, typed: Value| {
         let model = with_rows(json!([{ "all": true, "attribute": attribute, "value": typed }]));
-        let saved: Value = serde_json::from_str(&model.save_version_4()).unwrap();
+        let saved: Value = serde_json::from_str(&model.save()).unwrap();
         saved["scenarios"][0]["changes"][0]["value"].clone()
     };
     assert_eq!(one_form("availability", json!(0.94)), json!("94%"));
@@ -166,7 +165,7 @@ fn whether_it_runs_by_itself_is_saved_only_when_it_isnt_the_default() {
     let saved = |by_itself: bool, rows: &Value| {
         let model = load(&file(json!([{ "name": "S", "runs_by_itself": by_itself, "changes": rows }]), json!([])));
         assert_eq!(run(&model, "S").runs_by_itself, by_itself);
-        serde_json::from_str::<Value>(&model.save_version_4()).unwrap()["scenarios"][0].get("runs_by_itself").cloned()
+        serde_json::from_str::<Value>(&model.save()).unwrap()["scenarios"][0].get("runs_by_itself").cloned()
     };
     assert_eq!(saved(true, &off), None, "nothing is random, so it does by default");
     assert_eq!(saved(false, &off), Some(json!(false)));
@@ -212,22 +211,20 @@ fn what_is_wrong_with_a_scenario_whatever_the_model_is_a_problem_of_the_file_at_
         (json!([{ "name": "Slow" }]), json!([{ "id": "e", "text": "Drain.mus_in since start >= 1", "scenarios": ["Slow"], "length": "5d" }]), "/expectations/0/length: a line has no `length` since format version 4"),
     ];
     for (scenarios, expectations, expected) in cases {
-        let found = written(&scenario::load(&file(scenarios, expectations).to_string()).expect_err(expected));
+        let found = written(&crabsim_model::load(&file(scenarios, expectations).to_string()).expect_err(expected));
         assert!(found.len() == 1 && found[0].starts_with(expected), "{found:#?}\n  expected {expected}");
     }
     let mut staged = file(none.clone(), none);
     staged["stages"] = json!({});
-    assert!(written(&scenario::load(&staged.to_string()).unwrap_err())[0].starts_with("/stages: there are no `stages` since format version 4"));
+    assert!(written(&crabsim_model::load(&staged.to_string()).unwrap_err())[0].starts_with("/stages: there are no `stages` since format version 4"));
 }
 
 #[test]
-fn todays_reader_refuses_scenarios_and_todays_save_leaves_them_out() {
+fn a_file_that_says_it_is_older_has_no_scenarios() {
     let mut version_3 = file(json!([]), json!([{ "id": "e", "text": "Drain.mus_in since start >= 1", "scenarios": ["S"] }]));
-    let found = written(&crabsim_model::load(&version_3.to_string()).unwrap_err());
-    assert!(found.iter().any(|problem| problem.starts_with("/format_version: format version 4 isn't supported")), "{found:?}");
     version_3["format_version"] = json!(3);
-    assert_eq!(written(&crabsim_model::load(&version_3.to_string()).unwrap_err()), ["/scenarios: unknown field `scenarios`", "/expectations/0/scenarios: unknown field `scenarios`"]);
-    assert!(written(&scenario::load(&version_3.to_string()).unwrap_err())[0].contains("came with format version 4"));
+    let found = written(&crabsim_model::load(&version_3.to_string()).unwrap_err());
+    assert!(found.len() == 2 && found[0].starts_with("/scenarios: `scenarios` came with format version 4") && found[1].starts_with("/expectations/0/scenarios: `scenarios` came"), "{found:?}");
 }
 
 // ---------- Which objects a row reaches ----------
@@ -290,7 +287,7 @@ fn breakdowns_are_off_where_there_are_none_and_in_an_empty_model() {
     assert_eq!(run(&model, "Test").changed, [vec![], vec![]] as [Vec<usize>; 2]);
     let empty = Model { scenarios: Scenario::starting(), ..Model::default() };
     assert!(empty.check().is_empty() && empty.scenario_problems().is_empty() && empty.warnings().is_empty());
-    let text = empty.save_version_4();
+    let text = empty.save();
     assert_eq!(load(&serde_json::from_str(&text).unwrap()), empty);
 }
 
@@ -312,7 +309,7 @@ fn a_class_reaches_objects_with_their_own_value_and_the_model_stays_as_it_is() {
     assert_eq!((fixed.process_time, fixed.process_time_rules), (Some(secs(10)), None));
     // Its lines and scenarios are where they were, and it saves as a file.
     assert_eq!(slower.scenarios, model.scenarios);
-    assert_eq!(scenario::load(&slower.save_version_4()).unwrap(), slower);
+    assert_eq!(crabsim_model::load(&slower.save()).unwrap(), slower);
 }
 
 #[test]
@@ -466,18 +463,17 @@ fn settings_have_their_defaults_by_whether_anything_is_random() {
 }
 
 #[test]
-fn without_breakdowns_a_run_is_the_verification_run_seed_for_seed() {
+fn without_breakdowns_a_run_is_the_deterministic_run_seed_for_seed() {
     let demo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../models/demo.json")).unwrap();
-    let before = crabsim_model::load(&demo).unwrap();
-    let after = scenario::load(&demo).unwrap();
+    let after = crabsim_model::load(&demo).unwrap();
     let state = |mut run: crabsim::SimulationRun| {
         run.init().unwrap();
         run.advance_to(secs(4 * 86_400)).unwrap();
         format!("{:?}", run.state())
     };
     for seed in [1, 7] {
-        assert_eq!(state(run(&after, WITHOUT_BREAKDOWNS).model.to_description().build(seed)), state(before.to_description().build_deterministic(seed)));
-        assert_eq!(state(run(&after, WITH_BREAKDOWNS).model.to_description().build(seed)), state(before.to_description().build(seed)));
+        assert_eq!(state(run(&after, WITHOUT_BREAKDOWNS).model.to_description().build(seed)), state(after.to_description().build_deterministic(seed)));
+        assert_eq!(state(run(&after, WITH_BREAKDOWNS).model.to_description().build(seed)), state(after.to_description().build(seed)));
     }
 }
 
@@ -564,7 +560,7 @@ fn scenarios_of(model: &Model) -> Vec<String> {
 
 /// `model` with a waiting request `r1` holding these scenarios and drafts, read from a file.
 fn with_request(model: &Model, scenarios: Value, drafts: Value) -> Model {
-    let mut file: Value = serde_json::from_str(&model.save_version_4()).unwrap();
+    let mut file: Value = serde_json::from_str(&model.save()).unwrap();
     let mut request = json!({ "id": "r1", "reason": "to try", "scenarios": scenarios });
     if drafts.as_array().is_some_and(|drafts| !drafts.is_empty()) {
         request["drafts"] = drafts;
@@ -593,16 +589,16 @@ fn a_scenario_is_renamed_with_what_names_it_and_removed_unless_a_line_counts_in_
 
 #[test]
 fn renaming_in_a_file_carries_into_scenarios_as_renaming_in_a_model_does() {
-    let text = load(&everything()).save_version_4();
+    let text = load(&everything()).save();
     let mut file: Value = serde_json::from_str(&text).unwrap();
     let mut model = load(&file);
     rename_in_file(&mut file, Renamed::Class, "Press", "Welding/Press");
     model.rename_class("Press", "Welding/Press");
-    assert_eq!(fixed_form(file.clone()), model.save_version_4());
+    assert_eq!(fixed_form(file.clone()), model.save());
     assert_eq!(file["scenarios"][1]["changes"][0]["classes"], json!(["Welding/Press"]));
     rename_in_file(&mut file, Renamed::Scenario, "A bad month", "October");
     model.rename_scenario("A bad month", "October").unwrap();
-    assert_eq!(fixed_form(file.clone()), model.save_version_4());
+    assert_eq!(fixed_form(file.clone()), model.save());
     rename_in_file(&mut file, Renamed::Instance, "M1", "First");
     rename_in_file(&mut file, Renamed::Instance, "Source", "Orders");
     let rows = |at: &str| file.pointer(at).unwrap().clone();
@@ -626,7 +622,7 @@ fn accepting_a_request_applies_its_scenarios_and_then_its_lines() {
     assert_eq!(scenarios_of(&model), ["one Alpha", "two Alpha", "three D Alpha"]);
     assert_eq!(model.requests[0].scenarios.len(), 3, "kept as the record");
     assert!(model.check().is_empty());
-    assert_eq!(load(&serde_json::from_str(&model.save_version_4()).unwrap()), model);
+    assert_eq!(load(&serde_json::from_str(&model.save()).unwrap()), model);
 }
 
 #[test]
@@ -659,12 +655,12 @@ fn a_request_whose_scenarios_dont_fit_any_more_waits_with_a_warning_and_cant_be_
 
 #[test]
 fn a_requests_own_scenarios_are_checked_as_the_models_are() {
-    let mut file: Value = serde_json::from_str(&agreed().save_version_4()).unwrap();
+    let mut file: Value = serde_json::from_str(&agreed().save()).unwrap();
     file["requests"] = json!([{ "id": "r1", "reason": "to try", "scenarios": [{ "name": "D", "changes": [{ "objects": ["M9"], "attribute": "process_time", "value": "9" }] }] }]);
     let found = written(&load(&file).scenario_problems());
     assert!(found[0].starts_with("/requests/0/scenarios/0/changes/0/objects/0: there is no object `M9`"), "{found:?}");
     file["requests"][0]["scenarios"] = json!([{ "name": "D", "length": "0" }, { "name": "D" }, { "removes": "A", "name": "A" }, { "removes": "A" }]);
-    let found = written(&scenario::load(&file.to_string()).unwrap_err());
+    let found = written(&crabsim_model::load(&file.to_string()).unwrap_err());
     let expected = ["/requests/0/scenarios/0/length: ", "/requests/0/scenarios/1/name: this request already proposes", "/requests/0/scenarios/2: a request that removes", "/requests/0/scenarios/3/removes: this request already"];
     assert_eq!(found.len(), 4, "{found:#?}");
     for (found, expected) in found.iter().zip(expected) {
@@ -709,29 +705,26 @@ fn a_model_with_no_lines_gets_the_two_scenarios_with_its_stages_settings() {
 #[test]
 fn the_trials_lines_count_in_the_scenario_with_the_settings_they_were_checked_with() {
     let validation = |length: &str, warm_up: &str, runs: u32| json!({ "stage": "validation", "length": length, "warm_up": warm_up, "observations": runs });
+    let settings = |length: u64, warm_up: u64, observations: u32| Settings { length: secs(length * 3600), warm_up: secs(warm_up * 3600), observations };
     let trials = [
-        (json!({ "length": "10:00:00", "warm_up": "02:00:00" }), validation("5d 00:00:00", "08:00:00", 34)),
-        (json!({ "length": "20:00:00", "warm_up": "06:00:00" }), validation("1d 16:00:00", "08:00:00", 10)),
-        (json!({ "length": "1d 00:00:00", "warm_up": "04:00:00" }), validation("20d 00:00:00", "1d 00:00:00", 20)),
+        (json!({ "length": "10:00:00", "warm_up": "02:00:00" }), validation("5d 00:00:00", "08:00:00", 34), [settings(10, 2, 1), settings(120, 8, 34)]),
+        (json!({ "length": "20:00:00", "warm_up": "06:00:00" }), validation("1d 16:00:00", "08:00:00", 10), [settings(20, 6, 1), settings(40, 8, 10)]),
+        (json!({ "length": "1d 00:00:00", "warm_up": "04:00:00" }), validation("20d 00:00:00", "1d 00:00:00", 20), [settings(24, 4, 1), settings(480, 24, 20)]),
     ];
-    for (verify, validate) in trials {
+    for (verify, validate, expected) in trials {
         let lines = json!([line("pitch", verify.clone()), line("net-output", validate.clone()), line("availability", validate.clone())]);
         let file = version_3(lines, json!([{ "id": "r1", "words": "ship", "state": "accepted", "drafts": [line("old", validate)] }]), json!({}));
-        let before = crabsim_model::load(&file.to_string()).unwrap();
         let after = load(&file);
         assert_eq!(scenarios_of(&after), ["pitch Without breakdowns", "net-output With breakdowns", "availability With breakdowns"]);
         assert_eq!(after.scenarios.len(), 2);
-        for (index, line) in after.expectations.iter().enumerate() {
-            assert_eq!(run(&after, &line.scenarios[0]).settings, before.settings_of(index), "{}", line.id);
-            assert!(line.run.is_empty());
-        }
+        assert_eq!([WITHOUT_BREAKDOWNS, WITH_BREAKDOWNS].map(|name| run(&after, name).settings), expected);
+        assert!(after.expectations.iter().all(|line| line.in_stage.is_none()));
+        let saved = after.save();
         // The answered request's drafts are its record, as written, and stay so in the file.
-        assert_eq!(after.requests, before.requests);
-        let saved = after.save_version_4();
+        let drafts = |file: &Value| file["requests"][0]["drafts"].clone();
+        assert_eq!(drafts(&serde_json::from_str(&saved).unwrap()), drafts(&file));
         assert!(saved.contains("\"format_version\": 4") && !saved.contains("\"stages\""));
-        assert_eq!(scenario::load(&saved).unwrap(), after);
-        // Its next save leaves today's reading of the older file alone.
-        assert_eq!(crabsim_model::load(&before.save()).unwrap(), before);
+        assert_eq!(crabsim_model::load(&saved).unwrap(), after);
     }
 }
 
@@ -772,8 +765,8 @@ fn further_settings_of_a_stage_become_scenarios_named_by_what_differs_waiting_dr
     assert_eq!(model.expectations[5].scenarios, [WITH_BREAKDOWNS], "its settings are those of the first");
     assert_eq!(model.requests[0].lines().next().unwrap().scenarios, ["With breakdowns, no warm-up, 1 run"]);
     let declined = model.requests[1].lines().next().unwrap();
-    assert_eq!((model.requests[1].state, declined.scenarios.len(), declined.run), (RequestState::Declined, 0, RunSettings { length: Some(secs(7 * DAY)), ..RunSettings::default() }));
-    assert_eq!(scenario::load(&model.save_version_4()).unwrap(), model);
+    assert_eq!((model.requests[1].state, declined.scenarios.len(), declined.in_stage), (RequestState::Declined, 0, Some(InStage { validation: true, run: RunSettings { length: Some(secs(7 * DAY)), ..RunSettings::default() } })));
+    assert_eq!(crabsim_model::load(&model.save()).unwrap(), model);
 }
 
 #[test]
@@ -796,7 +789,7 @@ fn the_number_of_runs_stays_where_nothing_breaks_down() {
 #[test]
 fn an_older_files_problems_are_where_the_file_has_them() {
     let mut file = version_3(json!([line("a", json!({ "length": "0" }))]), json!([]), json!({}));
-    assert_eq!(written(&scenario::load(&file.to_string()).unwrap_err()), written(&crabsim_model::load(&file.to_string()).unwrap_err()));
+    assert_eq!(written(&crabsim_model::load(&file.to_string()).unwrap_err()), ["/expectations/0/length: a check runs for longer than 0"]);
     // Version 2 is read through version 3.
     file["format_version"] = json!(2);
     file["expectations"] = json!([line("a", json!({ "state": "accepted" })), line("b", json!({ "stage": "validation", "length": "3d" }))]);
@@ -817,13 +810,9 @@ fn the_trial_models_convert() {
         let Ok(models) = std::fs::read_dir(trial.unwrap().path().join("models")) else { continue };
         for path in models.map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|extension| extension == "json")) {
             let text = std::fs::read_to_string(&path).unwrap();
-            let before = crabsim_model::load(&text).unwrap();
-            let after = scenario::load(&text).unwrap();
+            let after = crabsim_model::load(&text).unwrap();
             assert!(after.scenario_problems().is_empty());
-            for (index, line) in after.expectations.iter().enumerate() {
-                assert_eq!(run(&after, &line.scenarios[0]).settings, before.settings_of(index));
-            }
-            assert_eq!(scenario::load(&after.save_version_4()).unwrap(), after);
+            assert_eq!(crabsim_model::load(&after.save()).unwrap(), after);
             println!("{}: {:?}\n  {:?}\n  {:#?}", path.display(), conditions(&after), scenarios_of(&after), warnings(&after));
             read += 1;
         }
@@ -835,7 +824,7 @@ fn the_trial_models_convert() {
 
 #[test]
 fn the_schema_names_what_a_row_can_change_and_refuses_what_the_reader_does() {
-    let schema = version_4_schema();
+    let schema = schema();
     let mut names: Vec<&str> = Vec::new();
     let mut find = vec![&schema["$defs"]["ChangeableFile"]];
     while let Some(value) = find.pop() {
@@ -866,7 +855,7 @@ fn the_schema_names_what_a_row_can_change_and_refuses_what_the_reader_does() {
         let mut file = everything();
         let (owner, key) = pointer.rsplit_once('/').unwrap();
         file.pointer_mut(owner).unwrap()[key] = value;
-        assert!(scenario::load(&file.to_string()).is_err(), "the reader refuses {pointer}");
+        assert!(crabsim_model::load(&file.to_string()).is_err(), "the reader refuses {pointer}");
         assert!(!validator.is_valid(&file), "the schema refuses {pointer}");
     }
 }
@@ -891,9 +880,9 @@ fn no_wrong_value_in_a_scenario_panics() {
         for turn in 0..4 {
             let mut file = file.clone();
             *file.pointer_mut(pointer).unwrap() = wrong[(place + 2 * turn) % wrong.len()].clone();
-            let (model, problems) = scenario::load_what_can_be_read(&file.to_string());
+            let (model, problems) = crabsim_model::load_what_can_be_read(&file.to_string());
             model.scenario_problems();
-            model.save_version_4();
+            model.save();
             if problems.is_empty() {
                 model.warnings();
             }

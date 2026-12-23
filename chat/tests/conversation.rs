@@ -401,7 +401,7 @@ fn crabsim_says_when_the_agents_mode_ran_its_change_without_a_card() {
     assert!(infos(&conversation)[1].starts_with("The agent's mode Bypass Permissions ran a change"), "{:?}", infos(&conversation));
 }
 
-/// The runs a start_run or check_stage call gave, for their progress bars (spec issue 174, PR 6):
+/// The runs a start_run or run_scenarios call gave, for their progress bars (spec issue 174, PR 6):
 /// from its output as Claude Code gives it, in the call's content.
 #[test]
 fn a_run_call_names_its_runs() {
@@ -418,8 +418,8 @@ fn a_run_call_names_its_runs() {
         hidden: false,
         note: None,
     };
-    assert_eq!(call("check_stage", r#"{"runs":["run-16","run-17"],"started":true}"#).runs(), ["run-16", "run-17"]);
-    assert_eq!(call("start_run", r#"{"run":"run-3","state":"queued","verifying":["run-2"]}"#).runs(), ["run-3", "run-2"]);
+    assert_eq!(call("run_scenarios", r#"{"runs":[{"scenario":"Smooth","run":"run-16"},{"scenario":"Rough","run":"run-17"}],"started":["Rough"]}"#).runs(), ["run-16", "run-17"]);
+    assert_eq!(call("start_run", r#"{"run":"run-3","state":"queued","checks":[{"scenario":"Smooth","run":"run-2"}]}"#).runs(), ["run-3", "run-2"]);
     assert!(call("get_status", r#"{"runs":["run-1"]}"#).runs().is_empty(), "only runs' calls");
     assert!(call("start_run", "not JSON").runs().is_empty());
 }

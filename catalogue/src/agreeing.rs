@@ -1,7 +1,7 @@
 //! What the user agreed, kept from agents (ADR 0030, amended on 2026-11-28 after two agent
 //! trials): an agent proposes only through requests, writing its own requests and revising them
 //! while they wait, but never answers one, changes an answered one or another agent's, nor adds,
-//! changes or removes an agreed expectation, nor how one is checked. The user answers a request
+//! changes or removes an agreed expectation, nor a scenario one is checked in (ADR 0043). The user answers a request
 //! with `answer_request`: accept it whole, ask for changes or decline it. Every operation that
 //! changes a model file asks here before it writes, comparing the file before and after, so no way
 //! round it, such as writing the whole file, adopting one written outside or deleting it, lets an
@@ -12,7 +12,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
-use crabsim_model::{Answer, Draft, Expectation, Model, Request, RequestState, Said};
+use crabsim_model::{Answer, ChangedValue, Draft, Expectation, Model, Request, RequestState, Said, Scenario, ScenarioDraft};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,7 +29,17 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
         return Ok(());
     }
     let read = |text: Option<&str>| text.map(|text| crabsim_model::load_what_can_be_read(text).0).unwrap_or_default();
-    let (before, after) = (read(before), read(after));
+    let (new_file, deleted) = (before.is_none(), after.is_none());
+    let (mut before, mut after) = (read(before), read(after));
+    // A new model has the two scenarios it starts with, whoever writes it.
+    if new_file && !after.scenarios.is_empty() {
+        before.scenarios = Scenario::starting();
+    }
+    // And the two go with a file as they came: no one agreed them.
+    if deleted {
+        let starting = Scenario::starting();
+        after.scenarios = before.scenarios.iter().filter(|scenario| starting.contains(scenario)).cloned().collect();
+    }
     let touched = touches(&before, &after, &catalogue.client_name());
     if touched.is_empty() {
         return Ok(());
@@ -46,13 +56,13 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, aft
         ),
     };
     let instead = match proposal(&before, &after) {
-        Some(change) => format!(". Propose new lines as a request instead, the user agreeing them by answering it: add_request {change}"),
+        Some(change) => format!(". Propose what is new as a request instead, the user agreeing them by answering it: add_request {change}"),
         None => String::new(),
     };
     Err(OperationError::new(
         ErrorKind::Agreed,
         format!(
-            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line as a request (add_request) with your reason, whose drafts replace or remove it, and ask the user to answer it{instead}",
+            "this would change what the user agreed or answered in `{path}`: it {}{cause}. Only the user does that. Propose a change to an agreed line or a scenario as a request (add_request) with your reason, whose drafts or `scenarios` replace or remove it, and ask the user to answer it{instead}",
             touched.join(", ")
         ),
     ))
@@ -71,20 +81,32 @@ pub(crate) fn next_step(catalogue: &Catalogue, model: &Model) -> Option<String> 
 /// `next_step`'s words.
 pub(crate) const NOTHING_AGREED: &str = "Nothing is agreed about what this model must do yet: call get_status, which gives crabsim's process, and propose what it must do as a request (add_request, its drafts the lines) for the user to answer before you build on it.";
 
-/// The add_request input, but for its `path`, that would propose the expectations a change from `before` to
-/// `after` adds to the agreed ones, as an agent writing expectations into a file is shown it.
+/// The add_request input, but for its `path`, that would propose the expectations and scenarios a change
+/// from `before` to `after` adds to the agreed ones, as an agent writing them into a file is shown
+/// it.
 fn proposal(before: &Model, after: &Model) -> Option<String> {
     let added: Vec<&Expectation> = after.expectations.iter().filter(|now| !before.expectations.iter().any(|was| was.id == now.id)).collect();
-    if added.is_empty() {
+    let file: Value = serde_json::from_str(&after.save()).expect("a saved model is JSON");
+    let scenarios: Vec<Value> = after
+        .scenarios
+        .iter()
+        .enumerate()
+        .filter(|(_, now)| before.scenario(&now.name) != Some(now))
+        .map(|(place, now)| {
+            let mut scenario = file["scenarios"][place].clone();
+            if before.scenario(&now.name).is_some() {
+                scenario["replaces"] = serde_json::json!(now.name);
+            }
+            scenario
+        })
+        .collect();
+    if added.is_empty() && scenarios.is_empty() {
         return None;
     }
     let drafts: Vec<serde_json::Value> = added
         .iter()
         .map(|line| {
-            let mut draft = serde_json::json!({ "text": line.text });
-            if line.stage == crabsim_model::expect::CheckStage::Validation {
-                draft["stage"] = serde_json::json!(line.stage.name());
-            }
+            let mut draft = serde_json::json!({ "text": line.text, "scenarios": line.scenarios });
             if let Some(assumptions) = &line.assumptions {
                 draft["assumptions"] = serde_json::json!(assumptions);
             }
@@ -94,7 +116,13 @@ fn proposal(before: &Model, after: &Model) -> Option<String> {
             draft
         })
         .collect();
-    Some(serde_json::json!({ "reason": "<why the model must do this>", "drafts": drafts }).to_string())
+    let mut request = serde_json::json!({ "reason": "<why the model must do this>" });
+    for (field, items) in [("scenarios", scenarios), ("drafts", drafts)] {
+        if !items.is_empty() {
+            request[field] = Value::Array(items);
+        }
+    }
+    Some(request.to_string())
 }
 
 /// The instances an agreed expectation names that are in both `before` and `after` under the same
@@ -123,17 +151,28 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
     // A change only to requests leaves every agreed line as it was, so it never counts as changing
     // one, whatever comparing them below would say: an agent can always ask (issue 319).
     let lines_kept = same_but_for_requests(before, after);
-    for (index, was) in before.expectations.iter().enumerate().filter(|_| !lines_kept) {
+    // A scenario is changed when it runs otherwise, whatever its objects and classes are called:
+    // the rows a rename changed are the same rows.
+    let named = NamedAlike::of(before, after);
+    for was in before.scenarios.iter().filter(|_| !lines_kept) {
+        match after.scenario(&was.name) {
+            None => touched.push(format!("removes the scenario `{}`", was.name)),
+            Some(now) if !named.same(was, now) => touched.push(format!("changes the scenario `{}`", was.name)),
+            Some(_) => {}
+        }
+    }
+    for now in after.scenarios.iter().filter(|now| before.scenario(&now.name).is_none()) {
+        touched.push(format!("adds the scenario `{}`", now.name));
+    }
+    for was in before.expectations.iter().filter(|_| !lines_kept) {
         let id = &was.id;
         let Some(at) = after.expectations.iter().position(|expectation| &expectation.id == id) else {
             touched.push(format!("removes the agreed expectation `{id}`"));
             continue;
         };
         let now = &after.expectations[at];
-        if (&was.stage, &was.assumptions, &was.source, &was.request) != (&now.stage, &now.assumptions, &now.source, &now.request) || !same_check(before, was, after, now) {
+        if (&was.scenarios, &was.assumptions, &was.source, &was.request) != (&now.scenarios, &now.assumptions, &now.source, &now.request) || !same_check(before, was, after, now) {
             touched.push(format!("changes the agreed expectation `{id}`"));
-        } else if before.settings_of(index) != after.settings_of(at) {
-            touched.push(format!("changes how `{id}` is checked"));
         }
     }
     for now in &after.expectations {
@@ -165,7 +204,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
         let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone(), request.import_library.clone());
-        if content(was) != content(now) || !same_drafts(before, was, after, now) {
+        if content(was) != content(now) || !same_drafts(before, was, after, now) || !named.same_proposals(&was.scenarios, &now.scenarios) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
             } else if !was.revisable_by(me) {
@@ -197,9 +236,9 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
 
 /// Whether `before` and `after` are the same model but for their requests.
 fn same_but_for_requests(before: &Model, after: &Model) -> bool {
-    let Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, stages, scenarios, linked: _, version_choices, meetings: _ } = before;
-    (schema, description, classes, folders, instances, connections, hooks, libraries, version_choices, expectations, stages, scenarios)
-        == (&after.schema, &after.description, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.version_choices, &after.expectations, &after.stages, &after.scenarios)
+    let Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, scenarios, linked: _, version_choices, meetings: _ } = before;
+    (schema, description, classes, folders, instances, connections, hooks, libraries, version_choices, expectations, scenarios)
+        == (&after.schema, &after.description, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.version_choices, &after.expectations, &after.scenarios)
 }
 
 /// Whether two requests' drafts are the same but for names a rename changed in their lines.
@@ -211,10 +250,72 @@ fn same_drafts(before: &Model, was: &Request, after: &Model, now: &Request) -> b
                 || old.replaces == new.replaces
                 && match (&old.line, &new.line) {
                     (None, None) => true,
-                    (Some(old), Some(new)) => (&old.id, &old.stage, &old.assumptions, &old.source, &old.run) == (&new.id, &new.stage, &new.assumptions, &new.source, &new.run) && same_check(before, old, after, new),
+                    (Some(old), Some(new)) => (&old.id, &old.scenarios, &old.assumptions, &old.source) == (&new.id, &new.scenarios, &new.assumptions, &new.source) && same_check(before, old, after, new),
                     _ => false,
                 }
         })
+}
+
+/// The names of a model before and after a change, to tell a scenario's rows that a rename changed
+/// from rows that say something else: an instance is the same when it keeps its stream (ADR 0012),
+/// and a class when its name is the same, or it was renamed, as `same_check` has it.
+struct NamedAlike {
+    before: Identities,
+    after: Identities,
+}
+
+/// What each name in a model stands for, whatever it is called: an instance's and a class's.
+struct Identities {
+    objects: std::collections::HashMap<String, String>,
+    classes: std::collections::HashMap<String, String>,
+}
+
+impl NamedAlike {
+    fn of(before: &Model, after: &Model) -> NamedAlike {
+        // A model whose scenarios change nothing needs no names.
+        let any = |model: &Model| model.scenarios.iter().chain(model.requests.iter().flat_map(|request| &request.scenarios).filter_map(|draft| draft.scenario.as_ref())).any(|scenario| !scenario.changes.is_empty());
+        let identities = |model: &Model, other: &Model| {
+            if !any(model) {
+                return Identities { objects: Default::default(), classes: Default::default() };
+            }
+            Identities {
+                objects: model.instances.iter().filter_map(|instance| Some((instance.name.clone(), format!("\0{}", instance.stream?)))).collect(),
+                classes: model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate().map(|(place, class)| (class.name.clone(), format!("\0{place}"))).collect(),
+            }
+        };
+        NamedAlike { before: identities(before, after), after: identities(after, before) }
+    }
+
+    fn same(&self, was: &Scenario, now: &Scenario) -> bool {
+        was == now || self.before.scenario(was) == self.after.scenario(now)
+    }
+
+    fn same_proposals(&self, was: &[ScenarioDraft], now: &[ScenarioDraft]) -> bool {
+        was.len() == now.len()
+            && was.iter().zip(now).all(|(was, now)| {
+                was.replaces == now.replaces
+                    && match (&was.scenario, &now.scenario) {
+                        (None, None) => true,
+                        (Some(was), Some(now)) => self.same(was, now),
+                        _ => false,
+                    }
+            })
+    }
+}
+
+impl Identities {
+    fn scenario(&self, scenario: &Scenario) -> Scenario {
+        let renamed = |names: &[String], known: &std::collections::HashMap<String, String>| names.iter().map(|name| known.get(name).unwrap_or(name).clone()).collect::<Vec<_>>();
+        let row = |row: &ChangedValue| {
+            let mut row = row.clone();
+            row.objects = renamed(&row.objects, &self.objects);
+            row.classes = renamed(&row.classes, &self.classes);
+            row.except.objects = renamed(&row.except.objects, &self.objects);
+            row.except.classes = renamed(&row.except.classes, &self.classes);
+            row
+        };
+        Scenario { changes: scenario.changes.iter().map(row).collect(), ..scenario.clone() }
+    }
 }
 
 /// Whether two expectations check the same thing of the same subjects: the same line but for the
@@ -296,6 +397,7 @@ fn changes(was: &Request, now: &Request) -> Vec<String> {
             _ => {}
         }
     }
+    changes.extend(scenario_changes(was, now));
     let key = |draft: &Draft| draft.id().map_or_else(|| format!("the removal of `{}`", draft.replaces.as_deref().unwrap_or_default()), |id| format!("`{id}`"));
     for draft in &now.drafts {
         let name = key(draft);
@@ -311,10 +413,9 @@ fn changes(was: &Request, now: &Request) -> Vec<String> {
                     changes.push(format!("changed {name} from `{}` to `{}`", old_line.text, line.text));
                 }
                 let fields: Vec<&str> = [
-                    ("stage", old_line.stage != line.stage),
+                    ("scenarios", old_line.scenarios != line.scenarios),
                     ("assumptions", old_line.assumptions != line.assumptions),
                     ("source", old_line.source != line.source),
-                    ("check settings", old_line.run != line.run),
                     ("what it replaces", old.replaces != draft.replaces),
                 ]
                 .into_iter()
@@ -331,6 +432,52 @@ fn changes(was: &Request, now: &Request) -> Vec<String> {
     for draft in &was.drafts {
         let name = key(draft);
         if !now.drafts.iter().any(|new| key(new) == name) {
+            changes.push(format!("took out {name}"));
+        }
+    }
+    changes
+}
+
+/// What changed in the scenarios a request proposes, each as a phrase.
+fn scenario_changes(was: &Request, now: &Request) -> Vec<String> {
+    let mut changes = Vec::new();
+    let key = |draft: &ScenarioDraft| match (&draft.scenario, &draft.replaces) {
+        (Some(scenario), _) => format!("the scenario `{}`", scenario.name),
+        (None, removes) => format!("the removal of the scenario `{}`", removes.as_deref().unwrap_or_default()),
+    };
+    for draft in &now.scenarios {
+        let name = key(draft);
+        let Some(old) = was.scenarios.iter().find(|old| key(old) == name) else {
+            changes.push(match (&draft.scenario, &draft.replaces) {
+                (Some(scenario), Some(out)) if scenario.name != *out => format!("added {name}, replacing `{out}`"),
+                _ => format!("added {name}"),
+            });
+            continue;
+        };
+        let (Some(old_scenario), Some(scenario)) = (&old.scenario, &draft.scenario) else { continue };
+        let time = |time: Option<crabsim::SimTime>| time.map_or_else(|| "the default".to_string(), crabsim::time::format_time_exact);
+        let count = |count: Option<u32>| count.map_or_else(|| "the default".to_string(), |count| count.to_string());
+        for (field, old, new) in [
+            ("length", time(old_scenario.run.length), time(scenario.run.length)),
+            ("warm-up", time(old_scenario.run.warm_up), time(scenario.run.warm_up)),
+            ("number of runs", count(old_scenario.run.observations), count(scenario.run.observations)),
+        ] {
+            if old != new {
+                changes.push(format!("changed {name}'s {field} from {old} to {new}"));
+            }
+        }
+        let fields: Vec<&str> = [("changed values", old_scenario.changes != scenario.changes), ("running by itself", old_scenario.runs_by_itself != scenario.runs_by_itself), ("what it replaces", old.replaces != draft.replaces)]
+            .into_iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(field, _)| field)
+            .collect();
+        if !fields.is_empty() {
+            changes.push(format!("changed {name}'s {}", fields.join(", ")));
+        }
+    }
+    for draft in &was.scenarios {
+        let name = key(draft);
+        if !now.scenarios.iter().any(|new| key(new) == name) {
             changes.push(format!("took out {name}"));
         }
     }
@@ -434,6 +581,12 @@ pub struct AnswerRequestOutput {
     /// The agreed lines accepting it replaced or removed, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken_out: Vec<String>,
+    /// The model's scenarios accepting it added or changed, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<String>,
+    /// The scenarios accepting it removed or renamed, by the name they had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenarios_taken_out: Vec<String>,
     /// The library version accepting it published, for a request to publish one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<crate::libraries::Published>,
@@ -460,7 +613,7 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its drafts become agreed expectations with the same ids, replacing or removing the lines they name, even past a warning that one can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of it stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -477,14 +630,15 @@ impl Operation for AnswerRequest {
         // A file with problems is answered too (spec issue 353): the answer changes its requests
         // and expectations, which must read, and the rest stays as it is.
         let start = crate::edit::start_of(catalogue, &input.path, &text, "answer_request")?;
-        if let Some(problem) = start.problems.iter().find(|problem| problem.pointer.starts_with("/requests") || problem.pointer.starts_with("/expectations")) {
+        if let Some(problem) = start.problems.iter().find(|problem| ["/requests", "/expectations", "/scenarios"].iter().any(|part| problem.pointer.starts_with(part))) {
             let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &start.problems);
-            error.message = format!("{}, among them in its requests or expectations ({}), so its requests can't be answered: fix it first", error.message, problem.pointer);
+            error.message = format!("{}, among them in its requests, expectations or scenarios ({}), so its requests can't be answered: fix it first", error.message, problem.pointer);
             return Err(error);
         }
         let with_problems = !start.problems.is_empty();
         let mut model = start.read.clone();
         choose(&mut model, &input, &crate::editing::iso(editing.now()))?;
+        let scenarios_before: Vec<Scenario> = model.scenarios.clone();
         let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         // Accepting a request to publish publishes before the file is saved, so a version that can't
         // be published leaves the request waiting.
@@ -534,10 +688,10 @@ impl Operation for AnswerRequest {
             _ => None,
         };
         let edited = if with_problems {
-            // Only the requests and expectations change, written into the file as it is.
+            // Only the requests, expectations and scenarios change, written into the file as it is.
             let saved: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
             let mut json = start.json;
-            for part in ["requests", "expectations"] {
+            for part in ["requests", "expectations", "scenarios"] {
                 match saved.get(part) {
                     Some(value) => json[part] = value.clone(),
                     None => {
@@ -574,6 +728,8 @@ impl Operation for AnswerRequest {
             state: request.state,
             agreed: request.lines().map(|line| line.id.clone()).filter(|id| request.state == RequestState::Accepted && agreed_now.contains(id)).collect(),
             taken_out: agreed_before.into_iter().filter(|id| !agreed_now.contains(id)).collect(),
+            scenarios: model.scenarios.iter().filter(|now| !scenarios_before.contains(now)).map(|now| now.name.clone()).collect(),
+            scenarios_taken_out: scenarios_before.iter().filter(|was| model.scenario(&was.name).is_none()).map(|was| was.name.clone()).collect(),
             published,
             library_used,
             granted,

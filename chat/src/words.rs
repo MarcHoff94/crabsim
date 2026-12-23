@@ -32,9 +32,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "undo_model" => (format!("Undo the latest change to {path}"), format!("Undid the latest change to {path}")),
         "redo_model" => (format!("Redo a change to {path}"), format!("Redid a change to {path}")),
         "start_run" => (format!("Start a run of {}", text(input, "model")), format!("Started a run of {}", text(input, "model"))),
-        "check_stage" => {
-            let stage = input["stage"].as_str().unwrap_or("verification");
-            (format!("Check {path}'s {stage}"), format!("Checked {path}'s {stage}"))
+        "run_scenarios" => {
+            let names: Vec<&str> = input["names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let which = if names.is_empty() { "its scenarios".to_string() } else { names.join(", ") };
+            (format!("Check {path} in {which}"), format!("Checked {path} in {which}"))
         }
         "cancel_run" => (format!("Cancel {run}"), format!("Cancelled {run}")),
         "label_run" => (format!("Label {run}"), format!("Labelled {run}")),

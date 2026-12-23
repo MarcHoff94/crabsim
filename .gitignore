@@ -10,5 +10,5 @@ code-host/tests/modules/*/target/
 # Python run for user tests.
 __pycache__/
 # Code modules of user tests, built by user-tests/round.sh.
-user-tests/tasks/*/models/code/*/target/
-user-tests/tasks/*/models/code/*.wasm
+user-tests/tasks/*/models/code/**/target/
+user-tests/tasks/*/models/code/**/*.wasm

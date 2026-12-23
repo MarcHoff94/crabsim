@@ -27,10 +27,9 @@ shortest way: 8
 
 Counted by doing it, on 2026-12-22: open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A. The model's own check, Validate in What the model must do, takes about a minute, finds 49.91 and names no bottleneck.
 
-## Seen while doing it
+## Seen in the first round
 
-What to compare the simulated user's hurdles with, on master of 2026-12-22. Don't tell them any of it.
+The planner answered right on 2026-12-23. Three things this file listed before the round were bugs and are fixed (issues 381, 383 and 384, PR 385). Still there on that day, as design questions for the owner:
 
-- The Runs tab says "No runs of this model yet" while What the model must do names run-1 and run-2: it leaves out the runs of checks.
-- Validation says "a day, 10 observations", but its lines ran for 20 days with 20 observations, by settings of their own.
-- "Checking validation with run-2" stays after run-2 has ended.
+- Nothing leads from a check's verdict to the results of its run.
+- A run of one day in Results (46.5) stands beside the check's 49.91, and nothing says why they differ.

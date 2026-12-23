@@ -33,3 +33,7 @@ We decided it with the owner on 2026-12-10 and 2026-12-11, in the design round o
 - Figures per MU class: `mus` (mean and most in the run) and `empty_share` (the time-weighted share of its MUs carrying nothing).
 - User code gets `Mu::set`, `Mu::load_onto(carrier)`, `Mu::unload_to(object)` and `Mu::load()`.
 - A part list that can't fit its carrier's capacity is a model problem. A count read from an attribute that turns out too big is a run error naming the carrier and the station.
+
+## Amended on 2026-12-23, in the design round on types (ADR 0044)
+
+Objects get attributes of the user's own too, declared on a class as MU attributes are, and both take their types from crabsim's one list, in which text is called `String`.

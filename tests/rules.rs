@@ -172,6 +172,29 @@ fn a_figure_over_the_last_stretch_follows_a_change_that_since_start_lags_behind(
 }
 
 #[test]
+fn a_rule_over_a_stretch_decides_the_same_whether_the_run_or_its_caller_ends_the_warm_up() {
+    let mut s = split(1, 1, 1);
+    let x = s.model.add_station(SimTime::from_millis(500), never());
+    let (source, drain) = (s.model.add_source(secs(1)), s.model.add_drain());
+    s.model.connect(source, x);
+    s.model.connect(x, drain);
+    let busy = Condition::Compare { left: Reading { object: x, figure: Figure::MusIn, scope: RuleScope::Last(secs(600)) }, compare: Compare::AtLeast, right: Operand::Number(300.0) };
+    s.model.set_rules(s.split, Rules { lines: vec![line(vec![vec![busy]], Action::To(1)), line(Vec::new(), Action::To(0))] });
+    let warm_up = secs(1_000);
+    let mut itself = s.model.build(0);
+    itself.set_warm_up(Some(warm_up));
+    itself.init().unwrap();
+    itself.advance_to(secs(3_600)).unwrap();
+    let mut caller = s.model.build(0);
+    caller.init().unwrap();
+    caller.advance_to(warm_up).unwrap();
+    caller.clear_statistics();
+    caller.advance_to(secs(3_600)).unwrap();
+    assert_eq!(itself.state(), caller.state());
+    assert!(mus_in(&itself, s.a) > 0 && mus_in(&itself, s.b) > 0, "both lines decide");
+}
+
+#[test]
 fn round_robin_among_some_and_another_objects_state_choose() {
     let mut s = split(10, 1, 1);
     let c = s.model.add_station(secs(1), never());

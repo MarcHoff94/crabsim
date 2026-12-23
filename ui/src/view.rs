@@ -477,6 +477,8 @@ pub struct ViewState {
     longest_failure_time: Option<SimTime>,
     /// How many problems the model has: with any, it is drawn and edited but never run.
     problems: usize,
+    /// Why the scenario chosen can't run, which stops it as a model's problems do.
+    cannot_play: Option<String>,
     /// The objects and connections those are about.
     problem_marks: Vec<ProblemMark>,
     /// The objects whose class can't be worked out, drawn as an outline, and why.
@@ -1144,6 +1146,7 @@ impl ViewState {
             trip_ended: false,
             longest_failure_time: model.longest_failure_time(),
             problems: 0,
+            cannot_play: None,
             problem_marks: Vec::new(),
             placeholders: Vec::new(),
             animate: true,
@@ -1229,9 +1232,22 @@ impl ViewState {
     }
 
     /// Why nothing runs, such as "Fix the model's 3 problems to run it", for a model with
-    /// problems.
+    /// problems, or a scenario chosen that can't run.
     pub fn fix_first(&self) -> Option<String> {
-        (self.problems > 0).then(|| crate::flaws::fix_first(self.problems, "run"))
+        if self.problems > 0 {
+            return Some(crate::flaws::fix_first(self.problems, "run"));
+        }
+        self.cannot_play.clone()
+    }
+
+    /// Says why the scenario chosen can't run (`Workspace::cannot_play`), if it can't.
+    pub fn set_cannot_play(&mut self, why: Option<String>) {
+        self.cannot_play = why;
+    }
+
+    /// The last full state of the run, after Init, which `results` is worked out from.
+    pub fn full_state(&self) -> Option<&RunState> {
+        self.details.as_ref().filter(|state| state.initialised)
     }
 
     /// How each end of the conveyor `id` sits against each neighbour connected there, its
@@ -1600,7 +1616,7 @@ impl ViewState {
     /// The time to go to for `typed`, as the Go to field takes it, in the form shown time is
     /// written: earlier goes back, later goes on. Before Init there is nothing to go back in.
     pub fn jump_target(&self, typed: &str) -> Result<SimTime, JumpProblem> {
-        if self.problems > 0 {
+        if self.fix_first().is_some() {
             return Err(JumpProblem::HasProblems);
         }
         let to = parse_time(typed).ok_or(JumpProblem::NotATime)?;
@@ -1703,7 +1719,7 @@ impl ViewState {
     /// Whether a control would do anything now. None does without a model, or with one that has
     /// problems.
     pub fn allows(&self, control: Control) -> bool {
-        if !self.has_model() || self.problems > 0 {
+        if !self.has_model() || self.fix_first().is_some() {
             return false;
         }
         let failed = self.status == SessionStatus::Failed;

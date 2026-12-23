@@ -51,7 +51,7 @@ const NARROW: f32 = 640.0;
 /// The width a field of the tab takes at most.
 const FIELD: f32 = 360.0;
 
-fn tone_colour(tone: Tone) -> egui::Color32 {
+pub fn tone_colour(tone: Tone) -> egui::Color32 {
     c32(match tone {
         Tone::Met => pal().met,
         Tone::Bad => pal().problem,

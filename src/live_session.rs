@@ -1409,6 +1409,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         // An intervention leaves an event due at shown time until the run handles it.
         let done_at_shown = self.run.time() == self.shown && self.run.next_event_time().is_none_or(|next| next > self.shown);
         if !self.run.is_initialised() || (self.buffer.is_empty() && self.stopped.is_none() && done_at_shown) {
+            // A period or a warm-up ending at this very time ends only once the run is told to
+            // get there, since its last event may have been on it.
+            if self.run.is_initialised() {
+                self.run.advance_to(self.shown).expect("nothing is due by shown time");
+            }
             self.observe(SessionOutput::State(self.run.state()));
             return;
         }

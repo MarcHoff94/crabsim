@@ -180,3 +180,116 @@ fn a_long_gap_with_no_events_completes_every_period_in_it() {
     let drain_figures = periods.objects[drain as usize].mus_in_per_hour;
     assert!(close(drain_figures.mean().unwrap(), 2.0 / 25.0), "MUs at 10 h and 20 h, in two of 25 periods");
 }
+
+// ---------- Warm-ups ----------
+
+/// The demo with periods of an hour, stopped at `warm_up` from outside to clear its statistics.
+fn cleared_at(warm_up: SimTime, to: SimTime) -> RunState {
+    let mut run = demo_run(Some(HOUR));
+    run.advance_to(warm_up).unwrap();
+    run.clear_statistics();
+    run.advance_to(to).unwrap();
+    run.state()
+}
+
+fn warmed_up(warm_up: SimTime) -> SimulationRun {
+    let mut run = demo::model().build(7);
+    run.set_measuring_period(Some(HOUR));
+    run.set_warm_up(Some(warm_up));
+    run.init().unwrap();
+    run
+}
+
+#[test]
+fn a_warm_up_clears_statistics_as_stopping_there_would() {
+    // On an hour, where the demo has events, and between two events.
+    for warm_up in [hours(2), SimTime::from_millis(7_654_321)] {
+        let mut run = warmed_up(warm_up);
+        run.advance_to(hours(6)).unwrap();
+        assert_eq!(run.state(), cleared_at(warm_up, hours(6)));
+        assert_eq!(run.state().statistics_since, warm_up);
+    }
+    let mut split = warmed_up(hours(2));
+    while split.time() < hours(5) {
+        split.advance_bounded(hours(5), 37).unwrap();
+        split.step().unwrap();
+    }
+    split.advance_to(hours(7)).unwrap();
+    assert_eq!(split.state(), cleared_at(hours(2), hours(7)), "however it gets there");
+}
+
+#[test]
+fn until_the_warm_up_ends_figures_are_of_all_so_far_and_no_period_is_measured() {
+    let mut run = warmed_up(hours(3));
+    run.advance_to(hours(2)).unwrap();
+    let mut plain = demo_run(None);
+    plain.advance_to(hours(2)).unwrap();
+    assert_eq!(run.state(), plain.state());
+    run.advance_to(hours(3)).unwrap();
+    let state = run.state();
+    assert_eq!((state.statistics_since, state.periods.unwrap().complete), (hours(3), 0), "at its end, all there done");
+}
+
+#[test]
+fn reset_keeps_the_warm_up_and_zero_is_none() {
+    let mut run = warmed_up(hours(2));
+    run.advance_to(hours(6)).unwrap();
+    run.reset();
+    run.init().unwrap();
+    run.advance_to(hours(6)).unwrap();
+    assert_eq!(run.state(), cleared_at(hours(2), hours(6)));
+    let mut none = warmed_up(SimTime::ZERO);
+    none.advance_to(hours(6)).unwrap();
+    let mut plain = demo_run(Some(HOUR));
+    plain.advance_to(hours(6)).unwrap();
+    assert_eq!(none.state(), plain.state());
+}
+
+#[test]
+fn a_warm_up_ending_where_nothing_happens_clears_at_its_own_time() {
+    let mut description = crabsim::ModelDescription::new();
+    let source = description.add_source(SimTime::from_secs(10 * 3_600));
+    let drain = description.add_drain();
+    description.connect(source, drain);
+    let mut run = description.build(0);
+    run.set_warm_up(Some(hours(15)));
+    run.init().unwrap();
+    run.advance_to(hours(25)).unwrap();
+    let state = run.state();
+    assert_eq!((state.time, state.statistics_since), (hours(25), hours(15)));
+    assert_eq!(state.objects[drain as usize].statistics.mus_in, 1, "the MU at 20 h, not the one at 10 h");
+}
+
+/// Two Sources, each making three MUs, one every 10 s, so that every instant has two events.
+fn mus_in_pairs() -> crabsim::ModelDescription {
+    let mut description = crabsim::ModelDescription::new();
+    for _ in 0..2 {
+        let source = description.add_source(SimTime::from_secs(10));
+        let drain = description.add_drain();
+        description.connect(source, drain);
+        description.set_source_limit(source, Some(3));
+    }
+    description
+}
+
+#[test]
+fn a_period_set_with_events_still_due_at_the_warm_ups_end_keeps_the_warm_up() {
+    let (warm_up, period) = (SimTime::from_secs(20), SimTime::from_secs(5));
+    let mut run = mus_in_pairs().build(0);
+    run.set_warm_up(Some(warm_up));
+    run.init().unwrap();
+    while run.time() < warm_up {
+        run.step().unwrap();
+    }
+    assert_eq!(run.next_event_time(), Some(warm_up), "the other Source's is still due");
+    run.set_measuring_period(Some(period));
+    run.advance_to(SimTime::from_secs(60)).unwrap();
+
+    let mut cleared = mus_in_pairs().build(0);
+    cleared.init().unwrap();
+    cleared.advance_to(warm_up).unwrap();
+    cleared.set_measuring_period(Some(period));
+    cleared.clear_statistics();
+    cleared.advance_to(SimTime::from_secs(60)).unwrap();
+    assert_eq!(run.state(), cleared.state());
+}

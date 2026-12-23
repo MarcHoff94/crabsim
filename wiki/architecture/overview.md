@@ -68,7 +68,7 @@ ModelDescription::new()         or in code
   add_conveyor / add_cross_conveyor → ids
   connect(from, to), connect_at(from, to, side) for a cross conveyor's side
   build(seed) → SimulationRun
-  build_deterministic(seed) → a run without failures, for verification
+  build_deterministic(seed) → a run without failures
 
 run.init()          t = 0, every object's init in id order, first events queued
 run.advance_to(t)   process events up to and including t, clock left at t
@@ -132,7 +132,7 @@ model/src/
   warn.rs · overlap.rs · bounds.rs  warnings, overlapping objects, what can't be met
   path.rs             a conveyor's path
   rules.rs · code.rs  rule lines and code hooks in a file
-  expect.rs · agree.rs expectations, requests and stages
+  expect.rs · agree.rs expectations and requests
   decisions.rs        the decision record in words
   schema.rs           the published JSON Schema, generated with schemars
 catalogue/src/
@@ -142,7 +142,7 @@ catalogue/src/
   edit.rs · edits.rs · commands.rs  the change core and operations, and the command language
   editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
   jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
-  stages.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
+  scenarios.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
   store.rs            the SQLite results store, query_results
   graph.rs · export.rs  describe_model, query_model, export_model
 cli/src/main.rs       the headless CLI and its subcommands

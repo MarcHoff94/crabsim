@@ -744,7 +744,7 @@ impl ModelDescription {
         self.build_with(seed, false)
     }
 
-    /// A run with no randomness, for verification (ADR 0030): no object fails, and every time
+    /// A run with no randomness (ADR 0030): no object fails, and every time
     /// drawn from a distribution would be its mean, which today means only the failures, since
     /// process times and intervals are fixed. User code's random numbers stay as they are: they
     /// come from the seed, so the run is still the same every time for a seed.

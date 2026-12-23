@@ -21,7 +21,7 @@ crabsim exists to simulate long periods as fast as possible: a year of the demo 
 - **The command line** runs model files headless, runs experiments of several observations and keeps their results, compares runs and changes models.
 - **The MCP server** gives AI agents the same operations. An agent claims a model before changing it, and you see and manage its claims.
 - **The chat** hosts an AI agent in crabsim's window, docked at its right or in a window of its own. You choose the agent the first time you open it, such as Claude Code or GitHub Copilot, from the Agent Client Protocol's registry, and crabsim installs it ([#174](https://github.com/MarcHoff94/crabsim/issues/174), ADR 0031).
-- **Expectations** are lines saying what a model must do, such as `every Press.working_share since start >= 60%` or `Weld 1.entering_mu.class = Frame`. crabsim checks them in two stages: verification runs without randomness, and validation runs an experiment with it. Each line gets a verdict: met, not met, or undecided until more observations decide it. Some can't be met at all, which crabsim works out without a run. An agent proposes lines as a request, which you accept, ask to change or decline in the Status tab, and only lines you agreed count ([#172](https://github.com/MarcHoff94/crabsim/issues/172), ADR 0030).
+- **Expectations** are lines saying what a model must do, such as `every Press.working_share since start >= 60%` or `Weld 1.entering_mu.class = Frame`. You say in which **scenarios** each counts, conditions you define: a length, a warm-up, a number of runs and values that differ from the model's, such as breakdowns off or every Station 10% faster (ADR 0043). A new model starts with two, "Without breakdowns" and "With breakdowns". Each line gets a verdict in each of its scenarios: met, not met, or undecided until more observations decide it. Some can't be met at all, which crabsim works out without a run. An agent proposes lines as a request, which you accept, ask to change or decline in the Status tab, and only lines you agreed count ([#172](https://github.com/MarcHoff94/crabsim/issues/172), ADR 0030).
 - **Undo and redo** take back any change to a model file, yours or an agent's, from a change history kept beside the models.
 - **Buffers** hold MUs between machines, up to a capacity or without limit, for a dwelling time, first in, first out or last in, first out. `models/buffered-line.json` is an example.
 - **Stations** work on one MU at a time, or on several at once with a capacity, each MU starting as it enters or all together once full.
@@ -134,22 +134,22 @@ cargo run --release --bin crabsim -- runs --models models
 cargo run --release --bin crabsim -- results --models models run-1
 ```
 
-See where a model stands: its stage, its requests, each expectation's verdict and what to do next:
+See where a model stands: its scenarios, its requests, each expectation's verdict and what to do next:
 
 ```powershell
 cargo run --release --bin crabsim -- status --models models demo.json
 ```
 
-The demo has no expectations yet. On a model of your own, here `line.json` in a folder `my-models`, add one, which is agreed at once since it's yours. The change is piped in as JSON:
+The demo has no expectations yet. On a model of your own, here `line.json` in a folder `my-models`, add one, which is agreed at once since it's yours. It names the scenarios it counts in:
 
 ```powershell
-'[{"change": "add_expectation", "text": "model.throughput_per_hour since start >= 200/h"}]' | cargo run --release --bin crabsim -- edit --models my-models line.json -
+cargo run --release --bin crabsim -- call --models my-models add_expectations '{"path": "line.json", "expectations": [{"text": "model.throughput_per_hour since start >= 200/h", "scenarios": ["Without breakdowns"]}]}'
 ```
 
-Then check the verification stage, a run without randomness, and wait for the verdicts:
+Then run that scenario and wait for the verdicts, or every scenario without `--scenario`:
 
 ```powershell
-cargo run --release --bin crabsim -- check --models my-models line.json --stage verification
+cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
 ```
 
 A model file crabsim didn't write itself, such as one copied into the folder, needs `adopt` once first. An agent's lines arrive as requests, which `answer` answers.
@@ -183,12 +183,11 @@ cargo build --release -p crabsim-mcp
 
 Then point your harness, such as Claude Code or VS Code with GitHub Copilot, at `target\release\crabsim-mcp.exe` with the arguments `--models <folder>`. Build it again after pulling, with every harness using it closed, since Windows won't replace a running program: nothing else rebuilds it, and an old one tells agents what crabsim did then. It warns agents itself when it's older than its source. The server refuses a folder that holds source code, so give it a folder of models only, with code modules' sources at most in its `code/` folder. What the operations are and what they may touch is in `docs/design/operation-catalogue.md`.
 
-An agent works in five steps, which the server's instructions give it, starting from `get_status`, which says where a model stands and what to do next:
-1. **Agree:** it proposes what the model must do as a request, with your words or its own reason and draft lines, and waits for your answer. Nothing it proposes counts until you accept it, and it can't change the lines you agreed, only propose to replace them.
+An agent works in four steps, which the server's instructions give it, starting from `get_status`, which says where a model stands and what to do next:
+1. **Agree:** it proposes what the model must do as a request, with your words or its own reason draft lines and the scenarios they count in, and waits for your answer. Nothing it proposes counts until you accept it, and it can't change the lines or scenarios you agreed, only propose to replace them.
 2. **Build** the model without randomness first.
-3. **Verify:** a check without randomness judges the verification lines. crabsim also verifies when the agent lets a model go and before every experiment.
-4. **Add randomness,** such as failures.
-5. **Validate** against figures from the real line, each with a tolerance, by an experiment's 95% intervals.
+3. **Check** it in its scenarios, "Without breakdowns" first. Scenarios without randomness also run by themselves when the agent lets a model go and before every experiment.
+4. **Add breakdowns** and other random times, and run the scenarios that have them. Each line is judged by its 95% interval over the runs, a figure from the real line within its tolerance.
 
 An agent with a shell but no MCP, or an agent in a script, can call the same operations with `crabsim call --agent <name> <operation> '<json>'`, as that agent from one command to the next. `crabsim call --help` gives the process.
 

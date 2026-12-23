@@ -26,9 +26,14 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.
 - **Decided by** Claude: the first building #339's A3, the second for Marcus's rule that no one may give a Drain a successor.
 
+### Bounds worked out for each scenario (2026-12-23, ADR 0043, spec issue 386 S2)
+- **Chosen:** `get_status` and `validate_model` work out what each scenario comes to, its model with its values and its lines' bounds, for every scenario on its own, and `get_status` keeps the last 8 models' by hash, so reading the status again costs nothing until the model changes. A scenario's own values decide its bounds, such as an interval 10% shorter, so one can't stand for another.
+- **Cost:** once per change of the model, times its scenarios. On a line of 3,000 Stations with a throughput line and an `every` line, `crabsim call get_status` took 1.5 s with one scenario and 7.0 s with five (release build, one measurement each on a cloud machine; reading the file is 0.1 s of it). Nearly all of it is `every` over a long line, which is slow for one scenario already (see "Bounds of a line in one pass" below, which would take it away here too). Nothing on the per-event path: a run of a scenario is a run of a model with other values.
+- **Decided by** Claude, building #386's S2.
+
 ### The validated mark worked out when asked (2026-12-22, ADR 0041, spec issue 353 PR E5)
 - **Chosen:** the mark that a model passed validate_model is compared when an agent runs or checks it, by hashing the file's text and every file of its own code and library drafts, rather than cleared by each change, build or draft write, which would need every writer to know of it.
-- **Cost:** per agent's `start_run`, `check_stage` and `validate_model` with a path, reading those files once: nothing for a model without code, a few KB of sources and each module's `.wasm` (tens to hundreds of KB) for one with code. Not measured; nothing on the per-event path.
+- **Cost:** per agent's `start_run`, `run_scenarios` and `validate_model` with a path, reading those files once: nothing for a model without code, a few KB of sources and each module's `.wasm` (tens to hundreds of KB) for one with code. Not measured; nothing on the per-event path.
 - **Decided by** Claude, building #353's E5 as the spec settles it ("compared when asked for").
 
 ### One change operation per action, each call a whole save (2026-12-22, ADR 0041, spec issue 353 PR E4)

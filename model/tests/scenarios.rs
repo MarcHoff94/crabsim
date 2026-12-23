@@ -692,6 +692,26 @@ fn conditions(model: &Model) -> Vec<(&str, Option<SimTime>, Option<SimTime>, Opt
 
 const DAY: u64 = 86_400;
 
+/// What a draft left to its stage goes with the stages: the record stays as it was written.
+#[test]
+fn an_answered_draft_that_relied_on_its_stage_stays_as_written() {
+    let accepted = json!([{ "id": "r1", "words": "x", "state": "accepted", "drafts": [line("a", json!({})), line("b", json!({ "stage": "validation" }))] }]);
+    let model = load(&version_3(json!([line("a", json!({}))]), accepted.clone(), json!({ "verification": { "length": "2d" } })));
+    let saved: Value = serde_json::from_str(&model.save()).unwrap();
+    assert_eq!(saved["requests"], accepted);
+    assert_eq!(load(&saved), model);
+}
+
+/// Only the missing version is told, not every line written before scenarios.
+#[test]
+fn an_older_file_without_its_version_has_that_one_problem() {
+    let mut file = version_3(json!([line("a", json!({})), line("b", json!({ "stage": "validation" }))]), json!([]), json!({}));
+    file.as_object_mut().unwrap().remove("format_version");
+    let problems = written(&crabsim_model::load(&file.to_string()).unwrap_err());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`format_version` is missing"));
+}
+
 #[test]
 fn a_model_with_no_lines_gets_the_two_scenarios_with_its_stages_settings() {
     let model = load(&version_3(json!([]), json!([]), json!({})));

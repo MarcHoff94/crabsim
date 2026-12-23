@@ -762,7 +762,7 @@ fn objects_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut Row
 /// The list of what a row can change of the objects it names.
 fn what_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts) {
     let selected = edit.what.as_ref().map(What::label).unwrap_or_else(|| "Choose".to_string());
-    egui::ComboBox::from_id_salt((salt, "what")).width(width - 8.0).truncate().selected_text(selected).show_ui(ui, |menu| {
+    egui::ComboBox::from_id_salt((salt, "what")).width(width - 8.0).truncate().height(400.0).selected_text(selected).show_ui(ui, |menu| {
         for what in facts.whats(edit) {
             if menu.selectable_label(edit.what.as_ref() == Some(&what), what.label()).clicked() {
                 edit.choose(what);

@@ -1,7 +1,7 @@
 //! The window bar's order, what `gw` reaches and its labels (issue 336).
 
 use crabsim_ui::keys::{Command, Key, Keys};
-use crabsim_ui::window_bar::{BarWindow, MAX_LABEL, Open, WindowBar, hover};
+use crabsim_ui::window_bar::{BarWindow, MAX_LABEL, Open, WindowBar, highest, hover};
 
 fn open(windows: &[BarWindow]) -> Vec<Open> {
     windows.iter().map(|&window| Open::new(window, format!("{window:?}"))).collect()
@@ -107,4 +107,16 @@ fn gw_steps_through_the_windows_and_a_count_picks_one() {
     // gW still closes every object window.
     keys.press(Key::Char('g'));
     assert_eq!(keys.press(Key::Char('W')), vec![Command::CloseAllWindows]);
+}
+
+/// Issue 382. The bar's top at 700, the canvas's at 60.
+#[test]
+fn a_window_is_pushed_up_to_the_canvas_and_never_climbs_while_dragged_past_the_bar() {
+    let up_to = |window, pointer| highest(window, 700.0, 60.0, 0.0, pointer);
+    assert_eq!(up_to(Some((300.0, 900.0)), None), 60.0, "pushed up, it stops at the canvas's top");
+    assert_eq!(up_to(Some((300.0, 900.0)), Some(400.0)), 60.0, "also while the button is down elsewhere");
+    assert_eq!(up_to(Some((20.0, 600.0)), None), 20.0, "dragged above that, it stays there");
+    assert_eq!(up_to(None, None), 60.0, "not drawn yet");
+    assert_eq!(up_to(Some((300.0, 600.0)), Some(400.0)), 0.0, "dragged, it goes anywhere up");
+    assert_eq!(up_to(Some((300.0, 700.0)), Some(900.0)), 300.0, "dragged past the bar, it stays where it is");
 }

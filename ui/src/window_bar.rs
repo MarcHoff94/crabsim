@@ -55,6 +55,30 @@ pub const MAX_LABEL: usize = 24;
 /// and a maximized window stops at its top.
 pub const HEIGHT: f32 = 30.0;
 
+/// How far from the bar the pointer still counts as past it, for a window's edge is dragged by a
+/// few pixels on either side of it.
+const EDGE: f32 = 8.0;
+
+/// How high up a window may go to stay above the bar, whose top is `floor`, all in logical pixels
+/// from the top: what keeps it there moves it up, and makes it lower once it can't go further
+/// (issue 382). `window` is its top and its bottom, `canvas` the canvas's top, `screen` the screen's,
+/// and `pointer` where the pointer is while it is pressed, on this window or anywhere else.
+///
+/// A window reaching past the bar, as when the bar comes, is pushed up and stops at the canvas's
+/// top, unless it was dragged further up. One being dragged goes where it is dragged, except past
+/// the bar: there it stays where it is, since a window enlarged down against the bar would
+/// otherwise climb instead.
+pub fn highest(window: Option<(f32, f32)>, floor: f32, canvas: f32, screen: f32, pointer: Option<f32>) -> f32 {
+    let Some((top, bottom)) = window else { return canvas };
+    match pointer {
+        // A pixel for rounding: one dragged is held to the bar already.
+        Some(pointer) if bottom <= floor + 1.0 => {
+            if pointer > floor - EDGE { top } else { screen }
+        }
+        _ => top.min(canvas),
+    }
+}
+
 /// The open windows, in the order they were opened.
 #[derive(Debug, Default)]
 pub struct WindowBar {

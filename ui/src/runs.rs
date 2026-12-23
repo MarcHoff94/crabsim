@@ -423,6 +423,18 @@ impl Runs {
         rows.iter().any(|row| row.quick && (self.all_models || model.is_none_or(|model| row.model == model)))
     }
 
+    /// Why the list is empty, in words. Checks' runs are left out of it (`runs_query`), which has
+    /// to be said, or it seems to deny the runs What the model must do names (issue 383).
+    pub fn why_empty(&self, model: Option<&str>) -> &'static str {
+        if !self.search.trim().is_empty() {
+            "No runs found."
+        } else if self.hide_quick && self.any_quick(model) {
+            "Only quick runs, which are hidden."
+        } else {
+            "No runs to list yet. The runs of Verify and Validate aren't listed here: their verdicts are in What the model must do. A run an agent starts, or crabsim run on the command line, is listed here."
+        }
+    }
+
     /// Folds an experiment's variants open or shut in the list.
     pub fn toggle(&mut self, experiment: &str) {
         match self.unfolded.iter().position(|id| id == experiment) {

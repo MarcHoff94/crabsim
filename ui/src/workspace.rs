@@ -573,11 +573,12 @@ impl Workspace {
 
     /// Checks a stage of the open model, `verification` or `validation`, in the background,
     /// giving its runs: an existing check of the model as it is comes back rather than a new one.
-    pub fn check_stage(&self, stage: &str) -> Result<Vec<String>, String> {
+    pub fn check_stage(&self, stage: &str) -> Result<crate::status::CheckGiven, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let checked = catalogue.call("check_stage", json!({ "path": path, "stage": stage })).map_err(|error| error.to_string())?;
-        Ok(checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+        let runs = checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        Ok(crate::status::CheckGiven { runs, started: checked["started"] == true })
     }
 
     /// Answers the waiting request `request` of the open model: `accept` it, its drafts then

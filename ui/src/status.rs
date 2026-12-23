@@ -608,6 +608,39 @@ impl Status {
         if stage == "validation" { &self.validation } else { &self.verification }
     }
 
+    /// What a check of `stage` judges: its agreed lines, and the drafts of waiting requests.
+    fn judged_at(&self, stage: &str) -> Vec<&ExpectationLine> {
+        let drafts = self.requests.iter().filter(|request| request.state == "waiting").flat_map(|request| &request.drafts);
+        self.expectations.iter().chain(drafts).filter(|line| line.stage == stage).collect()
+    }
+
+    /// What the checks of `stage` run over, in words: its settings, unless its lines have their
+    /// own, such as "20 days, 20 observations, set by its lines" (issue 384).
+    pub fn checks_over(&self, stage: &str) -> String {
+        let default = &self.check_of(stage).settings;
+        let lines = self.judged_at(stage);
+        let own: Vec<&CheckSettings> = lines.iter().filter_map(|line| line.settings.as_ref()).filter(|own| *own != default).collect();
+        match own.as_slice() {
+            [] => default.words(),
+            [first, rest @ ..] if own.len() == lines.len() => {
+                if rest.iter().all(|other| other == first) {
+                    format!("{}, set by its line{}", first.words(), if rest.is_empty() { "" } else { "s" })
+                } else {
+                    "each line by settings of its own".to_string()
+                }
+            }
+            [_] => format!("{}, and 1 line by settings of its own", default.words()),
+            more => format!("{}, and {} lines by settings of their own", default.words(), more.len()),
+        }
+    }
+
+    /// Whether every line a check of `stage` judges has settings of its own, which come before the
+    /// stage's.
+    pub fn all_have_settings(&self, stage: &str) -> bool {
+        let lines = self.judged_at(stage);
+        !lines.is_empty() && lines.iter().all(|line| line.settings.is_some())
+    }
+
     /// The waiting requests, shown as cards: those waiting for the user's answer first.
     pub fn cards(&self) -> Vec<&RequestLine> {
         let waiting = self.requests.iter().filter(|request| request.state == "waiting");
@@ -972,6 +1005,14 @@ pub struct Question {
     pub take_over: bool,
 }
 
+/// What `check_stage` gave for a press on Verify or Validate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckGiven {
+    pub runs: Vec<String>,
+    /// The check was started by the press, rather than one already done or going.
+    pub started: bool,
+}
+
 /// The bottom dock's What the model must do tab (spec issue 172, PR 4, moved into the dock by spec
 /// issue 297, PR 4): what is typed and unfolded in it, and what takes the keyboard. No egui or
 /// Bevy types.
@@ -1005,8 +1046,10 @@ pub struct StatusTab {
     pub settings: Option<(String, SettingsEdit)>,
     /// Rows, groups and requests unfolded, by key.
     pub unfolded: HashSet<String>,
-    /// What the last action did, or why it was refused.
-    pub note: Option<String>,
+    /// What the last action did, or why it was refused: `say` sets it.
+    note: Option<String>,
+    /// The stage of the check the note is about and what the press on it gave, if it is about one.
+    checked: Option<(String, CheckGiven)>,
     /// A question waiting for the user's answer.
     pub asking: Option<Question>,
     /// The forms of lines and their examples, once `?` asked for them.
@@ -1020,6 +1063,41 @@ pub struct StatusTab {
 impl StatusTab {
     pub fn new() -> StatusTab {
         StatusTab { new_line: LineEdit::new(), ..StatusTab::default() }
+    }
+
+    /// What the last action did, or why it was refused, shown until the next one.
+    pub fn say(&mut self, note: String) {
+        self.note = Some(note);
+        self.checked = None;
+    }
+
+    /// What the last action did, or why it was refused.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Verify or Validate was pressed: says which runs check `stage`, until `follow_check` sees
+    /// that they ended.
+    pub fn check_given(&mut self, stage: &str, given: CheckGiven) {
+        self.note = Some(format!("Checking {stage} with {}", given.runs.join(", ")));
+        self.checked = Some((stage.to_string(), given));
+    }
+
+    /// Takes the status as read, and the note about a check with it once that check has ended,
+    /// its verdicts showing how (issue 381). A press on a stage already checked as the model is
+    /// says so instead, until the model changes.
+    pub fn follow_check(&mut self, status: &Status) {
+        let Some((stage, given)) = self.checked.as_mut() else { return };
+        let check = status.check_of(stage);
+        if given.runs.iter().any(|run| check.running.contains(run)) {
+            // One that was going already ends as one the press started does.
+            given.started = true;
+        } else if !given.started && check.current {
+            self.note = Some(format!("{} was checked by {} already, and nothing has changed since", capitalised(stage), given.runs.join(", ")));
+        } else {
+            self.note = None;
+            self.checked = None;
+        }
     }
 
     /// The choices on `request`'s card: the user's while the request still asks the same, else

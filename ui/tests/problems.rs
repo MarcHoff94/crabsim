@@ -442,7 +442,7 @@ fn a_class_whose_parent_is_missing_can_be_derived_from_another() {
 #[test]
 fn a_rename_says_which_lines_it_couldnt_be_carried_into() {
     let folder = Folder::new("not-renamed");
-    let text = LINE.replace("{\"format_version\":3,", r#"{"format_version":3,"expectations":[{"id":"busy","text":"workin share of Work between 60 % and 70 %","stage":"verification"}],"#);
+    let text = LINE.replace("{\"format_version\":3,", r#"{"format_version":4,"scenarios":[{"name":"A shift","length":"8h"}],"expectations":[{"id":"busy","text":"workin share of Work between 60 % and 70 %","scenarios":["A shift"]}],"#);
     folder.save("line.json", &text);
     let mut workspace = folder.open("line.json");
     assert_eq!(workspace.problem_count(), 1, "{:?}", problems(&workspace));

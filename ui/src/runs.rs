@@ -13,7 +13,8 @@ pub struct RunRow {
     pub id: String,
     pub label: Option<String>,
     pub model: String,
-    /// SHA-256 of the canonical model it ran, to tell a run of an older version of the model.
+    /// SHA-256 of the canonical model file it ran, before a scenario's changed values, to tell a
+    /// run of an older version of the model.
     pub model_hash: String,
     pub state: String,
     pub observations: u64,
@@ -71,11 +72,11 @@ impl RunRow {
     }
 }
 
-/// The SQL the list is read with: runs other than stages' checks, newest first, at most
+/// The SQL the list is read with: runs other than scenarios' checks (and those of the stages before them), newest first, at most
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
-        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), model_hash, quick, (SELECT group_concat(library, ', ') FROM run_libraries WHERE run_libraries.run = runs.id AND draft_hash IS NOT NULL) FROM runs WHERE stage IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
+        "SELECT id, label, model_path, state, observations, started, experiment, (SELECT COUNT(*) FROM observations WHERE observations.run = runs.id), coalesce(base_hash, model_hash), quick, (SELECT group_concat(library, ', ') FROM run_libraries WHERE run_libraries.run = runs.id AND draft_hash IS NOT NULL) FROM runs WHERE stage IS NULL AND check_number IS NULL ORDER BY number DESC LIMIT {RUNS_LISTED}"
     )
 }
 
@@ -431,7 +432,7 @@ impl Runs {
         } else if self.hide_quick && self.any_quick(model) {
             "Only quick runs, which are hidden."
         } else {
-            "No runs to list yet. The runs of Verify and Validate aren't listed here: their verdicts are in What the model must do. A run an agent starts, or crabsim run on the command line, is listed here."
+            "No runs to list yet. The runs that check a scenario aren't listed here: their verdicts are in What the model must do. A run an agent starts, or crabsim run on the command line, is listed here."
         }
     }
 

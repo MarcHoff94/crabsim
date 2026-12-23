@@ -20,9 +20,9 @@ section: architecture
 - Top bar: Init, Start, Halt, Reset (Keep changes), step back/forward, Go to, Animate, speed, time mode, seed, end time, measuring period; intervention marks under it
 - Object windows per instance (`inspector.rs`) and a docked Inspector summary; attributes edited via the change operations (`set_instance_values`) before Init or after Reset; building with no run in progress (drag classes, connect handles, move, rename, remove, make class, paths, attach), "Change anyway" while an agent holds the file
 - Keyboard (`keys.rs`): vim-like motions and run keys, `:` command line (`run_commands`), macros, `u`/Ctrl+R undo/redo (`history.rs`)
-- Paths tab, Agents tab (claims, user's controls, history), statistics window, Status window (stages, requests, lines, `status.rs`), chat docked or popped out hosting an ACP agent (`chat.rs`, `agents.rs`, `markdown.rs`)
+- Paths tab, Agents tab (claims, user's controls, history), statistics window, What the model must do in the bottom dock (a block per scenario: changed values, expectations; requests; next step; `status.rs`, `scenarios.rs`, `must_do.rs`), read off the drawing thread (`behind.rs`), chat docked or popped out hosting an ACP agent (`chat.rs`, `agents.rs`, `markdown.rs`)
 - Pacing (`pace.rs`): frames capped at about 60/s, idle when halted, egui's delayed repaints woken by an `Alarm` thread; every wall time comes from the window's own clock (`Ui::clock`), since Bevy's `Time<Real>` is the previous frame's render instant, seconds old after idling
-- UI logic in plain Rust, tested without a window: `workspace.rs`, `view.rs`, `inspector.rs`, `attributes.rs`, `editing.rs`, `history.rs`, `status.rs`, `keys.rs`, `paths.rs`, `chat.rs`, `agents.rs`, `camera.rs`, `marks.rs`, `pace.rs`; `main.rs` only draws
+- UI logic in plain Rust, tested without a window: `workspace.rs`, `view.rs`, `inspector.rs`, `attributes.rs`, `editing.rs`, `history.rs`, `status.rs`, `scenarios.rs`, `behind.rs`, `keys.rs`, `paths.rs`, `chat.rs`, `agents.rs`, `camera.rs`, `marks.rs`, `pace.rs`; `main.rs` only draws
 
 ## Invariants
 - Sending never blocks the session thread; past 256 unread outputs it stops releasing, drops nothing

@@ -1,13 +1,13 @@
 //! Verdict badges on the canvas (spec issue 297, after its stack): a mark on each object a line
 //! not met or undecided is about, and the lines about the model or a class's mean in a chip of
-//! their own, from each stage's latest check as What the model must do shows it, with no egui
+//! their own, from each scenario's latest check as What the model must do shows it, with no egui
 //! types.
 //!
 //! `get_status` gives each line's verdict but not what it is about, so the subject of each line
 //! comes from `run_results` for the run that judged it, read once per run and kept, since a run
 //! that ended never changes ([`Judged`]).
 
-use crate::status::ExpectationLine;
+use crate::status::{ExpectationLine, InScenario};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -51,6 +51,8 @@ pub enum Standing {
 pub struct BadgeLine {
     pub id: String,
     pub text: String,
+    /// The scenario it stands so in.
+    pub scenario: String,
     pub standing: Standing,
     /// The verdict is of the model as it was before a change, so the badge is dimmed.
     pub stale: bool,
@@ -83,21 +85,26 @@ impl Badge {
                     Standing::Undecided => "undecided",
                 };
                 let stale = if line.stale { ", before a change" } else { "" };
-                format!("{} {verdict}{stale}: {}", line.id, line.text)
+                format!("{} {verdict} in \"{}\"{stale}: {}", line.id, line.scenario, line.text)
             })
             .collect::<Vec<_>>()
             .join("\n")
     }
 
+    /// How many lines are on it, one that stands so in several scenarios counted once.
+    pub fn count(&self) -> usize {
+        self.lines.iter().map(|line| line.id.as_str()).collect::<std::collections::BTreeSet<_>>().len()
+    }
+
     /// The line a click opens: the first, not met first.
-    pub fn first(&self) -> Option<&str> {
-        self.lines.first().map(|line| line.id.as_str())
+    pub fn first(&self) -> Option<&BadgeLine> {
+        self.lines.first()
     }
 
     fn push(&mut self, line: BadgeLine) {
-        if !self.lines.iter().any(|known| known.id == line.id) {
+        if !self.lines.iter().any(|known| known.id == line.id && known.scenario == line.scenario) {
             self.lines.push(line);
-            self.lines.sort_by(|a, b| a.standing.cmp(&b.standing).then_with(|| a.id.cmp(&b.id)));
+            self.lines.sort_by(|a, b| a.standing.cmp(&b.standing).then_with(|| a.id.cmp(&b.id)).then_with(|| a.scenario.cmp(&b.scenario)));
         }
     }
 }
@@ -115,9 +122,9 @@ impl Badges {
     }
 }
 
-/// The lines that get a badge: not met, error or undecided in their stage's latest check.
-fn standing_of(line: &ExpectationLine) -> Option<Standing> {
-    match line.verdict.as_deref()? {
+/// The lines that get a badge: not met, error or undecided in a scenario's latest check.
+fn standing_of(inside: &InScenario) -> Option<Standing> {
+    match inside.verdict.as_deref()? {
         "not_met" | "error" => Some(Standing::NotMet),
         "undecided" => Some(Standing::Undecided),
         _ => None,
@@ -127,8 +134,8 @@ fn standing_of(line: &ExpectationLine) -> Option<Standing> {
 /// The runs whose results say what the badged lines are about, each once.
 pub fn runs_wanted(lines: &[ExpectationLine]) -> Vec<String> {
     let mut runs: Vec<String> = Vec::new();
-    for line in lines.iter().filter(|line| standing_of(line).is_some()) {
-        if let Some(run) = &line.run
+    for inside in lines.iter().flat_map(|line| &line.scenarios).filter(|inside| standing_of(inside).is_some()) {
+        if let Some(run) = &inside.run
             && !runs.contains(run)
         {
             runs.push(run.clone());
@@ -137,17 +144,17 @@ pub fn runs_wanted(lines: &[ExpectationLine]) -> Vec<String> {
     runs
 }
 
-/// The badges for `lines`, each line's subject from its judging run's results in `judged` (by run,
+/// The badges for `lines`, each in every scenario it counts in, its subject from the judging run's results in `judged` (by run,
 /// then by line id). A line about one instance badges it; an `every` line each instance that
 /// didn't meet it, with that instance's own verdict; a line about the model, a class's mean, or
 /// whose subject isn't known goes on the chip. `objects` are the open model's instance names: a
 /// subject no longer in the model goes on the chip too.
 pub fn badges(lines: &[ExpectationLine], judged: &HashMap<String, HashMap<String, Judged>>, objects: &[String]) -> Badges {
     let mut badges = Badges::default();
-    for line in lines {
-        let Some(standing) = standing_of(line) else { continue };
-        let badge_line = |standing| BadgeLine { id: line.id.clone(), text: line.text.clone(), standing, stale: !line.current };
-        let subject = line.run.as_ref().and_then(|run| judged.get(run)).and_then(|lines| lines.get(&line.id));
+    for (line, inside) in lines.iter().flat_map(|line| line.scenarios.iter().map(move |inside| (line, inside))) {
+        let Some(standing) = standing_of(inside) else { continue };
+        let badge_line = |standing| BadgeLine { id: line.id.clone(), text: line.text.clone(), scenario: inside.scenario.clone(), standing, stale: !inside.current };
+        let subject = inside.run.as_ref().and_then(|run| judged.get(run)).and_then(|lines| lines.get(&line.id));
         let mut placed = false;
         match subject {
             Some(subject) if subject.aggregate == "one" && objects.contains(&subject.subject) => {
@@ -222,7 +229,8 @@ mod tests {
     use serde_json::json;
 
     fn line(id: &str, text: &str, verdict: Option<&str>, current: bool, run: Option<&str>) -> ExpectationLine {
-        ExpectationLine { id: id.into(), text: text.into(), verdict: verdict.map(str::to_owned), current, run: run.map(str::to_owned), ..ExpectationLine::default() }
+        let inside = InScenario { scenario: "Normal day".into(), verdict: verdict.map(str::to_owned), current, run: run.map(str::to_owned), ..InScenario::default() };
+        ExpectationLine { id: id.into(), text: text.into(), scenarios: vec![inside], ..ExpectationLine::default() }
     }
 
     fn judged() -> HashMap<String, HashMap<String, Judged>> {
@@ -260,8 +268,8 @@ mod tests {
         assert_eq!(press.standing(), Standing::Undecided, "Press itself is undecided on e2");
         assert!(!press.stale(), "one of its verdicts is of the model as it is");
         assert_eq!(badges.chip.lines.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["e4", "e3"], "the mean's and the model's, not met first");
-        assert_eq!(badges.chip.first(), Some("e4"));
-        assert!(badges.on["Out"].hover().starts_with("e1 not met: Out.throughput"));
+        assert_eq!(badges.chip.first().map(|line| line.id.as_str()), Some("e4"));
+        assert!(badges.on["Out"].hover().starts_with("e1 not met in \"Normal day\": Out.throughput"));
     }
 
     #[test]
@@ -287,6 +295,16 @@ mod tests {
         assert_eq!(runs_wanted(&lines), ["run-9", "run-11"]);
         let state = VerdictBadges { judged: judged(), ..VerdictBadges::default() };
         assert_eq!(state.unread(&lines), ["run-11"]);
+    }
+
+    #[test]
+    fn a_line_not_met_in_two_scenarios_says_both_on_one_badge() {
+        let mut one = line("e1", "Out.throughput_per_hour since start >= 350/h", Some("not_met"), true, Some("run-9"));
+        one.scenarios.push(InScenario { scenario: "A bad month".into(), verdict: Some("undecided".into()), current: true, run: Some("run-9".into()), ..InScenario::default() });
+        let badges = badges(&[one], &judged(), &objects());
+        assert_eq!(badges.on["Out"].hover(), "e1 not met in \"Normal day\": Out.throughput_per_hour since start >= 350/h\ne1 undecided in \"A bad month\": Out.throughput_per_hour since start >= 350/h");
+        assert_eq!(badges.on["Out"].count(), 1);
+        assert_eq!(badges.on["Out"].first().map(|line| line.scenario.as_str()), Some("Normal day"));
     }
 
     #[test]

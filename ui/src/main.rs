@@ -2400,7 +2400,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
     // zoom the canvas.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
-    let dialog_open = ui.asking.is_some()
+    let dialog_open = question_shown(&ctx)
+        || ui.asking.is_some()
         || ui.library_dialog.is_some()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
@@ -2940,7 +2941,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building, false);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
     if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
@@ -6484,18 +6485,37 @@ fn confirm_moving(ctx: &egui::Context, name: &str, refused: &Refusal) -> Option<
     answer
 }
 
+/// Whether a dialog over the whole window was drawn in the frame before, whichever it is, so the
+/// keys are its own: Enter answers it rather than the canvas (issue 395).
+fn question_shown(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 /// A dialog's answers as a row of buttons, the one marked drawn selected: the first to start
 /// with, so Enter confirms. The arrow keys move the mark and Enter presses it, as does a click.
 /// Escape closes the dialog as cancelled, as egui's modals do. Returns the answer pressed, by
 /// place.
+///
+/// A question is often raised by an Enter in the same frame, such as in the Go to field, and that
+/// press isn't its answer, nor is the key held down after it (issue 395).
 fn answers(modal: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    struct Shown {
+        marked: usize,
+        /// When the question came up, and the last pass that drew it.
+        since: f64,
+        pass: u64,
+    }
     let id = modal.id().with("marked answer");
-    let mut marked = modal.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(labels.len() - 1);
+    let (now, pass) = (modal.input(|input| input.time), modal.ctx().cumulative_pass_nr());
+    let shown = modal.data(|data| data.get_temp::<Shown>(id)).filter(|shown| shown.pass + 1 >= pass).unwrap_or(Shown { marked: 0, since: now, pass });
+    let mut marked = shown.marked.min(labels.len() - 1);
     let (back, on, enter) = modal.input(|input| {
+        let entered = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
         (
             input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowUp),
             input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::ArrowDown),
-            input.key_pressed(egui::Key::Enter),
+            shown.since < now && input.events.iter().any(entered),
         )
     });
     if back {
@@ -6516,9 +6536,9 @@ fn answers(modal: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
         chosen = Some(marked);
     }
     if chosen.is_some() {
-        modal.data_mut(|data| data.remove::<usize>(id));
+        modal.data_mut(|data| data.remove::<Shown>(id));
     } else {
-        modal.data_mut(|data| data.insert_temp(id, marked));
+        modal.data_mut(|data| data.insert_temp(id, Shown { marked, pass, ..shown }));
     }
     chosen
 }
@@ -14406,6 +14426,52 @@ mod tests {
         fields.click(fields.at("Apply"));
         assert_eq!(fields.saved.len(), 1);
         assert_eq!(fields.drawn.iter().filter(|(words, _)| words == "Apply").count(), 1, "only the process time's, greyed out: {:?}", fields.drawn);
+    }
+
+    /// An Enter that raises a question, as in the Go to field, doesn't answer it too, nor does the
+    /// key held down: the next press does (issue 395).
+    #[test]
+    fn an_enter_that_raises_a_question_does_not_answer_it() {
+        let ctx = styled();
+        let (mut time, mut typed, mut asking, mut asked_before) = (0.0, String::new(), false, false);
+        // egui works out itself which presses repeat, from the keys not yet let go.
+        let key = |key, pressed| vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+        let (enter, let_go) = (|| key(egui::Key::Enter, true), || key(egui::Key::Enter, false));
+        // Whether the question is there after the frame, and what was answered in it.
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.02;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), time: Some(time), events, ..Default::default() };
+            let mut answer = None;
+            let _ = ctx.run_ui(input, |root| {
+                let field = root.add(egui::TextEdit::singleline(&mut typed));
+                asking |= field.lost_focus() && root.input(|input| input.key_pressed(egui::Key::Enter));
+                if !asking {
+                    field.request_focus();
+                    return;
+                }
+                let shown = question_shown(root.ctx());
+                egui::Modal::new(egui::Id::new("go back")).show(root.ctx(), |modal| answer = answers(modal, &["Go back", "Cancel"]));
+                assert_eq!(shown, std::mem::replace(&mut asked_before, true), "the canvas leaves the keys to it from the next frame");
+                asking = answer.is_none();
+                asked_before = asking;
+            });
+            (asking, answer)
+        };
+        frame(Vec::new());
+        frame(vec![egui::Event::Text("12:00:00".to_string())]);
+        assert_eq!(frame(enter()), (true, None), "it asks");
+        for _ in 0..3 {
+            assert_eq!(frame(enter()), (true, None), "the key held down");
+        }
+        frame(let_go());
+        assert_eq!(frame(key(egui::Key::ArrowRight, true)), (true, None));
+        assert_eq!(frame(enter()), (false, Some(1)), "the one marked");
+        frame(let_go());
+        // The next question starts afresh.
+        frame(Vec::new());
+        assert_eq!(frame(enter()), (true, None));
+        frame(let_go());
+        assert_eq!(frame(enter()), (false, Some(0)));
     }
 
     /// Why a change was refused comes into view with Apply, each time one is, and the window can

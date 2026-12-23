@@ -207,6 +207,40 @@ impl ObserverTable {
         self.adding = Some(NewRow { attribute: attribute.to_string(), code });
     }
 
+    /// Takes over what was `typed` into the table before its rows were read again: what waits in
+    /// a row the file still has as it was, and a row being added that no other has taken. Gives
+    /// what a change in the file replaced, in words, but for the row on `applied`, which the
+    /// window changed itself.
+    pub fn keep_typed(&mut self, typed: ObserverTable, applied: Option<&str>) -> Vec<String> {
+        let mut lost = Vec::new();
+        for old in typed.rows.into_iter().filter(TableRow::waiting) {
+            match self.rows.iter_mut().find(|row| row.attribute == old.attribute && row.applies == old.applies && row.given == old.given) {
+                Some(row) => {
+                    let fresh = std::mem::replace(&mut row.code, old.code);
+                    row.code.declare(&fresh.functions, &fresh.objects);
+                }
+                None => lost.push((old.attribute, old.code)),
+            }
+        }
+        if let Some(mut adding) = typed.adding {
+            if self.addable().iter().any(|observable| observable.attribute == adding.attribute) {
+                adding.code.declare(&self.fitting(&adding.attribute), &self.objects);
+                self.adding = Some(adding);
+            } else {
+                lost.push((adding.attribute, adding.code));
+            }
+        }
+        lost.retain(|(attribute, code)| {
+            let call = code.call().ok().map(crate::attributes::loosely);
+            applied != Some(attribute.as_str()) && !self.rows.iter().any(|row| row.attribute == *attribute && call == Some(crate::attributes::loosely(row.given.clone())))
+        });
+        let words = |(attribute, code): (String, HookForm)| match code.call() {
+            Ok(call) if code.is_set() => format!("{attribute}: {}", row_words(&call)),
+            _ => attribute,
+        };
+        lost.into_iter().map(words).collect()
+    }
+
     /// Whether any row calls code, which a breakpoint can stop at.
     pub fn calls(&self) -> bool {
         self.rows.iter().any(TableRow::calls)

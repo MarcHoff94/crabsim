@@ -1,0 +1,19 @@
+# The press shop's own code module. round.sh prepare builds it.
+[package]
+name = "gate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crabsim-guest = { path = "../../../../../../../../guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]

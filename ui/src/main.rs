@@ -46,7 +46,7 @@ use crabsim_ui::attributes::{label as attribute_label, BetweenKind, Form, Repair
 use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
-use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
+use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Refused, Section, Unapplied};
 use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
 use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
@@ -426,6 +426,9 @@ fn main() {
             build_error: None,
             several_forms: HashMap::new(),
             several_folds: Folds::default(),
+            several_again: false,
+            several_names: Vec::new(),
+            several_unapplied: Unapplied::default(),
             validation: None,
             window_bar: WindowBar::default(),
             code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
@@ -1150,6 +1153,12 @@ struct Ui {
     several_forms: HashMap<String, Form>,
     /// Which groups of the values several selected objects share are open.
     several_folds: Folds,
+    /// Whether to read their values again though they are the same ones, as after the model changed.
+    several_again: bool,
+    /// The names of the several selected their values were read for, which keep what was typed.
+    several_names: Vec<String>,
+    /// What was typed for them and not applied, held while their values are read again.
+    several_unapplied: Unapplied,
     /// What Validate found in the open model, shown until closed.
     validation: Option<Result<Vec<Issue>, String>>,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
@@ -1528,14 +1537,16 @@ struct ClassWindow {
     focus: Option<String>,
     /// The last change refused, shown at its field, with the change to make anyway while an agent
     /// holds the file, as an object window keeps its own.
-    refused: Option<(String, Refusal, Option<AttributeChange>)>,
+    refused: Option<Refused>,
     /// Which groups of its values are open: none when it opens.
     folds: Folds,
+    /// Failure profiles not applied when the values were last to be read again.
+    unapplied: Unapplied,
 }
 
 impl ClassWindow {
     fn new(class: String, focus: Option<String>) -> ClassWindow {
-        ClassWindow { class, values: None, forms: HashMap::new(), focus, refused: None, folds: Folds::default() }
+        ClassWindow { class, values: None, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
     }
 }
 
@@ -2389,7 +2400,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
     // zoom the canvas.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
-    let dialog_open = ui.asking.is_some()
+    let dialog_open = question_shown(&ctx)
+        || ui.asking.is_some()
         || ui.library_dialog.is_some()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
@@ -2651,11 +2663,22 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut several_asked = None;
     // The values shared by several selected objects, read again when the selection changes.
     let several: Vec<u32> = ui.view.selection().to_vec();
-    if several.len() > 1 && ui.several.0 != several {
-        let names: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
-        let shared = shared_values(&ui.workspace, &names);
+    if several.len() > 1 && (ui.several.0 != several || ui.several_again) {
+        let selected: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
+        let shared = shared_values(&ui.workspace, &selected);
         let names = ui.workspace.names();
+        let typed = std::mem::take(&mut ui.several_forms);
         ui.several_forms = shared.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names))).collect();
+        // The same ones read again, as after a value was applied to all of them, keep the rest.
+        if ui.several_names == selected {
+            ui.several_unapplied.hold(std::mem::take(&mut ui.several.1), typed);
+            ui.several_unapplied.give_back(&shared, &mut ui.several_forms);
+        } else {
+            ui.several_folds = ui.several_folds.for_others();
+            ui.several_unapplied = Unapplied::default();
+            ui.several_names = selected;
+        }
+        ui.several_again = false;
         ui.several = (several.clone(), shared);
     }
     // The class window's values and fields, read again whenever the model changed.
@@ -2666,6 +2689,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let names = ui.workspace.names();
             window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
             ui.workspace.observe(&mut window.forms, serde_json::json!({ "class": window.class }), &window.class);
+            window.unapplied.give_back(values, &mut window.forms);
         }
         window.values = Some(values);
     }
@@ -2811,7 +2835,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let window = egui::Window::new("Selected objects").id(id).default_pos(at).default_width(WINDOW_WIDTH);
         above_the_bar(&ctx, window, id, canvas_with_bar(ui)).open(&mut open).show(&ctx, |window| {
             egui::ScrollArea::vertical().show(window, |window| {
-                several_asked = several_view(window, &names, &ui.several, &mut ui.several_forms, (built_in, &mut ui.several_folds), editable);
+                several_asked = several_view(window, &names, &ui.several, &mut ui.several_forms, (built_in, &mut ui.several_folds), &mut ui.several_unapplied, editable);
             });
         });
         if !open {
@@ -2895,7 +2919,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             SeveralAsk::MakeClass => ui.asking = Some(Asking { for_what: AskFor::MakeClassFromAll { names }, typed: String::new() }),
             SeveralAsk::Attach => build(ui, Building::Line { text: format!("attach {}", names.join(", ")), selected: None, at: (0.0, 0.0) }, false),
             SeveralAsk::Set(attribute, value) => {
-                ui.several.0.clear();
                 build(ui, Building::SetAttributeOnAll { names, attribute, value }, false);
             }
         }
@@ -2918,7 +2941,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building, false);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
     if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
@@ -3352,7 +3375,13 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
     ui.pending = None;
-    ui.windows.forget_values();
+    ui.several_again = true;
+    if new_model {
+        ui.several_names.clear();
+        ui.windows.forget_everything_typed();
+    } else {
+        ui.windows.forget_values();
+    }
     ui.seed_text = ui.workspace.seed().to_string();
     ui.period_text = format_time(ui.workspace.measuring_period());
     if new_model {
@@ -3372,7 +3401,9 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none() && model.class(&window.class).is_none());
         ui.class_window.take_if(|_| gone);
         if let Some(window) = ui.class_window.as_mut() {
-            window.values = None;
+            if let Some(Ok(values)) = window.values.take() {
+                window.unapplied.hold(values, std::mem::take(&mut window.forms));
+            }
             window.refused = None;
         }
     }
@@ -3626,6 +3657,7 @@ fn several_view(
     several: &(Vec<u32>, Vec<AttributeView>),
     forms: &mut HashMap<String, Form>,
     grouping: (&str, &mut Folds),
+    unapplied: &mut Unapplied,
     editable: bool,
 ) -> Option<SeveralAsk> {
     let mut asked = None;
@@ -3706,7 +3738,16 @@ fn several_view(
                         grid.end_row();
                     }
                 });
-                if !form.matches(view.value.as_ref()) {
+                if form.matches(view.value.as_ref()) {
+                    if folds.shows_apply(&view.attribute) {
+                        nothing_to_apply(ui, "Apply to all");
+                    }
+                    if let Some(typed) = unapplied.replaced(&view.attribute) {
+                        replaced_note(ui, typed);
+                    }
+                } else {
+                    folds.show_apply(&view.attribute);
+                    unapplied.typed_again(&view.attribute);
                     match form.value() {
                         Ok(serde_json::Value::Null) => {
                             ui.label(egui::RichText::new("Never failing can't be set on several at once yet: restore each one's failures instead.").weak());
@@ -4737,7 +4778,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 }
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
-                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, window.refused.as_ref(), "class ", None)
+                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None)
                 {
                     asked = Some(ClassWindowAsk::Change(change, take_over));
                 }
@@ -4776,13 +4817,11 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
             ui.history = None;
             if let Some(window) = ui.class_window.as_mut() {
                 window.refused = None;
+                window.unapplied.applied(change.attribute());
             }
         }
         Err(refusal) => match ui.class_window.as_mut() {
-            Some(window) => {
-                let again = matches!(refusal, Refusal::NotEditor(_)).then(|| change.clone());
-                window.refused = Some((change.attribute().to_string(), refusal, again));
-            }
+            Some(window) => window.refused = Some(Refused::new(&change, refusal)),
             None => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
         },
     }
@@ -5025,6 +5064,9 @@ fn build(ui: &mut Ui, building: Building, take_over: bool) {
         Ok(select) => {
             ui.history = None;
             ui.select_name = select;
+            if let Building::SetAttributeOnAll { attribute, .. } = &building {
+                ui.several_unapplied.applied(attribute);
+            }
             let missed = ui.workspace.take_not_renamed();
             if !missed.is_empty() {
                 ui.key_note = Some(format!("Renamed, but not in what can't be read: {}", missed.join("; ")));
@@ -5926,7 +5968,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                 if let Some(window) = ui.windows.get_mut(stream) {
                     match done {
                         // The window picks up the saved file next frame and rebuilds the model.
-                        Ok(()) => window.refused = None,
+                        Ok(()) => window.applied(&change),
                         Err(refusal) => window.refuse(&change, refusal),
                     }
                 }
@@ -6234,10 +6276,10 @@ fn object_window_contents(
     let open = inspector.is_open(Section::Attributes, running);
     let salt = format!("{stream}:");
     let toggled = {
-        let Inspector { attributes, forms, refused, folds, .. } = &mut *inspector;
+        let Inspector { attributes, forms, refused, unapplied, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, refused.as_ref(), &salt, breaks.as_deref_mut())
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, (refused.as_mut(), unapplied), &salt, breaks.as_deref_mut())
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -6443,18 +6485,37 @@ fn confirm_moving(ctx: &egui::Context, name: &str, refused: &Refusal) -> Option<
     answer
 }
 
+/// Whether a dialog over the whole window was drawn in the frame before, whichever it is, so the
+/// keys are its own: Enter answers it rather than the canvas (issue 395).
+fn question_shown(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 /// A dialog's answers as a row of buttons, the one marked drawn selected: the first to start
 /// with, so Enter confirms. The arrow keys move the mark and Enter presses it, as does a click.
 /// Escape closes the dialog as cancelled, as egui's modals do. Returns the answer pressed, by
 /// place.
+///
+/// A question is often raised by an Enter in the same frame, such as in the Go to field, and that
+/// press isn't its answer, nor is the key held down after it (issue 395).
 fn answers(modal: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    struct Shown {
+        marked: usize,
+        /// When the question came up, and the last pass that drew it.
+        since: f64,
+        pass: u64,
+    }
     let id = modal.id().with("marked answer");
-    let mut marked = modal.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(labels.len() - 1);
+    let (now, pass) = (modal.input(|input| input.time), modal.ctx().cumulative_pass_nr());
+    let shown = modal.data(|data| data.get_temp::<Shown>(id)).filter(|shown| shown.pass + 1 >= pass).unwrap_or(Shown { marked: 0, since: now, pass });
+    let mut marked = shown.marked.min(labels.len() - 1);
     let (back, on, enter) = modal.input(|input| {
+        let entered = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
         (
             input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowUp),
             input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::ArrowDown),
-            input.key_pressed(egui::Key::Enter),
+            shown.since < now && input.events.iter().any(entered),
         )
     });
     if back {
@@ -6475,9 +6536,9 @@ fn answers(modal: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
         chosen = Some(marked);
     }
     if chosen.is_some() {
-        modal.data_mut(|data| data.remove::<usize>(id));
+        modal.data_mut(|data| data.remove::<Shown>(id));
     } else {
-        modal.data_mut(|data| data.insert_temp(id, marked));
+        modal.data_mut(|data| data.insert_temp(id, Shown { marked, pass, ..shown }));
     }
     chosen
 }
@@ -8130,7 +8191,7 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
                 if place == 0 {
                     focus_if_wanted(row, &field, salt);
                 }
-                commit |= field.lost_focus();
+                commit |= left(&field);
                 if row.small_button("Remove").on_hover_text("Take this failure profile out. The others keep their random numbers").clicked() {
                     remove = Some(place);
                 }
@@ -8176,7 +8237,7 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
             egui::Grid::new(("profile", salt, place)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
                 for part in profile.form.parts.iter_mut().filter(|part| !part.label.is_empty()) {
                     grid.label(part.label);
-                    commit |= grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)).lost_focus();
+                    commit |= left(&grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)));
                     grid.end_row();
                 }
             });
@@ -8189,6 +8250,8 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
     }
     if ui.small_button("Add a profile").on_hover_text("Another independent cause of failures, with its own availability, repair time and random numbers").clicked() {
         form.add_profile();
+        // One added waits for its values and Apply, also when the click left a field.
+        commit = false;
     }
     commit
 }
@@ -8217,7 +8280,7 @@ fn attributes_section(
     grouping: (&str, &mut Folds),
     locked: Option<&str>,
     problems: &[&Issue],
-    refused: Option<&(String, Refusal, Option<AttributeChange>)>,
+    gone_wrong: (Option<&mut Refused>, &mut Unapplied),
     salt: &str,
     mut breaks: Option<&mut RowBreaks>,
 ) -> Option<(AttributeChange, bool)> {
@@ -8231,6 +8294,7 @@ fn attributes_section(
         }
     };
     let (built_in, folds) = grouping;
+    let (mut refused, unapplied) = gone_wrong;
     let groups = crabsim_ui::groups::grouped(attributes, built_in);
     let present: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
     // Ctrl+Down folds the group open and opens the next, Ctrl+Up the one before, while the keyboard
@@ -8414,8 +8478,14 @@ fn attributes_section(
                         commit |= plan_fields(fields, rows, &form.choices, &format!("{salt}{}", view.attribute));
                     }
                 });
-                let waiting = !form.matches(view.value.as_ref());
-                if waiting {
+                let applying = ui.cursor().top();
+                if form.matches(view.value.as_ref()) {
+                    if folds.shows_apply(&view.attribute) {
+                        nothing_to_apply(ui, "Apply");
+                    }
+                } else {
+                    folds.show_apply(&view.attribute);
+                    unapplied.typed_again(&view.attribute);
                     match form.value() {
                         // Failures at 100 %: none, so whatever was set here comes off.
                         Ok(serde_json::Value::Null) if view.from == ValueFrom::Instance => {
@@ -8452,12 +8522,15 @@ fn attributes_section(
                         }
                     }
                 }
+                if let Some(typed) = unapplied.replaced(&view.attribute) {
+                    replaced_note(ui, typed);
+                }
                 problem_lines(ui, &wrong);
                 // A row of an observer is refused as `on_change.<attribute>`.
                 let refused_here = |attribute: &str| attribute == view.attribute || attribute.strip_prefix("on_change.").is_some() && view.attribute == "on_change";
-                if let Some((_, refusal, again)) = refused.filter(|(attribute, _, _)| refused_here(attribute)) {
-                    ui.colored_label(c32(pal().problem), refusal.to_string());
-                    match (refusal, again) {
+                if let Some(refused) = refused.as_deref_mut().filter(|refused| refused_here(&refused.attribute)) {
+                    ui.colored_label(c32(pal().problem), refused.why.to_string());
+                    match (&refused.why, &refused.again) {
                         (Refusal::NotEditor(_), Some(change)) => {
                             if ui.small_button("Change anyway").on_hover_text("Make this one change while the agent keeps its right").clicked() {
                                 asked = Some((change.clone(), true));
@@ -8468,11 +8541,36 @@ fn attributes_section(
                         }
                         _ => {}
                     }
+                    if !std::mem::replace(&mut refused.shown, true) {
+                        let shown = egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), applying..=ui.min_rect().bottom());
+                        ui.scroll_to_rect(shown, None);
+                    }
                 }
             }
         });
     }
     asked
+}
+
+/// An attribute's Apply with nothing to apply, greyed out where it was so nothing near it moves
+/// (`Folds::shows_apply`).
+fn nothing_to_apply(ui: &mut egui::Ui, words: &str) {
+    ui.add_enabled(false, egui::Button::new(words).small()).on_disabled_hover_text("Nothing to apply: the model file has it");
+}
+
+/// Says that a change in the model file replaced what was `typed` for an attribute and not applied.
+fn replaced_note(ui: &mut egui::Ui, typed: &str) {
+    let words = if typed.is_empty() { "The model file changed, which replaced what you typed here.".to_string() } else { format!("The model file changed, which replaced what you typed here: {typed}") };
+    ui.colored_label(c32(pal().note), words);
+}
+
+/// Whether `field` was left since the frame before. egui's own `lost_focus` says so for two
+/// frames, so what the click that left it began, such as a profile added, would be applied too.
+fn left(field: &egui::Response) -> bool {
+    let id = field.id.with("left");
+    let left = field.lost_focus();
+    let already = field.ctx.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default::<bool>(id), left));
+    left && !already
 }
 
 /// A group's header in an attributes section: its title, and while folded what is set in it,
@@ -14150,6 +14248,279 @@ mod tests {
         assert!(squeezed.iter().all(|&height| height < 340.0), "in a small window the dock was {squeezed:?} high");
         let again: Vec<f32> = (0..3).map(|_| frame(900.0, false)).collect();
         assert_eq!(again.last(), Some(&340.0), "after the window grew the dock was {again:?} high");
+    }
+
+    /// How high the window of [`Fields`] is.
+    const HEIGHT: f32 = 230.0;
+
+    /// The attributes of a Station as its window draws them in too little room, with the pointer,
+    /// the keyboard and a model file that takes what is applied.
+    struct Fields {
+        ctx: egui::Context,
+        time: f64,
+        attributes: Vec<AttributeView>,
+        forms: HashMap<String, Form>,
+        folds: Folds,
+        /// Each change asked for.
+        saved: Vec<AttributeChange>,
+        /// Why the model file refuses any change, if it does.
+        refuses: Option<String>,
+        refused: Option<Refused>,
+        unapplied: Unapplied,
+        /// The words drawn in the last frame and where.
+        drawn: Vec<(String, egui::Rect)>,
+    }
+
+    impl Fields {
+        fn new(attributes: Vec<AttributeView>, open: Group) -> Fields {
+            let mut folds = Folds::default();
+            folds.toggle(open);
+            let mut fields = Fields { ctx: styled(), time: 0.0, attributes, forms: HashMap::new(), folds, saved: Vec::new(), refuses: None, refused: None, unapplied: Unapplied::default(), drawn: Vec::new() };
+            fields.read();
+            for _ in 0..3 {
+                fields.frame(Vec::new());
+            }
+            fields
+        }
+
+        fn read(&mut self) {
+            self.forms = self.attributes.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &crabsim_ui::attributes::Names::default()))).collect();
+        }
+
+        /// Gives an attribute another value in the model file, which the window then reads again.
+        fn set(&mut self, attribute: &str, value: serde_json::Value) {
+            self.unapplied.hold(self.attributes.clone(), std::mem::take(&mut self.forms));
+            let view = self.attributes.iter_mut().find(|view| view.attribute == attribute).unwrap();
+            (view.value, view.from) = (Some(value), ValueFrom::Instance);
+            self.read();
+            self.unapplied.give_back(&self.attributes, &mut self.forms);
+        }
+
+        /// Draws it until nothing moves any more.
+        fn settle(&mut self) {
+            for _ in 0..40 {
+                self.frame(Vec::new());
+            }
+        }
+
+        /// Whether `words` are drawn where they can be seen.
+        fn sees(&self, words: &str) -> bool {
+            self.drawn.iter().any(|(drawn, at)| drawn.contains(words) && at.min.y >= 0.0 && at.max.y <= HEIGHT)
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.02;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, HEIGHT));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let mut asked = None;
+            let (forms, folds, refused, unapplied) = (&mut self.forms, &mut self.folds, &mut self.refused, &mut self.unapplied);
+            let attributes = Ok(self.attributes.clone());
+            let output = self.ctx.clone().run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |panel| {
+                    egui::ScrollArea::vertical().stick_to_bottom(true).show(panel, |inside| {
+                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], (refused.as_mut(), unapplied), "test ", None));
+                    });
+                });
+            });
+            self.drawn = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.galley.rect.translate(shape.pos.to_vec2()))),
+                    _ => None,
+                })
+                .collect();
+            // Saved, the model is read again before the next frame.
+            if let Some((change, _)) = asked {
+                if let Some(why) = &self.refuses {
+                    self.refused = Some(Refused::new(&change, Refusal::Invalid(why.clone())));
+                    return;
+                }
+                if let AttributeChange::Set(attribute, value) = &change {
+                    self.unapplied.applied(attribute);
+                    self.set(attribute, value.clone());
+                }
+                self.saved.push(change);
+            }
+        }
+
+        /// Where `words` are drawn, the last if more than once.
+        fn at(&self, words: &str) -> egui::Pos2 {
+            self.drawn.iter().rev().find(|(drawn, _)| drawn == words).unwrap_or_else(|| panic!("no {words:?} in {:?}", self.drawn)).1.center()
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        /// Turns the wheel by `by` points, up for more than 0, and lets it come to rest.
+        fn scroll(&mut self, by: f32) {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, by), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![egui::Event::PointerMoved(egui::pos2(200.0, 100.0)), wheel]);
+            self.settle();
+        }
+
+        /// Clicks the field holding `before` and types `text` in its place.
+        fn type_over(&mut self, before: &str, text: &str) {
+            self.click(self.at(before));
+            let key = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            self.frame(vec![key]);
+            self.frame(vec![egui::Event::Text(text.to_string())]);
+            self.frame(Vec::new());
+        }
+    }
+
+    fn not_set(attribute: &str) -> AttributeView {
+        AttributeView { attribute: attribute.to_string(), value: None, from: ValueFrom::NotSet }
+    }
+
+    /// Leaving a field applies it, and Apply stays where it was, greyed out, so a click where it
+    /// was a moment before never lands on Add a profile (issue 389).
+    #[test]
+    fn apply_keeps_its_place_once_a_field_left_was_applied() {
+        let mut fields = Fields::new(vec![not_set("failures")], Group::Failures);
+        fields.click(fields.at("Add a profile"));
+        assert!(fields.saved.is_empty(), "added, it waits for Apply: {:?}", fields.saved);
+        fields.type_over("95", "90");
+        let apply = fields.at("Apply");
+        let add = fields.at("Add a profile");
+        fields.type_over("00:01:00", "0:10:00");
+        assert_eq!(fields.saved.len(), 1, "leaving the availability applied it");
+        assert_eq!((fields.at("Apply"), fields.at("Add a profile")), (apply, add), "nothing moved");
+        fields.click(apply);
+        assert_eq!(fields.saved.len(), 2, "{:?}", fields.saved);
+        assert_eq!((fields.at("Apply"), fields.at("Add a profile")), (apply, add), "nothing moved");
+        // Greyed out, a second click on it does nothing.
+        fields.click(apply);
+        assert_eq!(fields.saved.len(), 2, "{:?}", fields.saved);
+        let AttributeChange::Set(_, value) = &fields.saved[1] else { panic!("{:?}", fields.saved) };
+        assert_eq!(value.as_array().unwrap().len(), 1, "{value}");
+        assert_eq!((&value[0]["availability"], &value[0]["repair_time"]["constant"]), (&serde_json::json!(0.9), &serde_json::json!("0:10:00")));
+    }
+
+    /// A profile added with the cursor still in another's field isn't saved with it, but waits for
+    /// Apply as any added does (issue 389).
+    #[test]
+    fn a_profile_added_from_a_field_waits_for_apply() {
+        let mut fields = Fields::new(vec![not_set("failures")], Group::Failures);
+        fields.click(fields.at("Add a profile"));
+        fields.type_over("95", "90");
+        fields.click(fields.at("Add a profile"));
+        assert!(fields.saved.is_empty(), "{:?}", fields.saved);
+        assert_eq!(fields.forms["failures"].profiles.as_ref().unwrap().len(), 2);
+        fields.click(fields.at("Apply"));
+        let [AttributeChange::Set(_, value)] = fields.saved.as_slice() else { panic!("{:?}", fields.saved) };
+        assert_eq!((&value[0]["availability"], &value[1]["availability"]), (&serde_json::json!(0.9), &serde_json::json!(0.95)));
+    }
+
+    /// An attribute shows no Apply until it has had something to apply.
+    #[test]
+    fn apply_shows_only_where_something_was_changed() {
+        let time = AttributeView { attribute: "process_time".to_string(), value: Some(serde_json::json!("00:00:45")), from: ValueFrom::Instance };
+        let mut fields = Fields::new(vec![time, not_set("capacity")], Group::Work);
+        assert!(!fields.drawn.iter().any(|(words, _)| words == "Apply"), "{:?}", fields.drawn);
+        fields.type_over("00:00:45", "0:50");
+        fields.click(fields.at("Apply"));
+        assert_eq!(fields.saved.len(), 1);
+        assert_eq!(fields.drawn.iter().filter(|(words, _)| words == "Apply").count(), 1, "only the process time's, greyed out: {:?}", fields.drawn);
+    }
+
+    /// An Enter that raises a question, as in the Go to field, doesn't answer it too, nor does the
+    /// key held down: the next press does (issue 395).
+    #[test]
+    fn an_enter_that_raises_a_question_does_not_answer_it() {
+        let ctx = styled();
+        let (mut time, mut typed, mut asking, mut asked_before) = (0.0, String::new(), false, false);
+        // egui works out itself which presses repeat, from the keys not yet let go.
+        let key = |key, pressed| vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }];
+        let (enter, let_go) = (|| key(egui::Key::Enter, true), || key(egui::Key::Enter, false));
+        // Whether the question is there after the frame, and what was answered in it.
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.02;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), time: Some(time), events, ..Default::default() };
+            let mut answer = None;
+            let _ = ctx.run_ui(input, |root| {
+                let field = root.add(egui::TextEdit::singleline(&mut typed));
+                asking |= field.lost_focus() && root.input(|input| input.key_pressed(egui::Key::Enter));
+                if !asking {
+                    field.request_focus();
+                    return;
+                }
+                let shown = question_shown(root.ctx());
+                egui::Modal::new(egui::Id::new("go back")).show(root.ctx(), |modal| answer = answers(modal, &["Go back", "Cancel"]));
+                assert_eq!(shown, std::mem::replace(&mut asked_before, true), "the canvas leaves the keys to it from the next frame");
+                asking = answer.is_none();
+                asked_before = asking;
+            });
+            (asking, answer)
+        };
+        frame(Vec::new());
+        frame(vec![egui::Event::Text("12:00:00".to_string())]);
+        assert_eq!(frame(enter()), (true, None), "it asks");
+        for _ in 0..3 {
+            assert_eq!(frame(enter()), (true, None), "the key held down");
+        }
+        frame(let_go());
+        assert_eq!(frame(key(egui::Key::ArrowRight, true)), (true, None));
+        assert_eq!(frame(enter()), (false, Some(1)), "the one marked");
+        frame(let_go());
+        // The next question starts afresh.
+        frame(Vec::new());
+        assert_eq!(frame(enter()), (true, None));
+        frame(let_go());
+        assert_eq!(frame(enter()), (false, Some(0)));
+    }
+
+    /// Why a change was refused comes into view with Apply, each time one is, and the window can
+    /// be scrolled away from it after (issue 394).
+    #[test]
+    fn why_apply_was_refused_comes_into_view() {
+        let failures = serde_json::json!([{ "name": "Tool", "availability": 0.95, "repair_time": { "constant": "00:01:00" } }]);
+        let values = vec![not_set("distribution"), not_set("detour"), AttributeView { attribute: "failures".to_string(), value: Some(failures), from: ValueFrom::Instance }];
+        let mut fields = Fields::new(values, Group::Routing);
+        fields.folds.toggle(Group::Failures);
+        fields.refuses = Some("no such successor ".repeat(20));
+        // To the top, then on until Apply is the last thing in sight.
+        fields.scroll(2000.0);
+        fields.click(fields.at("Weighted"));
+        for _ in 0..100 {
+            if fields.sees("Apply") {
+                break;
+            }
+            fields.scroll(-5.0);
+        }
+        assert!(fields.at("Apply").y > HEIGHT - 30.0, "Apply is at the lower edge: {:?}", fields.at("Apply"));
+        for time in 0..2 {
+            fields.click(fields.at("Apply"));
+            fields.settle();
+            assert!(fields.sees("no such successor") && fields.sees("Apply"), "the {time}th time: {:?}", fields.drawn);
+            fields.scroll(80.0);
+            assert!(!fields.sees("no such successor"), "scrolled away, it isn't brought back: {:?}", fields.drawn);
+        }
+    }
+
+    /// What waits for Apply stays when another attribute changes, and a change to its own
+    /// replaces it and says so until something is typed there again.
+    #[test]
+    fn a_change_in_the_file_that_replaces_what_was_typed_says_so() {
+        let time = AttributeView { attribute: "process_time".to_string(), value: Some(serde_json::json!("00:00:45")), from: ValueFrom::Instance };
+        let mut fields = Fields::new(vec![time, not_set("capacity")], Group::Work);
+        fields.type_over("00:00:45", "0:50");
+        fields.set("capacity", serde_json::json!(3));
+        fields.settle();
+        assert!(fields.sees("0:50") && !fields.sees("The model file changed"), "{:?}", fields.drawn);
+        fields.set("process_time", serde_json::json!("00:01:10"));
+        fields.settle();
+        assert!(fields.sees("00:01:10") && fields.sees("The model file changed, which replaced what you typed here: 0:50"), "{:?}", fields.drawn);
+        fields.type_over("00:01:10", "0:55");
+        assert!(!fields.sees("The model file changed"), "{:?}", fields.drawn);
+        // Applying it is no surprise.
+        fields.click(fields.at("Apply"));
+        assert_eq!(fields.saved.len(), 1);
+        assert!(fields.sees("0:55") && !fields.sees("The model file changed"), "{:?}", fields.drawn);
     }
 
     #[test]

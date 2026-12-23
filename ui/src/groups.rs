@@ -174,6 +174,8 @@ pub struct Folds {
     current: Option<Group>,
     /// The group whose header takes the keyboard when next drawn, after a step.
     focus: Option<Group>,
+    /// The attributes that have had something to apply since the window opened.
+    applies: HashSet<String>,
 }
 
 impl Folds {
@@ -218,6 +220,25 @@ impl Folds {
         self.open(next);
         self.focus = Some(next);
         Some(next)
+    }
+
+    /// The same groups open for other objects, with nothing applied yet.
+    pub fn for_others(&self) -> Folds {
+        Folds { applies: HashSet::new(), ..self.clone() }
+    }
+
+    /// Notes that `attribute` has something to apply, so its Apply shows from now on.
+    pub fn show_apply(&mut self, attribute: &str) {
+        if !self.applies.contains(attribute) {
+            self.applies.insert(attribute.to_string());
+        }
+    }
+
+    /// Whether `attribute`'s Apply shows, greyed out while nothing waits. Leaving a field applies
+    /// it, and an Apply that went then would move every button near it under the pointer, so the
+    /// next click would land on another (issue 389).
+    pub fn shows_apply(&self, attribute: &str) -> bool {
+        self.applies.contains(attribute)
     }
 
     /// Whether `group`'s header is to take the keyboard now, which it is once.

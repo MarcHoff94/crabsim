@@ -273,6 +273,49 @@ mod through_the_catalogue {
         assert!(workspace.code_text(&missing).is_err());
     }
 
+    /// A module in `code/`, which crabsim reads in as a library, shows in the code window like the
+    /// model's own, and once the model has a draft of the library the draft's file is the one read,
+    /// watched and opened in the user's editor (issue 391).
+    #[test]
+    fn a_librarys_code_is_read_and_its_file_found_in_a_draft_too() {
+        let folder = folder("library");
+        let root = &folder.0;
+        let source = "// How the gate chooses\n";
+        std::fs::create_dir_all(root.join("code/routing/src")).unwrap();
+        std::fs::write(root.join("code/routing/Cargo.toml"), "[package]\nname = \"routing\"\n").unwrap();
+        std::fs::write(root.join("code/routing/src/lib.rs"), source).unwrap();
+        let every_nth = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../code-examples/routing/every-nth.json")).unwrap();
+        let settings = |source| {
+            let mut settings = Settings::new(root, source);
+            settings.home = Some(root.join("home"));
+            settings
+        };
+        Catalogue::open(settings(Source::Cli)).unwrap().call("write_model", json!({ "path": "every-nth.json", "text": every_nth })).unwrap();
+        // As a folder from before libraries: its shared modules aren't read in yet.
+        std::fs::remove_file(root.join(".crabsim/libraries-read-in")).unwrap();
+        let mut workspace = Workspace::open_with(settings(Source::Ui));
+        assert!(workspace.open_model("every-nth.json"), "{:?}", workspace.take_unread());
+        let of_library = |workspace: &Workspace| {
+            let listed = workspace.code_listing().unwrap();
+            listed.iter().find(|module| module.module == "routing" && module.version == Some(1)).unwrap_or_else(|| panic!("{listed:?}")).key("src/lib.rs")
+        };
+        let key = of_library(&workspace);
+        assert_eq!(workspace.code_text(&key).as_deref(), Ok(source));
+        let installed = workspace.code_path(&key).unwrap();
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), source);
+
+        let changed = "// How the gate chooses, in this model\n";
+        let catalogue = workspace.catalogue().unwrap();
+        catalogue.call("edit_code", json!({ "path": "every-nth.json", "module": "routing", "file": "src/lib.rs", "library": "routing", "edits": [{ "old": source, "new": changed }] })).unwrap();
+        assert!(workspace.open_model("every-nth.json"), "{:?}", workspace.take_unread());
+        assert_eq!(workspace.drafts().into_iter().collect::<Vec<_>>(), ["routing"]);
+        let key = of_library(&workspace);
+        assert_eq!(workspace.code_text(&key).as_deref(), Ok(changed));
+        let draft = workspace.code_path(&key).unwrap();
+        assert_ne!(draft, installed);
+        assert_eq!(std::fs::read_to_string(&draft).unwrap(), changed);
+    }
+
     #[test]
     fn the_code_stamp_changes_when_a_source_file_is_added() {
         let folder = folder("stamp");

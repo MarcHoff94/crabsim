@@ -1435,6 +1435,62 @@ impl Form {
         }
     }
 
+    /// Takes over what was `typed` into this attribute's fields and waits to be applied, its value
+    /// in the model file having stayed `value`, keeping what these fields offer to choose from.
+    pub fn keep_typed(&mut self, typed: Form, value: Option<&Value>) {
+        if typed.matches(value) {
+            // A path's short form that can't be read, and a name typed to add to an exit's list,
+            // are in their fields still, though nothing waits to be applied.
+            if let (Some(path), Some(typed)) = (self.path.as_mut(), typed.path) {
+                (path.text, path.text_problem) = (typed.text, typed.text_problem);
+            }
+            if let (Some(exits), Some(typed)) = (self.exits.as_mut(), typed.exits) {
+                exits.typed = typed.typed;
+            }
+            return;
+        }
+        // An object given a class of another kind has other states to note.
+        if self.attribute == "state_notes" && !self.parts.iter().map(|part| part.label).eq(typed.parts.iter().map(|part| part.label)) {
+            return;
+        }
+        let fresh = std::mem::replace(self, typed);
+        self.choices = fresh.choices;
+        self.choice_labels = fresh.choice_labels;
+        if let (Some(hook), Some(fresh)) = (self.hook.as_mut(), &fresh.hook) {
+            hook.declare(&fresh.functions, &fresh.objects);
+        }
+        if let (Some(choice), Some(fresh)) = (self.distribution.as_mut(), fresh.distribution) {
+            if let Some(code) = choice.code.as_mut() {
+                code.declare(&fresh.functions, &fresh.objects);
+            }
+            choice.functions = fresh.functions;
+            choice.objects = fresh.objects;
+            // The Drains to tick are the model's now, each ticked as it was.
+            let ticked = std::mem::take(&mut choice.drains);
+            choice.drains = fresh.drains;
+            for (name, on) in ticked {
+                match choice.drains.iter_mut().find(|(drain, _)| *drain == name) {
+                    Some(drain) => drain.1 = on,
+                    None if on => choice.drains.push((name, on)),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// What is typed into the fields in a few words, or as much of it as was typed where it can't
+    /// be read.
+    pub fn typed_words(&self) -> String {
+        match self.value() {
+            Ok(value) => summary(&value),
+            Err(_) => {
+                let rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref()));
+                let parts = self.parts.iter().map(|part| &part.text);
+                rules.chain(parts).flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", ")
+            }
+        }
+    }
+
     /// Whether the fields hold what `value` would give, so nothing waits to be applied.
     pub fn matches(&self, value: Option<&Value>) -> bool {
         // A path matches by its rows: the short form typed and not read yet changes nothing.

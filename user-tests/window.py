@@ -125,7 +125,13 @@ class Window:
         xdotool("click", "--repeat", abs(notches), "--delay", 60, 5 if notches > 0 else 4)
 
     def type(self, text):
-        xdotool("type", "--delay", 40, "--", text)
+        # A line break is pressed as Enter: typed, it arrives as a key the window doesn't know.
+        for at, line in enumerate(text.split("\n")):
+            if at > 0:
+                xdotool("key", "Return")
+                time.sleep(0.05)
+            if line:
+                xdotool("type", "--delay", 40, "--", line)
 
     def press(self, keys):
         *held, key = keys.split("+") if len(keys) > 1 and not keys.endswith("+") else [keys]

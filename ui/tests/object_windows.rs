@@ -154,20 +154,113 @@ fn a_window_reads_its_own_instances_values_once_until_told_to_forget_them() {
     assert!(mill.forms.contains_key("process_time"));
 }
 
+/// A failure profile added and not applied stays when another attribute of the same object is
+/// applied, which makes the window read every value again (issue 390).
+#[test]
+fn a_failure_profile_not_applied_stays_until_the_failures_themselves_change() {
+    let folder = Folder::new();
+    let mut workspace = open(&folder);
+    let mut mill = Inspector::new(12);
+    mill.read(&workspace, "Mill", "Station");
+    let names = |window: &Inspector| window.forms["failures"].profiles.as_ref().unwrap().iter().map(|profile| profile.name.clone()).collect::<Vec<_>>();
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    mill.forms.get_mut("failures").unwrap().profiles.as_mut().unwrap()[0].form.parts[0].text = "90".to_string();
+
+    let again = |workspace: &mut Workspace, window: &mut Inspector| {
+        assert!(workspace.open_model("line.json"));
+        window.forget_values();
+        window.read(workspace, "Mill", "Station");
+    };
+    workspace.set_attribute("Mill", "process_time", json!("0:50"), false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!(mill.forms["process_time"].parts[0].text, "00:00:50", "what was applied shows as saved");
+    assert_eq!(names(&mill), ["Failures"]);
+    let typed = mill.forms["failures"].value().unwrap();
+    assert_eq!(typed[0]["availability"], json!(0.9), "with what was typed in it");
+
+    // Applied, it is the file's, and nothing waits.
+    workspace.set_attribute("Mill", "failures", typed, false).unwrap();
+    again(&mut workspace, &mut mill);
+    let failures = |window: &Inspector| window.attributes.as_ref().unwrap().as_ref().unwrap().iter().find(|view| view.attribute == "failures").unwrap().value.clone();
+    assert!(mill.forms["failures"].matches(failures(&mill).as_ref()));
+
+    // Changed in the file while another waits, the file's show.
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    assert_eq!(names(&mill), ["Failures", "Failures 2"]);
+    workspace.restore("Mill", "failures", false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!(names(&mill), Vec::<String>::new());
+
+    // Another model's object with the same stream isn't given them.
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    let view = ViewState::new(workspace.description());
+    let mut windows = Inspectors::default();
+    windows.open(12);
+    windows.follow(&view);
+    let window = windows.get_mut(12).unwrap();
+    window.read(&workspace, "Mill", "Station");
+    window.forms.get_mut("failures").unwrap().add_profile();
+    windows.forget_everything_typed();
+    let window = windows.get_mut(12).unwrap();
+    window.read(&workspace, "Mill", "Station");
+    assert_eq!(names(window), Vec::<String>::new());
+}
+
+/// What was typed for any attribute and not applied stays when another changes, and gives way to a
+/// change of its own value, which is noted unless the window made it.
+#[test]
+fn what_was_typed_and_not_applied_stays_until_its_own_value_changes() {
+    let folder = Folder::new();
+    let mut workspace = open(&folder);
+    let mut mill = Inspector::new(12);
+    mill.read(&workspace, "Mill", "Station");
+    let again = |workspace: &mut Workspace, window: &mut Inspector| {
+        assert!(workspace.open_model("line.json"));
+        window.forget_values();
+        window.read(workspace, "Mill", "Station");
+    };
+    let time = |window: &Inspector| window.forms["process_time"].parts[0].text.clone();
+    mill.forms.get_mut("process_time").unwrap().parts[0].text = "0:50".to_string();
+    let rule = "when class = Part then Press";
+    let distribution = |window: &mut Inspector| window.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules.clone();
+    mill.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules = Some(rule.to_string());
+
+    workspace.set_attribute("Mill", "capacity", json!(2), false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!((time(&mill).as_str(), distribution(&mut mill).as_deref()), ("0:50", Some(rule)), "both wait still");
+    assert_eq!((mill.unapplied.replaced("process_time"), mill.unapplied.replaced("distribution")), (None, None));
+
+    // Someone else gives the process time another value.
+    workspace.set_attribute("Mill", "process_time", json!("0:55"), false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!((time(&mill).as_str(), distribution(&mut mill).as_deref()), ("00:00:55", Some(rule)));
+    assert_eq!((mill.unapplied.replaced("process_time"), mill.unapplied.replaced("distribution")), (Some("0:50"), None));
+
+    // Applied from the window, it shows as the file writes it, and nothing is said.
+    mill.unapplied.typed_again("process_time");
+    mill.forms.get_mut("process_time").unwrap().parts[0].text = "1:05".to_string();
+    workspace.set_attribute("Mill", "process_time", json!("1:05"), false).unwrap();
+    mill.applied(&AttributeChange::Set("process_time".to_string(), json!("1:05")));
+    again(&mut workspace, &mut mill);
+    assert_eq!(time(&mill), "00:01:05");
+    assert_eq!(mill.unapplied.replaced("process_time"), None);
+    assert_eq!(distribution(&mut mill).as_deref(), Some(rule));
+}
+
 #[test]
 fn a_refusal_stays_with_the_window_that_asked() {
     let mut mill = Inspector::new(12);
     let press = Inspector::new(13);
     let change = AttributeChange::Set("process_time".to_string(), json!("0:20"));
     mill.refuse(&change, Refusal::NotEditor("an agent holds it".to_string()));
-    let (attribute, _, again) = mill.refused.as_ref().unwrap();
-    assert_eq!(attribute, "process_time");
-    assert_eq!(again.as_ref(), Some(&change), "an agent holds the file, so the change can be made anyway");
+    let refused = mill.refused.as_ref().unwrap();
+    assert_eq!(refused.attribute, "process_time");
+    assert_eq!(refused.again.as_ref(), Some(&change), "an agent holds the file, so the change can be made anyway");
     assert!(press.refused.is_none(), "the other window knows nothing of it");
 
     let mut other = Inspector::new(14);
     other.refuse(&change, Refusal::Invalid("not a time".to_string()));
-    assert!(other.refused.as_ref().unwrap().2.is_none(), "an invalid value can't be made anyway");
+    assert!(other.refused.as_ref().unwrap().again.is_none(), "an invalid value can't be made anyway");
     other.forget_values();
     assert!(other.refused.is_none());
 }

@@ -30,7 +30,85 @@ impl AttributeChange {
 
 /// The last change refused for an attribute: which, why, and the change to make anyway when an
 /// agent holds the file.
-pub type Refused = (String, Refusal, Option<AttributeChange>);
+#[derive(Debug, Clone)]
+pub struct Refused {
+    pub attribute: String,
+    pub why: Refusal,
+    pub again: Option<AttributeChange>,
+    /// Whether it has been brought into view, which it is once, since it is drawn under its
+    /// attribute's Apply and that can be the last thing in sight (issue 394).
+    pub shown: bool,
+}
+
+impl Refused {
+    pub fn new(change: &AttributeChange, why: Refusal) -> Refused {
+        let again = matches!(why, Refusal::NotEditor(_)).then(|| change.clone());
+        Refused { attribute: change.attribute().to_string(), why, again, shown: false }
+    }
+}
+
+/// What was typed into a window's fields and not applied yet, held while its values are read
+/// again, as after another of its attributes was applied (issue 390), and what a change in the
+/// model file replaced of it.
+#[derive(Debug, Default)]
+pub struct Unapplied {
+    /// The forms as they were, with the values they were made for.
+    held: Option<(Vec<AttributeView>, HashMap<String, Form>)>,
+    /// The attribute this window changed itself, whose value replaces what was typed as asked.
+    applied: Option<String>,
+    /// What was typed for an attribute and replaced, in a few words, to say so at its fields.
+    replaced: HashMap<String, String>,
+}
+
+impl Unapplied {
+    /// Holds the `forms` as they are, with the `values` they were made for.
+    pub fn hold(&mut self, values: Vec<AttributeView>, forms: HashMap<String, Form>) {
+        self.held = Some((values, forms));
+    }
+
+    /// Notes that this window changed an attribute in the model file, or one row of its observer
+    /// as `on_change.<attribute>`, so its new value is no surprise.
+    pub fn applied(&mut self, attribute: &str) {
+        self.applied = Some(attribute.to_string());
+    }
+
+    /// Puts what waited to be applied back into `forms`, made afresh for `values`, where the
+    /// model file still has the value it was typed over. A value that changed since shows as it
+    /// is now, and what was typed over it is noted unless this window changed it. An observer's
+    /// rows are each kept on their own.
+    pub fn give_back(&mut self, values: &[AttributeView], forms: &mut HashMap<String, Form>) {
+        let Some((before, mut typed)) = self.held.take() else { return };
+        let applied = self.applied.take();
+        for view in values {
+            let (Some(form), Some(mut typed)) = (forms.get_mut(&view.attribute), typed.remove(&view.attribute)) else { continue };
+            let Some(before) = before.iter().find(|before| before.attribute == view.attribute) else { continue };
+            if let (Some(table), Some(typed)) = (form.observer.as_mut(), typed.observer.take()) {
+                let row = applied.as_deref().and_then(|applied| applied.strip_prefix("on_change."));
+                let lost = table.keep_typed(typed, row);
+                if !lost.is_empty() {
+                    self.replaced.insert(view.attribute.clone(), lost.join("; "));
+                }
+            } else if before.value == view.value {
+                form.keep_typed(typed, view.value.as_ref());
+            } else if applied.as_deref() == Some(view.attribute.as_str()) {
+                self.replaced.remove(&view.attribute);
+            } else if !typed.matches(before.value.as_ref()) && !typed.matches(view.value.as_ref()) {
+                self.replaced.insert(view.attribute.clone(), typed.typed_words());
+            }
+        }
+    }
+
+    /// What was typed for `attribute` and replaced by a change in the model file, in a few words,
+    /// until something is typed there again.
+    pub fn replaced(&self, attribute: &str) -> Option<&str> {
+        self.replaced.get(attribute).map(String::as_str)
+    }
+
+    /// Lets go of what was replaced for `attribute`, as when something is typed there again.
+    pub fn typed_again(&mut self, attribute: &str) {
+        self.replaced.remove(attribute);
+    }
+}
 
 /// The parts of an object window, in the order they are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +184,8 @@ pub struct Inspector {
     pub attributes: Option<Result<Vec<AttributeView>, String>>,
     /// The fields for each attribute, by attribute.
     pub forms: HashMap<String, Form>,
+    /// Failure profiles not applied when the values were last forgotten.
+    pub unapplied: Unapplied,
     /// The last change this window asked for that was refused.
     pub refused: Option<Refused>,
     /// Sections the user opened or closed, which stay so.
@@ -130,6 +210,7 @@ impl Inspector {
             name_text: (String::new(), String::new()),
             attributes: None,
             forms: HashMap::new(),
+            unapplied: Unapplied::default(),
             refused: None,
             chosen: HashMap::new(),
             placed: false,
@@ -172,8 +253,9 @@ impl Inspector {
         self.chosen.insert(section, true);
     }
 
-    /// Reads the instance's attributes and makes a form for each, when not read yet. `None` for
-    /// `attributes` after anything changed the model makes this read them again.
+    /// Reads the instance's attributes and makes a form for each, when not read yet, keeping
+    /// failure profiles not applied. `None` for `attributes` after anything changed the model makes
+    /// this read them again.
     pub fn read(&mut self, workspace: &Workspace, name: &str, built_in: &str) {
         if self.attributes.is_some() {
             return;
@@ -189,15 +271,19 @@ impl Inspector {
             if let Some(class) = workspace.class_of(name) {
                 workspace.observe(&mut self.forms, serde_json::json!({ "instance": name }), class);
             }
+            self.unapplied.give_back(attributes, &mut self.forms);
         }
         self.attributes = Some(read);
         self.refused = None;
     }
 
-    /// Makes the window read its values again, such as after the model changed.
+    /// Makes the window read its values again, such as after the model changed. What was typed
+    /// and not applied is held until then.
     pub fn forget_values(&mut self) {
-        self.attributes = None;
-        self.forms.clear();
+        let forms = std::mem::take(&mut self.forms);
+        if let Some(Ok(attributes)) = self.attributes.take() {
+            self.unapplied.hold(attributes, forms);
+        }
         self.refused = None;
     }
 
@@ -211,8 +297,13 @@ impl Inspector {
 
     /// Notes a change refused, to show at its field.
     pub fn refuse(&mut self, change: &AttributeChange, refusal: Refusal) {
-        let again = matches!(refusal, Refusal::NotEditor(_)).then(|| change.clone());
-        self.refused = Some((change.attribute().to_string(), refusal, again));
+        self.refused = Some(Refused::new(change, refusal));
+    }
+
+    /// Notes a change made, which nothing is refused about any more.
+    pub fn applied(&mut self, change: &AttributeChange) {
+        self.refused = None;
+        self.unapplied.applied(change.attribute());
     }
 }
 
@@ -289,6 +380,14 @@ impl Inspectors {
         }
     }
 
+    /// Every window reads its values afresh, letting go of what was typed, as when another model
+    /// opens, whose objects can have the same streams.
+    pub fn forget_everything_typed(&mut self) {
+        for window in &mut self.windows {
+            window.forget_values();
+            window.unapplied = Unapplied::default();
+        }
+    }
 }
 
 /// How far each place a window opens at lies down and to the left of the one before, in logical

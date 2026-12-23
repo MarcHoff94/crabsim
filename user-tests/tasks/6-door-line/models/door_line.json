@@ -1,0 +1,240 @@
+{
+  "format_version": 3,
+  "description": "Door line, six stations in a row with room for five doors between them.",
+  "classes": [
+    {
+      "name": "Line station",
+      "parent": "Station",
+      "attributes": {
+        "description": "A station of the door line. It breaks down now and then, as measured last year.",
+        "failures": [
+          {
+            "name": "Breakdowns",
+            "availability": 0.95,
+            "repair_time": {
+              "erlang": {
+                "mean": "00:08:00",
+                "k": 2
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "instances": [
+    {
+      "name": "Material",
+      "class": "Source",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "attributes": {}
+    },
+    {
+      "name": "Cut frame",
+      "class": "Line station",
+      "position": {
+        "x": 5,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:52"
+      }
+    },
+    {
+      "name": "Between 1 and 2",
+      "class": "Buffer",
+      "position": {
+        "x": 10,
+        "y": 0
+      },
+      "attributes": {
+        "capacity": 5
+      }
+    },
+    {
+      "name": "Weld frame",
+      "class": "Line station",
+      "position": {
+        "x": 15,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:54"
+      }
+    },
+    {
+      "name": "Between 2 and 3",
+      "class": "Buffer",
+      "position": {
+        "x": 20,
+        "y": 0
+      },
+      "attributes": {
+        "capacity": 5
+      }
+    },
+    {
+      "name": "Fit glass",
+      "class": "Line station",
+      "position": {
+        "x": 25,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:55"
+      }
+    },
+    {
+      "name": "Between 3 and 4",
+      "class": "Buffer",
+      "position": {
+        "x": 30,
+        "y": 0
+      },
+      "attributes": {
+        "capacity": 5
+      }
+    },
+    {
+      "name": "Fit lock",
+      "class": "Line station",
+      "position": {
+        "x": 35,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:50"
+      }
+    },
+    {
+      "name": "Between 4 and 5",
+      "class": "Buffer",
+      "position": {
+        "x": 40,
+        "y": 0
+      },
+      "attributes": {
+        "capacity": 5
+      }
+    },
+    {
+      "name": "Hang door",
+      "class": "Line station",
+      "position": {
+        "x": 45,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:55"
+      }
+    },
+    {
+      "name": "Between 5 and 6",
+      "class": "Buffer",
+      "position": {
+        "x": 50,
+        "y": 0
+      },
+      "attributes": {
+        "capacity": 5
+      }
+    },
+    {
+      "name": "Final check",
+      "class": "Line station",
+      "position": {
+        "x": 55,
+        "y": 0
+      },
+      "attributes": {
+        "process_time": "00:00:48"
+      }
+    },
+    {
+      "name": "Finished doors",
+      "class": "Drain",
+      "position": {
+        "x": 60,
+        "y": 0
+      },
+      "attributes": {}
+    }
+  ],
+  "connections": [
+    {
+      "from": "Material",
+      "to": "Cut frame",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Cut frame",
+      "to": "Between 1 and 2",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Between 1 and 2",
+      "to": "Weld frame",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Weld frame",
+      "to": "Between 2 and 3",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Between 2 and 3",
+      "to": "Fit glass",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Fit glass",
+      "to": "Between 3 and 4",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Between 3 and 4",
+      "to": "Fit lock",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Fit lock",
+      "to": "Between 4 and 5",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Between 4 and 5",
+      "to": "Hang door",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Hang door",
+      "to": "Between 5 and 6",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Between 5 and 6",
+      "to": "Final check",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "Final check",
+      "to": "Finished doors",
+      "exit": 1,
+      "entrance": 1
+    }
+  ]
+}

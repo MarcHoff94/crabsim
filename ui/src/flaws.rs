@@ -29,6 +29,8 @@ pub struct Issue {
     pub line: Option<String>,
     /// The request it's about, by id.
     pub request: Option<String>,
+    /// The scenario it's about, by name.
+    pub scenario: Option<String>,
 }
 
 impl Issue {
@@ -52,6 +54,7 @@ impl Issue {
                 }
             }
             Some("expectations") => issue.line = name.map(str::to_string),
+            Some("scenarios") => issue.scenario = model.scenarios.get(index).map(|scenario| scenario.name.clone()),
             Some("requests") => issue.request = name.map(str::to_string),
             _ => {}
         }
@@ -65,6 +68,11 @@ impl Issue {
         let list = parts.next()?;
         parts.next()?;
         (matches!(list, "instances" | "classes") && parts.next()? == "attributes").then(|| parts.next())?.map(|name| name.replace("~1", "/").replace("~0", "~"))
+    }
+
+    /// Whether it keeps a scenario, the model's or a request's, from running rather than the model.
+    pub fn of_a_scenario(&self) -> bool {
+        self.scenario.is_some() || (self.request.is_some() && self.pointer.contains("/scenarios/"))
     }
 
     /// What it says, with the name of what it's about before it.

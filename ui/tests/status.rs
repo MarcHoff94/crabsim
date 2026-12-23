@@ -1,24 +1,31 @@
-//! The Status window's logic (ADR 0030, spec issue 172, PR 4): where the open model stands,
-//! opening a model verifying it, the user answering an agent's requests while the agent holds the
-//! file, changing and removing drafts past its claim, the user's own lines, stage settings, removing
-//! requests, and the next step and agreed lines as the window words and groups them. An agent is
+//! The logic of What the model must do (ADR 0030, ADR 0043, spec issue 386): where the open model
+//! stands, opening a model running the scenarios that run by themselves, the user answering an
+//! agent's requests while the agent holds the file, changing and removing drafts past its claim,
+//! the user's own expectations and scenarios, running scenarios, removing requests, and the next
+//! step and the scenarios' blocks as the window words and groups them. An agent is
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::status::{check_line, line_parts, CheckGiven, CheckSettings, LineChecks, LineEdit, NextButton, Row, SettingsEdit, Status, StatusTab};
+use crabsim_ui::scenarios::ScenarioEdit;
+use crabsim_ui::status::{check_line, line_key, line_parts, CheckSettings, LineChecks, LineEdit, NextButton, Row, RowPlace, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Source every 10 s and a Press of 8 s, working 80% of the time.
-const LINE: &str = r#"{"format_version":3,"instances":[
+const LINE: &str = r#"{"format_version":4,"instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},
   {"name":"Press","class":"Station","position":{"x":3,"y":0},"attributes":{"process_time":"8"}},
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
   {"from":"In","to":"Press","exit":1,"entrance":1},
   {"from":"Press","to":"Out","exit":1,"entrance":1}],
-  "expectations":[{"id":"busy","text":"Press.working_share since start >= 70%"}]}"#;
+  "scenarios":[
+  {"name":"Without breakdowns","changes":[{"all":true,"attribute":"breakdowns","value":"off"}]},
+  {"name":"With breakdowns","length":"8h","observations":3}],
+  "expectations":[{"id":"busy","text":"Press.working_share since start >= 70%","scenarios":["Without breakdowns"]}]}"#;
+const WITHOUT: &str = "Without breakdowns";
+const WITH: &str = "With breakdowns";
 
 struct Folder(PathBuf);
 
@@ -41,27 +48,32 @@ impl Drop for Folder {
 }
 
 #[test]
-fn opening_a_model_verifies_it_and_the_status_says_where_it_stands() {
+fn opening_a_model_runs_what_runs_by_itself_and_the_status_says_where_it_stands() {
     let folder = Folder::new("open");
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     let status = workspace.status().unwrap();
-    assert_eq!(status.stage, "verified", "{status:#?}");
-    assert!(status.verification.current);
-    let busy = &status.expectations[0];
-    assert_eq!((busy.verdict.as_deref(), busy.verdict_text().as_str()), (Some("met"), "met"));
-    assert!(status.next.starts_with("validate `line.json`"), "{}", status.next);
-    // Opened again as it is, it isn't checked again.
+    assert_eq!(status.summary, "1 of 1 scenario met", "{status:#?}");
+    let [without, with] = &status.scenarios[..] else { panic!("two scenarios: {status:#?}") };
+    assert!(without.current && without.is_met() && without.judges);
+    assert_eq!(without.verdict_text(), ("met".to_string(), Tone::Met));
+    assert_eq!(without.settings.as_ref().unwrap().words(), "1 day, 1 run", "nothing is random in it");
+    assert_eq!((with.run.clone(), with.verdict_text().0.as_str()), (None, "no expectations yet"), "nothing counts in it, so nothing ran it");
+    assert_eq!(with.settings.as_ref().unwrap().words(), "8 h, average of 3 runs");
+    assert_eq!(status.runnable(), [WITHOUT]);
+    let inside = status.expectations[0].inside(WITHOUT).unwrap();
+    assert_eq!((inside.verdict_text(), inside.run.as_deref()), (("met".to_string(), Tone::Met), Some("run-1")));
+    // Opened again as it is, it isn't run again.
     assert!(workspace.open_model("line.json"));
     assert!(!workspace.status().unwrap().checking());
-    let given = workspace.check_stage("verification").unwrap();
-    assert_eq!(given, CheckGiven { runs: vec!["run-1".to_string()], started: false }, "the same check");
-    // Verify pressed again says so, rather than that it is checking (issue 381).
+    let given = workspace.run_scenarios(&[WITHOUT.to_string()]).unwrap();
+    assert_eq!(given, RunGiven { runs: vec![(WITHOUT.to_string(), "run-1".to_string())], started: Vec::new() }, "the same check");
+    // Run pressed again says so, rather than that it is running (issue 381).
     let mut tab = StatusTab::new();
-    tab.check_given("verification", given);
+    tab.run_given(&given, Some(&status));
     tab.follow_check(&status);
-    assert_eq!(tab.note(), Some("Verification was checked by run-1 already, and nothing has changed since"));
+    assert_eq!(tab.note(), Some("\"Without breakdowns\" was run already as it is, by run-1"));
 }
 
 #[test]
@@ -70,9 +82,9 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "proposing" })).unwrap();
-    agent.call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] })).unwrap();
+    agent.call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h", "scenarios": ["Without breakdowns"] }] })).unwrap();
     agent
-        .call("add_request", json!({ "path": "line.json", "reason": "the press could wear", "drafts": [{ "id": "wear", "text": "Press.failed_share since start <= 5%" }, { "removes": "busy" }] }))
+        .call("add_request", json!({ "path": "line.json", "reason": "the press could wear", "drafts": [{ "id": "wear", "text": "Press.failed_share since start <= 5%", "scenarios": ["With breakdowns"] }, { "removes": "busy" }] }))
         .unwrap();
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
@@ -82,12 +94,12 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     assert_eq!(status.requests[0].origin(), "\"ship 300 an hour\"");
     assert_eq!(status.requests[1].origin(), "test-harness's own suggestion: the press could wear");
     assert_eq!((status.requests[1].removes.clone(), status.requests[0].state_text()), (vec!["busy".to_string()], "waiting for your answer".to_string()));
-    assert_eq!(status.requests[0].drafts[0].verdict.as_deref(), Some("met"), "opening it verified the drafts too");
+    assert_eq!(status.requests[0].drafts[0].inside(WITHOUT).unwrap().verdict.as_deref(), Some("met"), "opening it ran the drafts too");
     assert_eq!(status.unrequested().iter().map(|expectation| expectation.id.as_str()).collect::<Vec<_>>(), ["busy"], "the user's own");
     // Accepting isn't a change to the model: the check stays current.
     workspace.answer("r1", "accept", None).unwrap();
     let status = workspace.status().unwrap();
-    assert!(status.verification.current && status.stage == "verified", "{status:#?}");
+    assert!(status.scenario(WITHOUT).unwrap().current, "{status:#?}");
     assert_eq!(status.requests[0].state_text(), "accepted, met");
     assert_eq!(status.expectations_of(&status.requests[0]).iter().map(|expectation| expectation.id.as_str()).collect::<Vec<_>>(), ["out"]);
     // Asking for changes says which, and the agent then revises without reading again.
@@ -106,9 +118,8 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     // The answers were the user's, and the agent still holds its claim.
     let editors = workspace.editors().unwrap();
     assert!(editors.files.iter().any(|file| file.path == "line.json" && file.claim.is_some()));
-    // Validation has nothing to check.
-    assert!(!status.has_stage("validation"));
-    assert!(workspace.check_stage("validation").unwrap_err().contains("no validation expectations"));
+    // Nothing agreed counts with breakdowns, so there is nothing to run it for by itself.
+    assert_eq!(status.runnable(), [WITHOUT]);
 }
 
 #[test]
@@ -121,7 +132,7 @@ fn an_expectation_the_model_cant_meet_says_why_before_anything_runs() {
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("fast.json"));
     let status = workspace.status().unwrap();
-    let why = status.expectations[0].cannot_be_met.as_deref().expect("a bound");
+    let why = status.expectations[0].scenarios[0].cannot_be_met.as_deref().expect("a bound");
     assert!(why.contains("360/h"), "{why}");
     assert!(status.next.starts_with("crabsim works out that fast can't be met as the model is"), "{}", status.next);
 }
@@ -143,7 +154,7 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
     let folder = Folder::new("drafts");
     let agent = agent_on(&folder);
     agent
-        .call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }, { "id": "wear", "text": "Press.failed_share since start <= 5%" }] }))
+        .call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h", "scenarios": ["Without breakdowns"] }, { "id": "wear", "text": "Press.failed_share since start <= 5%", "scenarios": ["With breakdowns"] }] }))
         .unwrap();
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
@@ -166,38 +177,57 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
     assert!(editors.files.iter().any(|file| file.path == "line.json" && file.claim.is_some()), "the agent still holds it");
 }
 
-/// The user's own lines and a stage's settings change from the Status window, asking for a
-/// take-over while an agent holds the model, as every other change of the user's does.
+/// The user's own expectations and scenarios change from the window, asking for a take-over while
+/// an agent holds the model, as every other change of the user's does.
 #[test]
-fn the_users_own_lines_and_stage_settings_change_past_an_agent_only_as_a_take_over() {
+fn the_users_own_lines_and_scenarios_change_past_an_agent_only_as_a_take_over() {
     let folder = Folder::new("own-lines");
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
-    let mut line = LineEdit::new();
+    let mut line = LineEdit::new(WITH);
     line.text = "Out.throughput_per_hour since start = 360/h ± 5%".to_string();
-    line.stage = "validation".to_string();
     line.source = "the MES".to_string();
-    line.observations = "3".to_string();
     workspace.add_line(&line, false).unwrap();
     let status = workspace.status().unwrap();
-    let added = status.expectations.iter().find(|expectation| expectation.stage == "validation").expect("added").clone();
-    assert_eq!((added.request.clone(), added.source.as_deref(), added.settings.as_ref().map(|own| own.observations)), (None, Some("the MES"), Some(3)), "{added:#?}");
+    let added = status.expectations.iter().find(|expectation| expectation.inside(WITH).is_some()).expect("added").clone();
+    assert_eq!((added.request.clone(), added.source.as_deref(), added.scenarios.len()), (None, Some("the MES"), 1), "{added:#?}");
     // An agent claims the model: each change asks for a take-over, which then goes through.
     let _agent = agent_on(&folder);
-    let mut changed = LineEdit::of(&added, &status.validation.settings);
+    let mut changed = LineEdit::of(&added, WITH);
     changed.text = "Out.throughput_per_hour since start = 355/h ± 5%".to_string();
-    changed.observations.clear();
+    changed.source.clear();
+    let all = [WITHOUT.to_string(), WITH.to_string()];
+    changed.count_in(WITHOUT, true, &all);
     assert!(matches!(workspace.change_line(&added.id, &changed, false), Err(Refusal::NotEditor(_))));
     workspace.change_line(&added.id, &changed, true).unwrap();
     let status = workspace.status().unwrap();
     let now = status.expectations.iter().find(|expectation| expectation.id == added.id).unwrap();
-    assert_eq!((now.text.as_str(), now.settings.clone()), ("Out.throughput_per_hour since start = 355/h ± 5%", None), "an empty field takes out what it had");
-    let settings = SettingsEdit { length: "8h".to_string(), warm_up: "1h".to_string(), observations: "2".to_string() };
-    assert!(matches!(workspace.set_stage_settings("verification", &settings, false), Err(Refusal::NotEditor(_))));
-    workspace.set_stage_settings("verification", &settings, true).unwrap();
-    assert_eq!(workspace.status().unwrap().verification.settings.words(), "8 h after a 1 h warm-up, 2 observations");
-    let wrong = SettingsEdit { length: "a while".to_string(), ..settings.clone() };
-    assert!(matches!(workspace.set_stage_settings("verification", &wrong, true), Err(Refusal::Invalid(why)) if why.contains("`a while`")));
+    assert_eq!((now.text.as_str(), now.source.clone()), ("Out.throughput_per_hour since start = 355/h ± 5%", None), "an empty field takes out what it had");
+    assert_eq!(now.scenarios.iter().map(|inside| inside.scenario.as_str()).collect::<Vec<_>>(), all, "in the model's order");
+    // A scenario's name and settings, an empty field taking its default.
+    let with = |workspace: &Workspace| workspace.latest().scenarios.iter().find(|scenario| scenario.run.observations.is_some() || scenario.name != WITHOUT).unwrap().clone();
+    let mut edit = ScenarioEdit::of(&with(&workspace), false);
+    assert_eq!((edit.length.as_str(), edit.warm_up.as_str(), edit.observations.as_str()), ("8h", "", "3"));
+    edit.name = "A normal day".to_string();
+    edit.warm_up = "1h".to_string();
+    edit.observations = "2".to_string();
+    assert!(matches!(workspace.change_scenario(WITH, &edit, false), Err(Refusal::NotEditor(_))));
+    workspace.change_scenario(WITH, &edit, true).unwrap();
+    let status = workspace.status().unwrap();
+    assert_eq!(status.scenario("A normal day").unwrap().settings.as_ref().unwrap().words(), "8 h after 1 h warm-up, average of 2 runs");
+    assert!(status.expectations.iter().any(|line| line.id == added.id && line.inside("A normal day").is_some()), "what counts in it follows its name");
+    let wrong = ScenarioEdit { length: "a while".to_string(), ..edit.clone() };
+    assert!(matches!(workspace.change_scenario("A normal day", &wrong, true), Err(Refusal::Invalid(why)) if why.contains("`a while`")));
+    workspace.set_scenario_runs("A normal day", 5, true).unwrap();
+    assert_eq!(workspace.status().unwrap().scenario("A normal day").unwrap().settings.as_ref().unwrap().observations, 5);
+    // One of the user's own, and gone again.
+    let new = ScenarioEdit { name: "A bad month".to_string(), length: "20d".to_string(), ..ScenarioEdit::default() };
+    workspace.add_scenario(&new, true).unwrap();
+    assert_eq!(workspace.status().unwrap().scenarios.len(), 3);
+    workspace.remove_scenario("A bad month", true).unwrap();
+    assert_eq!(workspace.status().unwrap().scenarios.len(), 2);
+    let Err(Refusal::Invalid(why)) = workspace.remove_scenario(WITHOUT, true) else { panic!("busy counts in it alone") };
+    assert!(why.contains("busy"), "{why}");
     assert!(matches!(workspace.remove_line(&added.id, false), Err(Refusal::NotEditor(_))));
     workspace.remove_line(&added.id, true).unwrap();
     assert!(workspace.status().unwrap().expectations.iter().all(|expectation| expectation.id != added.id));
@@ -224,7 +254,7 @@ fn requests_are_removed_and_the_lines_of_one_that_stands_become_the_users_own() 
     let folder = Folder::new("remove-requests");
     let agent = agent_on(&folder);
     let propose = |words: &str, id: &str, text: &str| {
-        agent.call("add_request", json!({ "path": "line.json", "words": words, "drafts": [{ "id": id, "text": text }] })).unwrap();
+        agent.call("add_request", json!({ "path": "line.json", "words": words, "drafts": [{ "id": id, "text": text, "scenarios": [WITHOUT] }] })).unwrap();
     };
     propose("ship", "out", "model.throughput_per_hour since start >= 300/h");
     propose("faster", "fast", "Out.mean_lead_time_s since start <= 1min");
@@ -255,35 +285,43 @@ fn the_next_step_is_worded_for_the_user_with_a_button_when_the_move_is_theirs() 
     assert!(answer.next_words().starts_with("Answer r24: accept"));
     let revise = of(json!({ "kind": "revise", "whose": "agent", "agent": "claude-code", "requests": ["r24"] }));
     assert_eq!((revise.next_words().as_str(), revise.next_button()), ("Waiting for claude-code to revise r24.", None));
-    assert_eq!(of(json!({ "kind": "check", "whose": "anyone", "stage": "validation" })).next_button(), Some(NextButton::Validate));
-    assert_eq!(of(json!({ "kind": "check", "whose": "anyone", "stage": "verification" })).next_button(), Some(NextButton::Verify));
+    let check = of(json!({ "kind": "check", "whose": "anyone", "scenarios": ["A bad month"] }));
+    assert_eq!((check.next_words().as_str(), check.next_button()), ("Run \"A bad month\": it hasn't run as it is now.", Some(NextButton::Run(vec!["A bad month".to_string()]))));
+    assert_eq!(check.next_button().unwrap().label(), "Run \"A bad month\"");
+    let several = of(json!({ "kind": "check", "whose": "anyone", "scenarios": ["A bad month", "With breakdowns"] }));
+    assert_eq!((several.next_words().as_str(), several.next_button().unwrap().label().as_str()), ("Run \"A bad month\" and \"With breakdowns\": they haven't run as they are now.", "Run these 2"));
     let problems = of(json!({ "kind": "fix_problems", "whose": "anyone" }));
     assert_eq!((problems.next_words().as_str(), problems.next_button()), ("Fix the model's 2 problems: they stop it running.", Some(NextButton::ShowProblems)));
     assert_eq!(of(json!({ "kind": "agree", "whose": "anyone" })).next_button(), Some(NextButton::AddLine));
-    let failing = of(json!({ "kind": "change_model", "whose": "anyone", "stage": "verification", "lines": ["busy", "out"] }));
-    assert_eq!((failing.next_words().as_str(), failing.next_button()), ("Change the model until `busy` and `out` are met, or change them if they can't be.", None));
+    let failing = of(json!({ "kind": "change_model", "whose": "anyone", "scenarios": ["With breakdowns"], "lines": ["busy", "out"] }));
+    assert_eq!((failing.next_words().as_str(), failing.next_button()), ("Change the model until `busy` and `out` are met in \"With breakdowns\", or change them if they can't be.", None));
     let drafts = of(json!({ "kind": "drafts_cannot_be_met", "whose": "agent", "agent": "claude-code", "requests": ["r3"], "lines": ["fast"] }));
     assert_eq!(drafts.next_button(), None, "the agent revises it");
+    let more = Status::from_json(&json!({ "scenarios": [{ "name": "With breakdowns", "verdict": "undecided", "current": true, "observations_needed": 40 }], "next_step": { "kind": "observe_more", "whose": "anyone", "scenarios": ["With breakdowns"], "lines": ["busy"] } }));
+    assert_eq!(more.next_words(), "`busy` is undecided in \"With breakdowns\": about 40 runs in all would decide it.");
+    assert_eq!(more.next_button().unwrap().label(), "Run it 40 times");
+    let wrong = Status::from_json(&json!({ "scenarios": [{ "name": "A bad month", "problems": [{ "pointer": "/scenarios/0/changes/0", "message": "nothing is called `M99`" }] }], "next_step": { "kind": "fix_scenario", "whose": "anyone", "scenarios": ["A bad month"] } }));
+    assert_eq!((wrong.next_words().as_str(), wrong.next_button()), ("\"A bad month\" can't run: Nothing is called `M99`. Correct its changed values, or change the model so they fit.", Some(NextButton::Correct("A bad month".to_string()))));
     assert_eq!(of(json!({ "kind": "a_kind_not_known_yet", "whose": "anyone" })).next_words(), "Something else", "crabsim's own sentence");
 }
 
-/// A check's finding, a gridlock, shows under its stage and words the next step.
+/// A check's finding, a gridlock, shows under its scenario and words the next step.
 #[test]
-fn a_gridlock_a_check_found_shows_under_its_stage_and_words_the_next_step() {
+fn a_gridlock_a_check_found_shows_under_its_scenario_and_words_the_next_step() {
     let status = Status::from_json(&json!({
-        "next": "every verification line is met, but …",
-        "next_step": { "kind": "gridlock", "whose": "anyone", "stage": "verification" },
-        "verification": { "passed": true, "findings": [{ "kind": "gridlock", "objects": ["Press A", "Press B"], "says": "gridlock: Press A > Press B > Press A each wait for the next for good" }] }
+        "next": "every expectation is met, but …",
+        "next_step": { "kind": "gridlock", "whose": "anyone", "scenarios": ["With breakdowns"] },
+        "scenarios": [{ "name": "With breakdowns", "findings": [{ "kind": "gridlock", "objects": ["Press A", "Press B"], "says": "gridlock: Press A > Press B > Press A each wait for the next for good" }] }, { "name": "Without breakdowns" }]
     }));
 
-    let findings = &status.check_of("verification").findings;
+    let findings = &status.scenario(WITH).unwrap().findings;
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].objects, ["Press A", "Press B"]);
     assert!(findings[0].says.contains("Press A > Press B"));
-    assert!(status.check_of("validation").findings.is_empty());
+    assert!(status.scenario(WITHOUT).unwrap().findings.is_empty());
     assert_eq!(
         status.next_words(),
-        "Every verification line is met, but its check found `Press A`, `Press B` stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to."
+        "Every expectation is met, but \"With breakdowns\" found `Press A`, `Press B` stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to."
     );
     assert_eq!(status.next_button(), None);
 }
@@ -292,15 +330,15 @@ fn a_gridlock_a_check_found_shows_under_its_stage_and_words_the_next_step() {
 #[test]
 fn a_timer_finding_is_labelled_as_one_and_no_gridlock() {
     let status = Status::from_json(&json!({
-        "next": "every verification line is met, but …",
-        "next_step": { "kind": "gridlock", "whose": "anyone", "stage": "verification" },
-        "verification": { "passed": true, "findings": [
+        "next": "every expectation is met, but …",
+        "next_step": { "kind": "gridlock", "whose": "anyone", "scenarios": ["With breakdowns"] },
+        "scenarios": [{ "name": "With breakdowns", "findings": [
             { "kind": "timer", "function": "lines.poll", "says": "timer: lines.poll was called back 86400 times" },
             { "kind": "gridlock", "objects": ["Press A", "Press B"], "says": "gridlock: Press A > Press B > Press A each wait for the next for good" }
-        ] }
+        ] }]
     }));
 
-    let findings = &status.check_of("verification").findings;
+    let findings = &status.scenario(WITH).unwrap().findings;
     assert_eq!((findings[0].label(), findings[0].is_gridlock(), findings[0].objects.len()), ("Timer:", false, 0));
     assert!(findings[0].hover().unwrap().contains("200"));
     assert_eq!(findings[1].label(), "Gridlock:");
@@ -309,14 +347,14 @@ fn a_timer_finding_is_labelled_as_one_and_no_gridlock() {
     assert_eq!((unknown.label(), unknown.hover()), ("Note:", None));
 }
 
-/// What the model must do, grouped by stage: not met first, then undecided, not checked and met,
+/// A scenario's expectations: not met first, then undecided, not checked and met,
 /// a request's lines all met folded into one row, unfolding when one breaks, and a line's details.
 #[test]
 fn agreed_lines_list_what_is_not_met_first_and_fold_a_requests_lines_all_met() {
     let line = |id: &str, verdict: Option<&str>, request: Option<&str>| {
-        let mut line = json!({ "id": id, "text": format!("{id}.working_share since start >= 1%"), "stage": "verification", "current": true });
+        let mut line = json!({ "id": id, "text": format!("{id}.working_share since start >= 1%"), "scenarios": [{ "scenario": WITHOUT, "current": true }] });
         if let Some(verdict) = verdict {
-            line["verdict"] = json!(verdict);
+            line["scenarios"][0]["verdict"] = json!(verdict);
         }
         if let Some(request) = request {
             line["request"] = json!(request);
@@ -324,37 +362,38 @@ fn agreed_lines_list_what_is_not_met_first_and_fold_a_requests_lines_all_met() {
         line
     };
     let mut lines = vec![line("a", Some("met"), Some("r8")), line("b", Some("not_met"), Some("r2")), line("c", Some("met"), Some("r8")), line("d", None, None), line("e", Some("met"), Some("r8")), line("f", Some("undecided"), Some("r2"))];
-    lines.push(json!({ "id": "g", "text": "x", "stage": "validation", "verdict": "met", "current": true }));
+    lines.push(json!({ "id": "g", "text": "x", "scenarios": [{ "scenario": WITH, "verdict": "met", "current": true }] }));
     let status = Status::from_json(&json!({ "expectations": lines }));
     let ids = |rows: &[Row]| -> Vec<String> {
         rows.iter()
             .map(|row| match row {
-                Row::Line(line) => line.id.clone(),
+                Row::Line(line, _) => line.id.clone(),
                 Row::More { request, more } => format!("{more} more of {request}"),
             })
             .collect()
     };
     let none = std::collections::HashSet::new();
-    assert_eq!(ids(&status.stage_rows("verification", &none)), ["b", "f", "d", "a", "2 more of r8"]);
+    assert_eq!(ids(&status.rows_of(WITHOUT, &none)), ["b", "f", "d", "a", "2 more of r8"]);
     let unfolded: std::collections::HashSet<String> = ["r8".to_string()].into();
-    assert_eq!(ids(&status.stage_rows("verification", &unfolded)), ["b", "f", "d", "a", "c", "e"]);
-    assert_eq!(ids(&status.stage_rows("validation", &none)), ["g"]);
+    assert_eq!(ids(&status.rows_of(WITHOUT, &unfolded)), ["b", "f", "d", "a", "c", "e"]);
+    assert_eq!(ids(&status.rows_of(WITH, &none)), ["g"]);
     // One of r8's breaks: its lines unfold.
     let mut broken = status.clone();
-    broken.expectations[2].verdict = Some("not_met".to_string());
-    assert_eq!(ids(&broken.stage_rows("verification", &none)), ["b", "c", "f", "d", "a", "e"]);
+    broken.expectations[2].scenarios[0].verdict = Some("not_met".to_string());
+    assert_eq!(ids(&broken.rows_of(WITHOUT, &none)), ["b", "c", "f", "d", "a", "e"]);
     // A line's details.
     let detailed = Status::from_json(&json!({ "expectations": [{
-        "id": "rate", "text": "Out.throughput_per_hour since start = 360/h ± 5%", "stage": "validation", "verdict": "met", "current": true,
-        "source": "the MES", "run": "run-7", "ci95": ["355/h", "361/h"], "band": ["342/h", "378/h"]
+        "id": "rate", "text": "Out.throughput_per_hour since start = 360/h ± 5%", "source": "the MES", "band": ["342/h", "378/h"],
+        "scenarios": [{ "scenario": WITH, "verdict": "met", "current": true, "run": "run-7", "ci95": ["355/h", "361/h"] }, { "scenario": "A bad month", "current": false }]
     }] }));
-    let stage = CheckSettings { length: "1d 00:00:00".to_string(), warm_up: "02:00:00".to_string(), observations: 10 };
-    assert_eq!(stage.words(), "a day after a 2 h warm-up, 10 observations");
-    let details = detailed.expectations[0].details(&stage, Some("2026-12-01T10:00:00Z"));
+    let settings = CheckSettings { length: "1d 00:00:00".to_string(), warm_up: "02:00:00".to_string(), observations: 10 };
+    assert_eq!(settings.words(), "1 day after 2 h warm-up, average of 10 runs");
+    let rate = &detailed.expectations[0];
+    let details = rate.details(rate.inside(WITH).unwrap(), Some("2026-12-01T10:00:00Z"));
     assert_eq!(
         details,
         [
-            "Its check runs over a day after a 2 h warm-up, 10 observations, as its stage's do",
+            "Counts in \"A bad month\" too",
             "Source: the MES",
             "Judged by run-7, ended 2026-12-01 10:00 UTC: met",
             "95% interval 355/h to 361/h, against the band 342/h to 378/h"
@@ -369,79 +408,118 @@ fn agreed_lines_list_what_is_not_met_first_and_fold_a_requests_lines_all_met() {
     assert!(line_parts("Pressure.mus now = 1", &names).iter().all(|(_, name)| name.is_none()), "only whole names");
 }
 
-/// A status with validation lines of these settings, each a length in days and observations, or
-/// none for the stage's.
-fn validation_of(lines: &[Option<(u32, u32)>]) -> Status {
-    let settings = |(days, observations): (u32, u32)| json!({ "length": format!("{days}d 00:00:00"), "warm_up": "00:00:00", "observations": observations });
-    let lines: Vec<_> = lines
-        .iter()
-        .enumerate()
-        .map(|(index, own)| {
-            let mut line = json!({ "id": format!("e{index}"), "text": "Out.throughput_per_hour since start >= 48/h", "stage": "validation" });
-            if let Some(own) = own {
-                line["settings"] = settings(*own);
-            }
-            line
-        })
-        .collect();
-    Status::from_json(&json!({ "validation": { "settings": settings((1, 10)) }, "expectations": lines }))
+/// The header counts what is met and says in what the rest stands (drawing 1 of the second round).
+#[test]
+fn the_header_says_how_many_scenarios_are_met_and_how_the_rest_stand() {
+    let line = json!([{ "id": "e", "text": "x", "scenarios": (["a", "b", "c", "d", "e"].map(|name| json!({ "scenario": name }))) }]);
+    let status = Status::from_json(&json!({ "summary": "1 of 5 scenarios met", "expectations": line, "scenarios": [
+        { "name": "a", "verdict": "met", "current": true, "run": "run-1" },
+        { "name": "b", "verdict": "not_met", "current": true, "run": "run-2" },
+        { "name": "c", "current": false },
+        { "name": "d", "verdict": "met", "current": false, "run": "run-3", "summary": "met by run-3, not run since change 4" },
+        { "name": "e", "current": false },
+        { "name": "f", "current": false }
+    ] }));
+    let words: Vec<(String, Tone)> = status.headline();
+    assert_eq!(
+        words,
+        [("1 of 5 scenarios met", Tone::Met), ("1 not met", Tone::Bad), ("2 not run yet", Tone::Note), ("1 not run since a change", Tone::Note)].map(|(words, tone)| (words.to_string(), tone))
+    );
+    let verdict = |name: &str| status.scenario(name).unwrap().verdict_text().0;
+    assert_eq!([verdict("c"), verdict("d"), verdict("f")], ["not run yet", "met before a change", "no expectations yet"]);
+    assert_eq!(status.scenario("d").unwrap().since().unwrap(), "Met by run-3, not run since change 4. Run it to judge it as it is now");
+    assert_eq!(status.scenario("a").unwrap().since(), None);
+    assert_eq!(status.runnable(), ["a", "b", "c", "d", "e"], "nothing counts in f");
 }
 
-/// Issue 384: the user tests' seat line said "a day, 10 observations" though both its lines are
-/// checked over 20 days with 20 observations.
+/// "Too close to tell yet" with the runs that would decide it, unless no number of them would.
 #[test]
-fn a_stage_says_what_its_checks_run_over_not_only_its_own_settings() {
-    let over = |lines: &[Option<(u32, u32)>]| validation_of(lines).checks_over("validation");
-    assert_eq!(over(&[]), "a day, 10 observations");
-    assert_eq!(over(&[None, None]), "a day, 10 observations");
-    assert_eq!(over(&[Some((1, 10)), None]), "a day, 10 observations", "its own, but the same");
-    assert_eq!(over(&[Some((20, 20))]), "20 days, 20 observations, set by its line");
-    assert_eq!(over(&[Some((20, 20)), Some((20, 20))]), "20 days, 20 observations, set by its lines");
-    assert_eq!(over(&[Some((20, 20)), Some((5, 20))]), "each line by settings of its own");
-    assert_eq!(over(&[Some((20, 20)), None]), "a day, 10 observations, and 1 line by settings of its own");
-    assert_eq!(over(&[Some((20, 20)), None, Some((5, 20))]), "a day, 10 observations, and 2 lines by settings of their own");
-    assert!(validation_of(&[Some((20, 20))]).all_have_settings("validation"));
-    assert!(!validation_of(&[Some((20, 20)), None]).all_have_settings("validation"));
-    assert!(!validation_of(&[]).all_have_settings("validation"));
-    // A waiting request's drafts are checked too.
-    let drafted = Status::from_json(&json!({
-        "validation": { "settings": { "length": "1d 00:00:00", "warm_up": "00:00:00", "observations": 10 } },
-        "requests": [{ "id": "r1", "state": "waiting", "drafts": [
-            { "id": "out", "text": "Out.throughput_per_hour since start >= 48/h", "stage": "validation", "settings": { "length": "20d 00:00:00", "warm_up": "00:00:00", "observations": 20 } }
-        ] }]
-    }));
-    assert_eq!(drafted.checks_over("validation"), "20 days, 20 observations, set by its line");
+fn an_undecided_scenario_says_how_many_runs_would_decide_it() {
+    let of = |needed: serde_json::Value, current: bool| Status::from_json(&json!({ "scenarios": [{ "name": "a", "verdict": "undecided", "current": current, "run": "run-1", "observations_needed": needed }] })).scenarios[0].to_decide();
+    assert_eq!(of(json!(40), true), Some(ToDecide::Runs(40)));
+    assert_eq!(of(json!(2_000_000), true), Some(ToDecide::TooClose), "more than a scenario can have");
+    assert_eq!(of(json!(null), true), Some(ToDecide::Varies));
+    assert_eq!(of(json!(40), false), None, "it is run again as it is now first");
 }
 
-/// Issue 381: "Checking validation with run-2" stayed after run-2 had ended.
+/// Issue 381: what a press said about a check stayed after the model changed.
 #[test]
-fn what_a_press_on_validate_said_goes_once_the_check_has_ended() {
-    let status = |running: &[&str], current: bool| Status::from_json(&json!({ "validation": { "running": running, "current": current } }));
-    let given = |started| CheckGiven { runs: vec!["run-2".to_string(), "run-3".to_string()], started };
-    // Started by the press, or joined while it was going already.
-    for started in [true, false] {
-        let mut tab = StatusTab::new();
-        tab.check_given("validation", given(started));
-        assert_eq!(tab.note(), Some("Checking validation with run-2, run-3"));
-        for running in [&["run-2", "run-3"][..], &["run-3"]] {
-            tab.follow_check(&status(running, false));
-            assert_eq!(tab.note(), Some("Checking validation with run-2, run-3"));
-        }
-        tab.follow_check(&status(&[], true));
-        assert_eq!(tab.note(), None, "started by the press: {started}");
-    }
-    // Already done: it says so until the model changes.
+fn what_a_press_on_run_said_goes_once_the_scenario_changed() {
+    let status = |running: &[&str], current: bool| Status::from_json(&json!({ "scenarios": [{ "name": "a", "running": running, "current": current }, { "name": "b", "current": true }] }));
+    let given = |started: &[&str]| RunGiven { runs: vec![("a".to_string(), "run-2".to_string()), ("b".to_string(), "run-3".to_string())], started: started.iter().map(|name| name.to_string()).collect() };
     let mut tab = StatusTab::new();
-    tab.check_given("validation", given(false));
+    // Started by the press, or joined while it ran: its block says that it runs.
+    tab.run_given(&given(&["a", "b"]), Some(&status(&["run-2"], false)));
+    assert_eq!(tab.note(), None);
+    tab.run_given(&given(&[]), Some(&status(&["run-2"], false)));
+    assert_eq!(tab.note(), Some("\"b\" was run already as it is, by run-3"));
+    // Already done: it says so until one of them changes.
+    tab.run_given(&given(&[]), Some(&status(&[], true)));
     for _ in 0..2 {
         tab.follow_check(&status(&[], true));
-        assert_eq!(tab.note(), Some("Validation was checked by run-2, run-3 already, and nothing has changed since"));
+        assert_eq!(tab.note(), Some("\"a\" and \"b\" were run already as they are, by run-2 and run-3"));
     }
     tab.follow_check(&status(&[], false));
     assert_eq!(tab.note(), None);
     // What another action said since stays.
-    tab.check_given("validation", given(true));
-    tab.say("Added your line: it is agreed".to_string());
-    tab.follow_check(&status(&[], true));
-    assert_eq!(tab.note(), Some("Added your line: it is agreed"));
+    tab.run_given(&given(&[]), Some(&status(&[], true)));
+    tab.say("Added your expectation: it is agreed".to_string());
+    tab.follow_check(&status(&[], false));
+    assert_eq!(tab.note(), Some("Added your expectation: it is agreed"));
+}
+
+/// An agent proposes a scenario with an expectation that counts in it: the card says what it is,
+/// and the user can take it out or accept it.
+#[test]
+fn a_request_shows_the_scenarios_it_proposes_and_removes() {
+    let folder = Folder::new("proposed");
+    let agent = agent_on(&folder);
+    let bad = json!({ "name": "A bad month", "length": "20d", "observations": 20, "changes": [{ "classes": ["Station"], "attribute": "process_time", "value": "+10%" }] });
+    agent
+        .call("add_request", json!({ "path": "line.json", "words": "what if the press slows down?", "scenarios": [bad, { "removes": WITH }], "drafts": [{ "id": "slow", "text": "Press.working_share since start <= 95%", "scenarios": ["A bad month"] }] }))
+        .unwrap();
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    workspace.wait_for_runs();
+    let r1 = workspace.status().unwrap().requests[0].clone();
+    let proposed = &r1.scenarios[0];
+    assert_eq!((proposed.title().as_str(), proposed.conditions.as_str()), ("New scenario \"A bad month\"", "20 days, average of 20 runs"));
+    assert_eq!(proposed.changes.len(), 1, "{proposed:?}");
+    assert!(proposed.changes[0].contains("Station") && proposed.changes[0].contains("+10%"), "{proposed:?}");
+    assert_eq!(r1.removes_scenarios, [WITH]);
+    assert!(r1.drafts[0].inside("A bad month").unwrap().proposed);
+    workspace.remove_scenario_draft("r1", WITH).unwrap();
+    assert!(workspace.status().unwrap().requests[0].removes_scenarios.is_empty());
+    workspace.answer("r1", "accept", None).unwrap();
+    let status = workspace.status().unwrap();
+    assert_eq!(status.scenarios.iter().map(|scenario| scenario.name.as_str()).collect::<Vec<_>>(), [WITHOUT, WITH, "A bad month"]);
+    assert_eq!(status.runnable(), [WITHOUT, "A bad month"]);
+}
+
+/// What is typed in the tab follows the scenario it is typed in.
+#[test]
+fn what_is_typed_in_a_block_follows_its_scenario() {
+    let mut tab = StatusTab::new();
+    tab.want_line("a");
+    assert!(tab.take_line_wish());
+    tab.new_line.as_mut().unwrap().text = "Out.mus_in since start >= 1".to_string();
+    // Add an expectation in another block takes what was typed there with it.
+    tab.want_line("b");
+    let line = tab.new_line.clone().unwrap();
+    assert_eq!((line.within.as_str(), line.scenarios.clone(), line.text.as_str()), ("b", vec!["a".to_string(), "b".to_string()], "Out.mus_in since start >= 1"));
+    tab.rows.insert(("b".to_string(), RowPlace::New), Default::default());
+    tab.folded.insert("b".to_string());
+    let edit = ScenarioEdit { name: "c ".to_string(), ..ScenarioEdit::default() };
+    tab.done(&StatusAction::ChangeScenario { name: "b".to_string(), edit });
+    assert!(tab.rows.contains_key(&("c".to_string(), RowPlace::New)) && tab.folded.contains("c"));
+    let line = tab.new_line.clone().unwrap();
+    assert_eq!((line.within.as_str(), line.scenarios), ("c", vec!["a".to_string(), "c".to_string()]));
+    tab.done(&StatusAction::RemoveScenario("c".to_string()));
+    assert!(tab.rows.is_empty() && tab.new_line.is_none());
+    // A badge's click opens its line in its scenario, unfolded, and scrolls to it once.
+    tab.folded.insert("a".to_string());
+    tab.open_at_line("e1", Some("a"));
+    let key = line_key("e1", "a");
+    assert!(!tab.folded.contains("a") && tab.is_unfolded(&key));
+    assert!(!tab.take_scroll("r1") && tab.take_scroll(&key) && !tab.take_scroll(&key));
 }

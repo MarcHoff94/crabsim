@@ -28,6 +28,7 @@ pub mod paths;
 pub mod rail;
 pub mod performance;
 pub mod runs;
+pub mod scenarios;
 pub mod shared_libraries;
 pub mod status;
 pub mod stored;

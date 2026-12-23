@@ -18,7 +18,8 @@ use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
-use crate::status::{LineEdit, SettingsEdit, Syntax};
+use crate::scenarios::ScenarioEdit;
+use crate::status::{LineEdit, RunGiven, Status, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use crate::agents::ChatAgent;
@@ -514,9 +515,15 @@ impl Workspace {
         self.pending = None;
         self.unread = None;
         self.use_loaded(loaded);
-        // Opening a model verifies it, if it wasn't verified as it is (ADR 0030).
-        if self.flaws.is_none() && !self.model.checks_of(crabsim_model::CheckStage::Verification).is_empty() {
-            let _ = self.check_stage("verification");
+        // The scenarios that run by themselves do so as the model opens, those that haven't run as
+        // they are now (ADR 0043). A small model's status takes milliseconds; one with nothing to
+        // judge isn't asked for it.
+        let judges = !self.model.expectations.is_empty() || self.model.requests.iter().any(|request| !request.drafts.is_empty());
+        if self.flaws.is_none() && judges && self.model.scenarios.iter().any(|scenario| scenario.runs_by_itself != Some(false)) {
+            let due = self.status().map(|status| status.to_run_by_themselves()).unwrap_or_default();
+            if !due.is_empty() {
+                let _ = self.run_scenarios(&due);
+            }
         }
         true
     }
@@ -545,7 +552,7 @@ impl Workspace {
     }
 
     /// The open file's model as it is now, waiting to be used or in use.
-    fn latest(&self) -> &Model {
+    pub fn latest(&self) -> &Model {
         self.pending.as_ref().map_or(&self.model, |loaded| &loaded.model)
     }
 
@@ -554,14 +561,14 @@ impl Workspace {
         std::mem::take(&mut self.not_renamed)
     }
 
-    // ---------- Stages and agreeing (ADR 0030) ----------
+    // ---------- Scenarios and agreeing (ADR 0030, ADR 0043) ----------
 
-    /// Where the open model stands: its stage, requests, expectations and next step.
-    pub fn status(&self) -> Result<crate::status::Status, String> {
+    /// Where the open model stands: its scenarios, requests, expectations and next step.
+    pub fn status(&self) -> Result<Status, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let read = catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())?;
-        let mut status = crate::status::Status::from_json(&read);
+        let mut status = Status::from_json(&read);
         // What a waiting request about a library lets the user choose, worked out from the model.
         for (line, request) in status.requests.iter_mut().zip(read["requests"].as_array().into_iter().flatten()) {
             if line.awaits_user() {
@@ -571,14 +578,16 @@ impl Workspace {
         Ok(status)
     }
 
-    /// Checks a stage of the open model, `verification` or `validation`, in the background,
-    /// giving its runs: an existing check of the model as it is comes back rather than a new one.
-    pub fn check_stage(&self, stage: &str) -> Result<crate::status::CheckGiven, String> {
+    /// Runs these scenarios of the open model, by name, in the background (`run_scenarios`): one
+    /// already checked as it is, or being run, gives that run rather than a new one. None run if
+    /// one of them can't.
+    pub fn run_scenarios(&self, names: &[String]) -> Result<RunGiven, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let checked = catalogue.call("check_stage", json!({ "path": path, "stage": stage })).map_err(|error| error.to_string())?;
-        let runs = checked["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        Ok(crate::status::CheckGiven { runs, started: checked["started"] == true })
+        let given = catalogue.call("run_scenarios", json!({ "path": path, "names": names })).map_err(|error| error.to_string())?;
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let runs = given["runs"].as_array().into_iter().flatten().map(|run| (text(&run["scenario"]), text(&run["run"]))).collect();
+        Ok(RunGiven { runs, started: strings(&given["started"]) })
     }
 
     /// Answers the waiting request `request` of the open model: `accept` it, its drafts then
@@ -626,6 +635,12 @@ impl Workspace {
         self.draft_change(request, id, "remove_draft", json!({ "request": request, "id": id, "was": was }))
     }
 
+    /// Takes the scenario called `name` out of the waiting request `request`: one it proposes, or
+    /// one of the model's it would remove.
+    pub fn remove_scenario_draft(&mut self, request: &str, name: &str) -> Result<(), DraftRefusal> {
+        self.draft_change(request, name, "remove_draft", json!({ "request": request, "scenario": name }))
+    }
+
     fn draft_change(&mut self, request: &str, id: &str, operation: &str, mut input: Value) -> Result<(), DraftRefusal> {
         let path = self.opened.clone().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
         let catalogue = self.catalogue.as_ref().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
@@ -651,15 +666,11 @@ impl Workspace {
     /// Adds a line of the user's own, agreed at once (`add_expectations`). `take_over` makes the
     /// change while an agent holds the model, which keeps its claim.
     pub fn add_line(&mut self, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
-        let mut added = json!({ "text": line.text.trim(), "stage": line.stage });
-        let observations = line.observations().map_err(Refusal::Invalid)?;
-        for (key, value) in [("source", &line.source), ("assumptions", &line.assumptions), ("length", &line.length), ("warm_up", &line.warm_up)] {
+        let mut added = json!({ "text": line.text.trim(), "scenarios": line.scenarios });
+        for (key, value) in [("source", &line.source), ("assumptions", &line.assumptions)] {
             if !value.trim().is_empty() {
                 added[key] = json!(value.trim());
             }
-        }
-        if let Some(observations) = observations {
-            added["observations"] = json!(observations);
         }
         self.change("add_expectations", json!({ "expectations": [added] }), take_over)
     }
@@ -667,12 +678,7 @@ impl Workspace {
     /// Changes the agreed line `id` to what `line` gives, its empty fields taking out what it had
     /// (`set_expectation`).
     pub fn change_line(&mut self, id: &str, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
-        let observations = line.observations().map_err(Refusal::Invalid)?;
-        let change = json!({
-            "id": id, "text": line.text.trim(), "stage": line.stage,
-            "source": line.source.trim(), "assumptions": line.assumptions.trim(),
-            "length": line.length.trim(), "warm_up": line.warm_up.trim(), "observations": observations.unwrap_or(0),
-        });
+        let change = json!({ "id": id, "text": line.text.trim(), "scenarios": line.scenarios, "source": line.source.trim(), "assumptions": line.assumptions.trim() });
         self.change("set_expectation", change, take_over)
     }
 
@@ -681,11 +687,39 @@ impl Workspace {
         self.change("remove_expectations", json!({ "ids": [id] }), take_over)
     }
 
-    /// Sets how a stage's checks run (`set_stage_settings`): `stage` is verification or
-    /// validation.
-    pub fn set_stage_settings(&mut self, stage: &str, edit: &SettingsEdit, take_over: bool) -> Result<(), Refusal> {
-        let (length, warm_up, observations) = edit.checked().map_err(Refusal::Invalid)?;
-        self.change("set_stage_settings", json!({ "stage": stage, "length": length, "warm_up": warm_up, "observations": observations }), take_over)
+    /// Adds a scenario, as the model is until it has changed values (`add_scenario`).
+    pub fn add_scenario(&mut self, edit: &ScenarioEdit, take_over: bool) -> Result<(), Refusal> {
+        let mut added = edit.checked().map_err(Refusal::Invalid)?;
+        added["name"] = json!(edit.name.trim());
+        self.change("add_scenario", added, take_over)
+    }
+
+    /// Changes the scenario called `name`: its name, with the expectations that count in it, and
+    /// its settings (`set_scenario`).
+    pub fn change_scenario(&mut self, name: &str, edit: &ScenarioEdit, take_over: bool) -> Result<(), Refusal> {
+        let mut change = edit.checked().map_err(Refusal::Invalid)?;
+        change["name"] = json!(name);
+        if edit.name.trim() != name {
+            change["to"] = json!(edit.name.trim());
+        }
+        self.change("set_scenario", change, take_over)
+    }
+
+    /// Gives the scenario called `name` this many runs.
+    pub fn set_scenario_runs(&mut self, name: &str, runs: u32, take_over: bool) -> Result<(), Refusal> {
+        self.change("set_scenario", json!({ "name": name, "observations": runs }), take_over)
+    }
+
+    /// Gives the scenario called `name` these changed values in place of those it has.
+    pub fn set_scenario_rows(&mut self, name: &str, rows: &[crabsim_model::ChangedValue], take_over: bool) -> Result<(), Refusal> {
+        let rows: Vec<Value> = rows.iter().map(crate::scenarios::row_json).collect();
+        self.change("set_scenario", json!({ "name": name, "changes": rows }), take_over)
+    }
+
+    /// Removes the scenario called `name` (`remove_scenario`): refused while an expectation counts
+    /// in it alone.
+    pub fn remove_scenario(&mut self, name: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change("remove_scenario", json!({ "name": name }), take_over)
     }
 
     /// Removes requests, in one change: a request that stands leaves its agreed lines to the user
@@ -1103,6 +1137,8 @@ impl Workspace {
             found.map(|found| Issue::new(warning, found["pointer"].as_str().unwrap_or_default(), found["name"].as_str(), found["message"].as_str().unwrap_or_default(), self.latest())).collect()
         };
         let mut found = issues("problems", false);
+        // What keeps a scenario from running, which the model itself runs with.
+        found.extend(issues("scenario_problems", false));
         found.extend(issues("warnings", true));
         // During a run the file may be a later model than the one drawn, whose ids are others.
         if let Some(pending) = &self.pending {

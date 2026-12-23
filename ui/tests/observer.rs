@@ -213,3 +213,33 @@ fn each_row_is_switched_off_added_and_restored_on_its_own() {
     let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
     assert_eq!(table.rows.len(), 2, "its own row is gone");
 }
+
+/// A row changed or being added and not applied stays when the table is read again, unless the
+/// file has another there by then, which is named.
+#[test]
+fn rows_not_applied_stay_until_the_file_has_others() {
+    let folder = Folder::new("typed");
+    let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("line.json"));
+    let press = || json!({ "instance": "Press" });
+    let mut typed = table_of(&workspace, press(), "Seat station");
+    typed.add("idle");
+    typed.rows[0].code.choose("");
+    assert!(typed.rows[0].waiting());
+
+    let mut table = table_of(&workspace, press(), "Seat station");
+    assert_eq!(table.keep_typed(typed.clone(), None), Vec::<String>::new());
+    assert!(table.rows[0].waiting(), "no function chosen for the class's row");
+    assert_eq!(table.adding, typed.adding);
+
+    // Its own rows on both, saved by someone else.
+    for attribute in ["on_change.failed", "on_change.idle"] {
+        workspace.set_attribute("Press", attribute, json!("off"), false).or_else(|_| workspace.set_attribute("Press", attribute, json!({ "function": "routing.watch" }), false)).unwrap();
+    }
+    let fresh = table_of(&workspace, press(), "Seat station");
+    let mut table = fresh.clone();
+    assert_eq!(table.keep_typed(typed.clone(), None), ["failed"], "the row added is the one the file has");
+    assert_eq!(table, fresh);
+    let mut table = fresh.clone();
+    assert_eq!(table.keep_typed(typed, Some("failed")), Vec::<String>::new(), "the window changed that row itself");
+}

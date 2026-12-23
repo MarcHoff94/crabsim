@@ -18,6 +18,7 @@ use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
+use crate::behind::{Answer, Behind};
 use crate::scenarios::ScenarioEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
@@ -343,6 +344,17 @@ pub struct Workspace {
     /// How the runs the chat's agent started stand, by id, for their progress bars (spec issue
     /// 174, PR 6).
     runs: std::collections::HashMap<String, RunProgress>,
+    /// What is asked of the catalogue away from the drawing thread.
+    behind: Behind,
+}
+
+/// What came of a question asked away from the drawing thread.
+#[derive(Debug)]
+pub enum Came {
+    /// Where the open model stands.
+    Status(Result<Status, String>),
+    /// What a press on Run gave, and where the open model stands after it, or why it was refused.
+    Ran(Result<(RunGiven, Status), String>),
 }
 
 #[derive(Default)]
@@ -435,6 +447,7 @@ impl Workspace {
             profile_refused: None,
             rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
+            behind: Behind::default(),
         };
         match Catalogue::open(settings) {
             Ok(catalogue) => {
@@ -516,14 +529,18 @@ impl Workspace {
         self.unread = None;
         self.use_loaded(loaded);
         // The scenarios that run by themselves do so as the model opens, those that haven't run as
-        // they are now (ADR 0043). A small model's status takes milliseconds; one with nothing to
-        // judge isn't asked for it.
+        // they are now (ADR 0043).
         let judges = !self.model.expectations.is_empty() || self.model.requests.iter().any(|request| !request.drafts.is_empty());
-        if self.flaws.is_none() && judges && self.model.scenarios.iter().any(|scenario| scenario.runs_by_itself != Some(false)) {
-            let due = self.status().map(|status| status.to_run_by_themselves()).unwrap_or_default();
-            if !due.is_empty() {
-                let _ = self.run_scenarios(&due);
-            }
+        if self.flaws.is_none() && judges {
+            self.ask_status_by(|catalogue, path| {
+                let read = read_status(catalogue, path)?;
+                let due = Status::from_json(&read).to_run_by_themselves();
+                if due.is_empty() {
+                    return Ok(read);
+                }
+                // Refused, they wait for a press on Run, which says why.
+                Ok(run_scenarios(catalogue, path, &due).map(|ran| ran["status"].clone()).unwrap_or(read))
+            });
         }
         true
     }
@@ -567,15 +584,19 @@ impl Workspace {
     pub fn status(&self) -> Result<Status, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let read = catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())?;
-        let mut status = Status::from_json(&read);
-        // What a waiting request about a library lets the user choose, worked out from the model.
+        Ok(self.status_of(&read_status(catalogue, path)?))
+    }
+
+    /// `get_status`'s answer for the open model, with what a waiting request about a library lets
+    /// the user choose, worked out from the model.
+    fn status_of(&self, read: &Value) -> Status {
+        let mut status = Status::from_json(read);
         for (line, request) in status.requests.iter_mut().zip(read["requests"].as_array().into_iter().flatten()) {
             if line.awaits_user() {
                 line.choices = RequestChoices::of(request, |library, version| self.versions_meeting(library, version, &BTreeMap::new()));
             }
         }
-        Ok(status)
+        status
     }
 
     /// Runs these scenarios of the open model, by name, in the background (`run_scenarios`): one
@@ -584,10 +605,78 @@ impl Workspace {
     pub fn run_scenarios(&self, names: &[String]) -> Result<RunGiven, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let given = catalogue.call("run_scenarios", json!({ "path": path, "names": names })).map_err(|error| error.to_string())?;
-        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-        let runs = given["runs"].as_array().into_iter().flatten().map(|run| (text(&run["scenario"]), text(&run["run"]))).collect();
-        Ok(RunGiven { runs, started: strings(&given["started"]) })
+        run_scenarios(catalogue, path, names).map(|ran| RunGiven::from_json(&ran))
+    }
+
+    // ---------- Asked away from the drawing thread ----------
+
+    /// How the window is woken for a frame once an answer came.
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.behind.waker = Some(waker);
+    }
+
+    /// Asks where the open model stands, answered by `came` some frames later: on a very large
+    /// model it takes seconds the first time after a change. While it is being worked out it is
+    /// worked out once more after, so what comes last is of the model as it is.
+    pub fn ask_status(&mut self) {
+        self.ask_status_by(read_status);
+    }
+
+    fn ask_status_by(&mut self, read: impl FnOnce(&Catalogue, &str) -> Result<Value, String> + Send + 'static) {
+        if let (Some(path), Some(catalogue)) = (self.opened.clone(), &self.catalogue) {
+            self.behind.ask_status(catalogue, &path.clone(), move |catalogue| read(catalogue, &path));
+        }
+    }
+
+    /// How long where the open model stands has been worked out for, if it is.
+    pub fn status_asked_for(&self) -> Option<std::time::Duration> {
+        self.behind.reading_for(self.opened.as_deref()?)
+    }
+
+    /// As `run_scenarios`, away from the drawing thread, answered by `came`.
+    pub fn ask_to_run(&mut self, names: &[String]) {
+        if let (Some(path), Some(catalogue)) = (self.opened.clone(), &self.catalogue) {
+            let names = names.to_vec();
+            self.behind.ask(catalogue, move |catalogue| {
+                let ran = run_scenarios(catalogue, &path, &names);
+                Answer::Ran { path, ran }
+            });
+        }
+    }
+
+    /// What came of the questions about the open model since the last call.
+    pub fn came(&mut self) -> Vec<Came> {
+        let mut came = Vec::new();
+        for answer in self.behind.take() {
+            match answer {
+                Answer::Status { asked, read } => {
+                    if let Some(again) = self.behind.answered(asked) {
+                        came.push(Came::Status(read.map(|read| self.status_of(&read))));
+                        if again {
+                            self.ask_status();
+                        }
+                    }
+                }
+                Answer::Ran { path, ran } if self.opened.as_deref() == Some(&path) => {
+                    came.push(Came::Ran(ran.map(|ran| (RunGiven::from_json(&ran), self.status_of(&ran["status"])))));
+                }
+                Answer::Ran { .. } => {}
+                Answer::Requests(read) => {
+                    self.behind.requests = false;
+                    if let Some(chat) = self.chat.as_mut() {
+                        for (path, status) in &read {
+                            chat.conversation_mut().read_requests(path, status);
+                        }
+                    }
+                }
+            }
+        }
+        came
+    }
+
+    /// Whether the requests of the chat's agent are being read.
+    pub fn reading_requests(&self) -> bool {
+        self.behind.requests
     }
 
     /// Answers the waiting request `request` of the open model: `accept` it, its drafts then
@@ -752,6 +841,7 @@ impl Workspace {
 
     /// Waits for the checks and runs this window started, for tests.
     pub fn wait_for_runs(&self) {
+        self.behind.wait();
         if let Some(catalogue) = &self.catalogue {
             catalogue.wait_for_runs();
         }
@@ -2252,6 +2342,16 @@ pub fn template(class: &str) -> Option<Value> {
 }
 
 /// A position as a model file writes it, to the centimetre so the file stays readable.
+/// Where the model file at `path` stands, whole.
+fn read_status(catalogue: &Catalogue, path: &str) -> Result<Value, String> {
+    catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())
+}
+
+/// Runs these scenarios of the model file at `path`, with where it stands then, whole.
+fn run_scenarios(catalogue: &Catalogue, path: &str, names: &[String]) -> Result<Value, String> {
+    catalogue.call("run_scenarios", json!({ "path": path, "names": names, "full": true })).map_err(|error| error.to_string())
+}
+
 fn position_json(at: Position) -> Value {
     let round = |metres: f64| (metres * 100.0).round() / 100.0;
     let mut position = json!({ "x": round(at.x), "y": round(at.y) });
@@ -2580,15 +2680,19 @@ impl Workspace {
         }
         let files = conversation.files().to_vec();
         let mut changed = false;
-        if conversation.take_reading() {
-            for path in &files {
-                if let Ok(status) = catalogue.call("get_status", json!({ "path": path, "full": true })) {
-                    conversation.read_requests(path, &status);
-                }
-            }
+        if self.behind.requests && self.behind.nothing_comes() {
+            self.behind.requests = false;
+        }
+        if !self.behind.requests && conversation.take_reading() {
+            self.behind.requests = true;
+            let files = files.clone();
+            self.behind.ask(catalogue, move |catalogue| {
+                Answer::Requests(files.into_iter().filter_map(|path| read_status(catalogue, &path).ok().map(|status| (path, status))).collect())
+            });
             changed = true;
         }
-        if conversation.ready_for_answers() && conversation.take_delivery() {
+        // Reading them may tell whose they are, so the answers wait for that.
+        if !self.behind.requests && conversation.ready_for_answers() && conversation.take_delivery() {
             let agents = conversation.agents().to_vec();
             let taken: Vec<Value> = files.iter().flat_map(|path| agents.iter().map(move |agent| (path, agent))).filter_map(|(path, agent)| catalogue.call("take_answers", json!({ "path": path, "agent": agent })).ok()).collect();
             changed |= chat.tell(&taken);

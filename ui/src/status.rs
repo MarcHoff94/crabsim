@@ -620,7 +620,7 @@ pub fn when(at: &str) -> String {
     format!("{minute} UTC")
 }
 
-pub(crate) fn capitalised(text: &str) -> String {
+pub fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str())
 }
@@ -1241,6 +1241,14 @@ pub struct RunGiven {
     pub started: Vec<String>,
 }
 
+impl RunGiven {
+    /// From `run_scenarios`' answer.
+    pub fn from_json(given: &Value) -> RunGiven {
+        let runs = given["runs"].as_array().into_iter().flatten().map(|run| (text(&run["scenario"]), text(&run["run"]))).collect();
+        RunGiven { runs, started: texts(&given["started"]) }
+    }
+}
+
 /// The bottom dock's What the model must do tab (spec issue 172, PR 4, moved into the dock by spec
 /// issue 297, PR 4): what is typed and unfolded in it, and what takes the keyboard. No egui or
 /// Bevy types.
@@ -1276,6 +1284,11 @@ pub struct StatusTab {
     pub new_scenario: Option<ScenarioEdit>,
     /// The rows of changed values typed in and not saved, by scenario and place.
     pub rows: HashMap<(String, RowPlace), RowEdit>,
+    /// The scenarios Run was pressed for, until the catalogue has answered.
+    pub starting: HashSet<String>,
+    /// Where the model stands is being worked out anew and takes a while, so what shows may be
+    /// of the model before the last change.
+    pub behind: bool,
     /// The scenarios folded to their header.
     pub folded: HashSet<String>,
     /// What rows are read and looked at with, for the model as it is.
@@ -1317,6 +1330,7 @@ impl StatusTab {
     pub fn run_given(&mut self, given: &RunGiven, status: Option<&Status>) {
         let running = |name: &str| status.and_then(|status| status.scenario(name)).is_some_and(|scenario| !scenario.running.is_empty());
         let already: Vec<&(String, String)> = given.runs.iter().filter(|(name, _)| !given.started.contains(name) && !running(name)).collect();
+        self.starting.clear();
         self.checked = already.iter().map(|(name, _)| name.clone()).collect();
         self.note = match already.as_slice() {
             [] => None,

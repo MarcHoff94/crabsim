@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 pub fn typed_time(time: SimTime) -> String {
     let millis = time.as_millis();
     for (unit, size) in [("d", 86_400_000), ("h", 3_600_000), ("min", 60_000), ("s", 1_000)] {
-        if millis > 0 && millis % size == 0 {
+        if millis > 0 && millis.is_multiple_of(size) {
             return format!("{}{unit}", millis / size);
         }
     }
@@ -482,10 +482,11 @@ pub struct Facts {
     values: Vec<Option<(&'static str, Attributes)>>,
     /// The warnings about scenarios, by where they are.
     warnings: Vec<(String, String)>,
-    looked: HashMap<String, Looked>,
+    /// Each version of a scenario's rows looked at, row by row.
+    looked: HashMap<String, Vec<Looked>>,
 }
 
-/// The most rows `Facts` keeps before it looks afresh.
+/// The most versions of rows `Facts` keeps before it looks afresh.
 const LOOKED_KEPT: usize = 256;
 
 impl Facts {
@@ -506,8 +507,12 @@ impl Facts {
         longest_first.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         longest_first.dedup();
         let values = (0..objects.len()).map(|index| model.resolve(index).map(|resolved| (resolved.built_in, resolved.attributes))).collect();
-        let sound = model.check().is_empty();
-        let warnings = if sound { model.warnings().into_iter().filter(|warning| warning.pointer.starts_with("/scenarios/")).map(|warning| (warning.pointer, warning.message)).collect() } else { Vec::new() };
+        // Without its expectations: whether those can be met takes seconds on a very large model,
+        // and is `get_status`'s to say.
+        let mut bare = model.clone();
+        bare.expectations.clear();
+        bare.requests.clear();
+        let warnings = if bare.check().is_empty() { bare.warnings().into_iter().filter(|warning| warning.pointer.starts_with("/scenarios/")).map(|warning| (warning.pointer, warning.message)).collect() } else { Vec::new() };
         Facts { of: of.map(str::to_string), objects, classes, members, longest_first, values, warnings, looked: HashMap::new() }
     }
 
@@ -564,35 +569,43 @@ impl Facts {
     /// Looks at row `place` of `scenario`, whose rows are `rows`, in `model`: worked out once for
     /// each version of the scenario.
     pub fn look(&mut self, model: &Model, scenario: &Scenario, rows: &[ChangedValue], place: usize) -> Looked {
-        let key = format!("{}\n{place}\n{rows:?}", scenario.name);
-        if let Some(looked) = self.looked.get(&key) {
-            return looked.clone();
+        let key = format!("{}\n{rows:?}", scenario.name);
+        if !self.looked.contains_key(&key) {
+            if self.looked.len() >= LOOKED_KEPT {
+                self.looked.clear();
+            }
+            let looked = self.look_at(model, scenario, rows);
+            self.looked.insert(key.clone(), looked);
         }
-        if self.looked.len() >= LOOKED_KEPT {
-            self.looked.clear();
-        }
-        let looked = self.look_at(model, scenario, rows, place);
-        self.looked.insert(key, looked.clone());
-        looked
+        self.looked[&key][place].clone()
     }
 
-    fn look_at(&self, model: &Model, scenario: &Scenario, rows: &[ChangedValue], place: usize) -> Looked {
-        let Some(index) = model.scenarios.iter().position(|known| known.name == scenario.name) else { return Ok(Beside::default()) };
+    /// Looks at each of `rows` at once, in one run through the model.
+    fn look_at(&self, model: &Model, scenario: &Scenario, rows: &[ChangedValue]) -> Vec<Looked> {
+        let nothing = || rows.iter().map(|_| Ok(Beside::default())).collect();
+        let Some(index) = model.scenarios.iter().position(|known| known.name == scenario.name) else { return nothing() };
         let mut trial = model.clone();
-        trial.scenarios[index].changes = rows.to_vec();
-        let at = format!("/scenarios/{index}/changes/{place}");
-        let about = |pointer: &str| pointer == at || pointer.starts_with(&format!("{at}/"));
+        trial.expectations.clear();
+        trial.requests.clear();
+        trial.scenarios = vec![Scenario { changes: rows.to_vec(), ..model.scenarios[index].clone() }];
+        let about = |scenario: usize, place: usize, pointer: &str| {
+            let at = format!("/scenarios/{scenario}/changes/{place}");
+            pointer == at || pointer.starts_with(&format!("{at}/"))
+        };
         match trial.in_scenario(&scenario.name) {
-            Some(Err(problems)) => match problems.iter().find(|problem| about(&problem.pointer)) {
-                Some(problem) => Err(crate::status::capitalised(&problem.message)),
-                // Another row's: this one isn't worked out until that is right.
-                None => Ok(Beside::default()),
-            },
+            // One without a problem of its own isn't worked out until the others are right.
+            Some(Err(problems)) => (0..rows.len())
+                .map(|place| match problems.iter().find(|problem| about(0, place, &problem.pointer)) {
+                    Some(problem) => Err(crate::status::capitalised(&problem.message)),
+                    None => Ok(Beside::default()),
+                })
+                .collect(),
             Some(Ok(run)) => {
-                let warning = if scenario.changes == rows { self.warnings.iter().find(|(pointer, _)| about(pointer)).map(|(_, message)| crate::status::capitalised(message)) } else { None };
-                Ok(Beside { says: self.says(&rows[place], &run.changed[place], &run.model), warning })
+                let as_saved = scenario.changes == rows;
+                let warning = |place: usize| self.warnings.iter().find(|(pointer, _)| as_saved && about(index, place, pointer)).map(|(_, message)| crate::status::capitalised(message));
+                rows.iter().enumerate().map(|(place, row)| Ok(Beside { says: self.says(row, &run.changed[place], &run.model), warning: warning(place) })).collect()
             }
-            None => Ok(Beside::default()),
+            None => nothing(),
         }
     }
 

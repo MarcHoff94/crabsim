@@ -134,9 +134,13 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
     // ---- The model and all its scenarios ----
     let runnable = status.runnable();
     let narrow = ui.available_width() < NARROW;
+    let behind = state.behind;
     let stands = |ui: &mut egui::Ui| {
         for (words, tone) in status.headline() {
             ui.colored_label(tone_colour(tone), words);
+        }
+        if behind {
+            ui.weak("working out how it stands now");
         }
     };
     let (_, first_control) = egui::Sides::new().shrink_left().truncate().show(
@@ -378,7 +382,7 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
         },
         |right| {
             // From the right.
-            let going = !block.running.is_empty();
+            let going = !block.running.is_empty() || state.starting.contains(name);
             let unsaved = state.has_unsaved_rows(name);
             let can_run = state.problems == 0 && !going && !unsaved && block.problems.is_empty();
             let why_not = if state.problems > 0 {
@@ -487,10 +491,8 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
 
         inside.add_space(4.0);
         let writing = state.new_line.as_ref().is_some_and(|line| line.within == name);
-        if writing {
-            if let Some(action) = new_expectation(inside, status, open, state) {
-                acted = Some(action);
-            }
+        if writing && let Some(action) = new_expectation(inside, status, open, state) {
+            acted = Some(action);
         }
         inside.horizontal_wrapped(|row| {
             if !writing && row.button("Add an expectation").on_hover_text("Write what the model must do in this scenario. It is agreed at once, and only you change it").clicked() {
@@ -939,7 +941,7 @@ fn line_form(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, status: &Status
 /// forms it can have behind its ?.
 fn new_expectation(ui: &mut egui::Ui, status: &Status, open: Open, state: &mut StatusTab) -> Option<StatusAction> {
     let mut acted = None;
-    let Some(mut edit) = state.new_line.take() else { return None };
+    let mut edit = state.new_line.take()?;
     let mut done = None;
     egui::Frame::group(ui.style()).show(ui, |frame| {
         frame.set_width(frame.available_width());

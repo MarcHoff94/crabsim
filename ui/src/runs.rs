@@ -72,7 +72,7 @@ impl RunRow {
     }
 }
 
-/// The SQL the list is read with: runs other than scenarios' checks, and the stages' of before them, newest first, at most
+/// The SQL the list is read with: runs other than scenarios' checks (and those of the stages before them), newest first, at most
 /// [`RUNS_LISTED`].
 pub fn runs_query() -> String {
     format!(
@@ -432,7 +432,7 @@ impl Runs {
         } else if self.hide_quick && self.any_quick(model) {
             "Only quick runs, which are hidden."
         } else {
-            "No runs to list yet. The runs of Verify and Validate aren't listed here: their verdicts are in What the model must do. A run an agent starts, or crabsim run on the command line, is listed here."
+            "No runs to list yet. The runs that check a scenario aren't listed here: their verdicts are in What the model must do. A run an agent starts, or crabsim run on the command line, is listed here."
         }
     }
 

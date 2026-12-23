@@ -276,6 +276,20 @@ fn agents_crabsim(folder: &Folder) -> crabsim_catalogue::Catalogue {
     agent
 }
 
+/// `Workspace::sync_requests` as the window calls it frame by frame, until the requests it reads
+/// away from the drawing thread have come. Whether anything was read or sent.
+fn sync_requests(workspace: &mut Workspace) -> bool {
+    let mut changed = false;
+    loop {
+        changed |= workspace.sync_requests();
+        if !workspace.reading_requests() {
+            return changed;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        workspace.came();
+    }
+}
+
 /// Answers the open permission card with `choice`, once the agent asks.
 fn allow(workspace: &mut Workspace, choice: usize) {
     until(workspace, |chat| !chat.conversation().open_permissions().is_empty());
@@ -303,11 +317,11 @@ fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
     agent
-        .call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] }))
+        .call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%", "scenarios": ["With breakdowns"] }] }))
         .unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { text, .. } if text.starts_with("r1 waits"))) && !chat.conversation().working());
-    assert!(workspace.sync_requests(), "the claim tells the agent's name, and its requests are read");
+    assert!(sync_requests(&mut workspace), "the claim tells the agent's name, and its requests are read");
     let conversation = workspace.chat().unwrap().conversation();
     assert_eq!(conversation.agents(), ["claude-code"]);
     let waiting = conversation.waiting_cards();
@@ -316,7 +330,7 @@ fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
     let card = conversation.card(at).unwrap();
     assert_eq!((card.path.as_str(), card.id.as_str()), ("line.json", "r1"));
     assert_eq!(card.restatement.as_deref(), Some("Press A works at least 70% of the time"));
-    workspace.sync_requests();
+    sync_requests(&mut workspace);
     assert_eq!(workspace.chat().unwrap().conversation().waiting_cards(), [at], "read again, the same card");
 
     // Asking for changes needs a comment: refused, the card says why and still waits.
@@ -325,7 +339,7 @@ fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
     assert!(card.waits() && card.refusal.as_deref().is_some_and(|why| why.contains("comment")), "{card:?}");
     workspace.answer_card(at, Answer::Accept, Some("good")).unwrap();
     assert!(!workspace.chat().unwrap().conversation().card(at).unwrap().waits());
-    assert!(workspace.sync_requests(), "the answer goes to the agent");
+    assert!(sync_requests(&mut workspace), "the answer goes to the agent");
     let conversation = workspace.chat().unwrap().conversation();
     let told: Vec<&String> = conversation.entries().iter().filter_map(|entry| if let Entry::Crabsim(text) = entry { Some(text) } else { None }).collect();
     assert_eq!(told.len(), 1, "{:#?}", conversation.entries());
@@ -355,15 +369,15 @@ fn an_answer_in_the_status_tab_goes_to_the_agent_and_onto_its_card() {
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
-    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] })).unwrap();
+    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%", "scenarios": ["With breakdowns"] }] })).unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })) && !chat.conversation().working());
-    workspace.sync_requests();
+    sync_requests(&mut workspace);
     let at = workspace.chat().unwrap().conversation().waiting_cards()[0];
-    assert!(!workspace.sync_requests(), "nothing new: an idle window reads nothing");
+    assert!(!sync_requests(&mut workspace), "nothing new: an idle window reads nothing");
     assert!(workspace.open_model("line.json"));
     workspace.answer("r1", "decline", Some("not now")).unwrap();
-    assert!(workspace.sync_requests());
+    assert!(sync_requests(&mut workspace));
     let conversation = workspace.chat().unwrap().conversation();
     assert_eq!(conversation.card(at).unwrap().standing, crabsim_chat::Standing::Answered { answer: Answer::Decline, comment: Some("not now".to_string()) });
     assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Crabsim(text) if text.contains("r1 is declined"))), "{:#?}", conversation.entries());
@@ -390,20 +404,20 @@ fn an_answer_reaches_an_agent_that_released_its_claim_and_ended_its_turn() {
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "keep the press busy", "doing": "proposing" })).unwrap();
     allow(&mut workspace, 1);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
-    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%" }] })).unwrap();
+    agent.call("add_request", serde_json::json!({ "path": "line.json", "words": "keep the press busy", "restatement": "Press A works at least 70% of the time", "drafts": [{ "id": "busy", "text": "Press A.working_share since start >= 70%", "scenarios": ["With breakdowns"] }] })).unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| !chat.conversation().open_permissions().is_empty());
     agent.call("release_model", serde_json::json!({ "path": "line.json" })).unwrap();
     allow(&mut workspace, 0);
     until(&mut workspace, |chat| chat.conversation().entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })) && !chat.conversation().working());
     // Only now does the window look: nobody holds the file any more.
-    assert!(workspace.sync_requests());
+    assert!(sync_requests(&mut workspace));
     let conversation = workspace.chat().unwrap().conversation();
     assert_eq!(conversation.agents(), ["claude-code"], "from the request its own change wrote");
     let at = conversation.waiting_cards()[0];
     assert!(workspace.open_model("line.json"));
     workspace.answer("r1", "ask_for_changes", Some("make it 75%")).unwrap();
-    assert!(workspace.sync_requests());
+    assert!(sync_requests(&mut workspace));
     let conversation = workspace.chat().unwrap().conversation();
     assert!(matches!(conversation.card(at).unwrap().standing, crabsim_chat::Standing::Answered { answer: Answer::AskForChanges, .. }));
     assert!(conversation.entries().iter().any(|entry| matches!(entry, Entry::Crabsim(text) if text.contains("revise r1 as the user asked: \"make it 75%\""))), "{:#?}", conversation.entries());

@@ -60,7 +60,7 @@ use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
 use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, Offer, RequestChoices};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
-use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
+use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -930,15 +930,15 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
             _ => format!("Declined {request}: it stays, set aside, with your reason"),
         }),
-        StatusAction::Run(names) => match run_scenarios(ui, names) {
-            Ok(()) => return,
-            Err(why) => Err(Refusal::Invalid(why)),
-        },
+        StatusAction::Run(names) => {
+            run_scenarios(ui, names);
+            return;
+        }
         StatusAction::RunMore { scenario, runs } => match ui.workspace.set_scenario_runs(scenario, *runs, take_over) {
-            Ok(()) => match run_scenarios(ui, std::slice::from_ref(scenario)) {
-                Ok(()) => return,
-                Err(why) => Err(Refusal::Invalid(why)),
-            },
+            Ok(()) => {
+                run_scenarios(ui, std::slice::from_ref(scenario));
+                return;
+            }
             Err(refusal) => Err(refusal),
         },
         StatusAction::AddScenario(edit) => ui.workspace.add_scenario(edit, take_over).map(|()| format!("Added the scenario \"{}\": it runs the model as it is until you add a changed value", edit.name.trim())),
@@ -1024,22 +1024,41 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
     read_status_again(ui);
 }
 
-/// Runs these scenarios in the background and reads the status at once, so their blocks say so.
-fn run_scenarios(ui: &mut Ui, names: &[String]) -> Result<(), String> {
-    let given = ui.workspace.run_scenarios(names)?;
+/// Runs these scenarios in the background: their blocks say so at once, and what came of it is
+/// taken some frames later (`status_came`).
+fn run_scenarios(ui: &mut Ui, names: &[String]) {
+    ui.status_tab.starting.extend(names.iter().cloned());
+    ui.workspace.ask_to_run(names);
     ui.history = None;
-    let status = ui.workspace.status();
-    ui.status_tab.run_given(&given, status.as_ref().ok());
-    ui.status = Some((status, Duration::ZERO));
-    Ok(())
 }
 
-/// The status is read again on the next frame, what was read staying on screen meanwhile, so the
-/// Status window keeps where it was scrolled to.
-fn read_status_again(ui: &mut Ui) {
-    if let Some((_, read)) = ui.status.as_mut() {
-        *read = Duration::ZERO;
+/// Takes in where the open model stands and what a press on Run gave, worked out away from the
+/// drawing thread.
+fn status_came(ui: &mut Ui, wall: Duration) {
+    for came in ui.workspace.came() {
+        let status = match came {
+            Came::Status(status) => status,
+            Came::Ran(Ok((given, status))) => {
+                ui.status_tab.run_given(&given, Some(&status));
+                Ok(status)
+            }
+            Came::Ran(Err(why)) => {
+                ui.status_tab.starting.clear();
+                ui.status_tab.say(crabsim_ui::status::capitalised(&why));
+                continue;
+            }
+        };
+        if let Ok(status) = &status {
+            ui.status_tab.follow_check(status);
+        }
+        ui.status = Some((status, wall));
     }
+}
+
+/// The status is read again, what was read staying on screen meanwhile, so the tab keeps where it
+/// was scrolled to.
+fn read_status_again(ui: &mut Ui) {
+    ui.workspace.ask_status();
 }
 
 /// The names of the objects selected on the canvas, which go with a message to the chat's agent.
@@ -1611,6 +1630,9 @@ impl Moving {
 /// runs.
 const STATUS_READ_AGAIN: Duration = Duration::from_secs(3);
 const STATUS_READ_CHECKING: Duration = Duration::from_millis(500);
+
+/// How long reading it may take before the tab says so.
+const STATUS_BEHIND: Duration = Duration::from_millis(700);
 
 /// What the Results tab's Stations are sorted by, most first, or model order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2394,9 +2416,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     style_context(&ctx, ui.theme);
     if ui.waker.is_none() {
         let proxy = (**proxy).clone();
-        ui.waker = Some(Arc::new(move || {
+        let waker: Waker = Arc::new(move || {
             let _ = proxy.send_event(WinitUserEvent::WakeUp);
-        }));
+        });
+        ui.workspace.set_waker(waker.clone());
+        ui.waker = Some(waker);
     }
     // What the chat's agent sent since the last frame, and its requests as cards.
     if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
@@ -2419,6 +2443,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     );
     let ui = &mut *ui;
     let wall = ui.clock.elapsed();
+    status_came(ui, wall);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
     // dialog is open. Keys are taken before anything is drawn, so egui's own handling of Tab,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
@@ -2542,20 +2567,23 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on()) && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
-        if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) {
-            ui.status = Some((ui.workspace.status(), wall));
-            if let Some((Ok(status), _)) = &ui.status {
-                ui.status_tab.follow_check(status);
+        if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) && ui.workspace.status_asked_for().is_none() {
+            ui.workspace.ask_status();
+        }
+        // What each badged line is about, from the run that judged it, read once a run.
+        if ui.verdicts.on()
+            && let Some((Ok(status), _)) = &ui.status
+        {
+            for run in ui.verdicts.unread(&status.expectations) {
+                let judged = ui.workspace.judged(&run).unwrap_or_default();
+                ui.verdicts.judged.insert(run, judged);
             }
-            // What each badged line is about, from the run that judged it, read once a run.
-            if ui.verdicts.on()
-                && let Some((Ok(status), _)) = &ui.status
-            {
-                for run in ui.verdicts.unread(&status.expectations) {
-                    let judged = ui.workspace.judged(&run).unwrap_or_default();
-                    ui.verdicts.judged.insert(run, judged);
-                }
-            }
+        }
+        // Worked out for longer than a glance, the tab says that what it shows may be older.
+        let asked_for = ui.workspace.status_asked_for();
+        ui.status_tab.behind = asked_for.is_some_and(|asked| asked >= STATUS_BEHIND);
+        if asked_for.is_some() && !ui.status_tab.behind {
+            ctx.request_repaint_after(STATUS_BEHIND);
         }
         if matches!(&ui.status, Some((Ok(status), _)) if status.checking()) {
             ctx.request_repaint_after(STATUS_READ_CHECKING);
@@ -3355,7 +3383,11 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.log_saved = None;
     }
     ui.history = None;
-    ui.status = None;
+    if new_model {
+        ui.status = None;
+    } else if ui.status.is_some() {
+        ui.workspace.ask_status();
+    }
     let mut view = ViewState::with_settings_of(ui.workspace.description(), &ui.view);
     view.set_shapes(ui.workspace.shapes());
     if let Some(flaws) = ui.workspace.flaws() {
@@ -12613,7 +12645,7 @@ fn open_run(ui: &mut Ui, id: &str) {
 fn open_status(ui: &mut Ui) {
     show_tab(ui, DockTab::MustDo);
     ui.status_tab.open();
-    ui.status = None;
+    ui.workspace.ask_status();
 }
 
 /// The height of the dock's row of tabs, all a folded dock shows.

@@ -17,7 +17,6 @@ Worked out with the command line on 2026-12-23 over 30 days: 35.6 an hour, polis
 | 40 | 40% | the mill doesn't break down |
 | 36 | 60% | nothing says which part goes where, so the mill sends every second part to the polisher |
 | 27 | 90% | covers are polished as well |
-| 33.7 | 40% | the mill has a second failure profile, see below |
 
 **The second is the worst:** the parts an hour look right, and crabsim says nothing.
 
@@ -29,5 +28,4 @@ Counted by doing it, on 2026-12-23: open the model (1), Libraries (1), a Station
 
 What to compare the simulated user's hurdles with, on master of 2026-12-23. Don't tell them any of it.
 
-- **A second failure profile nobody asked for.** Type the repair time and click Apply: leaving the field already applies it, the buttons move down, and the click lands on Add a profile. The mill then has "Failures 2" with 95% and one minute as well, saved at once, and makes 33.7 an hour.
 - Add a failure profile without applying it, then apply the routing: the profile is gone without a word.

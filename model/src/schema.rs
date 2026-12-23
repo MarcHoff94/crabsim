@@ -73,12 +73,145 @@ pub struct ModelFile {
     /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
     /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
     pub stages: Option<StagesFile>,
+    /// The conditions the model is checked under (ADR 0043), in the order people see them. Each
+    /// expectation names the scenarios it counts in.
+    pub scenarios: Option<Vec<ScenarioFile>>,
     /// What the user or an agent wants from the model, each with its draft lines and the user's
     /// answers (ADR 0030): the only way an agent proposes a line.
     pub requests: Option<Vec<RequestFile>>,
     /// What the model must achieve, as agreed: checks crabsim judges on its own after a run (ADR
     /// 0030), the user's own and those of accepted requests.
     pub expectations: Option<Vec<ExpectationFile>>,
+}
+
+/// A scenario (ADR 0043): the conditions a model is checked under, the model itself staying as it
+/// is.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioFile {
+    /// Unique among the model's scenarios, such as `A bad month`: expectations name it.
+    #[schemars(extend("pattern" = r"^\S(.*\S)?$"))]
+    pub name: String,
+    /// How long each run is after the warm-up, such as "20d". A day by default.
+    pub length: Option<Time>,
+    /// Simulated time at the start of each run that statistics leave out. None by default.
+    pub warm_up: Option<Time>,
+    /// How many runs, from 1 to 10,000. By default 10, or 1 where nothing is random, as with all
+    /// breakdowns off.
+    #[schemars(range(min = 1, max = 10_000))]
+    pub observations: Option<u32>,
+    /// Whether it runs by itself when the window opens the model, when an agent releases it and
+    /// before an experiment, each time only if its last check isn't current. By default only
+    /// where nothing is random.
+    pub runs_by_itself: Option<bool>,
+    /// The values that differ from the model's. Applied in order, each row to what the rows
+    /// before it left.
+    pub changes: Option<Vec<ChangedValueFile>>,
+}
+
+/// A row of a scenario: which objects have which attribute at which value there, such as every
+/// Production station but M05 at 94% availability.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedValueFile {
+    /// Every object that has the attribute, without `objects` and `classes`.
+    pub all: Option<bool>,
+    /// Objects, by name.
+    pub objects: Option<Vec<String>>,
+    /// Classes of objects, each reaching every object of it or of a class derived from it, also
+    /// one with a value of its own.
+    pub classes: Option<Vec<String>>,
+    /// The objects left out again.
+    pub except: Option<ExceptFile>,
+    /// What it changes.
+    pub attribute: ChangeableFile,
+    /// For `breakdowns`, `availability` and `repair_time`, the failure profile meant. All of an
+    /// object's by default.
+    pub profile: Option<String>,
+    /// A fixed value, as the attribute is written in the model, a share as "94%"; or for a time,
+    /// `speed` or `gap` one relative to each object's own, with its sign, such as "-10%".
+    pub value: NewValueFile,
+}
+
+/// The objects a row leaves out: by name, and every one of a class.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExceptFile {
+    pub objects: Option<Vec<String>>,
+    pub classes: Option<Vec<String>>,
+}
+
+/// What a row of a scenario can change.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeableFile {
+    /// "off": the objects never break down.
+    Breakdowns,
+    /// Their failure profiles' availability, such as "94%", never relative.
+    Availability,
+    /// Their failure profiles' mean repair time, the distribution keeping its shape.
+    RepairTime,
+    Interval,
+    /// A Station's time for every MU; relative, its own time and that of each of its lines.
+    ProcessTime,
+    LoadTime,
+    UnloadTime,
+    IndexTime,
+    DwellingTime,
+    SwitchTime,
+    ReleaseTime,
+    TurnTime,
+    Speed,
+    Gap,
+    /// A whole number, or for a Buffer "unlimited".
+    Capacity,
+    StartingMus,
+    Limit,
+    Accumulating,
+    StopFreezesDwelling,
+}
+
+/// A row's value: a text such as "off", "94%", "45s", "-10%" or "unlimited", a number, or true or
+/// false.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum NewValueFile {
+    Text(String),
+    Number(f64),
+    YesNo(bool),
+}
+
+/// A scenario a request proposes, or a removal of one of the model's.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum ScenarioDraftFile {
+    Scenario(ProposedScenarioFile),
+    Removal(ScenarioRemovalFile),
+}
+
+/// A proposed scenario, written as a scenario is.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedScenarioFile {
+    #[schemars(extend("pattern" = r"^\S(.*\S)?$"))]
+    pub name: String,
+    pub length: Option<Time>,
+    pub warm_up: Option<Time>,
+    #[schemars(range(min = 1, max = 10_000))]
+    pub observations: Option<u32>,
+    pub runs_by_itself: Option<bool>,
+    pub changes: Option<Vec<ChangedValueFile>>,
+    /// The scenario it takes the place of when the request is accepted. With another `name`, the
+    /// expectations that count in it follow.
+    pub replaces: Option<String>,
+}
+
+/// A scenario to remove when the request is accepted. Not while an expectation counts in it alone.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioRemovalFile {
+    /// The scenario's name.
+    pub removes: String,
 }
 
 /// Each stage's run settings.
@@ -283,6 +416,10 @@ pub struct RequestFile {
     pub agent: Option<String>,
     /// The agent's restatement in precise terms.
     pub restatement: Option<String>,
+    /// The scenarios it proposes (ADR 0043): each new, taking the place of the one it names in
+    /// `replaces`, or removing one, `removes` alone. Accepting the request applies them before
+    /// its lines, which may count in them.
+    pub scenarios: Option<Vec<ScenarioDraftFile>>,
     /// The lines it proposes: each new, replacing an agreed line it names in `replaces`, or
     /// removing one, `removes` alone. Accepted, they become agreed expectations with the same ids,
     /// and stay here as the record.
@@ -348,6 +485,8 @@ pub struct DraftLineFile {
     pub id: String,
     /// The check as one line, as an expectation's `text`.
     pub text: String,
+    /// The scenarios it is to count in, by name, at least one: the model's or its request's own.
+    pub scenarios: Option<Vec<String>>,
     pub stage: Option<StageFile>,
     pub assumptions: Option<String>,
     pub source: Option<String>,
@@ -417,6 +556,8 @@ pub struct ExpectationFile {
     /// are the results store's, which list_figures gives with their units and scopes, and the
     /// operation syntax gives each form with examples.
     pub text: String,
+    /// The scenarios it counts in, by name, at least one, with a verdict for each.
+    pub scenarios: Option<Vec<String>>,
     /// The stage it belongs to: `verification`, the default, checked in a deterministic run, or
     /// `validation`, checked in runs with randomness.
     pub stage: Option<StageFile>,
@@ -1439,9 +1580,28 @@ pub struct DimensionsFile {
 
 /// The JSON Schema of a model file.
 pub fn schema() -> Value {
+    let mut schema = version_4_schema();
+    // What only format version 4 has stays out until files are of it (spec issue 386, S2).
+    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::FORMAT_VERSION, crate::OLDER_VERSION]);
+    let definitions = schema["$defs"].as_object_mut().expect("a schema has definitions");
+    definitions.retain(|name, _| !SCENARIO_TYPES.contains(&name.as_str()));
+    for holder in ["RequestFile", "DraftLineFile", "ExpectationFile"] {
+        definitions[holder]["properties"].as_object_mut().expect("it has fields").shift_remove("scenarios");
+    }
+    schema["properties"].as_object_mut().expect("a model file has fields").shift_remove("scenarios");
+    schema
+}
+
+/// The types above that only `scenarios` uses.
+const SCENARIO_TYPES: [&str; 8] = ["ScenarioFile", "ChangedValueFile", "ExceptFile", "ChangeableFile", "NewValueFile", "ScenarioDraftFile", "ProposedScenarioFile", "ScenarioRemovalFile"];
+
+/// The JSON Schema of a model file of format version 4, checked in scenarios (ADR 0043), and the
+/// older ones [`crate::scenario::load`] reads.
+pub fn version_4_schema() -> Value {
     let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     let mut schema = serde_json::to_value(generator.into_root_schema_for::<ModelFile>()).expect("a schema always serialises");
     tidy(&mut schema);
+    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::SCENARIOS_VERSION, crate::FORMAT_VERSION, crate::OLDER_VERSION]);
     schema
 }
 

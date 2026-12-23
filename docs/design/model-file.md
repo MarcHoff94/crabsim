@@ -290,6 +290,38 @@ What the user agreed with an agent, and how crabsim checks it (ADR 0030, spec is
 - **Only the user agrees:** the catalogue refuses an agent anything that adds, changes or removes an agreed expectation, changes how one is checked, answers a request or takes an answer back, changes what the user said, or changes an answered request or another agent's, whichever operation it tries (one that changes the model, `write_model`, `adopt_model`, `delete_model`, `undo_model`, `redo_model`). Renaming what an agreed line names keeps it: an instance is the same when it keeps its stream (ADR 0012). An agent revises its own waiting requests, and withdraws one only before anyone said anything in its thread.
 - **Version 2** files are read and converted, then saved as version 3 on their next change: a proposed expectation (a `state` of `proposed`, or none) moves into the drafts of the first waiting request listing it, or one request of the agent's own collecting those no request lists; an accepted or questioned one is agreed, its question left in the history, naming the first accepted request that listed it, which keeps a copy as its record; a request with `accepted` is accepted, and one without is waiting; `built` and `open` are dropped. A version 2 file wrote no `state` for a proposed line, so version 3 is what tells such a line from an agreed one.
 
+## Scenarios, format version 4
+
+**Built, and not switched on yet** (ADR 0043, spec issue 386, S1; `model/src/scenario.rs`). `load`, `save` and the published schema stay at version 3, and refuse `scenarios` as an unknown field, until S2 turns the stages out. Until then `scenario::load`, `scenario::load_what_can_be_read`, `scenario::load_with_libraries_what_can_be_read`, `Model::save_version_4` and `schema::version_4_schema` read and write version 4, for S2 and the tests.
+
+In version 4 a model's `scenarios` say under which conditions it is checked, and each expectation names those it counts in. `stages`, an expectation's `stage` and its own `length`, `warm_up` and `observations` are gone, and refused with where they went.
+
+```json
+"scenarios": [
+  { "name": "Without breakdowns", "length": "1d 00:00:00", "warm_up": "04:00:00",
+    "changes": [ { "all": true, "attribute": "breakdowns", "value": "off" } ] },
+  { "name": "A bad month", "length": "20d 00:00:00", "observations": 20,
+    "changes": [
+      { "classes": ["Production station"], "except": { "objects": ["M05"] }, "attribute": "availability", "value": "94%" },
+      { "objects": ["M09"], "attribute": "process_time", "value": "-10%" }
+    ] }
+],
+"expectations": [
+  { "id": "output", "text": "Drain.throughput_per_hour since start >= 48/h", "scenarios": ["Without breakdowns", "A bad month"] }
+]
+```
+
+- **Settings** left out take their default: a day, no warm-up, and 10 runs, or 1 where nothing breaks down. crabsim can't see whether code draws random numbers, so a model whose code does and where nothing breaks down needs its number of runs set. `runs_by_itself` is on where nothing breaks down and off otherwise, and saved only when it differs from that.
+- **A row's objects** are `"all": true`, or names in `objects` and `classes`, kept apart since an instance may have its class's name. A class reaches every object whose chain holds it, those with a value of their own too. `except` holds `objects` and `classes` it leaves out. A row that reaches no object is a problem.
+- **A row's attribute** is a time (`interval`, `process_time`, `load_time`, `unload_time`, `index_time`, `dwelling_time`, `switch_time`, `turn_time`, `release_time`), `speed`, `gap`, `capacity`, `starting_mus`, `limit`, `accumulating`, `stop_freezes_dwelling`, or about breakdowns: `breakdowns`, whose value is `"off"`, `availability` and `repair_time`, for every failure profile or the one `profile` names. Connections, positions, paths, sizes, code, distributions and MU classes' values can't change.
+- **A row's value** is fixed, or relative (`"+10%"`, `"-10%"`, the sign needed) for times, `speed` and `gap`: each object applies it to its own value. A share and a whole number are only fixed. A process time by rules: a relative value changes its own time and each line's, a fixed one replaces both. A work plan's own time stays, which is a warning at the row.
+- **Rows apply in order,** each to what the rows before left. A class reached with all its objects gets the value too, so a needed line sizes its Stations by the scenario's time.
+- **Breakdowns.** A repair time keeps its shape and takes the new mean. A new availability keeps the repair time and changes the time between failures, one given whole keeping its shape. Turning off one profile leaves the others their random numbers.
+- **Problems.** What is wrong whatever the model holds, a name used twice, a value the attribute can't take or an expectation naming no scenario, is a problem of the file (`Model::check`). What is wrong for this model, a name nothing has, a row that reaches nothing or a value the model can't run with, comes from `Model::scenario_problems`, at the row: the model itself stays valid and runs, and only that scenario can't.
+- **The scenario's model:** `Model::in_scenario(name)` gives the model with its values, its settings, whether anything is random, the lines that count in it and the objects each row changed (`InScenario`). Bounds are worked out on that model, and a warning says the scenario it holds in.
+- **Requests** carry `scenarios`: one written as the model's are is new, or with `replaces` takes that scenario's place, and `{"removes": "<name>"}` takes one out. Accepting applies the request's scenarios, then its drafts, or refuses and leaves the model as it is: a scenario can't go while an expectation counts in it alone. A draft may count in a scenario of its own request.
+- **Older files are converted** (`model/src/from_stages.rs`). The lines of a stage with the same settings make one scenario: the first of verification becomes "Without breakdowns", the first of validation "With breakdowns", and further ones add what differs, such as "With breakdowns, 5 days". Waiting drafts are converted too. An answered request's drafts are its record and keep their stage and settings. A model without lines gets both scenarios.
+
 ## Rules
 
 A distribution by when/then rules (ADR 0030, spec issue 162, PR 3), on a Source, Station, Buffer, Conveyor or cross conveyor, inherited as a whole like any distribution:

@@ -24,6 +24,8 @@ pub struct Expectation {
     /// The check as one line, such as `every Press.working_share since start >= 60%`. Saved in its
     /// canonical form once it parses.
     pub text: String,
+    /// The scenarios it counts in, by name (ADR 0043). Empty for a line of a stage.
+    pub scenarios: Vec<String>,
     /// Which stage it belongs to: verification, the default, or validation.
     pub stage: CheckStage,
     /// What it takes for granted, such as "two shifts a day".
@@ -42,6 +44,7 @@ impl Expectation {
         Expectation {
             id: id.into(),
             text: text.into(),
+            scenarios: Vec::new(),
             stage: CheckStage::Verification,
             assumptions: None,
             source: None,

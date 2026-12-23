@@ -133,8 +133,12 @@ impl Model {
         warnings.extend(self.overlap_warnings());
         warnings.extend(self.end_warnings());
         warnings.extend(self.request_warnings());
-        warnings.extend(self.reference_warnings());
-        warnings.extend(self.expectation_bounds());
+        if self.uses_scenarios() {
+            warnings.extend(self.scenario_warnings());
+        } else {
+            warnings.extend(self.reference_warnings());
+            warnings.extend(self.expectation_bounds());
+        }
         warnings.extend(self.kept_version_warnings());
         warnings
     }

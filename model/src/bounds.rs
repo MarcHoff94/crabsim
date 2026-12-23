@@ -30,7 +30,7 @@ use crabsim::figures::{Figure, Scope, Unit};
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use std::cell::RefCell;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 /// No limit, in a count of MUs.
 const NO_LIMIT: u64 = u64::MAX;
@@ -110,12 +110,23 @@ struct Range {
 }
 
 /// What an expectation reads, so two read the same value: an instance, or the model or a class's
-/// mean as a whole, its figure and scope, in a check of a stage with its settings.
-type Key = (Option<u32>, Option<String>, Figure, Scope, CheckStage, Settings);
+/// mean as a whole, its figure and scope, in a check under the same conditions.
+type Key = (Option<u32>, Option<String>, Figure, Scope, Conditions);
+
+/// How a line is checked: with which settings, and at the verification stage without failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Conditions {
+    verification: bool,
+    settings: Settings,
+}
 
 /// The analysis of one model, worked out once for all its expectations.
 struct Analysis<'a> {
     model: &'a Model,
+    /// How each of `Model::lines` is checked, by its place there.
+    checked: Vec<Conditions>,
+    /// The instances whose breakdowns the scenario turns off (ADR 0043).
+    turned_off: HashSet<usize>,
     objects: Vec<Object>,
     successors: Vec<Vec<usize>>,
     predecessors: Vec<Vec<usize>>,
@@ -135,12 +146,23 @@ impl Model {
     /// agreed lines its request leaves and its request's other drafts: drafts of other requests
     /// are other proposals, and a draft never contradicts the line it replaces.
     pub fn expectation_bounds(&self) -> Vec<Problem> {
-        let lines = self.lines();
-        if lines.is_empty() {
+        let checked = (0..self.lines().len()).map(|index| Conditions { verification: self.line(index).stage == CheckStage::Verification, settings: self.settings_of(index) }).collect();
+        self.bounds_where(self.bound_expectations(), checked, HashSet::new())
+    }
+
+    /// The same for the lines at `counted`, all checked with `settings`, this being a scenario's
+    /// model (ADR 0043) with the breakdowns of the instances `turned_off` turned off.
+    pub(crate) fn bounds_of(&self, counted: &[usize], settings: Settings, turned_off: HashSet<usize>) -> Vec<Problem> {
+        let bound = self.bound_expectations().into_iter().filter(|bound| counted.contains(&bound.index)).collect();
+        self.bounds_where(bound, vec![Conditions { verification: false, settings }; self.lines().len()], turned_off)
+    }
+
+    fn bounds_where(&self, bound: Vec<Bound>, checked: Vec<Conditions>, turned_off: HashSet<usize>) -> Vec<Problem> {
+        if bound.is_empty() {
             return Vec::new();
         }
-        let analysis = Analysis::new(self);
-        let bound = self.bound_expectations();
+        let lines = self.lines();
+        let analysis = Analysis { checked, turned_off, ..Analysis::new(self) };
         let mut found: Vec<(usize, String)> = Vec::new();
         for expectation in &bound {
             if let Some(message) = analysis.cannot_be_met(expectation) {
@@ -301,7 +323,7 @@ impl<'a> Analysis<'a> {
                 object
             })
             .collect::<Vec<Object>>();
-        let mut analysis = Analysis { model, objects, successors, predecessors, code: model.has_code() || model.joins_mus(), flows: RefCell::new(HashMap::new()), least_lead: RefCell::new(None) };
+        let mut analysis = Analysis { model, checked: Vec::new(), turned_off: HashSet::new(), objects, successors, predecessors, code: model.has_code() || model.joins_mus(), flows: RefCell::new(HashMap::new()), least_lead: RefCell::new(None) };
         for (i, in_loop) in in_loops(&analysis.successors).into_iter().enumerate() {
             analysis.objects[i].in_loop = in_loop;
         }
@@ -312,7 +334,7 @@ impl<'a> Analysis<'a> {
     fn own(&self, object: usize, length: SimTime) -> u64 {
         match self.objects[object].pace {
             None => NO_LIMIT,
-            Some((batch, apart)) => batch.saturating_mul((length.as_secs_f64() / apart + ROUNDING).floor() as u64 + 1),
+            Some((batch, apart)) => batch.saturating_mul(((length.as_secs_f64() / apart + ROUNDING).floor() as u64).saturating_add(1)),
         }
     }
 
@@ -472,8 +494,8 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// What `figure` can be for the instance `object` in a check of `stage` with `settings`.
-    fn range(&self, object: usize, figure: Figure, scope: Scope, stage: CheckStage, settings: Settings) -> Range {
+    /// What `figure` can be for the instance `object` in a check under these conditions.
+    fn range(&self, object: usize, figure: Figure, scope: Scope, Conditions { verification, settings }: Conditions) -> Range {
         let it = &self.objects[object];
         let mut highs: Vec<Side> = Vec::new();
         let mut low: Option<Side> = None;
@@ -491,8 +513,10 @@ impl<'a> Analysis<'a> {
         }
         // What never happens in a check.
         let never = |what: &str| format!("{name} {what}");
-        let never_fails = if stage == CheckStage::Verification {
+        let never_fails = if verification {
             Some(never("never fails at the verification stage, which runs without failures"))
+        } else if self.turned_off.contains(&object) {
+            Some(never("never fails there, its breakdowns being off"))
         } else if !it.can_fail {
             Some(never("has no failure profile, so it never fails"))
         } else {
@@ -617,8 +641,7 @@ impl<'a> Analysis<'a> {
     fn cannot_be_met(&self, expectation: &Bound) -> Option<String> {
         let check = &expectation.check;
         let index = expectation.index;
-        let stage = self.model.line(index).stage;
-        let settings = self.model.settings_of(index);
+        let conditions = self.checked[index];
         // A needed line can't be met while the class has other than as many Stations as needed.
         if let (Target::Needed(needed), Some(Ok(figures))) = (&check.target, &expectation.needed) {
             let name = check.named().unwrap_or_default();
@@ -635,11 +658,11 @@ impl<'a> Analysis<'a> {
             return Some(why);
         }
         let ranges: Vec<(Option<u32>, Range)> = match (&check.subject, check.aggregate) {
-            (CheckSubject::Model, _) => vec![(None, self.model_range(check.figure, check.scope, settings))],
+            (CheckSubject::Model, _) => vec![(None, self.model_range(check.figure, check.scope, conditions.settings))],
             (_, Aggregate::Mean) => {
                 // A mean is at most the mean of its instances' most, and at least that of their
                 // least, when every one has a bound.
-                let each: Vec<Range> = expectation.subjects.iter().map(|&id| self.range(id as usize, check.figure, check.scope, stage, settings)).collect();
+                let each: Vec<Range> = expectation.subjects.iter().map(|&id| self.range(id as usize, check.figure, check.scope, conditions)).collect();
                 let mean = |side: fn(&Range) -> &Option<Side>, what: &str| -> Option<Side> {
                     let values: Option<Vec<f64>> = each.iter().map(|range| side(range).as_ref().map(|side| side.value)).collect();
                     let values = values.filter(|values| !values.is_empty())?;
@@ -649,7 +672,7 @@ impl<'a> Analysis<'a> {
                 };
                 vec![(None, Range { low: mean(|range| &range.low, "mean least"), high: mean(|range| &range.high, "mean most") })]
             }
-            _ => expectation.subjects.iter().map(|&id| (Some(id), self.range(id as usize, check.figure, check.scope, stage, settings))).collect(),
+            _ => expectation.subjects.iter().map(|&id| (Some(id), self.range(id as usize, check.figure, check.scope, conditions))).collect(),
         };
         let cannot: Vec<String> = ranges.iter().filter_map(|(_, range)| outside(accepted, range)).collect();
         match (check.aggregate, cannot.as_slice()) {
@@ -666,14 +689,13 @@ impl<'a> Analysis<'a> {
         let mut found: Vec<(usize, String)> = Vec::new();
         let keys = |expectation: &Bound| -> Vec<Key> {
             let check = &expectation.check;
-            let stage = self.model.line(expectation.index).stage;
-            let settings = self.model.settings_of(expectation.index);
+            let conditions = self.checked[expectation.index];
             // The most MUs held at any moment is the most an object held since start.
             let (figure, scope) = if (check.figure, check.scope) == (Figure::Mus, Scope::Always) { (Figure::MaxMus, Scope::SinceStart) } else { (check.figure, check.scope) };
             match (&check.subject, check.aggregate) {
-                (CheckSubject::Model, _) => vec![(None, None, figure, scope, stage, settings)],
-                (CheckSubject::Named(class), Aggregate::Mean) => vec![(None, Some(class.clone()), figure, scope, stage, settings)],
-                _ => expectation.subjects.iter().map(|&id| (Some(id), None, figure, scope, stage, settings)).collect(),
+                (CheckSubject::Model, _) => vec![(None, None, figure, scope, conditions)],
+                (CheckSubject::Named(class), Aggregate::Mean) => vec![(None, Some(class.clone()), figure, scope, conditions)],
+                _ => expectation.subjects.iter().map(|&id| (Some(id), None, figure, scope, conditions)).collect(),
             }
         };
         let subject_name = |key: &Key| match key {
@@ -733,7 +755,7 @@ impl<'a> Analysis<'a> {
             Figure::PausedShare,
         ];
         // By instance and check: each part's least and most, and which expectations ask it.
-        type Group = (u32, Scope, CheckStage, Settings);
+        type Group = (u32, Scope, Conditions);
         let mut groups: HashMap<Group, ([f64; 8], [f64; 8], Vec<usize>)> = HashMap::new();
         for (place, expectation) in bound.iter().enumerate() {
             let check = &expectation.check;
@@ -743,12 +765,12 @@ impl<'a> Analysis<'a> {
             }
             let Some((low, high)) = check.accepted() else { continue };
             for key in keys(expectation) {
-                let (Some(id), _, _, scope, stage, settings) = key else { continue };
-                let entry = groups.entry((id, scope, stage, settings)).or_insert_with(|| {
+                let (Some(id), _, _, scope, conditions) = key else { continue };
+                let entry = groups.entry((id, scope, conditions)).or_insert_with(|| {
                     // A part that can't happen is 0 at most: those are known without asking.
                     let mut most = [1.0; 8];
                     for (k, &figure) in PARTS.iter().enumerate() {
-                        if let Some(side) = self.range(id as usize, figure, scope, stage, settings).high {
+                        if let Some(side) = self.range(id as usize, figure, scope, conditions).high {
                             most[k] = side.value.min(1.0);
                         }
                     }

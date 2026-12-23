@@ -2,17 +2,19 @@
 //! need left out, times as `format_time_exact` writes them, two-space indentation and a final
 //! newline. Saving, loading and saving again gives the same bytes.
 
-use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, FORMAT_VERSION};
+use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, SCENARIOS_VERSION};
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use serde_json::{json, Map, Value};
 
-pub(crate) fn write(model: &Model) -> String {
+/// The model as a file of this format version, 3 with stages or 4 with scenarios.
+pub(crate) fn write(model: &Model, version: u64) -> String {
+    let scenarios = version >= SCENARIOS_VERSION;
     let mut file = Map::new();
     if let Some(schema) = &model.schema {
         file.insert("$schema".into(), json!(schema));
     }
-    file.insert("format_version".into(), json!(FORMAT_VERSION));
+    file.insert("format_version".into(), json!(version));
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
     }
@@ -57,7 +59,10 @@ pub(crate) fn write(model: &Model) -> String {
         };
         file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), entry(name, version))).collect()));
     }
-    if !model.stages.is_empty() {
+    if scenarios && !model.scenarios.is_empty() {
+        file.insert("scenarios".into(), Value::Array(model.scenarios.iter().map(|own| scenario(model, own)).map(Value::Object).collect()));
+    }
+    if !scenarios && !model.stages.is_empty() {
         let mut stages = Map::new();
         for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
             let settings = model.stages.of(stage);
@@ -70,10 +75,10 @@ pub(crate) fn write(model: &Model) -> String {
         file.insert("stages".into(), Value::Object(stages));
     }
     if !model.requests.is_empty() {
-        file.insert("requests".into(), Value::Array(model.requests.iter().map(request).collect()));
+        file.insert("requests".into(), Value::Array(model.requests.iter().map(|own| request(model, own, scenarios)).collect()));
     }
     if !model.expectations.is_empty() {
-        file.insert("expectations".into(), Value::Array(model.expectations.iter().map(expectation).collect()));
+        file.insert("expectations".into(), Value::Array(model.expectations.iter().map(|own| expectation(own, scenarios)).collect()));
     }
     // The keys and connections in their order.
     crate::form::fixed_form(Value::Object(file))
@@ -115,20 +120,81 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
 }
 
 /// An expectation, its stage left out while it is verification, the default.
-fn expectation(expectation: &crate::Expectation) -> Value {
-    let mut fields = line(expectation);
+fn expectation(expectation: &crate::Expectation, scenarios: bool) -> Value {
+    let mut fields = line(expectation, scenarios);
     if let Some(request) = &expectation.request {
         fields.insert("request".into(), json!(request));
     }
-    run_settings(&expectation.run, &mut fields);
+    if !scenarios {
+        run_settings(&expectation.run, &mut fields);
+    }
+    Value::Object(fields)
+}
+
+/// A scenario (ADR 0043), whether it runs by itself only where that isn't its default, which its
+/// rows settle. The default isn't known while they have problems, and what is given is kept.
+fn scenario(model: &Model, scenario: &crate::Scenario) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("name".into(), json!(scenario.name));
+    run_settings(&scenario.run, &mut fields);
+    if let Some(by_itself) = scenario.runs_by_itself
+        && model.breaks_down_in(scenario) != Some(!by_itself)
+    {
+        fields.insert("runs_by_itself".into(), json!(by_itself));
+    }
+    if !scenario.changes.is_empty() {
+        fields.insert("changes".into(), Value::Array(scenario.changes.iter().map(changed_value).collect()));
+    }
+    fields
+}
+
+/// A row of a scenario.
+pub(crate) fn changed_value(change: &crate::ChangedValue) -> Value {
+    let mut fields = Map::new();
+    if change.all {
+        fields.insert("all".into(), json!(true));
+    }
+    let names = |fields: &mut Map<String, Value>, objects: &[String], classes: &[String]| {
+        for (key, names) in [("objects", objects), ("classes", classes)] {
+            if !names.is_empty() {
+                fields.insert(key.into(), json!(names));
+            }
+        }
+    };
+    names(&mut fields, &change.objects, &change.classes);
+    if !change.except.is_empty() {
+        let mut except = Map::new();
+        names(&mut except, &change.except.objects, &change.except.classes);
+        fields.insert("except".into(), Value::Object(except));
+    }
+    fields.insert("attribute".into(), json!(change.attribute.name()));
+    if let Some(profile) = &change.profile {
+        fields.insert("profile".into(), json!(profile));
+    }
+    fields.insert("value".into(), change.value.to_json());
+    Value::Object(fields)
+}
+
+/// A scenario a request proposes, or a removal, `removes` alone.
+fn scenario_draft(model: &Model, draft: &crate::ScenarioDraft) -> Value {
+    let Some(proposed) = &draft.scenario else {
+        return json!({ "removes": draft.replaces.clone().unwrap_or_default() });
+    };
+    let mut fields = scenario(model, proposed);
+    if let Some(replaces) = &draft.replaces {
+        fields.insert("replaces".into(), json!(replaces));
+    }
     Value::Object(fields)
 }
 
 /// What an expectation and a draft line share but their check settings, in that order.
-fn line(line: &crate::Expectation) -> Map<String, Value> {
+fn line(line: &crate::Expectation, scenarios: bool) -> Map<String, Value> {
     let mut fields = Map::new();
     fields.insert("id".into(), json!(line.id));
     fields.insert("text".into(), json!(line.text));
+    if scenarios && !line.scenarios.is_empty() {
+        fields.insert("scenarios".into(), json!(line.scenarios));
+    }
     if line.stage != crate::CheckStage::default() {
         fields.insert("stage".into(), json!(line.stage.name()));
     }
@@ -142,11 +208,12 @@ fn line(line: &crate::Expectation) -> Map<String, Value> {
 }
 
 /// A draft line, or a removal, `removes` alone.
-fn draft(draft: &crate::Draft) -> Value {
+fn draft(draft: &crate::Draft, scenarios: bool) -> Value {
     let Some(drafted) = &draft.line else {
         return json!({ "removes": draft.replaces.clone().unwrap_or_default() });
     };
-    let mut fields = line(drafted);
+    // An answered request's drafts are its record: one from before scenarios keeps its stage.
+    let mut fields = line(drafted, scenarios);
     run_settings(&drafted.run, &mut fields);
     if let Some(replaces) = &draft.replaces {
         fields.insert("replaces".into(), json!(replaces));
@@ -182,7 +249,7 @@ fn run_settings(run: &crate::RunSettings, fields: &mut Map<String, Value>) {
 }
 
 /// A request, waiting left out as the default.
-fn request(request: &crate::Request) -> Value {
+fn request(model: &Model, request: &crate::Request, scenarios: bool) -> Value {
     let mut fields = Map::new();
     fields.insert("id".into(), json!(request.id));
     for (key, value) in [("words", &request.words), ("reason", &request.reason), ("agent", &request.agent), ("restatement", &request.restatement)] {
@@ -190,8 +257,11 @@ fn request(request: &crate::Request) -> Value {
             fields.insert(key.into(), json!(value));
         }
     }
+    if scenarios && !request.scenarios.is_empty() {
+        fields.insert("scenarios".into(), Value::Array(request.scenarios.iter().map(|draft| scenario_draft(model, draft)).collect()));
+    }
     if !request.drafts.is_empty() {
-        fields.insert("drafts".into(), Value::Array(request.drafts.iter().map(draft).collect()));
+        fields.insert("drafts".into(), Value::Array(request.drafts.iter().map(|own| draft(own, scenarios)).collect()));
     }
     if !request.thread.is_empty() {
         fields.insert("thread".into(), Value::Array(request.thread.iter().map(said).collect()));

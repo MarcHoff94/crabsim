@@ -83,8 +83,8 @@ impl Attributes {
 impl Model {
     /// Renames the class or MU class `from` to `to`, moving it when `to` is another path,
     /// wherever the model names it: its own name, classes' parents, instances' classes, every
-    /// attribute that names a class, and the lines of expectations and of waiting requests'
-    /// drafts. An answered request's drafts are its record and stay as they were. A class of a
+    /// attribute that names a class, scenarios' rows, and the lines of expectations and of waiting
+    /// requests' drafts. An answered request's drafts are its record and stay as they were. A class of a
     /// library the model uses is renamed too, so upgrading can apply a library's moves.
     pub fn rename_class(&mut self, from: &str, to: &str) {
         // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless
@@ -112,6 +112,10 @@ impl Model {
             for line in request.drafts.iter_mut().filter_map(|draft| draft.line.as_mut()) {
                 rename_line(&mut line.text);
             }
+        }
+        let proposed = self.requests.iter_mut().filter(|request| request.state == RequestState::Waiting).flat_map(|request| request.scenarios.iter_mut().filter_map(|draft| draft.scenario.as_mut()));
+        for scenario in self.scenarios.iter_mut().chain(proposed) {
+            scenario.rename_object(from, to, true);
         }
     }
 }
@@ -179,6 +183,8 @@ pub enum Renamed {
     Class,
     /// A folder of the file's own classes, with every class and folder in it.
     Folder,
+    /// A scenario (ADR 0043).
+    Scenario,
 }
 
 /// A line a rename couldn't be carried into, because crabsim can't read it, though it seems to
@@ -202,6 +208,10 @@ pub struct NotRenamed {
 /// their connections at the first.
 pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> Vec<NotRenamed> {
     if from == to {
+        return Vec::new();
+    }
+    if what == Renamed::Scenario {
+        rename_scenario_in_file(file, from, to);
         return Vec::new();
     }
     let pairs = match what {
@@ -246,11 +256,41 @@ pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> 
         for (place, draft) in items(request, "drafts") {
             renaming.expectation(draft, &format!("/requests/{index}/drafts/{place}"));
         }
+        renaming.scenarios(request);
     }
+    renaming.scenarios(file);
     for (index, expectation) in items(file, "expectations") {
         renaming.expectation(expectation, &format!("/expectations/{index}"));
     }
     renaming.not_renamed
+}
+
+/// Renames a scenario, and wherever a line or a waiting request names it.
+fn rename_scenario_in_file(file: &mut Value, from: &str, to: &str) {
+    let value = |value: Option<&mut Value>| {
+        if let Some(value) = value.filter(|value| **value == from) {
+            *value = to.into();
+        }
+    };
+    let named_in = |line: &mut Value| items(line, "scenarios").for_each(|(_, name)| value(Some(name)));
+    if let Some(name) = items(file, "scenarios").filter_map(|(_, scenario)| scenario.get_mut("name")).find(|name| **name == from) {
+        *name = to.into();
+    }
+    items(file, "expectations").for_each(|(_, line)| named_in(line));
+    for (_, request) in items(file, "requests") {
+        if matches!(request.get("state").and_then(Value::as_str), Some("accepted" | "declined")) {
+            continue;
+        }
+        items(request, "drafts").for_each(|(_, line)| named_in(line));
+        for (_, scenario) in items(request, "scenarios") {
+            // Its new version keeps the name, unless it was to have another.
+            if scenario.get("replaces").is_some_and(|out| *out == from) {
+                value(scenario.get_mut("name"));
+            }
+            value(scenario.get_mut("replaces"));
+            value(scenario.get_mut("removes"));
+        }
+    }
 }
 
 /// The items of the list `key` in `owner`, by place, none if it isn't one.
@@ -353,6 +393,15 @@ impl FileRenaming<'_> {
         }
         if changed {
             *value = text.into();
+        }
+    }
+
+    /// Renames in the rows of the scenarios `owner`, a file or a request, holds.
+    fn scenarios(&self, owner: &mut Value) {
+        let key = if self.class { "classes" } else { "objects" };
+        for row in items(owner, "scenarios").flat_map(|(_, scenario)| items(scenario, "changes")).map(|(_, row)| row) {
+            self.values(row.get_mut(key));
+            self.values(row.get_mut("except").and_then(|except| except.get_mut(key)));
         }
     }
 

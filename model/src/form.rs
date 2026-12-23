@@ -6,7 +6,7 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(crate) const TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "requests", "expectations"];
+pub(crate) const TOP_LEVEL: [&str; 13] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
 pub(crate) const LIBRARY_TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "folders", "classes", "code", "moves"];
 pub(crate) const MOVE: [&str; 2] = ["from", "to"];
@@ -17,10 +17,10 @@ pub(crate) const LIBRARY_USE: [&str; 3] = ["version", "kept", "uses"];
 pub(crate) const STAGES: [&str; 2] = ["verification", "validation"];
 /// An agreed line's fields, and `state` and `question`, which files written before requests held
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
-pub(crate) const EXPECTATION: [&str; 11] = ["id", "text", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
+pub(crate) const EXPECTATION: [&str; 12] = ["id", "text", "scenarios", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-pub(crate) const REQUEST: [&str; 14] = ["id", "words", "reason", "agent", "restatement", "drafts", "thread", "publish", "use_library", "grant", "import_library", "state", "expectations", "accepted"];
-pub(crate) const DRAFT: [&str; 10] = ["id", "text", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
+pub(crate) const REQUEST: [&str; 15] = ["id", "words", "reason", "agent", "restatement", "scenarios", "drafts", "thread", "publish", "use_library", "grant", "import_library", "state", "expectations", "accepted"];
+pub(crate) const DRAFT: [&str; 11] = ["id", "text", "scenarios", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 pub(crate) const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 pub(crate) const PUBLISH: [&str; 3] = ["module", "library", "version"];
 pub(crate) const USE_LIBRARY: [&str; 3] = ["library", "version", "versions"];
@@ -28,6 +28,11 @@ pub(crate) const GRANT: [&str; 1] = ["library"];
 pub(crate) const IMPORT_LIBRARY: [&str; 2] = ["file", "clashes"];
 pub(crate) const CLASH: [&str; 3] = ["library", "version", "choice"];
 pub(crate) const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
+/// A scenario's fields (ADR 0043), and `replaces` and `removes`, which one a request proposes has.
+pub(crate) const SCENARIO: [&str; 8] = ["name", "length", "warm_up", "observations", "runs_by_itself", "changes", "replaces", "removes"];
+/// A row of a scenario: which objects have which attribute at which value there.
+pub(crate) const CHANGE: [&str; 7] = ["all", "objects", "classes", "except", "attribute", "profile", "value"];
+pub(crate) const EXCEPT: [&str; 2] = ["objects", "classes"];
 pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "attributes"];
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
 pub(crate) const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
@@ -176,6 +181,7 @@ fn model(file: &mut Value) {
         "hooks" => within(value, &HOOKS, |_, hook| within(hook, &LIFECYCLE_HOOK, |_, call| leaf(call, &CODE_CALL))),
         "libraries" => rows(value, |entry| leaf(entry, &LIBRARY_USE)),
         "stages" => within(value, &STAGES, |_, settings| leaf(settings, &RUN_SETTINGS)),
+        "scenarios" => each(value, scenario),
         "requests" => each(value, request),
         "expectations" => each(value, |expectation| leaf(expectation, &EXPECTATION)),
         _ => {}
@@ -234,8 +240,23 @@ fn instance(value: &mut Value) {
     });
 }
 
+fn scenario(value: &mut Value) {
+    within(value, &SCENARIO, |key, value| {
+        if key == "changes" {
+            each(value, |change| {
+                within(change, &CHANGE, |key, value| {
+                    if key == "except" {
+                        leaf(value, &EXCEPT);
+                    }
+                })
+            });
+        }
+    });
+}
+
 fn request(value: &mut Value) {
     within(value, &REQUEST, |key, value| match key {
+        "scenarios" => each(value, scenario),
         "drafts" => each(value, |draft| leaf(draft, &DRAFT)),
         "thread" => each(value, |said| leaf(said, &SAID)),
         "publish" => leaf(value, &PUBLISH),

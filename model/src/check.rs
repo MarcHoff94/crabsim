@@ -32,6 +32,9 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     checker.routing_limits();
     checker.problems.extend(model.expectation_problems());
     checker.problems.extend(model.agreement_problems());
+    if broken.scenarios || model.uses_scenarios() {
+        checker.problems.extend(model.scenario_form_problems());
+    }
     checker.problems.extend(model.rule_problems());
     checker.problems.extend(model.time_rule_problems());
     checker.problems.extend(model.carrying_problems());
@@ -553,7 +556,7 @@ impl<'m> Checker<'m> {
         let at = format!("/attributes/failures/{index}");
         let at = at.as_str();
         if let Some(availability) = failures.availability
-            && !(availability > 0.0 && availability < 1.0)
+            && !fits_the_engine(availability)
         {
             self.problem(
                 owner,
@@ -567,7 +570,11 @@ impl<'m> Checker<'m> {
                 self.problem(owner, &format!("{at}/time_between_failures/erlang/k"), "`k` must be at least 1");
             }
             Some(crate::TimeBetweenFailures::Given(given)) => {
+                let before = self.problems.len();
                 self.time_distribution(owner, &format!("{at}/time_between_failures"), given, "a time between failures has to be above 0");
+                if self.problems.len() == before && failures.repair_time.mean() > SimTime::ZERO && !fits_the_engine(failures.availability_share()) {
+                    self.problem(owner, &format!("{at}/time_between_failures"), "it is too long beside the repair time to tell from never failing: leave out the failure profile for that");
+                }
             }
             _ => {}
         }
@@ -908,4 +915,11 @@ impl<'m> Checker<'m> {
         }
         None
     }
+}
+
+/// Whether an availability is above 0 and below 1 in the engine's single precision too, which a
+/// failure profile takes: 99.999999% rounds to 1 there.
+fn fits_the_engine(availability: f64) -> bool {
+    let availability = availability as f32;
+    availability > 0.0 && availability < 1.0
 }

@@ -20,7 +20,7 @@ cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 
 cargo run --release --bin crabsim -- --model models/demo.json --length 8:00:00 --deterministic
 ```
 
-`--deterministic` runs it without randomness (no failures), as verification does. A model with user code runs with the modules in the `code/` folder beside it, and `--code-log <file>` writes the lines the code logs.
+`--deterministic` runs it without randomness (no failures). `--scenario <name>` runs it in a scenario of the model (ADR 0043), with its length and changed values, and judges the expectations that count there. A model with user code runs with the modules in the `code/` folder beside it, and `--code-log <file>` writes the lines the code logs.
 
 An invalid model file prints every problem in it, one per line with where it is, and runs nothing. `models/demo.json` is the demo model as a file, and `docs/design/model-file.md` describes the format.
 

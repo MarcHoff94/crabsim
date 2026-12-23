@@ -349,8 +349,7 @@ impl Model {
     }
 
     /// Every line crabsim judges: the agreed expectations, then the drafts of the requests still
-    /// waiting, in file order. A line's place in this list is its index in a `Bound`, a check's
-    /// groups and `settings_of`.
+    /// waiting, in file order. A line's place in this list is its index in a `Bound`.
     pub fn lines(&self) -> Vec<Line<'_>> {
         let mut lines: Vec<Line<'_>> = self.expectations.iter().enumerate().map(|(index, expectation)| Line { place: LinePlace::Agreed(index), expectation }).collect();
         for (at, request) in self.requests.iter().enumerate().filter(|(_, request)| request.state == RequestState::Waiting) {

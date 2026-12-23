@@ -313,7 +313,14 @@ impl Reader {
             return Model::default();
         };
         match fields.get("format_version") {
-            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {FORMAT_VERSION}")),
+            None => {
+                self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {FORMAT_VERSION}"));
+                // Lines written before scenarios would each be a problem of their own.
+                let older_line = |line: &Value| line.get("scenarios").is_none();
+                if !fields.contains_key("scenarios") && (fields.contains_key("stages") || fields.get("expectations").and_then(Value::as_array).is_some_and(|lines| lines.iter().any(older_line))) {
+                    self.broken.stages = Some(Stages::default());
+                }
+            }
             Some(version) if version.as_u64() == Some(FORMAT_VERSION) => {}
             Some(version) if version.as_u64().is_some_and(|version| OLDER_VERSIONS.contains(&version)) => {
                 self.older = version.as_u64() == Some(2);

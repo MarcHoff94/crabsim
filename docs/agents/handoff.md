@@ -483,6 +483,16 @@ Built on 2026-12-22 on the joining branch of E2 and F3, as ADR 0041 settles, wit
 - **Not done:** `connect` with exits and entrances given applies its list in order, so a list copied from a file whose entrance 2 comes before entrance 1 is refused (leave the numbers out); quick runs, the mark and variants by commands (E5).
 - **Tests:** `catalogue/tests/edits.rs`; the tests that used edit_model as an agent go through `common::edit`, which sends each change to its operation.
 
+### Scenarios outside the window (spec issue 386, S2)
+
+Built on 2026-12-23, on S1, as ADR 0043 and spec issue 386 settle. It merges only together with S3, the window's part: `ui/` doesn't work without it.
+
+- **What changed:** format version 4 is what crabsim reads and writes, versions 2 and 3 converted. `check_stage` became `run_scenarios`, `set_stage_settings` went, and `add_scenario`, `set_scenario` and `remove_scenario` are the user's unless a profile gives them, like the operations on agreed lines. `start_run` and the CLI's runs take a scenario, and without one an experiment judges nothing. The results store is at tables version 17.
+- **For the window:** `get_status` gives `scenarios`, a verdict per scenario for each expectation, and `next_step` with the `scenarios` it is about; `start_run` and `release_model` give `checks`. A checked run's `model_hash` is of the model with the scenario's values, so whether a run is of the open model compares `base_hash` where there is one. `scenario_words` and `changed_value_words` word a scenario and a row alike everywhere.
+- **Decided while building,** within the spec: a scenario's own problems are shown apart and leave the model valid; a renaming of what a scenario's rows name doesn't count as changing it for the agreed-lines guard; a check on a library draft makes no scenario met, as before; the two scenarios a new file starts with are nobody's agreement, so an agent may delete such a file.
+- **An edge left:** a file of version 3 with a problem inside its expectations, requests or stages can't be converted by a change operation, which is refused naming `write_model`.
+- **Budget:** unchanged at 87,050, the list measured at 87.0 KB: what the scenarios cost was paid for by trimming the descriptions of `syntax`, `start_run`, `get_status` and `run_scenarios` of what they said twice.
+
 ### The validated mark and quick runs (spec issue 353, PR E5)
 
 Built on 2026-12-22, stacked on E4.

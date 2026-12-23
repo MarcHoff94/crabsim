@@ -4,7 +4,7 @@
 //! keeps the first, and routing stays as it is.
 //!
 //! A run is told which objects to watch (`SimulationRun::watch`), and only runs that judge
-//! expectations are: stage checks, experiments and the CLI's headless run, not the window's live
+//! expectations are: checks of scenarios, experiments and the CLI's headless run, not the window's live
 //! session. The check is folded into the one every move already makes for recording and user
 //! code (`EventContext::moved`), so a run that watches nothing pays nothing.
 //!

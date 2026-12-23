@@ -415,7 +415,8 @@ fn the_tool_lists_size() {
 /// to 85,031, variants' `changes` leaving the schema. Libraries' export and import (spec issue
 /// 339, PR A3) took it to 86,220, measured with `list_libraries` switched on as #339 says: 200
 /// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
-/// 1,000. Raise them only on purpose, saying why in the handoff.
+/// 1,000. Scenarios (spec issue 386, S2) went 1,500 over and were paid for by trimming
+/// descriptions. Raise them only on purpose, saying why in the handoff.
 const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 

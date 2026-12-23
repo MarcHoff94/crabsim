@@ -1252,8 +1252,8 @@ fn next_step(
         let (next, observations) = match needed.filter(|needed| *needed <= MAX_OBSERVATIONS) {
             Some(needed) if agent => (format!("{what}: about {needed} runs in all would decide it. Propose that many in a request (add_request with a scenario whose `replaces` names it and `observations` {needed})"), Some(needed)),
             Some(needed) => (format!("{what}: about {needed} runs in all would decide it. Give the scenario that many (set_scenario) and run it"), Some(needed)),
-            None if needed.is_some() => (format!("{what}: its figure lies too close to its limit for {MAX_OBSERVATIONS} runs to decide. Change the model, or the line's limit"), None),
-            None => (format!("{what}: it holds in some runs and not in others. Change the model until it holds in all, or the line"), None),
+            None if needed.is_some() => (format!("{what}: its figure lies too close to its limit for 10,000 runs to decide. Change the model, or ask the user about the limit"), None),
+            None => (format!("{what}: it holds in some runs and not in others. Change the model until it holds in all, or ask the user about the line"), None),
         };
         let mut step = NextStep::of(NextKind::ObserveMore, Whose::Anyone).at(&at).lines(&undecided);
         step.observations = observations;

@@ -6693,6 +6693,24 @@ fn percent_interval(interval: Interval) -> String {
     format!("{:.1} ± {:.1} %", interval.mean * 100.0, interval.half_width * 100.0)
 }
 
+/// How sure a likely bottleneck is, under its evidence.
+const MAKE_SURE: &str = "A bottleneck's upstream is mostly blocked and its downstream mostly idle. Make sure by running it faster and comparing.";
+
+/// The objects next in line to be the likely bottleneck, each with the share it is ranked by, so
+/// that a lead of a point isn't read as certain. `pick` draws a name.
+fn next_in_line(ui: &mut egui::Ui, next: &[(String, f64)], mut pick: impl FnMut(&mut egui::Ui, &str)) {
+    if next.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|row| {
+        row.label("Next in line:").on_hover_text("The objects busy and full or interrupted most after it. The closer they are, the less sure it is which one holds the model back.");
+        for (at, (name, share)) in next.iter().enumerate() {
+            pick(row, name);
+            row.label(format!("{}{}", percent(*share), if at + 1 < next.len() { "," } else { "" }));
+        }
+    });
+}
+
 /// The run so far: each Drain's throughput and lead time, the likely bottleneck with its
 /// neighbours as evidence, and every Station's shares of time, sorted by a column clicked.
 /// Returns an object whose name was clicked, to select it.
@@ -6958,22 +6976,26 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             ui.label(egui::RichText::new("The model has no Station, Conveyor or cross conveyor.").weak());
         }
         Some(likely) => {
-            let id = results
-                .stations
-                .iter()
-                .find(|station| station.name == likely.instance)
-                .map(|station| station.id)
-                .or_else(|| results.conveyors.iter().find(|conveyor| conveyor.name == likely.instance).map(|conveyor| conveyor.id))
-                .or_else(|| results.crosses.iter().find(|cross| cross.name == likely.instance).map(|cross| cross.id));
-            ui.horizontal(|row| {
+            let mut pick_by_name = |row: &mut egui::Ui, name: &str| {
+                let id = results
+                    .stations
+                    .iter()
+                    .find(|station| station.name == name)
+                    .map(|station| station.id)
+                    .or_else(|| results.conveyors.iter().find(|conveyor| conveyor.name == name).map(|conveyor| conveyor.id))
+                    .or_else(|| results.crosses.iter().find(|cross| cross.name == name).map(|cross| cross.id));
                 match id {
-                    Some(id) => pick(row, id, &likely.instance, &mut chosen),
+                    Some(id) => pick(row, id, name, &mut chosen),
                     None => {
-                        row.label(&likely.instance);
+                        row.label(name);
                     }
                 }
+            };
+            ui.horizontal(|row| {
+                pick_by_name(row, &likely.instance);
                 row.label(format!("busy and full or interrupted {}", percent(likely.full_or_interrupted_share)));
             });
+            next_in_line(ui, likely.ranking.get(1..).unwrap_or_default(), &mut pick_by_name);
             if let Some(runner_up) = &results.too_close {
                 ui.colored_label(
                     c32(pal().note),
@@ -6986,7 +7008,7 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             for (name, idle) in &likely.downstream {
                 ui.label(format!("Downstream {name}: idle {}", percent(*idle)));
             }
-            ui.label(egui::RichText::new("A bottleneck's upstream is mostly blocked and its downstream mostly idle. Make sure by running it faster and comparing.").weak());
+            ui.label(egui::RichText::new(MAKE_SURE).weak());
         }
     }
     ui.add_space(8.0);
@@ -12624,12 +12646,14 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
             pick(row, &likely.instance, &mut chosen);
             row.label(format!("busy and full or interrupted {}", percent(likely.full_or_interrupted)));
         });
+        next_in_line(ui, &likely.next, |row, name| pick(row, name, &mut chosen));
         for (name, blocked) in &likely.upstream {
             ui.label(format!("Upstream {name}: blocked {}", percent(*blocked)));
         }
         for (name, idle) in &likely.downstream {
             ui.label(format!("Downstream {name}: idle {}", percent(*idle)));
         }
+        ui.label(egui::RichText::new(MAKE_SURE).weak());
         ui.add_space(8.0);
     }
     for table in run.tables.iter().filter(|table| table.heading != "Drains") {
@@ -14805,6 +14829,38 @@ mod tests {
         frame(Vec::new(), &mut state);
         assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Confirm(true)), "Enter answers the question's first button");
         assert_eq!(frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Confirm(false)));
+    }
+
+    /// Add an expectation beside Next asks which scenario it counts in: a target meant with
+    /// breakdowns, put into the first scenario by itself, read as met without them.
+    #[test]
+    fn an_expectation_added_beside_next_goes_into_the_scenario_the_user_says() {
+        let ctx = styled();
+        let status = Ok(Status::from_json(&serde_json::json!({
+            "summary": "nothing agreed yet",
+            "scenarios": [{ "name": "Without breakdowns" }, { "name": "With breakdowns" }],
+            "next_step": { "kind": "agree", "whose": "anyone" }
+        })));
+        let model = waiting_model();
+        let mut state = StatusTab::new();
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let frame = |events: Vec<egui::Event>, state: &mut StatusTab| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 900.0))), events, ..Default::default() };
+            drawn_text(&ctx.run_ui(input, |root| {
+                status_frame(root, &status, &model, state);
+            }))
+        };
+        state.open();
+        frame(Vec::new(), &mut state);
+        frame(Vec::new(), &mut state);
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        assert!(frame(Vec::new(), &mut state).contains("In which scenario must it be met?"), "t5 and Enter open the menu");
+        assert!(state.new_line.is_none(), "and nothing is chosen by opening it");
+        frame(vec![press(egui::Key::Tab)], &mut state);
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        let line = state.new_line.as_ref().expect("the field for it opens");
+        assert_eq!((line.within.as_str(), line.scenarios.as_slice()), ("With breakdowns", &["With breakdowns".to_string()][..]), "the second, which Tab went to");
+        assert!(!frame(Vec::new(), &mut state).contains("In which scenario must it be met?"), "the menu closes");
     }
 
     /// The Status window can be read at the sizes it opens at and a second screen gives it, its

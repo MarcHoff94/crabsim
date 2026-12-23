@@ -200,6 +200,12 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
         prose(frame, &status.next_words());
     });
     if let Some((button, response)) = next_button {
+        if let NextButton::AddLine(scenarios) = &button
+            && scenarios.len() > 1
+            && let Some(name) = which_scenario(&response, scenarios)
+        {
+            state.want_line(&name);
+        }
         if response.clicked() {
             match button {
                 NextButton::Answer(request) => state.open_at(&request),
@@ -207,9 +213,11 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
                 NextButton::RunMore { scenario, runs } => acted = Some(StatusAction::RunMore { scenario, runs }),
                 NextButton::Correct(name) => state.open_at_scenario(&name),
                 NextButton::ShowProblems => acted = Some(StatusAction::ShowProblems),
-                NextButton::AddLine => match status.scenarios.first() {
-                    Some(first) => state.want_line(&first.name),
-                    None => state.want_scenario(),
+                NextButton::AddLine(scenarios) => match scenarios.as_slice() {
+                    [] => state.want_scenario(),
+                    [only] => state.want_line(only),
+                    // The menu under the button asks which.
+                    _ => {}
                 },
             }
         }
@@ -504,6 +512,30 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
         });
     });
     acted
+}
+
+/// The menu under Add an expectation beside Next: the scenarios, for the user to say which one the
+/// expectation counts in. Opened by a key, the keyboard goes to the first, so Tab and Enter work it. Opened
+/// by a click none is lit up, or the first would look chosen already.
+fn which_scenario(button: &egui::Response, scenarios: &[String]) -> Option<String> {
+    let mut chosen = None;
+    egui::Popup::menu(button).show(|list| {
+        list.set_min_width(220.0);
+        list.weak("In which scenario must it be met?");
+        for (at, name) in scenarios.iter().enumerate() {
+            let choice = list.selectable_label(false, name);
+            if choice.clicked() {
+                chosen = Some(name.clone());
+                // A menu closes by itself on a click only, not on Enter.
+                list.close();
+            }
+            // After it was asked whether it is clicked: the Enter that opened the menu isn't an answer.
+            if at == 0 && button.clicked() && !list.input(|input| input.pointer.any_released()) {
+                choice.request_focus();
+            }
+        }
+    });
+    chosen
 }
 
 /// Add a value, and with objects selected on the canvas the button that takes them.

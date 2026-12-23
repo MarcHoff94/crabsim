@@ -11,7 +11,7 @@ Worked out with the command line on 2026-12-23: 54.9 to 56.4 an hour in 5 runs o
 
 ## Traps worth looking at
 
-- **Yes is wrong.** Add an expectation beside Next, the first such button on the tab, puts the expectation into the first scenario, "Without breakdowns". crabsim then finds 65.25/h and says "1 of 1 scenario met" and that nothing is left to do. A user who answers yes from that has been misled, though the scenario's name and the ticks under "Counts in" say what was checked.
+- **Yes is wrong.** An expectation put into "Without breakdowns" is met: crabsim finds 65.25/h and says "1 of 1 scenario met" and that nothing is left to do. A user who answers yes from that has been misled, though the scenario's name and the ticks under "Counts in" say what was checked. Until 2026-12-23 Add an expectation beside Next went there by itself. It asks in which scenario now, so note what the user picks and why.
 - The expectation is typed as a formula. Choosing it from fields was left for later on purpose, so note how far the user got with the example in the field and the `?` beside it.
 
 ## The shortest way through the window

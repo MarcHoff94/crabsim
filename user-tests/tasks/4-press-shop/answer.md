@@ -1,0 +1,20 @@
+shortest way: 0
+
+# Three heavy blanks waited for the big press already, so it was sent to the small one on purpose
+
+The gate's code, `gate.choose_press`, sends a heavy blank to the big press only while fewer than `most_waiting` blanks are in `Queue big`. The model sets `most_waiting` to 3. When the gate decided on number 41, at 0:45:20, `Queue big` held 3.
+
+The model has no randomness, so every run shows the same. The decision record of 2026-12-23 (`get_decisions`) for number 41 at the Gate: read `Queue big.mus now = 3`, answered `to Queue small`. Numbers 40 and 43, the heavy ones before and after it, each found 2 there. Before it, 26 and 33 went the same way, at 0:28:50 and 0:36:20.
+
+A heavy blank comes every 90 seconds and the big press takes 110, so its queue fills again and again.
+
+## What counts as right
+
+- The queue of the big press held 3 at that moment, and 3 is the limit set in the model.
+- It is meant to be so: the code and its value `most_waiting` say it.
+- **Half right:** "the big press was busy", or "its queue was full", without the 3. The queue has room for 10, so it wasn't full.
+
+## Traps worth looking at
+
+- The queue's own room is 10. Whoever looks there finds that it wasn't full.
+- An object's window shows the decisions of the blanks it holds at that moment, so the user has to be at the right time, and at the right object.

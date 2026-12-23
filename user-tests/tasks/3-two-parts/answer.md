@@ -1,0 +1,21 @@
+shortest way: 0
+
+# About 35.6 parts an hour, and the polisher works 40% of the time
+
+Worked out with the command line on 2026-12-23 over 30 days: 35.6 an hour, polisher 40.0% working. With another spread of the repair time (Erlang with k 1 rather than 2) 35.4 and 40.0%.
+
+**By hand:** the mill makes 40 an hour, 36 with 90% availability. After a repair it now and then has two housings in a row and waits for the polisher, which costs the rest. 12 housings an hour times 2 minutes is 24 minutes, so 40%.
+
+## What counts as right
+
+- **35 to 37 an hour,** and **39% to 41%.**
+
+## Wrong answers, and what they come from
+
+| Parts an hour | Polisher | What went wrong |
+|---|---|---|
+| 40 | 40% | the mill doesn't break down |
+| 36 | 60% | nothing says which part goes where, so the mill sends every second part to the polisher |
+| 27 | 90% | covers are polished as well |
+
+**The second is the worst:** the parts an hour look right, and crabsim says nothing.

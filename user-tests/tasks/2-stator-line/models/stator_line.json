@@ -1,0 +1,5079 @@
+{
+  "format_version": 3,
+  "description": "Hairpin stator assembly line. Every station is available 97% of the time, 10 minutes for a repair. Process times as measured on the line.",
+  "classes": [
+    {
+      "name": "Machine",
+      "parent": "Station",
+      "attributes": {
+        "failures": [
+          {
+            "name": "Breakdown",
+            "availability": 0.97,
+            "repair_time": {
+              "erlang": {
+                "mean": "00:10:00",
+                "k": 2
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Carrier",
+      "parent": "MU",
+      "attributes": {
+        "length": 0.5,
+        "width": 0.5,
+        "booking_point": 0.0,
+        "work_plan": [
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Station"
+          },
+          {
+            "at": "Drain"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Belt",
+      "parent": "Conveyor",
+      "attributes": {
+        "width": 0.6,
+        "speed": 2.0,
+        "gap": 0.1,
+        "accumulating": true
+      }
+    },
+    {
+      "name": "Transfer",
+      "parent": "CrossConveyor",
+      "attributes": {
+        "length": 0.6,
+        "width": 0.6,
+        "speed": 2.0,
+        "switch_time": "00:00:02"
+      }
+    },
+    {
+      "name": "B0",
+      "parent": "Belt",
+      "attributes": {
+        "dimensions": {
+          "length": 1.0,
+          "width": 0.6,
+          "height": 0.5
+        }
+      }
+    },
+    {
+      "name": "T0fl",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ],
+          "left": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "B90",
+      "parent": "Belt",
+      "attributes": {
+        "dimensions": {
+          "length": 1.0,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 90.0
+        }
+      }
+    },
+    {
+      "name": "T90r",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 90.0
+        },
+        "exits": {
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T0f",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T0r",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5
+        },
+        "exits": {
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "B270",
+      "parent": "Belt",
+      "attributes": {
+        "dimensions": {
+          "length": 1.0,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 270.0
+        }
+      }
+    },
+    {
+      "name": "T0l",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5
+        },
+        "exits": {
+          "left": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T90l",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 90.0
+        },
+        "exits": {
+          "left": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "B180",
+      "parent": "Belt",
+      "attributes": {
+        "dimensions": {
+          "length": 1.0,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "T180flr",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ],
+          "left": [
+            "Station",
+            "Drain"
+          ],
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T270r",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 270.0
+        },
+        "exits": {
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T180f",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T180l",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        },
+        "exits": {
+          "left": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T180r",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        },
+        "exits": {
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T180fr",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 180.0
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ],
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T0flr",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5
+        },
+        "exits": {
+          "front": [
+            "Station",
+            "Drain"
+          ],
+          "left": [
+            "Station",
+            "Drain"
+          ],
+          "right": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    },
+    {
+      "name": "T270l",
+      "parent": "Transfer",
+      "attributes": {
+        "dimensions": {
+          "length": 0.6,
+          "width": 0.6,
+          "height": 0.5,
+          "rotation_degrees": 270.0
+        },
+        "exits": {
+          "left": [
+            "Station",
+            "Drain"
+          ]
+        }
+      }
+    }
+  ],
+  "instances": [
+    {
+      "name": "Outfeed",
+      "class": "Drain",
+      "stream": 0,
+      "position": {
+        "x": 89.05,
+        "y": 76.5
+      }
+    },
+    {
+      "name": "Core supply",
+      "class": "Source",
+      "stream": 1,
+      "position": {
+        "x": 1.0,
+        "y": 3.1
+      },
+      "attributes": {
+        "mu_class": "Carrier"
+      }
+    },
+    {
+      "name": "c1",
+      "class": "B0",
+      "stream": 2,
+      "position": {
+        "x": 1.5,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S01",
+      "class": "Machine",
+      "stream": 3,
+      "position": {
+        "x": 5.8,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 5.0,
+          "width": 4.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c2",
+      "class": "B0",
+      "stream": 4,
+      "position": {
+        "x": 8.3,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S02",
+      "class": "Machine",
+      "stream": 5,
+      "position": {
+        "x": 12.35,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 4.5,
+          "width": 3.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c3",
+      "class": "B0",
+      "stream": 6,
+      "position": {
+        "x": 14.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S03",
+      "class": "Machine",
+      "stream": 7,
+      "position": {
+        "x": 19.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c4",
+      "class": "B0",
+      "stream": 8,
+      "position": {
+        "x": 22.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S04",
+      "class": "Machine",
+      "stream": 9,
+      "position": {
+        "x": 29.5,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:01:00",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c5",
+      "class": "B0",
+      "stream": 10,
+      "position": {
+        "x": 33.0,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S05",
+      "class": "Machine",
+      "stream": 11,
+      "position": {
+        "x": 37.8,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c6",
+      "class": "B0",
+      "stream": 12,
+      "position": {
+        "x": 40.8,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S06",
+      "class": "Machine",
+      "stream": 13,
+      "position": {
+        "x": 45.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c7",
+      "class": "B0",
+      "stream": 14,
+      "position": {
+        "x": 48.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S07",
+      "class": "Machine",
+      "stream": 15,
+      "position": {
+        "x": 52.9,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 5.0,
+          "width": 4.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c8",
+      "class": "B0",
+      "stream": 16,
+      "position": {
+        "x": 55.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "x9",
+      "class": "T0fl",
+      "stream": 17,
+      "position": {
+        "x": 59.3,
+        "y": 3.1
+      }
+    },
+    {
+      "name": "c10",
+      "class": "B0",
+      "stream": 18,
+      "position": {
+        "x": 59.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S08A",
+      "class": "Machine",
+      "stream": 19,
+      "position": {
+        "x": 64.9,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c11",
+      "class": "B0",
+      "stream": 20,
+      "position": {
+        "x": 68.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c12",
+      "class": "B90",
+      "stream": 21,
+      "position": {
+        "x": 59.3,
+        "y": 3.4
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x13",
+      "class": "T90r",
+      "stream": 22,
+      "position": {
+        "x": 59.3,
+        "y": 9.1
+      }
+    },
+    {
+      "name": "c14",
+      "class": "B0",
+      "stream": 23,
+      "position": {
+        "x": 59.6,
+        "y": 9.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S08B",
+      "class": "Machine",
+      "stream": 24,
+      "position": {
+        "x": 64.9,
+        "y": 9.1
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c15",
+      "class": "B0",
+      "stream": 25,
+      "position": {
+        "x": 68.4,
+        "y": 9.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x16",
+      "class": "T0f",
+      "stream": 26,
+      "position": {
+        "x": 70.5,
+        "y": 3.1
+      }
+    },
+    {
+      "name": "x17",
+      "class": "T0r",
+      "stream": 27,
+      "position": {
+        "x": 70.5,
+        "y": 9.1
+      }
+    },
+    {
+      "name": "c18",
+      "class": "B270",
+      "stream": 28,
+      "position": {
+        "x": 70.5,
+        "y": 8.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c19",
+      "class": "B0",
+      "stream": 29,
+      "position": {
+        "x": 70.8,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S09",
+      "class": "Machine",
+      "stream": 30,
+      "position": {
+        "x": 75.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c20",
+      "class": "B0",
+      "stream": 31,
+      "position": {
+        "x": 78.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S10",
+      "class": "Machine",
+      "stream": 32,
+      "position": {
+        "x": 83.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c21",
+      "class": "B0",
+      "stream": 33,
+      "position": {
+        "x": 86.4,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 7.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x22",
+      "class": "T0fl",
+      "stream": 34,
+      "position": {
+        "x": 94.5,
+        "y": 3.1
+      }
+    },
+    {
+      "name": "c23",
+      "class": "B0",
+      "stream": 35,
+      "position": {
+        "x": 94.8,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S11A",
+      "class": "Machine",
+      "stream": 36,
+      "position": {
+        "x": 100.1,
+        "y": 3.1
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c24",
+      "class": "B0",
+      "stream": 37,
+      "position": {
+        "x": 103.6,
+        "y": 3.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c25",
+      "class": "B90",
+      "stream": 38,
+      "position": {
+        "x": 94.5,
+        "y": 3.4
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x26",
+      "class": "T90r",
+      "stream": 39,
+      "position": {
+        "x": 94.5,
+        "y": 9.1
+      }
+    },
+    {
+      "name": "c27",
+      "class": "B0",
+      "stream": 40,
+      "position": {
+        "x": 94.8,
+        "y": 9.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S11B",
+      "class": "Machine",
+      "stream": 41,
+      "position": {
+        "x": 100.1,
+        "y": 9.1
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c28",
+      "class": "B0",
+      "stream": 42,
+      "position": {
+        "x": 103.6,
+        "y": 9.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x29",
+      "class": "T0f",
+      "stream": 43,
+      "position": {
+        "x": 105.7,
+        "y": 3.1
+      }
+    },
+    {
+      "name": "x30",
+      "class": "T0r",
+      "stream": 44,
+      "position": {
+        "x": 105.7,
+        "y": 9.1
+      }
+    },
+    {
+      "name": "c31",
+      "class": "B270",
+      "stream": 45,
+      "position": {
+        "x": 105.7,
+        "y": 8.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x32",
+      "class": "T0l",
+      "stream": 46,
+      "position": {
+        "x": 106.3,
+        "y": 3.1
+      }
+    },
+    {
+      "name": "c33",
+      "class": "B90",
+      "stream": 47,
+      "position": {
+        "x": 106.3,
+        "y": 3.4
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 16.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x34",
+      "class": "T90l",
+      "stream": 48,
+      "position": {
+        "x": 106.3,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c35",
+      "class": "B180",
+      "stream": 49,
+      "position": {
+        "x": 106.0,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 8.1
+          }
+        ]
+      }
+    },
+    {
+      "name": "x36",
+      "class": "T180flr",
+      "stream": 50,
+      "position": {
+        "x": 97.6,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c37",
+      "class": "B180",
+      "stream": 51,
+      "position": {
+        "x": 97.3,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S12A",
+      "class": "Machine",
+      "stream": 52,
+      "position": {
+        "x": 91.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:03:00",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c38",
+      "class": "B180",
+      "stream": 53,
+      "position": {
+        "x": 87.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c39",
+      "class": "B90",
+      "stream": 54,
+      "position": {
+        "x": 97.6,
+        "y": 20.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x40",
+      "class": "T90l",
+      "stream": 55,
+      "position": {
+        "x": 97.6,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c41",
+      "class": "B180",
+      "stream": 56,
+      "position": {
+        "x": 97.3,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S12B",
+      "class": "Machine",
+      "stream": 57,
+      "position": {
+        "x": 91.5,
+        "y": 27.5
+      },
+      "attributes": {
+        "process_time": "00:03:00",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c42",
+      "class": "B180",
+      "stream": 58,
+      "position": {
+        "x": 87.5,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c43",
+      "class": "B270",
+      "stream": 59,
+      "position": {
+        "x": 97.6,
+        "y": 20.2
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x44",
+      "class": "T270r",
+      "stream": 60,
+      "position": {
+        "x": 97.6,
+        "y": 13.5
+      }
+    },
+    {
+      "name": "c45",
+      "class": "B180",
+      "stream": 61,
+      "position": {
+        "x": 97.3,
+        "y": 13.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S12C",
+      "class": "Machine",
+      "stream": 62,
+      "position": {
+        "x": 91.5,
+        "y": 13.5
+      },
+      "attributes": {
+        "process_time": "00:03:00",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c46",
+      "class": "B180",
+      "stream": 63,
+      "position": {
+        "x": 87.5,
+        "y": 13.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x47",
+      "class": "T180f",
+      "stream": 64,
+      "position": {
+        "x": 85.4,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "x48",
+      "class": "T180l",
+      "stream": 65,
+      "position": {
+        "x": 85.4,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c49",
+      "class": "B270",
+      "stream": 66,
+      "position": {
+        "x": 85.4,
+        "y": 27.2
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x50",
+      "class": "T180r",
+      "stream": 67,
+      "position": {
+        "x": 85.4,
+        "y": 13.5
+      }
+    },
+    {
+      "name": "c51",
+      "class": "B90",
+      "stream": 68,
+      "position": {
+        "x": 85.4,
+        "y": 13.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c52",
+      "class": "B180",
+      "stream": 69,
+      "position": {
+        "x": 85.1,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S13",
+      "class": "Machine",
+      "stream": 70,
+      "position": {
+        "x": 80.3,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c53",
+      "class": "B180",
+      "stream": 71,
+      "position": {
+        "x": 77.3,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S14",
+      "class": "Machine",
+      "stream": 72,
+      "position": {
+        "x": 72.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c54",
+      "class": "B180",
+      "stream": 73,
+      "position": {
+        "x": 69.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "x55",
+      "class": "T180fr",
+      "stream": 74,
+      "position": {
+        "x": 65.6,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c56",
+      "class": "B180",
+      "stream": 75,
+      "position": {
+        "x": 65.3,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S15A",
+      "class": "Machine",
+      "stream": 76,
+      "position": {
+        "x": 59.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c57",
+      "class": "B180",
+      "stream": 77,
+      "position": {
+        "x": 55.5,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c58",
+      "class": "B90",
+      "stream": 78,
+      "position": {
+        "x": 65.6,
+        "y": 20.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x59",
+      "class": "T90l",
+      "stream": 79,
+      "position": {
+        "x": 65.6,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c60",
+      "class": "B180",
+      "stream": 80,
+      "position": {
+        "x": 65.3,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S15B",
+      "class": "Machine",
+      "stream": 81,
+      "position": {
+        "x": 59.5,
+        "y": 27.5
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c61",
+      "class": "B180",
+      "stream": 82,
+      "position": {
+        "x": 55.5,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x62",
+      "class": "T180f",
+      "stream": 83,
+      "position": {
+        "x": 53.4,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "x63",
+      "class": "T180l",
+      "stream": 84,
+      "position": {
+        "x": 53.4,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c64",
+      "class": "B270",
+      "stream": 85,
+      "position": {
+        "x": 53.4,
+        "y": 27.2
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c65",
+      "class": "B180",
+      "stream": 86,
+      "position": {
+        "x": 53.1,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "x66",
+      "class": "T180fr",
+      "stream": 87,
+      "position": {
+        "x": 49.2,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c67",
+      "class": "B180",
+      "stream": 88,
+      "position": {
+        "x": 48.9,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S16A",
+      "class": "Machine",
+      "stream": 89,
+      "position": {
+        "x": 43.1,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c68",
+      "class": "B180",
+      "stream": 90,
+      "position": {
+        "x": 39.1,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c69",
+      "class": "B90",
+      "stream": 91,
+      "position": {
+        "x": 49.2,
+        "y": 20.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x70",
+      "class": "T90l",
+      "stream": 92,
+      "position": {
+        "x": 49.2,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c71",
+      "class": "B180",
+      "stream": 93,
+      "position": {
+        "x": 48.9,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S16B",
+      "class": "Machine",
+      "stream": 94,
+      "position": {
+        "x": 43.1,
+        "y": 27.5
+      },
+      "attributes": {
+        "process_time": "00:01:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c72",
+      "class": "B180",
+      "stream": 95,
+      "position": {
+        "x": 39.1,
+        "y": 27.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x73",
+      "class": "T180f",
+      "stream": 96,
+      "position": {
+        "x": 37.0,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "x74",
+      "class": "T180l",
+      "stream": 97,
+      "position": {
+        "x": 37.0,
+        "y": 27.5
+      }
+    },
+    {
+      "name": "c75",
+      "class": "B270",
+      "stream": 98,
+      "position": {
+        "x": 37.0,
+        "y": 27.2
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c76",
+      "class": "B180",
+      "stream": 99,
+      "position": {
+        "x": 36.7,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S17",
+      "class": "Machine",
+      "stream": 100,
+      "position": {
+        "x": 31.4,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c77",
+      "class": "B180",
+      "stream": 101,
+      "position": {
+        "x": 27.9,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.05
+          }
+        ]
+      }
+    },
+    {
+      "name": "x78",
+      "class": "T180fr",
+      "stream": 102,
+      "position": {
+        "x": 25.55,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c79",
+      "class": "B180",
+      "stream": 103,
+      "position": {
+        "x": 25.25,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S18A",
+      "class": "Machine",
+      "stream": 104,
+      "position": {
+        "x": 19.95,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c80",
+      "class": "B180",
+      "stream": 105,
+      "position": {
+        "x": 16.45,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c81",
+      "class": "B90",
+      "stream": 106,
+      "position": {
+        "x": 25.55,
+        "y": 20.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x82",
+      "class": "T90l",
+      "stream": 107,
+      "position": {
+        "x": 25.55,
+        "y": 26.5
+      }
+    },
+    {
+      "name": "c83",
+      "class": "B180",
+      "stream": 108,
+      "position": {
+        "x": 25.25,
+        "y": 26.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S18B",
+      "class": "Machine",
+      "stream": 109,
+      "position": {
+        "x": 19.95,
+        "y": 26.5
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c84",
+      "class": "B180",
+      "stream": 110,
+      "position": {
+        "x": 16.45,
+        "y": 26.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x85",
+      "class": "T180f",
+      "stream": 111,
+      "position": {
+        "x": 14.35,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "x86",
+      "class": "T180l",
+      "stream": 112,
+      "position": {
+        "x": 14.35,
+        "y": 26.5
+      }
+    },
+    {
+      "name": "c87",
+      "class": "B270",
+      "stream": 113,
+      "position": {
+        "x": 14.35,
+        "y": 26.2
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c88",
+      "class": "B180",
+      "stream": 114,
+      "position": {
+        "x": 14.05,
+        "y": 20.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S19",
+      "class": "Machine",
+      "stream": 115,
+      "position": {
+        "x": 8.75,
+        "y": 20.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "x89",
+      "class": "T180r",
+      "stream": 116,
+      "position": {
+        "x": 4.95,
+        "y": 20.5
+      }
+    },
+    {
+      "name": "c90",
+      "class": "B90",
+      "stream": 117,
+      "position": {
+        "x": 4.95,
+        "y": 20.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 22.7
+          }
+        ]
+      }
+    },
+    {
+      "name": "x91",
+      "class": "T90r",
+      "stream": 118,
+      "position": {
+        "x": 4.95,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "c92",
+      "class": "B0",
+      "stream": 119,
+      "position": {
+        "x": 5.25,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S20",
+      "class": "Machine",
+      "stream": 120,
+      "position": {
+        "x": 10.55,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c93",
+      "class": "B0",
+      "stream": 121,
+      "position": {
+        "x": 14.05,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S21",
+      "class": "Machine",
+      "stream": 122,
+      "position": {
+        "x": 21.15,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:01:12",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c94",
+      "class": "B0",
+      "stream": 123,
+      "position": {
+        "x": 24.65,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S22",
+      "class": "Machine",
+      "stream": 124,
+      "position": {
+        "x": 29.45,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c95",
+      "class": "B0",
+      "stream": 125,
+      "position": {
+        "x": 32.45,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x96",
+      "class": "T0fl",
+      "stream": 126,
+      "position": {
+        "x": 34.55,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "c97",
+      "class": "B0",
+      "stream": 127,
+      "position": {
+        "x": 34.85,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S23A",
+      "class": "Machine",
+      "stream": 128,
+      "position": {
+        "x": 40.15,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c98",
+      "class": "B0",
+      "stream": 129,
+      "position": {
+        "x": 43.65,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c99",
+      "class": "B90",
+      "stream": 130,
+      "position": {
+        "x": 34.55,
+        "y": 44.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x100",
+      "class": "T90r",
+      "stream": 131,
+      "position": {
+        "x": 34.55,
+        "y": 49.8
+      }
+    },
+    {
+      "name": "c101",
+      "class": "B0",
+      "stream": 132,
+      "position": {
+        "x": 34.85,
+        "y": 49.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S23B",
+      "class": "Machine",
+      "stream": 133,
+      "position": {
+        "x": 40.15,
+        "y": 49.8
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c102",
+      "class": "B0",
+      "stream": 134,
+      "position": {
+        "x": 43.65,
+        "y": 49.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x103",
+      "class": "T0f",
+      "stream": 135,
+      "position": {
+        "x": 45.75,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "x104",
+      "class": "T0r",
+      "stream": 136,
+      "position": {
+        "x": 45.75,
+        "y": 49.8
+      }
+    },
+    {
+      "name": "c105",
+      "class": "B270",
+      "stream": 137,
+      "position": {
+        "x": 45.75,
+        "y": 49.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c106",
+      "class": "B0",
+      "stream": 138,
+      "position": {
+        "x": 46.05,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S24",
+      "class": "Machine",
+      "stream": 139,
+      "position": {
+        "x": 50.85,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c107",
+      "class": "B0",
+      "stream": 140,
+      "position": {
+        "x": 53.85,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 4.3
+          }
+        ]
+      }
+    },
+    {
+      "name": "x108",
+      "class": "T0flr",
+      "stream": 141,
+      "position": {
+        "x": 58.45,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "c109",
+      "class": "B0",
+      "stream": 142,
+      "position": {
+        "x": 58.75,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "S25A",
+      "class": "Machine",
+      "stream": 143,
+      "position": {
+        "x": 65.65,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:02:54",
+        "dimensions": {
+          "length": 9.0,
+          "width": 6.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c110",
+      "class": "B0",
+      "stream": 144,
+      "position": {
+        "x": 70.15,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c111",
+      "class": "B90",
+      "stream": 145,
+      "position": {
+        "x": 58.45,
+        "y": 44.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x112",
+      "class": "T90r",
+      "stream": 146,
+      "position": {
+        "x": 58.45,
+        "y": 50.8
+      }
+    },
+    {
+      "name": "c113",
+      "class": "B0",
+      "stream": 147,
+      "position": {
+        "x": 58.75,
+        "y": 50.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "S25B",
+      "class": "Machine",
+      "stream": 148,
+      "position": {
+        "x": 65.65,
+        "y": 50.8
+      },
+      "attributes": {
+        "process_time": "00:02:54",
+        "dimensions": {
+          "length": 9.0,
+          "width": 6.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c114",
+      "class": "B0",
+      "stream": 149,
+      "position": {
+        "x": 70.15,
+        "y": 50.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c115",
+      "class": "B270",
+      "stream": 150,
+      "position": {
+        "x": 58.45,
+        "y": 43.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x116",
+      "class": "T270l",
+      "stream": 151,
+      "position": {
+        "x": 58.45,
+        "y": 36.8
+      }
+    },
+    {
+      "name": "c117",
+      "class": "B0",
+      "stream": 152,
+      "position": {
+        "x": 58.75,
+        "y": 36.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "S25C",
+      "class": "Machine",
+      "stream": 153,
+      "position": {
+        "x": 65.65,
+        "y": 36.8
+      },
+      "attributes": {
+        "process_time": "00:02:54",
+        "dimensions": {
+          "length": 9.0,
+          "width": 6.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c118",
+      "class": "B0",
+      "stream": 154,
+      "position": {
+        "x": 70.15,
+        "y": 36.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x119",
+      "class": "T0f",
+      "stream": 155,
+      "position": {
+        "x": 72.85,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "x120",
+      "class": "T0r",
+      "stream": 156,
+      "position": {
+        "x": 72.85,
+        "y": 50.8
+      }
+    },
+    {
+      "name": "c121",
+      "class": "B270",
+      "stream": 157,
+      "position": {
+        "x": 72.85,
+        "y": 50.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "x122",
+      "class": "T0l",
+      "stream": 158,
+      "position": {
+        "x": 72.85,
+        "y": 36.8
+      }
+    },
+    {
+      "name": "c123",
+      "class": "B90",
+      "stream": 159,
+      "position": {
+        "x": 72.85,
+        "y": 37.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 6.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "c124",
+      "class": "B0",
+      "stream": 160,
+      "position": {
+        "x": 73.15,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S26",
+      "class": "Machine",
+      "stream": 161,
+      "position": {
+        "x": 78.45,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c125",
+      "class": "B0",
+      "stream": 162,
+      "position": {
+        "x": 81.95,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S27",
+      "class": "Machine",
+      "stream": 163,
+      "position": {
+        "x": 87.25,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c126",
+      "class": "B0",
+      "stream": 164,
+      "position": {
+        "x": 90.75,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S28",
+      "class": "Machine",
+      "stream": 165,
+      "position": {
+        "x": 96.05,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c127",
+      "class": "B0",
+      "stream": 166,
+      "position": {
+        "x": 99.55,
+        "y": 43.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S29",
+      "class": "Machine",
+      "stream": 167,
+      "position": {
+        "x": 106.65,
+        "y": 43.8
+      },
+      "attributes": {
+        "process_time": "00:01:00",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "x128",
+      "class": "T0l",
+      "stream": 168,
+      "position": {
+        "x": 110.45,
+        "y": 43.8
+      }
+    },
+    {
+      "name": "c129",
+      "class": "B90",
+      "stream": 169,
+      "position": {
+        "x": 110.45,
+        "y": 44.1
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 21.9
+          }
+        ]
+      }
+    },
+    {
+      "name": "x130",
+      "class": "T90l",
+      "stream": 170,
+      "position": {
+        "x": 110.45,
+        "y": 66.3
+      }
+    },
+    {
+      "name": "c131",
+      "class": "B180",
+      "stream": 171,
+      "position": {
+        "x": 110.15,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 2.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x132",
+      "class": "T180fr",
+      "stream": 172,
+      "position": {
+        "x": 107.05,
+        "y": 66.3
+      }
+    },
+    {
+      "name": "c133",
+      "class": "B180",
+      "stream": 173,
+      "position": {
+        "x": 106.75,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S30A",
+      "class": "Machine",
+      "stream": 174,
+      "position": {
+        "x": 100.95,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 8.0,
+          "width": 5.5,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c134",
+      "class": "B180",
+      "stream": 175,
+      "position": {
+        "x": 96.95,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "c135",
+      "class": "B90",
+      "stream": 176,
+      "position": {
+        "x": 107.05,
+        "y": 66.6
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.9
+          }
+        ]
+      }
+    },
+    {
+      "name": "x136",
+      "class": "T90l",
+      "stream": 177,
+      "position": {
+        "x": 107.05,
+        "y": 72.8
+      }
+    },
+    {
+      "name": "c137",
+      "class": "B180",
+      "stream": 178,
+      "position": {
+        "x": 106.75,
+        "y": 72.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S30B",
+      "class": "Machine",
+      "stream": 179,
+      "position": {
+        "x": 100.95,
+        "y": 72.8
+      },
+      "attributes": {
+        "process_time": "00:01:56",
+        "dimensions": {
+          "length": 8.0,
+          "width": 5.5,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c138",
+      "class": "B180",
+      "stream": 180,
+      "position": {
+        "x": 96.95,
+        "y": 72.8
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "x139",
+      "class": "T180f",
+      "stream": 181,
+      "position": {
+        "x": 94.85,
+        "y": 66.3
+      }
+    },
+    {
+      "name": "x140",
+      "class": "T180l",
+      "stream": 182,
+      "position": {
+        "x": 94.85,
+        "y": 72.8
+      }
+    },
+    {
+      "name": "c141",
+      "class": "B270",
+      "stream": 183,
+      "position": {
+        "x": 94.85,
+        "y": 72.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 5.9
+          }
+        ]
+      }
+    },
+    {
+      "name": "c142",
+      "class": "B180",
+      "stream": 184,
+      "position": {
+        "x": 94.55,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S31",
+      "class": "Machine",
+      "stream": 185,
+      "position": {
+        "x": 87.45,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:01:00",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c143",
+      "class": "B180",
+      "stream": 186,
+      "position": {
+        "x": 83.95,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S32",
+      "class": "Machine",
+      "stream": 187,
+      "position": {
+        "x": 74.35,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:06:00",
+        "capacity": 6,
+        "dimensions": {
+          "length": 12.0,
+          "width": 8.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c144",
+      "class": "B180",
+      "stream": 188,
+      "position": {
+        "x": 68.35,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S33",
+      "class": "Machine",
+      "stream": 189,
+      "position": {
+        "x": 57.75,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:06:00",
+        "capacity": 6,
+        "dimensions": {
+          "length": 14.0,
+          "width": 9.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c145",
+      "class": "B180",
+      "stream": 190,
+      "position": {
+        "x": 50.75,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S34",
+      "class": "Machine",
+      "stream": 191,
+      "position": {
+        "x": 41.15,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:06:00",
+        "capacity": 6,
+        "dimensions": {
+          "length": 12.0,
+          "width": 8.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "c146",
+      "class": "B180",
+      "stream": 192,
+      "position": {
+        "x": 35.15,
+        "y": 66.3
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S35",
+      "class": "Machine",
+      "stream": 193,
+      "position": {
+        "x": 23.55,
+        "y": 66.3
+      },
+      "attributes": {
+        "process_time": "00:08:00",
+        "capacity": 8,
+        "dimensions": {
+          "length": 16.0,
+          "width": 9.0,
+          "height": 2.0,
+          "rotation_degrees": 180.0
+        }
+      }
+    },
+    {
+      "name": "x147",
+      "class": "T180r",
+      "stream": 194,
+      "position": {
+        "x": 15.25,
+        "y": 66.3
+      }
+    },
+    {
+      "name": "c148",
+      "class": "B90",
+      "stream": 195,
+      "position": {
+        "x": 15.25,
+        "y": 66.6
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 9.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "x149",
+      "class": "T90r",
+      "stream": 196,
+      "position": {
+        "x": 15.25,
+        "y": 76.5
+      }
+    },
+    {
+      "name": "c150",
+      "class": "B0",
+      "stream": 197,
+      "position": {
+        "x": 15.55,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S36",
+      "class": "Machine",
+      "stream": 198,
+      "position": {
+        "x": 26.15,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:08:00",
+        "capacity": 8,
+        "dimensions": {
+          "length": 14.0,
+          "width": 8.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c151",
+      "class": "B0",
+      "stream": 199,
+      "position": {
+        "x": 33.15,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S37",
+      "class": "Machine",
+      "stream": 200,
+      "position": {
+        "x": 38.45,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c152",
+      "class": "B0",
+      "stream": 201,
+      "position": {
+        "x": 41.95,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 3.6
+          }
+        ]
+      }
+    },
+    {
+      "name": "S38",
+      "class": "Machine",
+      "stream": 202,
+      "position": {
+        "x": 49.05,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:01:00",
+        "dimensions": {
+          "length": 7.0,
+          "width": 5.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c153",
+      "class": "B0",
+      "stream": 203,
+      "position": {
+        "x": 52.55,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S39",
+      "class": "Machine",
+      "stream": 204,
+      "position": {
+        "x": 58.35,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c154",
+      "class": "B0",
+      "stream": 205,
+      "position": {
+        "x": 62.35,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S40",
+      "class": "Machine",
+      "stream": 206,
+      "position": {
+        "x": 68.15,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 8.0,
+          "width": 6.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c155",
+      "class": "B0",
+      "stream": 207,
+      "position": {
+        "x": 72.15,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S41",
+      "class": "Machine",
+      "stream": 208,
+      "position": {
+        "x": 76.95,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:00:58",
+        "dimensions": {
+          "length": 6.0,
+          "width": 4.5,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c156",
+      "class": "B0",
+      "stream": 209,
+      "position": {
+        "x": 79.95,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    },
+    {
+      "name": "S42",
+      "class": "Machine",
+      "stream": 210,
+      "position": {
+        "x": 84.25,
+        "y": 76.5
+      },
+      "attributes": {
+        "process_time": "00:00:56",
+        "dimensions": {
+          "length": 5.0,
+          "width": 4.0,
+          "height": 2.0
+        }
+      }
+    },
+    {
+      "name": "c1157",
+      "class": "B0",
+      "stream": 211,
+      "position": {
+        "x": 86.75,
+        "y": 76.5
+      },
+      "attributes": {
+        "path": [
+          {
+            "straight": 1.8
+          }
+        ]
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "Core supply",
+      "to": "c1",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c1",
+      "to": "S01",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S01",
+      "to": "c2",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c2",
+      "to": "S02",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S02",
+      "to": "c3",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c3",
+      "to": "S03",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S03",
+      "to": "c4",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c4",
+      "to": "S04",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S04",
+      "to": "c5",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c5",
+      "to": "S05",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S05",
+      "to": "c6",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c6",
+      "to": "S06",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S06",
+      "to": "c7",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c7",
+      "to": "S07",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S07",
+      "to": "c8",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c8",
+      "to": "x9",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x9",
+      "to": "c10",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x9",
+      "to": "c12",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c10",
+      "to": "S08A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S08A",
+      "to": "c11",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c11",
+      "to": "x16",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c12",
+      "to": "x13",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x13",
+      "to": "c14",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c14",
+      "to": "S08B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S08B",
+      "to": "c15",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c15",
+      "to": "x17",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x16",
+      "to": "c19",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x17",
+      "to": "c18",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c18",
+      "to": "x16",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "c19",
+      "to": "S09",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S09",
+      "to": "c20",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c20",
+      "to": "S10",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S10",
+      "to": "c21",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c21",
+      "to": "x22",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x22",
+      "to": "c23",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x22",
+      "to": "c25",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c23",
+      "to": "S11A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S11A",
+      "to": "c24",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c24",
+      "to": "x29",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c25",
+      "to": "x26",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x26",
+      "to": "c27",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c27",
+      "to": "S11B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S11B",
+      "to": "c28",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c28",
+      "to": "x30",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x29",
+      "to": "x32",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front",
+      "to_side": "back"
+    },
+    {
+      "from": "x30",
+      "to": "c31",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c31",
+      "to": "x29",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "x32",
+      "to": "c33",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c33",
+      "to": "x34",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x34",
+      "to": "c35",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c35",
+      "to": "x36",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x36",
+      "to": "c37",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x36",
+      "to": "c39",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "x36",
+      "to": "c43",
+      "exit": 3,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c37",
+      "to": "S12A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S12A",
+      "to": "c38",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c38",
+      "to": "x47",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c39",
+      "to": "x40",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x40",
+      "to": "c41",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c41",
+      "to": "S12B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S12B",
+      "to": "c42",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c42",
+      "to": "x48",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c43",
+      "to": "x44",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x44",
+      "to": "c45",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c45",
+      "to": "S12C",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S12C",
+      "to": "c46",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c46",
+      "to": "x50",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x47",
+      "to": "c52",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x48",
+      "to": "c49",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c49",
+      "to": "x47",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "x50",
+      "to": "c51",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c51",
+      "to": "x47",
+      "exit": 1,
+      "entrance": 3,
+      "to_side": "left"
+    },
+    {
+      "from": "c52",
+      "to": "S13",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S13",
+      "to": "c53",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c53",
+      "to": "S14",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S14",
+      "to": "c54",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c54",
+      "to": "x55",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x55",
+      "to": "c56",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x55",
+      "to": "c58",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c56",
+      "to": "S15A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S15A",
+      "to": "c57",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c57",
+      "to": "x62",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c58",
+      "to": "x59",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x59",
+      "to": "c60",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c60",
+      "to": "S15B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S15B",
+      "to": "c61",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c61",
+      "to": "x63",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x62",
+      "to": "c65",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x63",
+      "to": "c64",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c64",
+      "to": "x62",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "c65",
+      "to": "x66",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x66",
+      "to": "c67",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x66",
+      "to": "c69",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c67",
+      "to": "S16A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S16A",
+      "to": "c68",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c68",
+      "to": "x73",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c69",
+      "to": "x70",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x70",
+      "to": "c71",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c71",
+      "to": "S16B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S16B",
+      "to": "c72",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c72",
+      "to": "x74",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x73",
+      "to": "c76",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x74",
+      "to": "c75",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c75",
+      "to": "x73",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "c76",
+      "to": "S17",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S17",
+      "to": "c77",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c77",
+      "to": "x78",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x78",
+      "to": "c79",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x78",
+      "to": "c81",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c79",
+      "to": "S18A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S18A",
+      "to": "c80",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c80",
+      "to": "x85",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c81",
+      "to": "x82",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x82",
+      "to": "c83",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c83",
+      "to": "S18B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S18B",
+      "to": "c84",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c84",
+      "to": "x86",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x85",
+      "to": "c88",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x86",
+      "to": "c87",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c87",
+      "to": "x85",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "c88",
+      "to": "S19",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S19",
+      "to": "x89",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x89",
+      "to": "c90",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c90",
+      "to": "x91",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x91",
+      "to": "c92",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c92",
+      "to": "S20",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S20",
+      "to": "c93",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c93",
+      "to": "S21",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S21",
+      "to": "c94",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c94",
+      "to": "S22",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S22",
+      "to": "c95",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c95",
+      "to": "x96",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x96",
+      "to": "c97",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x96",
+      "to": "c99",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c97",
+      "to": "S23A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S23A",
+      "to": "c98",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c98",
+      "to": "x103",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c99",
+      "to": "x100",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x100",
+      "to": "c101",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c101",
+      "to": "S23B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S23B",
+      "to": "c102",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c102",
+      "to": "x104",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x103",
+      "to": "c106",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x104",
+      "to": "c105",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c105",
+      "to": "x103",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "c106",
+      "to": "S24",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S24",
+      "to": "c107",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c107",
+      "to": "x108",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x108",
+      "to": "c109",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x108",
+      "to": "c111",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "x108",
+      "to": "c115",
+      "exit": 3,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c109",
+      "to": "S25A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S25A",
+      "to": "c110",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c110",
+      "to": "x119",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c111",
+      "to": "x112",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x112",
+      "to": "c113",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c113",
+      "to": "S25B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S25B",
+      "to": "c114",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c114",
+      "to": "x120",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c115",
+      "to": "x116",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x116",
+      "to": "c117",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c117",
+      "to": "S25C",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S25C",
+      "to": "c118",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c118",
+      "to": "x122",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x119",
+      "to": "c124",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x120",
+      "to": "c121",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c121",
+      "to": "x119",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "left"
+    },
+    {
+      "from": "x122",
+      "to": "c123",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c123",
+      "to": "x119",
+      "exit": 1,
+      "entrance": 3,
+      "to_side": "right"
+    },
+    {
+      "from": "c124",
+      "to": "S26",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S26",
+      "to": "c125",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c125",
+      "to": "S27",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S27",
+      "to": "c126",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c126",
+      "to": "S28",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S28",
+      "to": "c127",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c127",
+      "to": "S29",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S29",
+      "to": "x128",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x128",
+      "to": "c129",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c129",
+      "to": "x130",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x130",
+      "to": "c131",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c131",
+      "to": "x132",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x132",
+      "to": "c133",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x132",
+      "to": "c135",
+      "exit": 2,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c133",
+      "to": "S30A",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S30A",
+      "to": "c134",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c134",
+      "to": "x139",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "c135",
+      "to": "x136",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x136",
+      "to": "c137",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c137",
+      "to": "S30B",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S30B",
+      "to": "c138",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c138",
+      "to": "x140",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x139",
+      "to": "c142",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "front"
+    },
+    {
+      "from": "x140",
+      "to": "c141",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "left"
+    },
+    {
+      "from": "c141",
+      "to": "x139",
+      "exit": 1,
+      "entrance": 2,
+      "to_side": "right"
+    },
+    {
+      "from": "c142",
+      "to": "S31",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S31",
+      "to": "c143",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c143",
+      "to": "S32",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S32",
+      "to": "c144",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c144",
+      "to": "S33",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S33",
+      "to": "c145",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c145",
+      "to": "S34",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S34",
+      "to": "c146",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c146",
+      "to": "S35",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S35",
+      "to": "x147",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x147",
+      "to": "c148",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c148",
+      "to": "x149",
+      "exit": 1,
+      "entrance": 1,
+      "to_side": "back"
+    },
+    {
+      "from": "x149",
+      "to": "c150",
+      "exit": 1,
+      "entrance": 1,
+      "from_side": "right"
+    },
+    {
+      "from": "c150",
+      "to": "S36",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S36",
+      "to": "c151",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c151",
+      "to": "S37",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S37",
+      "to": "c152",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c152",
+      "to": "S38",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S38",
+      "to": "c153",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c153",
+      "to": "S39",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S39",
+      "to": "c154",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c154",
+      "to": "S40",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S40",
+      "to": "c155",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c155",
+      "to": "S41",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S41",
+      "to": "c156",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c156",
+      "to": "S42",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "S42",
+      "to": "c1157",
+      "exit": 1,
+      "entrance": 1
+    },
+    {
+      "from": "c1157",
+      "to": "Outfeed",
+      "exit": 1,
+      "entrance": 1
+    }
+  ]
+}

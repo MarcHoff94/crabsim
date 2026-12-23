@@ -513,6 +513,13 @@ Built on 2026-12-23, on S3.
 - **Not measured on the canvas:** lines about each MU entering an object, about an MU class and over the last stretch of a run say "only in a check".
 - **Tests:** `ui/tests/playing.rs`, `tests/measuring_periods.rs`, `tests/live_session.rs`, `tests/rules.rs`.
 
+### The user test tasks on scenarios (spec issue 386, S5)
+
+Done on 2026-12-23, on S4: the last step of the spec.
+
+- **What changed:** the seat line's model is in format version 4 with its two scenarios, as crabsim converts it, but without the link to a `seat_marriage` library that crabsim adds on its first change, so the task still opens with its code in `code/`. The answer files of tasks 2, 3, 5 and 6 say what is right, what misleads and the shortest way on scenarios, and name the bugs of the earlier rounds as fixed. Tasks 5 and 6 and the failure profile of task 3 were done again in the window by hand. No user test was run.
+- **Found on the way,** for the owner to weigh: Add an expectation beside Next puts the expectation into the first scenario, "Without breakdowns", where a target meant with breakdowns is met; and a check's results name the likely bottleneck without the note "Too close to call" that a run on the canvas gives.
+
 ### The validated mark and quick runs (spec issue 353, PR E5)
 
 Built on 2026-12-22, stacked on E4.

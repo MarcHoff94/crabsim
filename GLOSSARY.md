@@ -59,7 +59,7 @@ _Avoid_: Simulation study
 The main model of a study, declared by the user as the as-is reference: validated against real-line reference figures when available and used as the reference column when comparing candidates.
 
 **Candidate**:
-A model file inside a study's folder, judged against the study's shared goals and its own expectations. Branching one from the baseline keeps random streams paired while leaving baseline-only validation lines behind.
+A model file inside a study's folder, judged against the study's shared goals and its own expectations. Branching one from the baseline keeps random streams paired while leaving behind the lines about the real line that only the baseline must meet.
 _Avoid_: Variant (an experiment's variant)
 
 **Distributed simulation**:

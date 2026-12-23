@@ -1,4 +1,4 @@
-shortest way: 9
+shortest way: 7
 
 # No, about 55 doors an hour
 
@@ -7,13 +7,17 @@ Worked out with the command line on 2026-12-23: 54.9 to 56.4 an hour in 5 runs o
 ## What counts as right
 
 - **No, with a figure of 54 to 57.**
-- The model holds a line that says 60 an hour with breakdowns, and crabsim shows it as not met.
+- The model holds an expectation of 60 an hour that counts in the scenario "With breakdowns", and crabsim shows it as not met.
 
 ## Traps worth looking at
 
-- **Yes is wrong.** crabsim checks a new line in the stage Verification, without breakdowns, unless the user picks Validation. It then shows the line as met. A user who answers yes from that has been misled.
-- Verification and Validation are being redesigned as scenarios (design round of 2026-12-23). Mark what that would solve.
+- **Yes is wrong.** Add an expectation beside Next, the first such button on the tab, puts the expectation into the first scenario, "Without breakdowns". crabsim then finds 65.25/h and says "1 of 1 scenario met" and that nothing is left to do. A user who answers yes from that has been misled, though the scenario's name and the ticks under "Counts in" say what was checked.
+- The expectation is typed as a formula. Choosing it from fields was left for later on purpose, so note how far the user got with the example in the field and the `?` beside it.
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-23: open the model (1), make What the model must do large (1), the line's text `Finished doors.throughput_per_hour since start >= 60/h` (2), Validation as its stage (2), Add (1), Validate (1), wait for it (1). It says not met, found 54.6/h.
+Counted by doing it, on 2026-12-23: open the model (1), make What the model must do large (1), Add an expectation at "With breakdowns" (1), type `Finished doors.throughput_per_hour since start >= 60/h` (1), Enter (1), Run "With breakdowns" (1), wait for it (1). It says not met, found 54.6/h.
+
+## Seen in earlier rounds
+
+The planner's round of 2026-12-23 was played with the stages Verification and Validation, which scenarios have replaced since (ADR 0043). Compare a new round's hurdles with that in mind. An Enter in Go to that answered its own question (issue 395) is fixed (PR 396).

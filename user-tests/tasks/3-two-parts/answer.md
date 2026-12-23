@@ -17,7 +17,7 @@ Worked out with the command line on 2026-12-23 over 30 days: 35.6 an hour, polis
 | 40 | 40% | the mill doesn't break down |
 | 36 | 60% | nothing says which part goes where, so the mill sends every second part to the polisher |
 | 27 | 90% | covers are polished as well |
-| 33.7 | 40% | the mill has a second failure profile, 95% and one minute, saved by a click on a button that had moved, see below |
+| 33.7 | 40% | the mill has a second failure profile, 95% and one minute, which is what Add a profile offers |
 
 **The second is the worst:** the parts an hour look right, and crabsim says nothing.
 
@@ -25,9 +25,10 @@ Worked out with the command line on 2026-12-23 over 30 days: 35.6 an hour, polis
 
 Counted by doing it, on 2026-12-23: open the model (1), Libraries (1), a Station dragged onto the canvas (1), its two connections dragged (2), the Mill's window made large (2), its two routing rules (7), its failure profile with 90% and 10 minutes (9), close it (1), the new Station's window with 2 minutes (8), Go to 30d behind the clock (5), the Results tab and down to the shares of time (2).
 
-## Seen while doing it
+## Seen in earlier rounds
 
-What to compare the simulated user's hurdles with, on master of 2026-12-23. Don't tell them any of it.
+Fixed on 2026-12-23, so a user who meets one of these again has found something new:
 
-- **A button moves away under the mouse** (issue 389). A normal click on Apply saves one failure profile. But with the Mill's window scrolled to its end, leaving a field applies the profile, Apply goes away, and Add a profile moves to where Apply was. A click aimed there saves a second profile at once.
-- Add a failure profile without applying it, then apply the routing: the profile is gone without a word (issue 390).
+- Apply went away when a field was left, and a click aimed at it could save a second failure profile (issue 389, PR 393). Done again on master 93dd961: Apply stays, greyed out, and one profile is saved.
+- A failure profile not yet applied was lost when the routing was applied (issue 390, PR 393).
+- Why a rule was refused stood out of sight below Apply (issue 394, PR 396).

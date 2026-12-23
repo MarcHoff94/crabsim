@@ -1,5 +1,5 @@
 {
-  "format_version": 3,
+  "format_version": 4,
   "description": "Front seat assembly system (frame feeder, trim feeder, seat mainline) per the supplier specification rev. A and station cycle data. Straight conveyors and cross transfers only. Process times are the table cycle less the 1 s carrier exchange (M01: 2 s, including the trim lift), so each station's output interval equals the table cycle. Coordinates are metres from the south-west corner of the 120 x 84 m hall.",
   "classes": [
     {
@@ -3376,6 +3376,26 @@
       }
     }
   },
+  "scenarios": [
+    {
+      "name": "Without breakdowns",
+      "length": "1d 00:00:00",
+      "warm_up": "04:00:00",
+      "changes": [
+        {
+          "all": true,
+          "attribute": "breakdowns",
+          "value": "off"
+        }
+      ]
+    },
+    {
+      "name": "With breakdowns",
+      "length": "20d 00:00:00",
+      "warm_up": "1d 00:00:00",
+      "observations": 20
+    }
+  ],
   "requests": [
     {
       "id": "r1",
@@ -3430,38 +3450,38 @@
     {
       "id": "pitch",
       "text": "Finished seats.throughput_per_hour since start >= 59.9/h",
+      "scenarios": [
+        "Without breakdowns"
+      ],
       "source": "Spec §3: 60 s nominal pitch",
-      "request": "r1",
-      "length": "1d 00:00:00",
-      "warm_up": "04:00:00"
+      "request": "r1"
     },
     {
       "id": "marriage",
       "text": "Trim set consumed.throughput_per_hour since start >= 59.9/h",
+      "scenarios": [
+        "Without breakdowns"
+      ],
       "source": "Spec §4.3: one trim set per frame",
-      "request": "r1",
-      "length": "1d 00:00:00",
-      "warm_up": "04:00:00"
+      "request": "r1"
     },
     {
       "id": "net-output",
       "text": "Finished seats.throughput_per_hour since start >= 48/h",
-      "stage": "validation",
+      "scenarios": [
+        "With breakdowns"
+      ],
       "source": "Spec §3 and §8: minimum net output",
-      "request": "r1",
-      "length": "20d 00:00:00",
-      "warm_up": "1d 00:00:00",
-      "observations": 20
+      "request": "r1"
     },
     {
       "id": "station-availability",
       "text": "every Production station.availability since start > 90%",
-      "stage": "validation",
+      "scenarios": [
+        "With breakdowns"
+      ],
       "source": "Spec §7",
-      "request": "r1",
-      "length": "20d 00:00:00",
-      "warm_up": "1d 00:00:00",
-      "observations": 20
+      "request": "r1"
     }
   ]
 }

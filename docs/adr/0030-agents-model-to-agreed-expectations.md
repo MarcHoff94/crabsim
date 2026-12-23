@@ -236,3 +236,7 @@ During the Studies design round (ADR 0039), distinguishing an as-is baseline val
   - A model with all three stages is checked in the order `verification` → `goal` → `validation` and finishes as `validated`.
   - A model with only `verification` lines, once `verified`, has its next step prompt to add either stochastic `goal` targets or real-line `validation` reference figures (replacing the unconditional `add_validation` prompt).
   - In the window's *What the model must do* tab (`t5`), stage rows and the top progression badge display only the stages that apply.
+
+## Amended on 2026-12-23, in the design round on scenarios
+
+ADR 0043 replaces the stages with scenarios the user defines. The stages `verification`, `goal` (never built) and `validation`, the progression draft, verified, goal_met and validated, and an expectation's own length, warm-up and observations go. Agreeing, requests, the form of a line, verdicts, limits, bounds and reference figures stay as this ADR says, a verdict now being given for each scenario an expectation counts in.

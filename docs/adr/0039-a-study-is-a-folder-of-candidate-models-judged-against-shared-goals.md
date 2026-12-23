@@ -38,3 +38,7 @@ We decided it with the owner on 2026-12-17 in a grilling session of three rounds
 - `crabsim-catalogue` gains `study.json` path routing across the existing model operations, clean baseline-to-candidate branching in `copy_model`, multi-run/multi-model `experiment_table`, and the `reports` table + `write_report` operation rendering `reports/<name>.html` and `.md`.
 - `crabsim-ui` gains the `t1` Study panel, scope pills and premises in `t5`, and the Compare & Report OS window in isolated modules (`ui/src/report_window.rs` plus plain-Rust helpers).
 - **Performance:** a simulation run never sees `study.json`, and nothing changes on the per-event path.
+
+## Amended on 2026-12-23, in the design round on scenarios
+
+Scenarios (ADR 0043) replace the three stages this ADR counted on, `goal` among them. `study.json` holds shared scenarios where it was to hold stage settings, and every candidate is checked in each of them. Scenarios are built first, for single models. What the baseline is checked in, where it said "skips the study's `goal` lines", is settled again when studies are built.

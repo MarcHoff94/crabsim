@@ -35,6 +35,12 @@ impl CheckSettings {
             None => format!("{}, {runs}", length_words(&self.length)),
         }
     }
+
+    /// Its runs and how long each is, such as "average of 20 runs of 20 days" or "1 run of 1 day".
+    pub fn runs_words(&self) -> String {
+        let runs = if self.observations == 1 { "1 run".to_string() } else { format!("average of {} runs", self.observations) };
+        format!("{runs} of {}", length_words(&self.length))
+    }
 }
 
 /// A length of time as `CheckSettings::words` says it, such as "1 day" or "8 h".
@@ -44,7 +50,7 @@ fn length_words(length: &str) -> String {
 
 /// `millis` in words: whole days as "1 day" or "7 days", then hours, minutes and seconds with
 /// their units, such as "1 day 2 h" or "90 s".
-fn duration_words(millis: u64) -> String {
+pub(crate) fn duration_words(millis: u64) -> String {
     const DAY: u64 = 86_400_000;
     let mut parts = Vec::new();
     let mut rest = millis;

@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A run that ends its own warm-up (2026-12-23, ADR 0043, spec issue 386 S4)
+- **Chosen:** `SimulationRun::set_warm_up` clears a run's statistics at the end of a warm-up, for a live session that plays a scenario, which nothing outside stops there. Until then the end of the warm-up stands where the next measuring period's end does, so the comparison each event already makes finds both. Chosen over the live session watching for the time, which would split its slices, races and replays at it. Experiments and checks still stop and clear from outside.
+- **Cost:** no comparison more per event, one time more in `SimulationRun`. In the cloud container, alternating the builds three rounds of 3 repetitions each: the demo's year took 1.28, 1.27 and 1.27 s before and 1.25, 1.28 and 1.29 s after; two days of the 6,006-object model 9.7, 8.3 and 11.1 s before and 8.2, 9.5 and 8.0 s after, which is the machine's noise. Events, results and memory are the same.
+- **Decided by** Claude, building #386's S4; the engine agent reviewed it.
+
 ### A class change in a library draft writes the draft before reading the model (2026-12-22, ADR 0040 and 0041, spec issue 353 PR E6)
 - **Chosen:** a class operation given `library` writes the draft's `library.json` and then reads the model with it, as every reader finds drafts on disk, putting the old text back if the change is refused, rather than teaching the model crate to read a library held in memory. Undo looks up the other files of each step's group with one query per group.
 - **Cost:** one extra write of the draft (a few KB) per call and one more on a refusal; the model is read once as for any change. A step of undo costs one more small query. Not measured; nothing on the per-event path.

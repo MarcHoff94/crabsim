@@ -19,6 +19,7 @@ use crate::history::{Entry, History};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
 use crate::behind::{Answer, Behind};
+use crate::playing::{known_as, Playing, Run};
 use crate::scenarios::ScenarioEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
@@ -327,6 +328,8 @@ pub struct Workspace {
     /// The open file's model since it changed, not used yet.
     pending: Option<Loaded>,
     unread: Option<Unread>,
+    /// The scenario runs play, none for the model as it is.
+    playing: Option<Playing>,
     seed: u64,
     /// How long the measuring periods of runs are, a setting of runs rather than of the model.
     measuring_period: SimTime,
@@ -439,6 +442,7 @@ impl Workspace {
             read: None,
             pending: None,
             unread: None,
+            playing: None,
             seed: 0,
             measuring_period: DEFAULT_MEASURING_PERIOD,
             chat: None,
@@ -527,6 +531,7 @@ impl Workspace {
         self.read = Some(read);
         self.pending = None;
         self.unread = None;
+        self.playing = None;
         self.use_loaded(loaded);
         // The scenarios that run by themselves do so as the model opens, those that haven't run as
         // they are now (ADR 0043).
@@ -546,10 +551,70 @@ impl Workspace {
     }
 
     fn use_loaded(&mut self, loaded: Loaded) {
+        // The scenario played goes on being played as the model has it now, and one that is gone
+        // leaves the model as it is.
+        let playing = self.playing.as_ref().and_then(|playing| known_as(&playing.name, &self.model, &loaded.model));
         self.description = loaded.description;
         self.model = loaded.model;
         self.flaws = loaded.flaws;
         self.decision_names = std::sync::OnceLock::new();
+        self.play(playing.as_deref());
+    }
+
+    // ---------- A scenario on the canvas (ADR 0043) ----------
+
+    /// Every run from now on plays the model's scenario called `name`, or the model as it is.
+    pub fn play(&mut self, name: Option<&str>) {
+        self.playing = name.and_then(|name| {
+            let scenario = self.model.scenarios.iter().find(|scenario| scenario.name == name)?;
+            // A model with problems isn't run in any scenario.
+            let run = if self.flaws.is_some() { Err("the model has problems".to_string()) } else { self.in_scenario(name)?.map(|(inside, description)| Box::new(Run::new(description, inside, scenario.changes.clone()))) };
+            Some(Playing { name: name.to_string(), run })
+        });
+    }
+
+    /// The model as the scenario called `name` runs it, laid out, or why it can't run.
+    fn in_scenario(&self, name: &str) -> Option<Result<(crabsim_model::scenario::InScenario, ModelDescription), String>> {
+        let first = |problems: Vec<crabsim_model::Problem>| problems.into_iter().next().map_or_else(|| "it can't be read".to_string(), |problem| problem.message);
+        let inside = match self.model.in_scenario(name)? {
+            Ok(inside) => inside,
+            Err(problems) => return Some(Err(first(problems))),
+        };
+        let root = self.catalogue.as_ref()?.folder().root().to_path_buf();
+        Some(match inside.model.to_description_in(&root, self.opened.as_deref(), crabsim_model::crabsim_code::Options::default()) {
+            Ok(mut description) => {
+                lay_out(&mut description);
+                Ok((inside, description))
+            }
+            Err(problems) => Err(first(problems)),
+        })
+    }
+
+    /// The scenario runs play, none for the model as it is.
+    pub fn playing(&self) -> Option<&Playing> {
+        self.playing.as_ref()
+    }
+
+    /// Why nothing runs, for a scenario chosen that can't run in a model that could.
+    pub fn cannot_play(&self) -> Option<String> {
+        let playing = self.playing.as_ref().filter(|_| self.flaws.is_none())?;
+        let why = playing.run.as_ref().err()?;
+        Some(format!("\"{}\" can't run: {why}", playing.name))
+    }
+
+    /// What Results shows of the scenario played, beside its last check: `state` is the run's last
+    /// full state, with `results` worked out from it.
+    pub fn beside_the_last_check(&self, state: Option<&crabsim::RunState>, results: Option<&crate::view::Results>, status: Option<&Status>) -> Option<crate::playing::Beside> {
+        let playing = self.playing.as_ref()?;
+        // During a run the file may have it under another name by now, which `status` knows it by.
+        let name = known_as(&playing.name, &self.model, self.latest()).unwrap_or_else(|| playing.name.clone());
+        Some(playing.beside(&name, state, results, status))
+    }
+
+    /// What the scenario played changes about object `index` in the run, each value in words.
+    pub fn changed_in_play(&self, index: usize) -> Vec<String> {
+        let playing = self.playing.as_ref();
+        playing.and_then(|playing| Some(playing.run.as_ref().ok()?.changes_to(&playing.name, &self.model, index))).unwrap_or_default()
     }
 
     /// What is wrong with the model the window draws, `None` for one that can run.
@@ -2286,9 +2351,13 @@ impl Workspace {
         self.unread.take()
     }
 
-    /// The model the window runs, with every object placed. Empty until one is opened.
+    /// The model the window runs, with every object placed, in the scenario played if one is.
+    /// Empty until one is opened.
     pub fn description(&self) -> &ModelDescription {
-        &self.description
+        match self.playing.as_ref().map(|playing| &playing.run) {
+            Some(Ok(run)) => &run.description,
+            _ => &self.description,
+        }
     }
 
     pub fn seed(&self) -> u64 {
@@ -2310,15 +2379,19 @@ impl Workspace {
         self.measuring_period = length;
     }
 
-    /// A live session on the model open, with the seed and measuring period, on `clock`. A model
-    /// with problems is never run, so its session is on an empty one.
+    /// A live session on the model open, in the scenario played if one is, clearing its figures at
+    /// the end of that one's warm-up, with the seed and measuring period, on `clock`. A model with
+    /// problems is never run, nor is a scenario with some, so its session is on an empty one.
     pub fn session<C: Clock>(&self, clock: C) -> LiveSession {
-        let model = if self.flaws.is_some() { ModelDescription::new() } else { self.description.clone() };
+        let runs = self.flaws.is_none() && self.cannot_play().is_none();
+        let model = if runs { self.description().clone() } else { ModelDescription::new() };
+        let warm_up = self.playing.as_ref().and_then(|playing| playing.run.as_ref().ok()).map(|run| run.warm_up());
         let (seed, period) = (self.seed, self.measuring_period);
         LiveSession::new(
             move || {
                 let mut run = model.build(seed);
                 run.set_measuring_period(Some(period));
+                run.set_warm_up(warm_up);
                 run
             },
             clock,

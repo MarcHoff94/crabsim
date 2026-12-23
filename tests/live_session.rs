@@ -2591,6 +2591,64 @@ fn demo_measured() -> SimulationRun {
     run
 }
 
+/// The demo as a scenario plays it: its figures begin after a warm-up of two hours.
+fn demo_warmed_up() -> SimulationRun {
+    let mut run = demo_measured();
+    run.set_warm_up(Some(secs(7_200)));
+    run
+}
+
+#[test]
+fn a_warm_up_ends_at_its_time_animated_raced_and_after_going_back_behind_it() {
+    let settings = SessionSettings { checkpoint_spacing: 2_000, ..SessionSettings::default() };
+    let mut watched = Watched::with_settings(demo_warmed_up, settings);
+    watched.session.set_speed(3_600.0).unwrap();
+    watched.session.start().unwrap();
+    watched.at(5);
+    watched.look();
+    watched.session.halt().unwrap();
+    let animated = watched.state_now();
+    assert_eq!(animated, headless_at(demo_warmed_up, secs(5 * 3_600)));
+    assert_eq!((animated.statistics_since, animated.periods.as_ref().unwrap().complete), (secs(7_200), 3));
+
+    watched.session.go_back(secs(3_600)).unwrap();
+    let back = watched.state_now();
+    assert_eq!(back, headless_at(demo_warmed_up, secs(3_600)));
+    assert_eq!((back.statistics_since, back.periods), (SimTime::ZERO, None), "warming up again");
+
+    watched.session.set_animation(false).unwrap();
+    watched.session.go_to(secs(20 * 3_600 + 600)).unwrap();
+    assert_eq!(watched.state_now(), headless_at(demo_warmed_up, secs(20 * 3_600 + 600)));
+
+    watched.session.reset().unwrap();
+    watched.session.go_to(secs(3 * 3_600)).unwrap();
+    assert_eq!(watched.state_now(), headless_at(demo_warmed_up, secs(3 * 3_600)), "Reset keeps the setting");
+}
+
+/// Three MUs, one every 10 s, the last as the warm-up of 30 s ends.
+fn three_mus_warmed_up() -> SimulationRun {
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(10));
+    let drain = model.add_drain();
+    model.connect(source, drain);
+    model.set_source_limit(source, Some(3));
+    let mut run = model.build(0);
+    run.set_warm_up(Some(secs(30)));
+    run
+}
+
+#[test]
+fn a_warm_up_ending_at_the_runs_last_event_has_ended_in_the_state_there() {
+    let mut watched = Watched::new(three_mus_warmed_up);
+    while watched.state_now().time < secs(30) {
+        watched.session.step_forward().unwrap();
+        watched.look();
+    }
+    let state = watched.state_now();
+    assert_eq!(state.statistics_since, secs(30));
+    assert_eq!(state, headless_at(three_mus_warmed_up, secs(30)));
+}
+
 #[test]
 fn a_session_measures_the_same_periods_as_a_headless_run_however_it_gets_there() {
     // Checkpoints close together, so going back restores one and replays across period ends.

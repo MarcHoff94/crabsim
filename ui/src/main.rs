@@ -2564,7 +2564,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Where the open model stands, for the Status window, read again every few seconds while it
     // is open, on frames drawn anyway, and quickly while a check runs, which wakes the window.
     // The verdict badges on the canvas read it too, while they show.
-    if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on()) && ui.workspace.opened().is_some() {
+    // So does Results, beside the figures of the scenario played.
+    let compares = ui.bottom.showing(DockTab::Results) && ui.workspace.playing().is_some();
+    if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on() || compares) && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) && ui.workspace.status_asked_for().is_none() {
@@ -3184,7 +3186,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let request = match request {
         Some(Request::Control(Control::Reset)) if !ui.view.changes().is_empty() => {
             let changes = ui.view.changes();
-            if ui.keep_changes {
+            // A scenario's run keeps nothing: the values it ran with aren't the model's.
+            if ui.keep_changes && ui.workspace.playing().is_none() {
                 keep_and_reset(ui, changes, false)
             } else {
                 ui.confirm_reset = Some(ResetAsk::Drop(changes));
@@ -3197,6 +3200,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let request = match request {
         Some(Request::Seed(seed)) => {
             ui.workspace.set_seed(seed);
+            replace_session(ui, &session, false, wall);
+            None
+        }
+        Some(Request::Play(scenario)) => {
+            ui.workspace.play(scenario.as_deref());
             replace_session(ui, &session, false, wall);
             None
         }
@@ -3250,7 +3258,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 ui.view.set_end_time(end);
                 session.set_end_time(end)
             }
-            Request::Seed(_) | Request::MeasuringPeriod(_) | Request::Validate => unreachable!("handled above"),
+            Request::Seed(_) | Request::Play(_) | Request::MeasuringPeriod(_) | Request::Validate => unreachable!("handled above"),
         };
         ui.view.commanded(wall);
         match sent {
@@ -3338,6 +3346,8 @@ enum Request {
     EndTime(Option<SimTime>),
     /// Run with this seed from now on, which means a new session.
     Seed(u64),
+    /// Play this scenario from now on, or the model as it is, which means a new session.
+    Play(Option<String>),
     /// Measure in periods this long from now on, which means a new session too.
     MeasuringPeriod(SimTime),
     /// Check the open model for problems and warnings.
@@ -3389,6 +3399,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.workspace.ask_status();
     }
     let mut view = ViewState::with_settings_of(ui.workspace.description(), &ui.view);
+    view.set_cannot_play(ui.workspace.cannot_play());
     view.set_shapes(ui.workspace.shapes());
     if let Some(flaws) = ui.workspace.flaws() {
         view.set_flaws(flaws);
@@ -3510,7 +3521,7 @@ fn confirm_reset(ctx: &egui::Context, ui: &mut Ui) -> Option<Request> {
             modal.label(format!("• {}", change.describe()));
         }
         if matches!(asking, ResetAsk::Drop(_)) {
-            modal.label(egui::RichText::new("Tick Keep changes beside Reset to save them to the model file instead.").weak());
+            modal.label(egui::RichText::new(if ui.workspace.playing().is_some() { "A run of a scenario never changes the model file." } else { "Tick Keep changes in the run settings to save them to the model file instead." }).weak());
         }
         modal.add_space(8.0);
         if let Some(chosen) = answers(modal, &[go, "Cancel"]) {
@@ -5524,6 +5535,10 @@ fn top_bar(
             control(Control::StepBack, back);
             let init = row.add_enabled(view.allows(Control::Init), egui::Button::new("Init").min_size(egui::vec2(0.0, 30.0)));
             control(Control::Init, init);
+            // What the run plays: the model as it is, or one of its scenarios (ADR 0043).
+            if let Some(play) = play_menu(row, view, workspace) {
+                request = Some(play);
+            }
             // The search field, in what is left, from the left.
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                 let width = (row.available_width() - 12.0).clamp(0.0, 340.0);
@@ -5550,6 +5565,44 @@ fn top_bar(
         timeline(ui, view);
     }
     request
+}
+
+/// The longest a scenario's name gets in the top bar, in pixels.
+const PLAY_WIDTH: f32 = 190.0;
+
+/// The menu beside Init: which scenario the run plays. Nothing for a model without scenarios.
+fn play_menu(row: &mut egui::Ui, view: &ViewState, workspace: &Workspace) -> Option<Request> {
+    const AS_IT_IS: &str = "The model as it is";
+    let scenarios = &workspace.model().scenarios;
+    if scenarios.is_empty() {
+        return None;
+    }
+    let playing = workspace.playing().map(|playing| playing.name.as_str());
+    let words = egui::RichText::new(format!("{}  \u{25be}", playing.unwrap_or(AS_IT_IS)));
+    let words = if workspace.cannot_play().is_some() { words.color(c32(pal().problem)) } else { words };
+    let mut chosen = None;
+    let button = row
+        .scope(|row| {
+            row.set_max_width(PLAY_WIDTH);
+            row.add_enabled(view.allows_seed(), egui::Button::new(words).truncate().min_size(egui::vec2(0.0, 30.0)))
+        })
+        .inner
+        .on_hover_text(workspace.cannot_play().unwrap_or_else(|| "What the run plays: a scenario's changed values and warm-up, or the model as it is.".to_string()))
+        .on_disabled_hover_text("Another scenario can be chosen before Init or after Reset.");
+    egui::Popup::menu(&button).show(|list| {
+        list.set_min_width(220.0);
+        if list.selectable_label(playing.is_none(), AS_IT_IS).clicked() {
+            chosen = Some(None);
+        }
+        list.separator();
+        for scenario in scenarios {
+            if list.selectable_label(playing == Some(scenario.name.as_str()), &scenario.name).clicked() {
+                chosen = Some(Some(scenario.name.clone()));
+            }
+        }
+    });
+    row.label(egui::RichText::new("Play").weak());
+    chosen.filter(|chosen| chosen.as_deref() != playing).map(Request::Play)
 }
 
 /// What the run is doing, in words.
@@ -5628,8 +5681,12 @@ fn run_settings(
             grid.end_row();
         });
         menu.separator();
-        menu.checkbox(keep_changes, "Keep changes on Reset")
-            .on_hover_text("Reset saves the values changed during the run, such as process times, to the model file.");
+        // A scenario's values would end up in the model, so its run keeps nothing.
+        let playing = workspace.playing().is_some();
+        let mut nothing_kept = false;
+        menu.add_enabled(!playing, egui::Checkbox::new(if playing { &mut nothing_kept } else { keep_changes }, "Keep changes on Reset"))
+            .on_hover_text("Reset saves the values changed during the run, such as process times, to the model file.")
+            .on_disabled_hover_text("Off while a scenario plays, so that nothing of its run ends up in the model.");
         let mut skipping = view.time_mode() == TimeMode::SKIPPING;
         if menu.checkbox(&mut skipping, "Skip gaps between events").on_hover_text("No gap between instants takes longer than a quarter of a second.").changed() {
             *request = Some(Request::TimeMode(if skipping { TimeMode::SKIPPING } else { TimeMode::Continuous }));
@@ -5932,6 +5989,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let problems = workspace.flaws().map(|flaws| flaws.of_instance(id)).unwrap_or_default();
         let classes = if placeholder.is_some() { workspace.classes() } else { Vec::new() };
         inspector.read(workspace, &object.name, built_in);
+        let in_play = workspace.changed_in_play(id as usize);
         let inspection = view.inspection_of(id);
         // The decisions of the MU clicked in its list, while it holds the MU.
         let decisions = inspection
@@ -5967,7 +6025,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // always in reach.
         let shown = window.resizable(!inspector.maximized).vscroll(false).show(ctx, |window| {
             close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
-            let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes };
+            let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
                 for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut()) {
                     asked.push((id, stream, ask));
@@ -6083,6 +6141,8 @@ struct WhatItIs<'a> {
     problems: &'a [&'a Issue],
     /// The classes it could be made one of instead, for a placeholder.
     classes: &'a [ClassEntry],
+    /// What the scenario the run plays changes about it.
+    in_play: &'a [String],
 }
 
 /// What an object window shows, in its sections, in order. Returns what it was asked for.
@@ -6132,6 +6192,10 @@ fn object_window_contents(
         row.label("State");
         row.label(egui::RichText::new(inspection.state).strong());
     });
+    // What the scenario played changes about it: its attributes below are the model's.
+    for line in what.in_play {
+        window.add(egui::Label::new(egui::RichText::new(line).color(c32(pal().note))).wrap()).on_hover_text("The scenario the run plays sets it. The attributes below are the model's own.");
+    }
     // What is wrong with it besides its attributes, whose problems stand under each.
     problem_lines(window, &what.problems.iter().copied().filter(|problem| problem.attribute().is_none()).collect::<Vec<_>>());
     // How a conveyor's ends sit against its neighbours: information, never a warning, with
@@ -6739,6 +6803,75 @@ fn mus_words(mus: &[u32]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// What Results opens with while a scenario plays: which, how far its run is, and each figure its
+/// expectations name in the run beside its last check (ADR 0043). Returns the object clicked.
+fn scenario_results(ui: &mut egui::Ui, beside: &crabsim_ui::playing::Beside) -> Option<Chosen> {
+    use crabsim_ui::playing::Live;
+    let mut chosen = None;
+    ui.horizontal_wrapped(|row| {
+        row.label(egui::RichText::new(&beside.heading).strong().size(theme::TEXT_SIZE + 2.0));
+        if !beside.so_far.is_empty() {
+            row.colored_label(c32(pal().note), &beside.so_far);
+        }
+    });
+    if !beside.figures.is_empty() {
+        ui.add_space(4.0);
+        egui::Grid::new("beside the last check").num_columns(3).spacing([24.0, 4.0]).show(ui, |grid| {
+            grid.label("");
+            grid.label(egui::RichText::new("This run so far").weak());
+            grid.label(egui::RichText::new(&beside.last_check).weak());
+            grid.end_row();
+            for line in &beside.figures {
+                grid.horizontal(|name| {
+                    name.spacing_mut().item_spacing.x = 5.0;
+                    match line.object {
+                        Some(id) => {
+                            let link = name.link(&line.subject).on_hover_text("Click to select it on the canvas, double-click for its window");
+                            if link.double_clicked() {
+                                chosen = Some(Chosen::Open(id));
+                            } else if link.clicked() {
+                                chosen = Some(Chosen::Select(id));
+                            }
+                        }
+                        None => {
+                            name.label(&line.subject);
+                        }
+                    }
+                    name.label(egui::RichText::new(&line.figure).weak());
+                });
+                match &line.live {
+                    Live::Read(value) => grid.label(value),
+                    Live::NotYet => grid.label("\u{2013}"),
+                    Live::OnlyInACheck => grid.label(egui::RichText::new("only in a check").weak()).on_hover_text("A run on the canvas doesn't measure this figure."),
+                };
+                grid.horizontal(|cell| {
+                    cell.spacing_mut().item_spacing.x = 0.0;
+                    match (&line.last.found, &line.last.verdict) {
+                        (None, None) => {
+                            cell.label("\u{2013}");
+                        }
+                        (found, verdict) => {
+                            if let Some(found) = found {
+                                cell.label(format!("{found}{}", if verdict.is_some() { ", " } else { "" }));
+                            }
+                            if let Some((verdict, tone)) = verdict {
+                                cell.label(egui::RichText::new(verdict).strong().color(must_do::tone_colour(*tone)));
+                            }
+                        }
+                    }
+                });
+                grid.end_row();
+            }
+        });
+    }
+    for (note, tone) in &beside.notes {
+        ui.label(egui::RichText::new(note).color(must_do::tone_colour(*tone)));
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    chosen
 }
 
 fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Results)>, sort: &mut SortBy) -> Option<Chosen> {
@@ -8462,7 +8595,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         // A model with problems doesn't run, and the note says what to do about it.
-        Command::StartOrHalt | Command::StepForward(_) | Command::StepBack(_) if ui.view.problems() > 0 => ui.key_note = ui.view.fix_first(),
+        Command::StartOrHalt | Command::StepForward(_) | Command::StepBack(_) if ui.view.fix_first().is_some() => ui.key_note = ui.view.fix_first(),
         Command::StartOrHalt => {
             if ui.view.allows(Control::Halt) {
                 return Some(Request::Control(Control::Halt));
@@ -12782,7 +12915,10 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
                     if results.is_some() {
                         draft_mark(dock, &drafts.join(", "));
                     }
-                    chosen = results_view(dock, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort);
+                    let status = ui.status.as_ref().and_then(|(status, _)| status.as_ref().ok());
+                    let beside = ui.workspace.beside_the_last_check(ui.view.full_state(), results.as_ref().map(|(_, results)| results), status);
+                    let compared = beside.as_ref().and_then(|beside| scenario_results(dock, beside));
+                    chosen = results_view(dock, results.as_ref().map(|(at, results)| (at.as_str(), results)), &mut ui.results_sort).or(compared);
                 });
             }
             DockTab::Runs => {

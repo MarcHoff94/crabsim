@@ -117,7 +117,7 @@ The configured value is set as MTBF / (MTBF + MTTR), so this converges to it on 
 
 ## Warm-up
 
-There's no warm-up setting inside the engine. The caller does `advance_to(warm_up)`, then `run.clear_statistics()`, then carries on.
+The caller does `advance_to(warm_up)`, then `run.clear_statistics()`, then carries on, as every experiment and check does. A run nothing outside stops there, a live session's that plays a scenario (ADR 0043, spec issue 386 S4), does the same by itself, told before Init with `run.set_warm_up`: it clears its statistics once every event at that time is done, and its measuring periods begin then. The figures are the same either way.
 
 - It costs nothing if never called, and can't affect random numbers or event order.
 - It applies to the whole run. `RunState` gains `statistics_since`.

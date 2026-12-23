@@ -84,14 +84,16 @@ pub struct SimulationRun {
     observed: bool,
     /// The occurrences before it hold nothing recorded only for observers (ADR 0038).
     unkept_from: usize,
-    /// The end of the measuring period in progress, or the end of time without periods, so
-    /// checking for one costs the per-event path a single comparison.
+    /// The end of the measuring period in progress, or of the warm-up before it, or the end of time
+    /// without either, so checking for one costs the per-event path a single comparison.
     period_end: SimTime,
     /// The objects whose rules read over a stretch (ADR 0030), whose buckets the run keeps.
     watched: Vec<u32>,
     /// When the next of their buckets begins: `SimTime::MAX` without any, so other models pay
     /// one comparison an event.
     stretch_next: SimTime,
+    /// When statistics are cleared by themselves, zero for never, a setting Reset keeps.
+    warm_up: SimTime,
     /// How long measuring periods are, a setting Reset keeps.
     measuring_period: Option<SimTime>,
     periods: Option<Periods>,
@@ -130,6 +132,7 @@ impl SimulationRun {
             period_end: SimTime::MAX,
             watched: Vec::new(),
             stretch_next: SimTime::MAX,
+            warm_up: SimTime::ZERO,
             measuring_period: None,
             periods: None,
             expectations: None,
@@ -420,20 +423,50 @@ impl SimulationRun {
         self.measuring_period
     }
 
+    /// Clears statistics by itself once every event at `warm_up` is done, as `advance_to` there
+    /// and `clear_statistics` would, for a run nothing outside stops there, such as a live
+    /// session's. Measuring periods begin then. `None` or zero warms nothing up. Set it before
+    /// Init. Reset keeps it.
+    pub fn set_warm_up(&mut self, warm_up: Option<SimTime>) {
+        debug_assert!(!self.initialised, "a warm-up is set before Init");
+        self.warm_up = warm_up.unwrap_or(SimTime::ZERO);
+    }
+
+    /// Starts measuring periods, or waits for the end of the warm-up, which is checked for as
+    /// a period's end is, so it costs the per-event path nothing.
     fn start_periods(&mut self) {
+        // Not `time < warm_up`: the clock may stand at the end with an event still due there.
+        if self.statistics_since < self.warm_up {
+            self.periods = None;
+            self.period_end = self.warm_up;
+            return;
+        }
         self.periods = self.measuring_period.map(|length| Periods::new(length, self.time, self.statistics_at(self.time)));
         self.period_end = self.periods.as_ref().map_or(SimTime::MAX, Periods::end);
     }
 
-    /// Completes every period that ends before `time`, or by `time` if `inclusive`.
+    /// Ends the warm-up and completes every period that ends before `time`, or by `time` if
+    /// `inclusive`.
     #[cold]
     fn close_periods(&mut self, time: SimTime, inclusive: bool) {
         while self.period_end < time || (inclusive && self.period_end == time) {
+            if self.periods.is_none() {
+                self.end_warm_up();
+                continue;
+            }
             let statistics = self.statistics_at(self.period_end);
             let Some(periods) = &mut self.periods else { return };
             periods.close(statistics);
             self.period_end = periods.end();
         }
+    }
+
+    /// Clears statistics as they stand at the end of the warm-up, which the run may already be
+    /// past, with no event since.
+    fn end_warm_up(&mut self) {
+        let now = std::mem::replace(&mut self.time, self.warm_up);
+        self.clear_statistics();
+        self.time = now;
     }
 
     fn statistics_at(&self, time: SimTime) -> Vec<ObjectStatistics> {

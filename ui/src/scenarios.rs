@@ -644,7 +644,7 @@ impl Facts {
 
 /// An object's own values of what a row changes, in words, one for each failure profile meant:
 /// `None` for one with no single value, such as a process time by rules, and none for breakdowns.
-fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<String>> {
+pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<String>> {
     use crabsim_model::Attribute;
     let number = |value: f64| format!("{}", (value * 1e6).round() / 1e6);
     let share = |share: f64| format!("{}%", (share * 1e4).round() / 1e2);

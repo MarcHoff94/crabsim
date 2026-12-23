@@ -253,3 +253,14 @@ fn another_model_opening_closes_what_shows_unless_it_is_that_models_or_every_mod
         assert_eq!(runs.shown, None);
     }
 }
+
+/// Issue 383: the tab said "No runs of this model yet" after Validate had named run-1 and run-2.
+#[test]
+fn an_empty_list_says_that_checks_are_not_in_it() {
+    let mut runs = Runs { rows: Some(Ok(Vec::new())), ..Runs::default() };
+    assert!(runs.why_empty(Some("line.json")).contains("Verify and Validate aren't listed here"));
+    runs.all_models = true;
+    assert!(runs.why_empty(Some("line.json")).contains("Verify and Validate aren't listed here"));
+    runs.search = "press".to_string();
+    assert_eq!(runs.why_empty(Some("line.json")), "No runs found.");
+}

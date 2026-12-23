@@ -924,14 +924,19 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             _ => format!("Declined {request}: it stays, set aside, with your reason"),
         }),
         StatusAction::Check(stage) => match ui.workspace.check_stage(stage) {
-            Ok(runs) => Ok(format!("Checking {stage} with {}", runs.join(", "))),
+            Ok(given) => {
+                ui.status_tab.check_given(stage, given);
+                ui.history = None;
+                read_status_again(ui);
+                return;
+            }
             Err(why) => Err(Refusal::Invalid(why)),
         },
         StatusAction::ChangeDraft { request, id, was, text } => match ui.workspace.change_draft(request, id, was, text) {
             Ok(()) => Ok(format!("Changed `{id}` of {request}: its agent is told")),
             Err(DraftRefusal::Revised(now)) => {
                 ui.status_tab.revised(request, id, now);
-                ui.status_tab.note = Some(format!("The agent revised `{id}` since you began: its new text is above the field"));
+                ui.status_tab.say(format!("The agent revised `{id}` since you began: its new text is above the field"));
                 read_status_again(ui);
                 return;
             }
@@ -945,7 +950,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         StatusAction::AddLine(line) => ui.workspace.add_line(line, take_over).map(|()| "Added your line: it is agreed".to_string()),
         StatusAction::ChangeLine { id, edit } => ui.workspace.change_line(id, edit, take_over).map(|()| format!("Changed your line `{id}`")),
         StatusAction::RemoveLine(id) => ui.workspace.remove_line(id, take_over).map(|()| format!("Removed your line `{id}`")),
-        StatusAction::StageSettings { stage, edit } => ui.workspace.set_stage_settings(stage, edit, take_over).map(|()| format!("The {stage} stage's checks run over {} now", crabsim_ui::status::CheckSettings { length: edit.length.clone(), warm_up: edit.warm_up.clone(), observations: edit.observations.trim().parse().unwrap_or(1) }.words())),
+        StatusAction::StageSettings { stage, edit } => ui.workspace.set_stage_settings(stage, edit, take_over).map(|()| format!("The {stage} stage's settings are now {}", crabsim_ui::status::CheckSettings { length: edit.length.clone(), warm_up: edit.warm_up.clone(), observations: edit.observations.trim().parse().unwrap_or(1) }.words())),
         StatusAction::RemoveRequests(ids) => ui.workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
         StatusAction::ShowProblems => {
             ui.validation = Some(ui.workspace.validate());
@@ -979,7 +984,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
     match done {
         Ok(note) => {
             ui.status_tab.done(&action);
-            ui.status_tab.note = Some(note);
+            ui.status_tab.say(note);
             ui.history = None;
         }
         // An agent holds the model: as everywhere else, the user may change it anyway.
@@ -997,7 +1002,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
                 take_over: true,
             });
         }
-        Err(refusal) => ui.status_tab.note = Some(refused_text(&refusal)),
+        Err(refusal) => ui.status_tab.say(refused_text(&refusal)),
     }
     read_status_again(ui);
 }
@@ -2503,6 +2508,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) {
             ui.status = Some((ui.workspace.status(), wall));
+            if let Some((Ok(status), _)) = &ui.status {
+                ui.status_tab.follow_check(status);
+            }
             // What each badged line is about, from the run that judged it, read once a run.
             if ui.verdicts.on()
                 && let Some((Ok(status), _)) = &ui.status
@@ -2774,7 +2782,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if let (None, Some((from, to))) = (selected, ui.view.selected_connection()) {
         let names = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
         let mut open = true;
-        egui::Window::new("Selected connection").id(egui::Id::new("connection window")).default_pos(at).default_width(WINDOW_WIDTH).open(&mut open).show(&ctx, |window| {
+        let id = egui::Id::new("connection window");
+        let window = egui::Window::new("Selected connection").id(id).default_pos(at).default_width(WINDOW_WIDTH);
+        above_the_bar(&ctx, window, id, canvas_with_bar(ui)).open(&mut open).show(&ctx, |window| {
             match ui.workspace.connection(&names.0, &names.1) {
                 Some(view) => {
                     if let Some(flaws) = ui.workspace.flaws() {
@@ -2797,7 +2807,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let first = ui.view.selection().first().and_then(|&id| ui.workspace.model().instances.get(id as usize)).map(|instance| instance.class.clone());
         let built_in = first.and_then(|class| ui.workspace.built_in_of(&class)).unwrap_or("Station");
         let mut open = true;
-        egui::Window::new("Selected objects").id(egui::Id::new("selection window")).default_pos(at).default_width(WINDOW_WIDTH).open(&mut open).show(&ctx, |window| {
+        let id = egui::Id::new("selection window");
+        let window = egui::Window::new("Selected objects").id(id).default_pos(at).default_width(WINDOW_WIDTH);
+        above_the_bar(&ctx, window, id, canvas_with_bar(ui)).open(&mut open).show(&ctx, |window| {
             egui::ScrollArea::vertical().show(window, |window| {
                 several_asked = several_view(window, &names, &ui.several, &mut ui.several_forms, (built_in, &mut ui.several_folds), editable);
             });
@@ -4634,6 +4646,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let building = ui.view.reloads_now();
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
+    let with_bar = canvas_with_bar(ui);
     let window = ui.class_window.as_mut()?;
     let problems = ui.workspace.flaws().map(|flaws| flaws.of_class(&window.class)).unwrap_or_default();
     // Its chain of classes is broken, so what it can be derived from instead is offered.
@@ -4651,11 +4664,10 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let mut open = true;
     let mut asked = None;
     let title = format!("Class {}", own_name(&window.class));
-    egui::Window::new(egui::RichText::new(&title).strong())
-        .id(egui::Id::new("class window"))
+    let id = egui::Id::new("class window");
+    let frame = egui::Window::new(egui::RichText::new(&title).strong()).id(id).default_width(WINDOW_WIDTH).default_pos(egui::pos2(canvas_right - WINDOW_WIDTH - 16.0, 80.0));
+    above_the_bar(ctx, frame, id, with_bar)
         .open(&mut open)
-        .default_width(WINDOW_WIDTH)
-        .default_pos(egui::pos2(canvas_right - WINDOW_WIDTH - 16.0, 80.0))
         .show(ctx, |inside| {
             egui::ScrollArea::vertical().show(inside, |inside| {
                 if own_name(&window.class) != window.class {
@@ -5797,6 +5809,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
     let editable = ui.view.reloads_now();
     let running = !editable;
     let raise = ui.windows.take_raise();
+    let with_bar = canvas_with_bar(ui);
     let mut asked: Vec<(u32, u64, WindowAsk)> = Vec::new();
     let mut closed = Vec::new();
     let streams = ui.windows.streams();
@@ -5833,7 +5846,11 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // any empty part of the window. Maximized it is another window, filling the canvas's area,
         // so the place and size it had wait for Restore.
         let mut window = egui::Window::new(egui::RichText::new(&name).strong()).title_bar(false).default_width(WINDOW_WIDTH);
-        window = if inspector.maximized { window.id(egui::Id::new(("object window maximized", stream))).fixed_rect(canvas) } else { window.id(window_id(stream)) };
+        window = if inspector.maximized {
+            window.id(egui::Id::new(("object window maximized", stream))).fixed_rect(canvas)
+        } else {
+            above_the_bar(ctx, window.id(window_id(stream)), window_id(stream), with_bar)
+        };
         if !inspector.placed && !inspector.maximized {
             inspector.placed = true;
             let offset = |corner: egui::Pos2| (corner.x - first_place.x, corner.y - first_place.y);
@@ -7379,8 +7396,8 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         let editing = state.settings.as_ref().is_some_and(|(at, _)| at == stage);
         ui.horizontal_wrapped(|row| {
             row.strong(name);
-            row.label(check.settings.words());
-            let pencil = row.add_enabled(!editing, egui::Button::new("\u{1f58a}").small()).on_hover_text(format!("Change how the {stage} stage's checks run: their length, warm-up and observations"));
+            row.label(status.checks_over(stage));
+            let pencil = row.add_enabled(!editing, egui::Button::new("\u{1f58a}").small()).on_hover_text(format!("Change the {stage} stage's length, warm-up and observations, which its checks run over unless a line has its own"));
             if pencil.clicked() {
                 state.edit_settings(stage, &check.settings);
             }
@@ -7424,6 +7441,9 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
         if let Some((at, edit)) = state.settings.as_mut().filter(|(at, _)| at == stage) {
             let mut close = false;
             ui.indent(("stage settings", at.clone()), |inside| {
+                if status.all_have_settings(stage) {
+                    inside.weak("Every line here has settings of its own, which come before these.");
+                }
                 egui::Grid::new(("stage settings grid", stage)).num_columns(2).show(inside, |grid| {
                     for (label, value, hint) in [
                         ("Length", &mut edit.length, "How long each observation runs after the warm-up, such as 8h or 1d"),
@@ -7456,7 +7476,7 @@ fn status_contents(ui: &mut egui::Ui, path: Option<&str>, status: Option<&Result
             }
         }
     }
-    if let Some(note) = &state.note {
+    if let Some(note) = state.note() {
         prose_in(ui, note, c32(pal().note));
     }
 
@@ -9393,6 +9413,25 @@ fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
     egui::LayerId::new(egui::Order::Middle, id)
 }
 
+/// The canvas while the window bar shows along its foot, and none otherwise, as last drawn.
+fn canvas_with_bar(ui: &Ui) -> Option<egui::Rect> {
+    ui.canvas.filter(|_| ui.window_bar.shows() && !ui.bottom.maximized())
+}
+
+/// Keeps a floating window above the window bar while that shows, as a maximized one is, so the
+/// bar never covers what is in it (issue 382). `id` is the window's, `canvas` from
+/// `canvas_with_bar`. Without the bar a window goes anywhere on the screen, over the dock too.
+fn above_the_bar<'w>(ctx: &egui::Context, window: egui::Window<'w>, id: egui::Id, canvas: Option<egui::Rect>) -> egui::Window<'w> {
+    let Some(canvas) = canvas else { return window };
+    let screen = ctx.content_rect();
+    let floor = canvas.max.y - crabsim_ui::window_bar::HEIGHT;
+    let window_at = ctx.memory(|memory| memory.area_rect(id)).map(|rect| (rect.min.y, rect.max.y));
+    // Let go counts as pressed still, since egui takes the last drag's size on the next frame.
+    let pointer = ctx.input(|input| input.pointer.latest_pos().filter(|_| input.pointer.primary_down() || input.pointer.primary_released()));
+    let highest = crabsim_ui::window_bar::highest(window_at, floor, canvas.min.y, screen.min.y, pointer.map(|pointer| pointer.y));
+    window.constrain_to(egui::Rect::from_min_max(egui::pos2(screen.min.x, highest), egui::pos2(screen.max.x, floor)))
+}
+
 /// The open window in front, by the order egui draws its layers in.
 fn front_window(ctx: &egui::Context, ui: &Ui) -> Option<BarWindow> {
     let layers: Vec<(BarWindow, egui::LayerId)> = ui.window_bar.windows().iter().map(|open| (open.window, bar_layer(ui, open.window))).collect();
@@ -9680,6 +9719,7 @@ fn code_windows(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
         return;
     }
     let raise = ui.code.windows.take_raise();
+    let with_bar = canvas_with_bar(ui);
     let building = ui.code.building.as_ref().map(|(module, _)| module.clone());
     let mut asked: Vec<(CodeKey, CodeAsk)> = Vec::new();
     let first_place = egui::pos2(canvas.left() + 24.0, canvas.top() + 16.0);
@@ -9692,7 +9732,8 @@ fn code_windows(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
             frame.fixed_rect(canvas)
         } else {
             let step = 28.0 * (index % 8) as f32;
-            frame.default_pos(first_place + egui::vec2(step, step)).default_size(CODE_WINDOW_SIZE)
+            let frame = frame.default_pos(first_place + egui::vec2(step, step)).default_size(CODE_WINDOW_SIZE);
+            above_the_bar(ctx, frame, code_window_id(id, false), with_bar)
         };
         window.placed = true;
         let built = built.get(&window.key.module).filter(|_| window.key.buildable());
@@ -10264,7 +10305,11 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
         ("Help", &[("?", "this list")]),
     ];
     let mut open = true;
-    egui::Window::new("Keys").open(&mut open).collapsible(false).resizable(false).show(ctx, |window| {
+    // As high as its list, which scrolls only where the window bar leaves it less.
+    let with_bar = canvas_with_bar(ui);
+    let window = egui::Window::new("Keys").collapsible(false).resizable(false).vscroll(with_bar.is_some()).default_height(ctx.content_rect().height());
+    let window = above_the_bar(ctx, window, egui::Id::new("Keys"), with_bar);
+    window.open(&mut open).show(ctx, |window| {
         window.label(egui::RichText::new("When no field has the keyboard. A number first repeats a move or a step.").weak());
         for (area, keys) in KEYS {
             window.add_space(6.0);
@@ -10562,7 +10607,8 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     // Under the Paths bar, so the count that opened it and the model's name stay in sight.
     let screen = ctx.content_rect();
     let at = ui.canvas.map_or(egui::pos2(16.0, 110.0), |canvas| canvas.min + egui::vec2(10.0, 56.0));
-    let below = egui::Rect::from_min_max(egui::pos2(screen.min.x, at.y), screen.max);
+    let foot = canvas_with_bar(ui).map_or(screen.max.y, |canvas| canvas.max.y - crabsim_ui::window_bar::HEIGHT);
+    let below = egui::Rect::from_min_max(egui::pos2(screen.min.x, at.y), egui::pos2(screen.max.x, foot));
     egui::Window::new(title).id(egui::Id::new("validation")).default_pos(at).constrain_to(below).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
         Err(error) => {
             window.colored_label(c32(pal().problem), error);
@@ -11243,7 +11289,7 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             open_status(ui);
             ui.status_tab.open_at(&request);
             if ui.workspace.opened() != Some(path.as_str()) {
-                ui.status_tab.note = Some(format!("{request} is in {path}, which isn't the model open here: open it from the Models list"));
+                ui.status_tab.say(format!("{request} is in {path}, which isn't the model open here: open it from the Models list"));
             }
         }
         ChatAsk::AnswerCard(at, answer, comment) => {
@@ -12628,14 +12674,7 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
         row.allocate_ui_with_layout(egui::vec2(list_width, height), egui::Layout::top_down(egui::Align::Min), |left| {
             egui::ScrollArea::vertical().id_salt("runs list").auto_shrink([false, false]).show(left, |left| {
                 if rows.is_empty() {
-                    let none = if runs.search.trim().is_empty() && runs.hide_quick && runs.any_quick(model) {
-                        "Only quick runs, which are hidden."
-                    } else if runs.search.trim().is_empty() && !runs.all_models && model.is_some() {
-                        "No runs of this model yet. An agent's or your start_run, or `crabsim run`, puts them here."
-                    } else {
-                        "No runs found."
-                    };
-                    left.add(egui::Label::new(egui::RichText::new(none).weak()).wrap());
+                    left.add(egui::Label::new(egui::RichText::new(runs.why_empty(model)).weak()).wrap());
                 }
                 for row in &rows {
                     runs_list_row(left, runs, row, hash, &mut asked);
@@ -13553,11 +13592,9 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
         let labels = ui.workspace.names_apart(&mu_classes);
         let mu_classes: Vec<(String, String)> = mu_classes.into_iter().zip(labels).collect();
         let live = ui.view.live_figure("mus_in").is_some();
-        egui::Window::new("Paths")
-            .id(egui::Id::new("paths window"))
-            .default_pos(bar.response.rect.left_bottom() + egui::vec2(0.0, 6.0))
-            .default_width(300.0)
-            .collapsible(false)
+        let id = egui::Id::new("paths window");
+        let window = egui::Window::new("Paths").id(id).default_pos(bar.response.rect.left_bottom() + egui::vec2(0.0, 6.0)).default_width(300.0).collapsible(false);
+        above_the_bar(ctx, window, id, canvas_with_bar(ui))
             .open(&mut open)
             .show(ctx, |window| {
                 egui::ScrollArea::vertical().show(window, |window| paths_tab(window, &mut ui.paths, ui.view.objects(), live, &mu_classes));
@@ -13580,6 +13617,91 @@ mod tests {
         let ctx = egui::Context::default();
         super::style_context(&ctx, super::Theme::Dark);
         ctx
+    }
+
+    /// Object windows over a canvas ending at y 730 while the window bar shows, over the dock
+    /// (issue 382): enlarged or moved past the bar one stops above it, where it is, and one that
+    /// reached past it before the bar came is moved up, then made lower, never over the top bar.
+    #[test]
+    fn a_window_stays_above_the_window_bar_however_it_is_dragged() {
+        let canvas = egui::Rect::from_min_max(egui::pos2(300.0, 60.0), egui::pos2(1500.0, 730.0));
+        let floor = canvas.max.y - crabsim_ui::window_bar::HEIGHT;
+        struct Stage {
+            ctx: egui::Context,
+            time: f64,
+        }
+        impl Stage {
+            /// Draws a frame and gives where the window is after it.
+            fn frame(&mut self, events: Vec<egui::Event>, bar: Option<egui::Rect>) -> egui::Rect {
+                self.time += 0.02;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+                let id = egui::Id::new("object window");
+                let _ = self.ctx.clone().run_ui(input, |root| {
+                    let window = egui::Window::new("Station 1").title_bar(false).id(id).default_pos(egui::pos2(900.0, 100.0)).default_size(egui::vec2(300.0, 300.0));
+                    super::above_the_bar(root.ctx(), window, id, bar).resizable(true).vscroll(false).show(root.ctx(), |inside| {
+                        inside.label("Station 1");
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(inside, |body| {
+                            for row in 0..100 {
+                                body.label(format!("row {row}"));
+                            }
+                        });
+                    });
+                });
+                self.ctx.memory(|memory| memory.area_rect(id)).expect("drawn")
+            }
+
+            /// Drags from `from` to `to` in steps and lets go, giving where the window was after each frame.
+            fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, bar: Option<egui::Rect>) -> Vec<egui::Rect> {
+                let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                self.frame(vec![egui::Event::PointerMoved(from)], bar);
+                self.frame(vec![egui::Event::PointerMoved(from)], bar);
+                let mut seen = vec![self.frame(vec![button(from, true)], bar)];
+                for step in 1..=20 {
+                    seen.push(self.frame(vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 20.0))], bar));
+                }
+                seen.push(self.frame(vec![button(to, false)], bar));
+                for _ in 0..3 {
+                    seen.push(self.frame(Vec::new(), bar));
+                }
+                seen
+            }
+        }
+        let mut stage = Stage { ctx: styled(), time: 0.0 };
+        let bar = Some(canvas);
+        for _ in 0..3 {
+            stage.frame(Vec::new(), bar);
+        }
+        // Its lower edge dragged past the bar, over the dock.
+        let before = stage.frame(Vec::new(), bar);
+        let enlarged = stage.drag(egui::pos2(before.center().x, before.max.y - 1.0), egui::pos2(before.center().x, 960.0), bar);
+        for rect in &enlarged {
+            assert!(rect.max.y <= floor + 1.0, "never past the bar: {rect:?}");
+            assert!((rect.min.y - before.min.y).abs() <= 1.0, "its top stays: {rect:?}, from {before:?}");
+        }
+        let tall = *enlarged.last().unwrap();
+        assert!(tall.max.y >= floor - 2.0, "down to the bar: {tall:?}");
+        // Its upper edge still goes up.
+        let up = *stage.drag(egui::pos2(tall.center().x, tall.min.y + 1.0), egui::pos2(tall.center().x, 80.0), bar).last().unwrap();
+        assert!((up.min.y - 80.0).abs() < 4.0 && (up.max.y - tall.max.y).abs() <= 2.0, "{up:?}");
+        // Dragged down by its title, it stops too, keeping its size, and goes up again.
+        let small = *stage.drag(egui::pos2(up.center().x, up.max.y - 1.0), egui::pos2(up.center().x, 400.0), bar).last().unwrap();
+        let title = |rect: egui::Rect| rect.min + egui::vec2(150.0, 14.0);
+        let low = *stage.drag(title(small), title(small) + egui::vec2(-100.0, 800.0), bar).last().unwrap();
+        assert!((low.max.y - floor).abs() <= 2.0 && (low.height() - small.height()).abs() <= 1.0, "{low:?}, from {small:?}");
+        assert!((low.min.x - small.min.x + 100.0).abs() <= 1.0, "sideways as dragged: {low:?}");
+        let high = *stage.drag(title(low), title(low) - egui::vec2(0.0, 200.0), bar).last().unwrap();
+        assert!((low.min.y - high.min.y - 200.0).abs() <= 1.0, "{high:?}, from {low:?}");
+        // With no bar it goes over the dock, and is pushed up when the bar comes.
+        let over = *stage.drag(egui::pos2(high.center().x, high.max.y - 1.0), egui::pos2(high.center().x, 980.0), None).last().unwrap();
+        assert!(over.max.y > 960.0, "{over:?}");
+        // It comes while the button is down on the canvas, as a double-click opens the second window.
+        let canvas_pressed = |pressed| egui::Event::PointerButton { pos: egui::pos2(400.0, 300.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        stage.frame(vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0)), canvas_pressed(true)], None);
+        stage.frame(Vec::new(), bar);
+        stage.frame(vec![canvas_pressed(false)], bar);
+        let pushed = stage.frame(Vec::new(), bar);
+        assert!(pushed.max.y <= floor + 1.0 && pushed.min.y >= canvas.min.y - 1.0, "{pushed:?}");
     }
 
     #[test]

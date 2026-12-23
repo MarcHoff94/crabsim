@@ -5,7 +5,7 @@
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::status::{check_line, line_parts, CheckSettings, LineChecks, LineEdit, NextButton, Row, SettingsEdit, Status};
+use crabsim_ui::status::{check_line, line_parts, CheckGiven, CheckSettings, LineChecks, LineEdit, NextButton, Row, SettingsEdit, Status, StatusTab};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -55,7 +55,13 @@ fn opening_a_model_verifies_it_and_the_status_says_where_it_stands() {
     // Opened again as it is, it isn't checked again.
     assert!(workspace.open_model("line.json"));
     assert!(!workspace.status().unwrap().checking());
-    assert_eq!(workspace.check_stage("verification").unwrap(), vec!["run-1".to_string()], "the same check");
+    let given = workspace.check_stage("verification").unwrap();
+    assert_eq!(given, CheckGiven { runs: vec!["run-1".to_string()], started: false }, "the same check");
+    // Verify pressed again says so, rather than that it is checking (issue 381).
+    let mut tab = StatusTab::new();
+    tab.check_given("verification", given);
+    tab.follow_check(&status);
+    assert_eq!(tab.note(), Some("Verification was checked by run-1 already, and nothing has changed since"));
 }
 
 #[test]
@@ -361,4 +367,81 @@ fn agreed_lines_list_what_is_not_met_first_and_fold_a_requests_lines_all_met() {
     assert_eq!(linked, ["Press 2", "Press"]);
     assert_eq!(parts.iter().map(|(text, _)| text.as_str()).collect::<String>(), "every Press 2.working_share since start >= Press.working_share");
     assert!(line_parts("Pressure.mus now = 1", &names).iter().all(|(_, name)| name.is_none()), "only whole names");
+}
+
+/// A status with validation lines of these settings, each a length in days and observations, or
+/// none for the stage's.
+fn validation_of(lines: &[Option<(u32, u32)>]) -> Status {
+    let settings = |(days, observations): (u32, u32)| json!({ "length": format!("{days}d 00:00:00"), "warm_up": "00:00:00", "observations": observations });
+    let lines: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, own)| {
+            let mut line = json!({ "id": format!("e{index}"), "text": "Out.throughput_per_hour since start >= 48/h", "stage": "validation" });
+            if let Some(own) = own {
+                line["settings"] = settings(*own);
+            }
+            line
+        })
+        .collect();
+    Status::from_json(&json!({ "validation": { "settings": settings((1, 10)) }, "expectations": lines }))
+}
+
+/// Issue 384: the user tests' seat line said "a day, 10 observations" though both its lines are
+/// checked over 20 days with 20 observations.
+#[test]
+fn a_stage_says_what_its_checks_run_over_not_only_its_own_settings() {
+    let over = |lines: &[Option<(u32, u32)>]| validation_of(lines).checks_over("validation");
+    assert_eq!(over(&[]), "a day, 10 observations");
+    assert_eq!(over(&[None, None]), "a day, 10 observations");
+    assert_eq!(over(&[Some((1, 10)), None]), "a day, 10 observations", "its own, but the same");
+    assert_eq!(over(&[Some((20, 20))]), "20 days, 20 observations, set by its line");
+    assert_eq!(over(&[Some((20, 20)), Some((20, 20))]), "20 days, 20 observations, set by its lines");
+    assert_eq!(over(&[Some((20, 20)), Some((5, 20))]), "each line by settings of its own");
+    assert_eq!(over(&[Some((20, 20)), None]), "a day, 10 observations, and 1 line by settings of its own");
+    assert_eq!(over(&[Some((20, 20)), None, Some((5, 20))]), "a day, 10 observations, and 2 lines by settings of their own");
+    assert!(validation_of(&[Some((20, 20))]).all_have_settings("validation"));
+    assert!(!validation_of(&[Some((20, 20)), None]).all_have_settings("validation"));
+    assert!(!validation_of(&[]).all_have_settings("validation"));
+    // A waiting request's drafts are checked too.
+    let drafted = Status::from_json(&json!({
+        "validation": { "settings": { "length": "1d 00:00:00", "warm_up": "00:00:00", "observations": 10 } },
+        "requests": [{ "id": "r1", "state": "waiting", "drafts": [
+            { "id": "out", "text": "Out.throughput_per_hour since start >= 48/h", "stage": "validation", "settings": { "length": "20d 00:00:00", "warm_up": "00:00:00", "observations": 20 } }
+        ] }]
+    }));
+    assert_eq!(drafted.checks_over("validation"), "20 days, 20 observations, set by its line");
+}
+
+/// Issue 381: "Checking validation with run-2" stayed after run-2 had ended.
+#[test]
+fn what_a_press_on_validate_said_goes_once_the_check_has_ended() {
+    let status = |running: &[&str], current: bool| Status::from_json(&json!({ "validation": { "running": running, "current": current } }));
+    let given = |started| CheckGiven { runs: vec!["run-2".to_string(), "run-3".to_string()], started };
+    // Started by the press, or joined while it was going already.
+    for started in [true, false] {
+        let mut tab = StatusTab::new();
+        tab.check_given("validation", given(started));
+        assert_eq!(tab.note(), Some("Checking validation with run-2, run-3"));
+        for running in [&["run-2", "run-3"][..], &["run-3"]] {
+            tab.follow_check(&status(running, false));
+            assert_eq!(tab.note(), Some("Checking validation with run-2, run-3"));
+        }
+        tab.follow_check(&status(&[], true));
+        assert_eq!(tab.note(), None, "started by the press: {started}");
+    }
+    // Already done: it says so until the model changes.
+    let mut tab = StatusTab::new();
+    tab.check_given("validation", given(false));
+    for _ in 0..2 {
+        tab.follow_check(&status(&[], true));
+        assert_eq!(tab.note(), Some("Validation was checked by run-2, run-3 already, and nothing has changed since"));
+    }
+    tab.follow_check(&status(&[], false));
+    assert_eq!(tab.note(), None);
+    // What another action said since stays.
+    tab.check_given("validation", given(true));
+    tab.say("Added your line: it is agreed".to_string());
+    tab.follow_check(&status(&[], true));
+    assert_eq!(tab.note(), Some("Added your line: it is agreed"));
 }

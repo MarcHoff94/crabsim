@@ -32,6 +32,30 @@ impl AttributeChange {
 /// agent holds the file.
 pub type Refused = (String, Refusal, Option<AttributeChange>);
 
+/// Failure profiles typed and not applied yet, held while a window reads its values again, as
+/// after another attribute was applied (issue 390): the form, with the value it was typed over.
+#[derive(Debug, Default)]
+pub struct Unapplied(Option<(Option<serde_json::Value>, Form)>);
+
+impl Unapplied {
+    /// Holds the failure profiles in `forms` if they wait to be applied over `values`.
+    pub fn hold(&mut self, values: &[AttributeView], forms: &mut HashMap<String, Form>) {
+        let value = values.iter().find(|view| view.attribute == FAILURES).and_then(|view| view.value.clone());
+        self.0 = forms.remove(FAILURES).filter(|form| !form.matches(value.as_ref())).map(|form| (value, form));
+    }
+
+    /// Puts them back into `forms`, made afresh for `values`, unless the failures changed in the
+    /// model file since, by applying them or by someone else.
+    pub fn give_back(&mut self, values: &[AttributeView], forms: &mut HashMap<String, Form>) {
+        let Some((value, typed)) = self.0.take() else { return };
+        if values.iter().any(|view| view.attribute == FAILURES && view.value == value) {
+            forms.insert(FAILURES.to_string(), typed);
+        }
+    }
+}
+
+const FAILURES: &str = "failures";
+
 /// The parts of an object window, in the order they are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -106,6 +130,8 @@ pub struct Inspector {
     pub attributes: Option<Result<Vec<AttributeView>, String>>,
     /// The fields for each attribute, by attribute.
     pub forms: HashMap<String, Form>,
+    /// Failure profiles not applied when the values were last forgotten.
+    unapplied: Unapplied,
     /// The last change this window asked for that was refused.
     pub refused: Option<Refused>,
     /// Sections the user opened or closed, which stay so.
@@ -130,6 +156,7 @@ impl Inspector {
             name_text: (String::new(), String::new()),
             attributes: None,
             forms: HashMap::new(),
+            unapplied: Unapplied::default(),
             refused: None,
             chosen: HashMap::new(),
             placed: false,
@@ -172,8 +199,9 @@ impl Inspector {
         self.chosen.insert(section, true);
     }
 
-    /// Reads the instance's attributes and makes a form for each, when not read yet. `None` for
-    /// `attributes` after anything changed the model makes this read them again.
+    /// Reads the instance's attributes and makes a form for each, when not read yet, keeping
+    /// failure profiles not applied. `None` for `attributes` after anything changed the model makes
+    /// this read them again.
     pub fn read(&mut self, workspace: &Workspace, name: &str, built_in: &str) {
         if self.attributes.is_some() {
             return;
@@ -189,14 +217,18 @@ impl Inspector {
             if let Some(class) = workspace.class_of(name) {
                 workspace.observe(&mut self.forms, serde_json::json!({ "instance": name }), class);
             }
+            self.unapplied.give_back(attributes, &mut self.forms);
         }
         self.attributes = Some(read);
         self.refused = None;
     }
 
-    /// Makes the window read its values again, such as after the model changed.
+    /// Makes the window read its values again, such as after the model changed. Failure
+    /// profiles not applied are held until then.
     pub fn forget_values(&mut self) {
-        self.attributes = None;
+        if let Some(Ok(attributes)) = self.attributes.take() {
+            self.unapplied.hold(&attributes, &mut self.forms);
+        }
         self.forms.clear();
         self.refused = None;
     }
@@ -289,6 +321,14 @@ impl Inspectors {
         }
     }
 
+    /// Every window reads its values afresh, letting go of what was typed, as when another model
+    /// opens, whose objects can have the same streams.
+    pub fn forget_everything_typed(&mut self) {
+        for window in &mut self.windows {
+            window.forget_values();
+            window.unapplied = Unapplied::default();
+        }
+    }
 }
 
 /// How far each place a window opens at lies down and to the left of the one before, in logical

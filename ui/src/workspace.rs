@@ -1354,7 +1354,8 @@ impl Workspace {
         let mut from_line = 1;
         loop {
             let mut input = json!({ "module": key.module, "file": key.file, "from_line": from_line });
-            if key.own {
+            // Without the model, `get_code` knows neither its own code nor the libraries it uses.
+            if key.own || key.version.is_some() {
                 input["path"] = json!(self.opened.as_deref().ok_or("the model whose code it is isn't open")?);
             }
             if let Some(version) = key.version {
@@ -1369,9 +1370,14 @@ impl Workspace {
         }
     }
 
-    /// Where a source file is on disk, to open it in the user's editor and to notice it changing.
+    /// Where a source file is on disk, to open it in the user's editor and to notice it changing:
+    /// a library's in the version the model has loaded, which may be its draft.
     pub fn code_path(&self, key: &crate::code_window::CodeKey) -> Option<PathBuf> {
         let catalogue = self.catalogue.as_ref()?;
+        let linked = self.model.linked.iter().find(|linked| linked.library.name == key.module && Some(linked.library.version) == key.version);
+        if let Some(linked) = linked.filter(|linked| linked.folder.join(crabsim_model::LIBRARY_FILE).is_file()) {
+            return Some(linked.folder.join(&key.module).join(&key.file));
+        }
         crate::code_window::path_on_disk(catalogue.folder().root(), key, self.opened.as_deref())
     }
 

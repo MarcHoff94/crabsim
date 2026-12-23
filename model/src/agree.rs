@@ -156,6 +156,9 @@ pub struct Request {
     pub agent: Option<String>,
     /// The agent's restatement in precise terms.
     pub restatement: Option<String>,
+    /// The scenarios it proposes, in order (ADR 0043), which accepting it applies before its
+    /// lines.
+    pub scenarios: Vec<crate::ScenarioDraft>,
     /// The lines it proposes, in order.
     pub drafts: Vec<Draft>,
     /// The user's answers and the notes of what changed since, oldest first.
@@ -455,9 +458,13 @@ impl Model {
                     return Err(format!("`{id}` replaces or removes `{out}`, which is no longer agreed{since}. Ask for changes instead"));
                 }
             }
+            if let Some((_, message)) = self.scenarios_not_acceptable(request).into_iter().next() {
+                return Err(format!("`{id}` can't be accepted: {message}. Ask for changes instead"));
+            }
         }
         let request = self.requests[index].clone();
         if answer == Answer::Accept {
+            self.accept_scenarios(index);
             for draft in &request.drafts {
                 let at = draft.replaces.as_deref().and_then(|out| self.expectations.iter().position(|expectation| expectation.id == out));
                 match (&draft.line, at) {
@@ -702,6 +709,9 @@ impl Model {
     pub(crate) fn request_warnings(&self) -> Vec<Problem> {
         let mut warnings = Vec::new();
         for (index, request) in self.requests.iter().enumerate().filter(|(_, request)| request.state == RequestState::Waiting) {
+            for (at, message) in self.scenarios_not_acceptable(request) {
+                warnings.push(Problem { pointer: format!("/requests/{index}{at}"), name: Some(request.id.clone()), message: format!("{message}: revise this request before the user can accept it") });
+            }
             for (place, draft) in request.drafts.iter().enumerate() {
                 let Some(out) = draft.replaces.as_deref() else { continue };
                 if self.expectations.iter().any(|expectation| expectation.id == out) || !self.taken_out_by_accepted(out) {
@@ -719,7 +729,7 @@ impl Model {
     }
 }
 
-fn run_problems(run: &RunSettings, problem: &mut dyn FnMut(&str, String)) {
+pub(crate) fn run_problems(run: &RunSettings, problem: &mut dyn FnMut(&str, String)) {
     if run.length == Some(SimTime::ZERO) {
         problem("/length", "a check runs for longer than 0".into());
     }

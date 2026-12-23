@@ -24,6 +24,7 @@ pub mod agree;
 pub use agree::{Answer, ClashAnswer, ClashChoice, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 mod form;
+mod from_stages;
 pub use form::{fixed_form, fixed_library_form};
 pub use expect::{CheckStage, Expectation};
 pub use crabsim_code;
@@ -44,6 +45,8 @@ pub mod using;
 pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, KEEP_ALL, VersionsMeeting, LIBRARIES_FOLDER};
 pub use library::{load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
+pub mod scenario;
+pub use scenario::{ChangedValue, Changeable, Except, InScenario, NewValue, Scenario, ScenarioDraft};
 pub mod schema;
 mod overlap;
 mod suggest;
@@ -66,6 +69,11 @@ pub const FORMAT_VERSION: u64 = 3;
 /// The older format version this crabsim reads and converts: its expectations each had a
 /// `state`, `proposed` when left out, and its requests listed them.
 pub const OLDER_VERSION: u64 = 2;
+
+/// The format version whose models are checked in scenarios rather than stages (ADR 0043), read
+/// by [`scenario::load`] and saved by [`Model::save_version_4`] until it becomes `FORMAT_VERSION`
+/// (spec issue 386, S2).
+pub const SCENARIOS_VERSION: u64 = 4;
 
 /// An exit strategy's name in a file.
 pub fn exit_strategy_name(strategy: ExitStrategy) -> &'static str {
@@ -200,6 +208,9 @@ pub struct Model {
     pub requests: Vec<Request>,
     /// How each stage's checks run, where it differs from the defaults.
     pub stages: Stages,
+    /// The conditions the model is checked under (ADR 0043), in the order the file lists them.
+    /// Empty in a model read from a file with stages, but by [`scenario::load`].
+    pub scenarios: Vec<Scenario>,
     /// The libraries it uses as loaded with them (ADR 0040, spec issue 339, PR M3): those
     /// `libraries` names and the ones they build on, their classes among `classes`. Never saved.
     pub linked: Vec<crate::using::LinkedLibrary>,
@@ -1483,9 +1494,27 @@ pub fn load(text: &str) -> Result<Model, Vec<Problem>> {
 /// couldn't be read is left at its default, such as an empty name. For a summary of a model
 /// being worked on: only a model without problems can be run.
 pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
-    let (mut model, mut problems, broken) = read::read(text);
+    read_and_check(text, None, FORMAT_VERSION)
+}
+
+/// Reads a file of format version `newest` or an older one, linking the libraries it uses when
+/// given where they are, with every problem in file order.
+pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>, newest: u64) -> (Model, Vec<Problem>) {
+    let (mut model, mut problems, mut broken) = read::read(text, newest);
     model.assign_streams();
-    problems.extend(check::check(&model, &broken));
+    if let Some(places) = libraries {
+        problems.extend(model.read_and_link_libraries(places));
+    }
+    let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };
+    problems.extend(check(&model, &broken));
+    if newest >= SCENARIOS_VERSION && !broken.scenarios {
+        // Checked as written first, so that each problem is where the file has it.
+        model.turn_stages_into_scenarios();
+        broken.scenarios = true;
+        if problems.is_empty() {
+            problems.extend(check(&model, &broken));
+        }
+    }
     problems.sort_by_key(|a| order(&a.pointer));
     (model, problems)
 }
@@ -1499,7 +1528,7 @@ pub(crate) fn order(pointer: &str) -> Vec<(u64, String)> {
             "classes" => (0, String::new()),
             "instances" => (1, String::new()),
             "connections" => (2, String::new()),
-            "stages" => (3, String::new()),
+            "stages" | "scenarios" => (3, String::new()),
             "requests" => (4, String::new()),
             "expectations" => (5, String::new()),
             _ => part.parse::<u64>().map_or((u64::MAX, part.to_string()), |n| (n, String::new())),
@@ -1517,7 +1546,15 @@ impl Model {
     pub fn save(&self) -> String {
         let mut model = self.clone();
         model.assign_streams();
-        write::write(&model)
+        write::write(&model, FORMAT_VERSION)
+    }
+
+    /// The model as a file of format version 4 saves it (ADR 0043), for one [`scenario::load`]
+    /// gave or with scenarios of its own.
+    pub fn save_version_4(&self) -> String {
+        let mut model = self.clone();
+        model.assign_streams();
+        write::write(&model, SCENARIOS_VERSION)
     }
 
     /// Gives every instance without a stream one more than the highest stream in the model, in

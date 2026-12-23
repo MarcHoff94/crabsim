@@ -320,15 +320,7 @@ pub fn load_with_libraries(text: &str, places: &LibraryPlaces) -> Result<Model, 
 /// As `load_what_can_be_read`, with the libraries the model uses linked in where they can be
 /// found and read.
 pub fn load_with_libraries_what_can_be_read(text: &str, places: &LibraryPlaces) -> (Model, Vec<Problem>) {
-    let (mut model, mut problems, broken) = crate::read::read(text);
-    model.assign_streams();
-    let (linked, found, meetings) = model.read_libraries(places);
-    problems.extend(found);
-    model.link(linked);
-    model.meetings = meetings;
-    problems.extend(model.check_with_libraries(&broken));
-    problems.sort_by_key(|problem| crate::order(&problem.pointer));
-    (model, problems)
+    crate::read_and_check(text, Some(places), crate::FORMAT_VERSION)
 }
 
 impl Model {
@@ -420,6 +412,14 @@ impl Model {
         (linked, problems, meetings)
     }
 
+    /// Links the libraries the model uses where they can be read, giving what is wrong with them.
+    pub(crate) fn read_and_link_libraries(&mut self, places: &LibraryPlaces) -> Vec<Problem> {
+        let (linked, found, meetings) = self.read_libraries(places);
+        self.link(linked);
+        self.meetings = meetings;
+        found
+    }
+
     /// Links the libraries' classes into the model, replacing those linked before: each class's
     /// path, and every name in it of its own library's classes, given the library's name in the
     /// model in front, `robots/` or for a kept version `conveyors@3/`; and every name of a class
@@ -450,7 +450,7 @@ impl Model {
 
     /// The model's problems with its libraries linked, a library class's pointing at the
     /// `libraries` entry that brings it, naming the class and where in its file the problem is.
-    fn check_with_libraries(&self, broken: &crate::read::Broken) -> Vec<Problem> {
+    pub(crate) fn check_with_libraries(&self, broken: &crate::read::Broken) -> Vec<Problem> {
         let own = self.own_classes().count();
         crate::check::check(self, broken)
             .into_iter()

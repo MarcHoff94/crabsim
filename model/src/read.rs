@@ -2,7 +2,7 @@
 //! stopping at the first. What can't be read is left at its default, and noted in `Broken`, so the
 //! checks that follow don't report it a second time.
 
-use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, escape};
+use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, SCENARIOS_VERSION, escape};
 use crate::form::*;
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
@@ -38,6 +38,9 @@ pub(crate) struct Broken {
     /// A library's code modules and moves, by index, that couldn't be read.
     pub code: HashSet<usize>,
     pub moves: HashSet<usize>,
+    /// The file is checked in scenarios (ADR 0043), of a format version that has them, so its
+    /// lines must name some even if it has none.
+    pub scenarios: bool,
 }
 
 /// Why an observer in the first form, `{"code": …, "when": […]}`, isn't read: the table it would
@@ -64,8 +67,9 @@ pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>
     (library, reader.problems, reader.broken)
 }
 
-pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
-    let mut reader = Reader::default();
+/// Reads a file of format version `newest`, or an older one crabsim still reads.
+pub(crate) fn read(text: &str, newest: u64) -> (Model, Vec<Problem>, Broken) {
+    let mut reader = Reader { newest, ..Reader::default() };
     let model = match serde_json::from_str::<Value>(text) {
         Ok(value) => reader.model(&value),
         Err(error) => {
@@ -154,7 +158,12 @@ struct Reader {
     broken: Broken,
     /// The file is of the older format version, whose requests and expectations are converted.
     older: bool,
+    /// The newest format version read.
+    newest: u64,
 }
+
+/// Why a file with scenarios has no `stages`, `stage` or check settings on a line.
+const NO_STAGE: &str = "since format version 4: a line names in `scenarios` those it counts in, and a scenario holds the length, warm-up and number of runs";
 
 impl Reader {
     fn problem(&mut self, pointer: String, name: Option<&str>, message: impl Into<String>) {
@@ -306,7 +315,8 @@ impl Reader {
             return Model::default();
         };
         match fields.get("format_version") {
-            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {FORMAT_VERSION}")),
+            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {}", self.newest)),
+            Some(version) if version.as_u64() == Some(SCENARIOS_VERSION) && self.newest == SCENARIOS_VERSION => self.broken.scenarios = true,
             Some(version) if version.as_u64() == Some(FORMAT_VERSION) => {}
             Some(version) if version.as_u64() == Some(crate::OLDER_VERSION) => self.older = true,
             // Nothing else is read: every instance's successors would be a problem of its own.
@@ -323,7 +333,7 @@ impl Reader {
             Some(version) => self.problem(
                 "/format_version".into(),
                 None,
-                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}, and version {}, which it saves as {FORMAT_VERSION}", crate::OLDER_VERSION),
+                format!("format version {version} isn't supported: this crabsim reads version {0}, and {1}, which it saves as {0}", self.newest, if self.newest == FORMAT_VERSION { "version 2" } else { "versions 2 and 3" }),
             ),
         }
         let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
@@ -377,8 +387,21 @@ impl Reader {
             }
         };
         let (expectations, requests) = convert_older(expectations, requests);
+        let mut scenarios = Vec::new();
+        match fields.get("scenarios") {
+            None => {}
+            Some(_) if !self.broken.scenarios => self.no_scenarios_yet("", None),
+            Some(Value::Array(list)) => {
+                for (index, value) in list.iter().enumerate() {
+                    scenarios.push(self.scenario(value, &format!("/scenarios/{index}"), &SCENARIO[..6]).unwrap_or_default());
+                }
+            }
+            Some(_) => self.problem("/scenarios".into(), None, "`scenarios` should be a list"),
+        }
         let mut stages = crate::Stages::default();
-        if let Some(value) = fields.get("stages")
+        if self.broken.scenarios && fields.contains_key("stages") {
+            self.problem("/stages".into(), None, format!("there are no `stages` {NO_STAGE}"));
+        } else if let Some(value) = fields.get("stages")
             && let Some(fields) = self.object(value, "/stages", None, "`stages`", &STAGES) {
                 for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
                     if let Some(value) = fields.get(stage.name()) {
@@ -393,7 +416,119 @@ impl Reader {
             None => Default::default(),
             Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, linked: Vec::new(), version_choices, meetings: Vec::new() }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
+    }
+
+    /// Notes that a file of this version has no `scenarios`, given at `pointer`.
+    fn no_scenarios_yet(&mut self, pointer: &str, name: Option<&str>) {
+        let message = if self.newest >= SCENARIOS_VERSION { "`scenarios` came with format version 4, and this file says it is an older one" } else { "unknown field `scenarios`" };
+        self.problem(format!("{pointer}/scenarios"), name, message);
+    }
+
+    /// One scenario (ADR 0043), with the fields in `known`. A row that can't be read is left out,
+    /// its problem noted.
+    fn scenario(&mut self, value: &Value, pointer: &str, known: &[&str]) -> Option<crate::Scenario> {
+        let fields = self.object(value, pointer, None, "a scenario", known)?;
+        let mut scenario = crate::Scenario::default();
+        let name = fields.get("name").and_then(Value::as_str);
+        // A missing name is left empty, which the checks report.
+        if let Some(value) = fields.get("name") {
+            scenario.name = self.text(value, &format!("{pointer}/name"), None).unwrap_or_default();
+        }
+        scenario.run = self.run_settings(fields, pointer, name);
+        scenario.runs_by_itself = fields.get("runs_by_itself").and_then(|value| self.yes_or_no(value, &format!("{pointer}/runs_by_itself"), name));
+        match fields.get("changes") {
+            None => {}
+            Some(Value::Array(rows)) => {
+                for (row, value) in rows.iter().enumerate() {
+                    scenario.changes.extend(self.changed_value(value, &format!("{pointer}/changes/{row}"), name));
+                }
+            }
+            Some(_) => self.problem(format!("{pointer}/changes"), name, "`changes` should be a list of rows, such as [{\"classes\": [\"Conveyor\"], \"attribute\": \"speed\", \"value\": \"-10%\"}]"),
+        }
+        Some(scenario)
+    }
+
+    /// One row of a scenario: which objects have which attribute at which value there.
+    fn changed_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::ChangedValue> {
+        let fields = self.object(value, pointer, name, "a changed value", &CHANGE)?;
+        let all = fields.get("all").map_or(Some(false), |value| self.yes_or_no(value, &format!("{pointer}/all"), name));
+        let objects = self.names(fields, "objects", pointer, name);
+        let classes = self.names(fields, "classes", pointer, name);
+        let except = match fields.get("except") {
+            None => Some(crate::Except::default()),
+            Some(value) => {
+                let at = format!("{pointer}/except");
+                self.object(value, &at, name, "a row's `except`", &EXCEPT).and_then(|fields| {
+                    let objects = self.names(fields, "objects", &at, name);
+                    let classes = self.names(fields, "classes", &at, name);
+                    Some(crate::Except { objects: objects?, classes: classes? })
+                })
+            }
+        };
+        let attribute = match fields.get("attribute") {
+            None => {
+                self.problem(pointer.to_owned(), name, "`attribute` is missing: what the row changes, such as `speed`, `process_time` or `breakdowns`");
+                None
+            }
+            Some(value) => {
+                let at = format!("{pointer}/attribute");
+                self.text(value, &at, name).and_then(|text| crate::Changeable::named(&text).map_err(|message| self.problem(at, name, message)).ok())
+            }
+        };
+        let profile = match fields.get("profile") {
+            None => Some(None),
+            Some(value) => self.text(value, &format!("{pointer}/profile"), name).map(Some),
+        };
+        let new = match (fields.get("value"), attribute) {
+            (None, _) => {
+                self.problem(pointer.to_owned(), name, "`value` is missing: a fixed value, such as \"45s\", or one relative to each object's own, such as \"-10%\"");
+                None
+            }
+            (Some(value), Some(attribute)) => attribute.read(value).map_err(|message| self.problem(format!("{pointer}/value"), name, message)).ok(),
+            (Some(_), None) => None,
+        };
+        Some(crate::ChangedValue { all: all?, objects: objects?, classes: classes?, except: except?, attribute: attribute?, profile: profile?, value: new? })
+    }
+
+    /// The list of names `key` holds, empty when it is left out. `None` if any can't be read.
+    fn names(&mut self, fields: &Map<String, Value>, key: &str, pointer: &str, name: Option<&str>) -> Option<Vec<String>> {
+        match fields.get(key) {
+            None => Some(Vec::new()),
+            Some(Value::Array(names)) => {
+                let read: Vec<Option<String>> = names.iter().enumerate().map(|(place, value)| self.text(value, &format!("{pointer}/{key}/{place}"), name)).collect();
+                read.into_iter().collect()
+            }
+            Some(_) => {
+                self.problem(format!("{pointer}/{key}"), name, format!("`{key}` should be a list of names"));
+                None
+            }
+        }
+    }
+
+    /// The scenarios a line names, in a file that has them.
+    fn scenarios_named(&mut self, fields: &Map<String, Value>, pointer: &str, name: Option<&str>) -> Vec<String> {
+        if fields.contains_key("scenarios") && !self.broken.scenarios {
+            self.no_scenarios_yet(pointer, name);
+            return Vec::new();
+        }
+        self.names(fields, "scenarios", pointer, name).unwrap_or_default()
+    }
+
+    /// A scenario a request proposes: a scenario, possibly naming the one it `replaces`, or a
+    /// removal, `removes` alone.
+    fn scenario_draft(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::ScenarioDraft> {
+        if let Some(removes) = value.get("removes") {
+            let fields = self.object(value, pointer, name, "a proposed scenario", &SCENARIO)?;
+            let removes = self.text(removes, &format!("{pointer}/removes"), name)?;
+            if fields.len() > 1 {
+                self.problem(pointer.to_owned(), name, "a request that removes a scenario has `removes` alone: to change the scenario, give its new version with `replaces`");
+            }
+            return Some(crate::ScenarioDraft { scenario: None, replaces: Some(removes) });
+        }
+        let scenario = self.scenario(value, pointer, &SCENARIO)?;
+        let replaces = value.get("replaces").and_then(|value| self.text(value, &format!("{pointer}/replaces"), name));
+        Some(crate::ScenarioDraft { scenario: Some(scenario), replaces })
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -433,11 +568,23 @@ impl Reader {
                 _ => request.restatement = text,
             }
         }
+        match fields.get("scenarios") {
+            None => {}
+            Some(_) if !self.broken.scenarios => self.no_scenarios_yet(&pointer, name),
+            Some(Value::Array(scenarios)) => {
+                for (place, value) in scenarios.iter().enumerate() {
+                    request.scenarios.extend(self.scenario_draft(&format!("{pointer}/scenarios/{place}"), value, name));
+                }
+            }
+            Some(_) => self.problem(format!("{pointer}/scenarios"), name, "a request's `scenarios` should be a list of scenarios"),
+        }
+        // An answered request's drafts are its record, which may be from before scenarios.
+        let record = matches!(fields.get("state").and_then(Value::as_str), Some("accepted" | "declined"));
         match fields.get("drafts") {
             None => {}
             Some(Value::Array(drafts)) => {
                 for (place, value) in drafts.iter().enumerate() {
-                    if let Some(draft) = self.draft(&format!("{pointer}/drafts/{place}"), value, name) {
+                    if let Some(draft) = self.draft(&format!("{pointer}/drafts/{place}"), value, name, record) {
                         request.drafts.push(draft);
                     }
                 }
@@ -706,7 +853,7 @@ impl Reader {
 
     /// One draft line of a request: a line written as an expectation is, possibly naming the
     /// agreed line it `replaces`, or a removal, `removes` alone.
-    fn draft(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::Draft> {
+    fn draft(&mut self, pointer: &str, value: &Value, name: Option<&str>, record: bool) -> Option<crate::Draft> {
         let fields = self.object(value, pointer, name, "a draft", &DRAFT)?;
         if let Some(value) = fields.get("removes") {
             let removes = self.text(value, &format!("{pointer}/removes"), name)?;
@@ -715,7 +862,7 @@ impl Reader {
             }
             return Some(crate::Draft::removing(removes));
         }
-        let line = self.line(fields, pointer);
+        let line = self.line(fields, pointer, record);
         let replaces = fields.get("replaces").and_then(|value| self.text(value, &format!("{pointer}/replaces"), name));
         Some(crate::Draft { line: Some(line), replaces })
     }
@@ -750,7 +897,7 @@ impl Reader {
         let Some(fields) = self.object(value, &pointer, None, "an expectation", &EXPECTATION) else {
             return (crate::Expectation::new(String::new(), String::new()), None);
         };
-        let mut expectation = self.line(fields, &pointer);
+        let mut expectation = self.line(fields, &pointer, false);
         let id = Some(expectation.id.clone()).filter(|id| !id.is_empty());
         expectation.request = fields.get("request").and_then(|value| self.text(value, &format!("{pointer}/request"), id.as_deref()));
         if !self.older {
@@ -778,10 +925,11 @@ impl Reader {
         (expectation, older)
     }
 
-    /// The fields an expectation and a draft line share: its id, text, stage, assumptions,
-    /// source and check settings. A missing id or text is left empty, which the checks report as
+    /// The fields an expectation and a draft line share: its id, text, scenarios or stage and
+    /// check settings, which in a file with scenarios only an answered request's `record` has,
+    /// assumptions and source. A missing id or text is left empty, which the checks report as
     /// they do an empty one. The text is kept in its canonical form when it parses.
-    fn line(&mut self, fields: &Map<String, Value>, pointer: &str) -> crate::Expectation {
+    fn line(&mut self, fields: &Map<String, Value>, pointer: &str, record: bool) -> crate::Expectation {
         let mut line = crate::Expectation::new(String::new(), String::new());
         let id = fields.get("id").and_then(|value| value.as_str()).map(str::to_owned);
         for key in ["id", "text"] {
@@ -793,14 +941,21 @@ impl Reader {
         if let Ok(check) = crate::expect::Check::parse(&line.text) {
             line.text = check.text();
         }
+        line.scenarios = self.scenarios_named(fields, pointer, id.as_deref());
+        line.assumptions = fields.get("assumptions").and_then(|value| self.text(value, &format!("{pointer}/assumptions"), id.as_deref()));
+        line.source = fields.get("source").and_then(|value| self.text(value, &format!("{pointer}/source"), id.as_deref()));
+        if self.broken.scenarios && !record {
+            for key in ["stage", "length", "warm_up", "observations"].into_iter().filter(|key| fields.contains_key(*key)) {
+                self.problem(format!("{pointer}/{key}"), id.as_deref(), format!("a line has no `{key}` {NO_STAGE}"));
+            }
+            return line;
+        }
         if let Some(value) = fields.get("stage") {
             match value.as_str().and_then(crate::CheckStage::named) {
                 Some(stage) => line.stage = stage,
                 None => self.problem(format!("{pointer}/stage"), id.as_deref(), "`stage` is `verification` or `validation`"),
             }
         }
-        line.assumptions = fields.get("assumptions").and_then(|value| self.text(value, &format!("{pointer}/assumptions"), id.as_deref()));
-        line.source = fields.get("source").and_then(|value| self.text(value, &format!("{pointer}/source"), id.as_deref()));
         line.run = self.run_settings(fields, pointer, id.as_deref());
         line
     }

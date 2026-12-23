@@ -52,7 +52,7 @@ The number an instance gets when it's placed in a model, which together with the
 _Avoid_: Object seed (the seed belongs to the run)
 
 **Study**:
-An optional project folder holding `study.json` beside its candidate models: a brief, agreed premises, shared expectations, requests and stage settings, an optional baseline model and candidate models judged against those shared goals (ADR 0039). Parameter variations of a single model are experiments with variants instead.
+An optional project folder holding `study.json` beside its candidate models: a brief, agreed premises, shared scenarios, expectations and requests, an optional baseline model and candidate models judged against those shared goals (ADR 0039). Parameter variations of a single model are experiments with variants instead.
 _Avoid_: Simulation study
 
 **Baseline**:
@@ -147,7 +147,7 @@ ADR 0037 moves it into the bottom dock as the Results tab, the one home of resul
 _Avoid_: dashboard
 
 **Status window**:
-A window of its own on the system, which can go on a second screen, saying where the open model stands: its stage and how each stage is checked, the next step and whose move it is, the requests waiting for the user's answer, what the model must do (the agreed lines by stage, with their verdicts), the user's own lines, and the requests that stand or were set aside.
+A window of its own on the system, which can go on a second screen, saying where the open model stands: its scenarios with their verdicts and conditions, the next step and whose move it is, the requests waiting for the user's answer, what the model must do (the agreed lines by scenario, with their verdicts), the user's own lines, and the requests that stand or were set aside.
 ADR 0037 moves it into the bottom dock as the What the model must do tab, and who holds the model into the chat's header.
 _Avoid_: dashboard
 
@@ -383,7 +383,7 @@ _Avoid_: Release, tag
 
 **Library draft**:
 The unpublished next version of a library that the user, or an agent for one model, is working on. A model using a draft runs normally, its results saying so; publishing it as a version is the user's step. An agent edits one only with the user's grant for its session, and a draft depends only on published versions.
-_Avoid_: Draft alone (the first stage), draft line (a request's proposed line), drafts folder (an agent's files to load, `.crabsim/drafts/`)
+_Avoid_: Draft alone, draft line (a request's proposed line), drafts folder (an agent's files to load, `.crabsim/drafts/`)
 
 **Library dependency**:
 Another library, at a version, that a library builds on: its classes derive from that library's and its code calls that library's functions. Adding or importing a library brings its dependencies. Where two versions of one library meet in a model, crabsim asks whether to keep both, which are then separate classes, or to use one.
@@ -590,8 +590,8 @@ The only way an agent proposes what a model must achieve (ADR 0030, amended 2026
 _Avoid_: Requirement (SysML's word for an expectation), task, ticket
 
 **Draft line**:
-A line a request proposes, written as an expectation is, possibly replacing or removing an agreed one. crabsim checks it and judges it, but it counts for no stage until the user accepts its request, when it becomes an expectation with the same id.
-_Avoid_: Draft alone (the first stage), proposed expectation
+A line a request proposes, written as an expectation is, possibly replacing or removing an agreed one. crabsim checks it and judges it, but it counts in no scenario until the user accepts its request, when it becomes an expectation with the same id.
+_Avoid_: Draft alone, proposed expectation
 
 **Answer**:
 What the user says to a request: **accept** it whole, **ask for changes** with a comment, which the agent then works into the same request, or **decline** it with a reason, after which it stays, folded away. Only the user answers, and an answer is no change to the model: checks stay current and the agent isn't refused for it.
@@ -600,7 +600,7 @@ What the user says to a request: **accept** it whole, **ask for changes** with a
 An accepted request all of whose lines later requests replaced or removed. It names the request that did it.
 
 **Expectation**:
-A check of a model that crabsim judges on its own, agreed with the user: a figure at the end of a run, such as "Station A busy at least 70%", or a limit during it, such as "Buffer X never holds more than 20". It names an object, a class with `every` or `mean`, or the model, and belongs to a stage. The user's own are agreed as written; an agent's come as draft lines of a request. Only the user changes an agreed one, and an agent proposes a change through another request.
+A check of a model that crabsim judges on its own, agreed with the user: a figure at the end of a run, such as "Station A busy at least 70%", or a limit during it, such as "Buffer X never holds more than 20". It names an object, a class with `every` or `mean`, or the model, and counts in one or more scenarios. The user's own are agreed as written; an agent's come as draft lines of a request. Only the user changes an agreed one, and an agent proposes a change through another request.
 _Avoid_: Requirement, test, assertion, constraint
 
 **Premise**:
@@ -616,7 +616,7 @@ An expectation that holds at every moment of a run, such as "Buffer X never hold
 _Avoid_: Constraint, threshold
 
 **Reference figure**:
-An expectation from the real line, such as "Drain takes 4,100 parts a day, ± 3%", with where it came from, checked at the validation stage: written with `=` and a tolerance after `±`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, and met once the 95% interval lies within it.
+An expectation from the real line, such as "Drain takes 4,100 parts a day, ± 3%", with where it came from: written with `=` and a tolerance after `±`, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`, and met once the 95% interval lies within it.
 
 **Tolerance**:
 How far from a reference figure's value the model's may lie: in the figure's own unit, such as `± 30s` or for a share `± 5%` in points, or a percentage of the value for any other figure, such as `± 3%` on a rate.
@@ -628,23 +628,17 @@ _Avoid_: Estimate, limit (a Limit is an expectation)
 **Verdict**:
 What crabsim says of an expectation: **met**, **not met**, **undecided**, when an experiment's 95% interval straddles its limit and more observations would tell, or **error**, when it couldn't be judged. In a single run or a live session, met so far.
 
-**Stage**:
-How far a model is checked across the stages that have agreed lines, in order: **draft**; **verified**, when a deterministic run meets its verification expectations; **goal_met**, when stochastic runs meet its goal expectations; and **validated**, when stochastic runs also meet its validation reference figures. Empty stages are skipped without asking for them; crabsim sets it, and drops it back when a change breaks a check (ADR 0030, amended).
-_Avoid_: Phase, status
+**Scenario**:
+The conditions a model is checked under, defined by the user or proposed by an agent in a request: a name, a length, a warm-up, a number of runs and the changed values that differ from the model's, such as "Without breakdowns" or "A bad month". Each expectation names the scenarios it counts in and gets a verdict in each. A scenario is met when every expectation in it is. It replaces the stages verification, goal and validation (ADR 0043).
+_Avoid_: Stage, phase, run (one started job, such as `run-3`), variant (an experiment's change to try out)
+
+**Changed value**:
+A row of a scenario saying which objects have which attribute at which value there, fixed (`94%`) or relative to each object's own (`-10%`), such as `Production station except M05`, `availability`, `94%`. A class reaches every object of it, also those with a value of their own. The model itself doesn't change.
+_Avoid_: Override (an instance's own value over its class's), intervention (a change during a run)
 
 **Check**:
-One run of a stage — verification, goal or validation — for each set of settings its expectations are checked with, kept in the results store: what crabsim works out the stage from. A check never changes the model.
+The runs of one scenario that judge its expectations, kept in the results store. It is current while neither the model nor the scenario nor its expectations changed since. A check never changes the model.
 _Avoid_: Test
-
-**Verification**:
-Checking that the model does what was specified, in a deterministic run: no failures, every random time at its mean.
-
-**Goal**:
-The stage checking that a model hits its target performance and limits in stochastic runs with failures and randomness, without triggering reference-figure warnings (ADR 0030, amended).
-_Avoid_: Target (an expectation syntax element)
-
-**Validation**:
-Checking that the model behaves like the real line, in runs with randomness, against reference figures.
 
 **Rule**:
 A decision written as when/then lines that crabsim reads in order, such as "when the MU's class is Frame, to the one of Line A and Line B holding fewest MUs", for where an MU goes or how long a Station works on it. Between the built-in strategies and user code: readable and checkable as the built-in ones are, without a program.
@@ -699,7 +693,7 @@ A simulation run started through the operation catalogue: the observations of on
 _Avoid_: Task, batch
 
 **Quick run**:
-A job an agent starts to try its model out before it has passed `validate_model`, marked as quick in the results store and the Runs list. Any other job, a stage check or a study's runs need the model to have passed `validate_model` since the last change to it or what it runs (ADR 0041).
+A job an agent starts to try its model out before it has passed `validate_model`, marked as quick in the results store and the Runs list. Any other job, a scenario's check or a study's runs need the model to have passed `validate_model` since the last change to it or what it runs (ADR 0041).
 _Avoid_: Test run (a run of crabsim's own tests), draft run
 
 **Results store**:

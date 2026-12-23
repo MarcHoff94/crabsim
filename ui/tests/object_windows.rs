@@ -154,6 +154,58 @@ fn a_window_reads_its_own_instances_values_once_until_told_to_forget_them() {
     assert!(mill.forms.contains_key("process_time"));
 }
 
+/// A failure profile added and not applied stays when another attribute of the same object is
+/// applied, which makes the window read every value again (issue 390).
+#[test]
+fn a_failure_profile_not_applied_stays_until_the_failures_themselves_change() {
+    let folder = Folder::new();
+    let mut workspace = open(&folder);
+    let mut mill = Inspector::new(12);
+    mill.read(&workspace, "Mill", "Station");
+    let names = |window: &Inspector| window.forms["failures"].profiles.as_ref().unwrap().iter().map(|profile| profile.name.clone()).collect::<Vec<_>>();
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    mill.forms.get_mut("failures").unwrap().profiles.as_mut().unwrap()[0].form.parts[0].text = "90".to_string();
+
+    let again = |workspace: &mut Workspace, window: &mut Inspector| {
+        assert!(workspace.open_model("line.json"));
+        window.forget_values();
+        window.read(workspace, "Mill", "Station");
+    };
+    workspace.set_attribute("Mill", "process_time", json!("0:50"), false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!(mill.forms["process_time"].parts[0].text, "00:00:50", "what was applied shows as saved");
+    assert_eq!(names(&mill), ["Failures"]);
+    let typed = mill.forms["failures"].value().unwrap();
+    assert_eq!(typed[0]["availability"], json!(0.9), "with what was typed in it");
+
+    // Applied, it is the file's, and nothing waits.
+    workspace.set_attribute("Mill", "failures", typed, false).unwrap();
+    again(&mut workspace, &mut mill);
+    let failures = |window: &Inspector| window.attributes.as_ref().unwrap().as_ref().unwrap().iter().find(|view| view.attribute == "failures").unwrap().value.clone();
+    assert!(mill.forms["failures"].matches(failures(&mill).as_ref()));
+
+    // Changed in the file while another waits, the file's show.
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    assert_eq!(names(&mill), ["Failures", "Failures 2"]);
+    workspace.restore("Mill", "failures", false).unwrap();
+    again(&mut workspace, &mut mill);
+    assert_eq!(names(&mill), Vec::<String>::new());
+
+    // Another model's object with the same stream isn't given them.
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    let view = ViewState::new(workspace.description());
+    let mut windows = Inspectors::default();
+    windows.open(12);
+    windows.follow(&view);
+    let window = windows.get_mut(12).unwrap();
+    window.read(&workspace, "Mill", "Station");
+    window.forms.get_mut("failures").unwrap().add_profile();
+    windows.forget_everything_typed();
+    let window = windows.get_mut(12).unwrap();
+    window.read(&workspace, "Mill", "Station");
+    assert_eq!(names(window), Vec::<String>::new());
+}
+
 #[test]
 fn a_refusal_stays_with_the_window_that_asked() {
     let mut mill = Inspector::new(12);

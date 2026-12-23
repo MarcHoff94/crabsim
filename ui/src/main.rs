@@ -46,7 +46,7 @@ use crabsim_ui::attributes::{label as attribute_label, BetweenKind, Form, Repair
 use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
-use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section};
+use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Section, Unapplied};
 use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
 use crabsim_ui::status::{line_parts, LineChecks, ExpectationLine, LineEdit, NextButton, Question, RequestLine, Row, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
@@ -426,6 +426,7 @@ fn main() {
             build_error: None,
             several_forms: HashMap::new(),
             several_folds: Folds::default(),
+            several_again: false,
             validation: None,
             window_bar: WindowBar::default(),
             code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
@@ -1150,6 +1151,8 @@ struct Ui {
     several_forms: HashMap<String, Form>,
     /// Which groups of the values several selected objects share are open.
     several_folds: Folds,
+    /// Whether to read their values again though they are the same ones, as after one was applied.
+    several_again: bool,
     /// What Validate found in the open model, shown until closed.
     validation: Option<Result<Vec<Issue>, String>>,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
@@ -1531,11 +1534,13 @@ struct ClassWindow {
     refused: Option<(String, Refusal, Option<AttributeChange>)>,
     /// Which groups of its values are open: none when it opens.
     folds: Folds,
+    /// Failure profiles not applied when the values were last to be read again.
+    unapplied: Unapplied,
 }
 
 impl ClassWindow {
     fn new(class: String, focus: Option<String>) -> ClassWindow {
-        ClassWindow { class, values: None, forms: HashMap::new(), focus, refused: None, folds: Folds::default() }
+        ClassWindow { class, values: None, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
     }
 }
 
@@ -2651,11 +2656,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut several_asked = None;
     // The values shared by several selected objects, read again when the selection changes.
     let several: Vec<u32> = ui.view.selection().to_vec();
-    if several.len() > 1 && ui.several.0 != several {
+    if several.len() > 1 && (ui.several.0 != several || ui.several_again) {
         let names: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
         let shared = shared_values(&ui.workspace, &names);
         let names = ui.workspace.names();
         ui.several_forms = shared.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names))).collect();
+        if ui.several.0 != several {
+            ui.several_folds = ui.several_folds.for_others();
+        }
+        ui.several_again = false;
         ui.several = (several.clone(), shared);
     }
     // The class window's values and fields, read again whenever the model changed.
@@ -2666,6 +2675,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let names = ui.workspace.names();
             window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
             ui.workspace.observe(&mut window.forms, serde_json::json!({ "class": window.class }), &window.class);
+            window.unapplied.give_back(values, &mut window.forms);
         }
         window.values = Some(values);
     }
@@ -2895,7 +2905,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             SeveralAsk::MakeClass => ui.asking = Some(Asking { for_what: AskFor::MakeClassFromAll { names }, typed: String::new() }),
             SeveralAsk::Attach => build(ui, Building::Line { text: format!("attach {}", names.join(", ")), selected: None, at: (0.0, 0.0) }, false),
             SeveralAsk::Set(attribute, value) => {
-                ui.several.0.clear();
+                ui.several_again = true;
                 build(ui, Building::SetAttributeOnAll { names, attribute, value }, false);
             }
         }
@@ -3352,7 +3362,11 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
     ui.pending = None;
-    ui.windows.forget_values();
+    if new_model {
+        ui.windows.forget_everything_typed();
+    } else {
+        ui.windows.forget_values();
+    }
     ui.seed_text = ui.workspace.seed().to_string();
     ui.period_text = format_time(ui.workspace.measuring_period());
     if new_model {
@@ -3372,7 +3386,9 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none() && model.class(&window.class).is_none());
         ui.class_window.take_if(|_| gone);
         if let Some(window) = ui.class_window.as_mut() {
-            window.values = None;
+            if let Some(Ok(values)) = window.values.take() {
+                window.unapplied.hold(&values, &mut window.forms);
+            }
             window.refused = None;
         }
     }
@@ -3706,7 +3722,12 @@ fn several_view(
                         grid.end_row();
                     }
                 });
-                if !form.matches(view.value.as_ref()) {
+                if form.matches(view.value.as_ref()) {
+                    if folds.shows_apply(&view.attribute) {
+                        nothing_to_apply(ui, "Apply to all");
+                    }
+                } else {
+                    folds.show_apply(&view.attribute);
                     match form.value() {
                         Ok(serde_json::Value::Null) => {
                             ui.label(egui::RichText::new("Never failing can't be set on several at once yet: restore each one's failures instead.").weak());
@@ -8130,7 +8151,7 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
                 if place == 0 {
                     focus_if_wanted(row, &field, salt);
                 }
-                commit |= field.lost_focus();
+                commit |= left(&field);
                 if row.small_button("Remove").on_hover_text("Take this failure profile out. The others keep their random numbers").clicked() {
                     remove = Some(place);
                 }
@@ -8176,7 +8197,7 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
             egui::Grid::new(("profile", salt, place)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
                 for part in profile.form.parts.iter_mut().filter(|part| !part.label.is_empty()) {
                     grid.label(part.label);
-                    commit |= grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)).lost_focus();
+                    commit |= left(&grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)));
                     grid.end_row();
                 }
             });
@@ -8189,6 +8210,8 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
     }
     if ui.small_button("Add a profile").on_hover_text("Another independent cause of failures, with its own availability, repair time and random numbers").clicked() {
         form.add_profile();
+        // One added waits for its values and Apply, also when the click left a field.
+        commit = false;
     }
     commit
 }
@@ -8414,8 +8437,12 @@ fn attributes_section(
                         commit |= plan_fields(fields, rows, &form.choices, &format!("{salt}{}", view.attribute));
                     }
                 });
-                let waiting = !form.matches(view.value.as_ref());
-                if waiting {
+                if form.matches(view.value.as_ref()) {
+                    if folds.shows_apply(&view.attribute) {
+                        nothing_to_apply(ui, "Apply");
+                    }
+                } else {
+                    folds.show_apply(&view.attribute);
                     match form.value() {
                         // Failures at 100 %: none, so whatever was set here comes off.
                         Ok(serde_json::Value::Null) if view.from == ValueFrom::Instance => {
@@ -8473,6 +8500,21 @@ fn attributes_section(
         });
     }
     asked
+}
+
+/// An attribute's Apply with nothing to apply, greyed out where it was so nothing near it moves
+/// (`Folds::shows_apply`).
+fn nothing_to_apply(ui: &mut egui::Ui, words: &str) {
+    ui.add_enabled(false, egui::Button::new(words).small()).on_disabled_hover_text("Nothing to apply: the model file has it");
+}
+
+/// Whether `field` was left since the frame before. egui's own `lost_focus` says so for two
+/// frames, so what the click that left it began, such as a profile added, would be applied too.
+fn left(field: &egui::Response) -> bool {
+    let id = field.id.with("left");
+    let left = field.lost_focus();
+    let already = field.ctx.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default::<bool>(id), left));
+    left && !already
 }
 
 /// A group's header in an attributes section: its title, and while folded what is set in it,
@@ -14150,6 +14192,146 @@ mod tests {
         assert!(squeezed.iter().all(|&height| height < 340.0), "in a small window the dock was {squeezed:?} high");
         let again: Vec<f32> = (0..3).map(|_| frame(900.0, false)).collect();
         assert_eq!(again.last(), Some(&340.0), "after the window grew the dock was {again:?} high");
+    }
+
+    /// The attributes of a Station as its window draws them in too little room, with the pointer,
+    /// the keyboard and a model file that takes what is applied.
+    struct Fields {
+        ctx: egui::Context,
+        time: f64,
+        attributes: Vec<AttributeView>,
+        forms: HashMap<String, Form>,
+        folds: Folds,
+        /// Each change asked for.
+        saved: Vec<AttributeChange>,
+        /// The words drawn in the last frame and where.
+        drawn: Vec<(String, egui::Rect)>,
+    }
+
+    impl Fields {
+        fn new(attributes: Vec<AttributeView>, open: Group) -> Fields {
+            let mut folds = Folds::default();
+            folds.toggle(open);
+            let mut fields = Fields { ctx: styled(), time: 0.0, attributes, forms: HashMap::new(), folds, saved: Vec::new(), drawn: Vec::new() };
+            fields.read();
+            for _ in 0..3 {
+                fields.frame(Vec::new());
+            }
+            fields
+        }
+
+        fn read(&mut self) {
+            self.forms = self.attributes.iter().map(|view| (view.attribute.clone(), Form::new(&view.attribute, view.value.as_ref()))).collect();
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.02;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 230.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let mut asked = None;
+            let (forms, folds) = (&mut self.forms, &mut self.folds);
+            let attributes = Ok(self.attributes.clone());
+            let output = self.ctx.clone().run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |panel| {
+                    egui::ScrollArea::vertical().stick_to_bottom(true).show(panel, |inside| {
+                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], None, "test ", None));
+                    });
+                });
+            });
+            self.drawn = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.galley.rect.translate(shape.pos.to_vec2()))),
+                    _ => None,
+                })
+                .collect();
+            // Saved, the model is read again before the next frame.
+            if let Some((change, _)) = asked {
+                if let AttributeChange::Set(attribute, value) = &change {
+                    let view = self.attributes.iter_mut().find(|view| view.attribute == *attribute).unwrap();
+                    (view.value, view.from) = (Some(value.clone()), ValueFrom::Instance);
+                    self.read();
+                }
+                self.saved.push(change);
+            }
+        }
+
+        /// Where `words` are drawn, the last if more than once.
+        fn at(&self, words: &str) -> egui::Pos2 {
+            self.drawn.iter().rev().find(|(drawn, _)| drawn == words).unwrap_or_else(|| panic!("no {words:?} in {:?}", self.drawn)).1.center()
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        /// Clicks the field holding `before` and types `text` in its place.
+        fn type_over(&mut self, before: &str, text: &str) {
+            self.click(self.at(before));
+            let key = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            self.frame(vec![key]);
+            self.frame(vec![egui::Event::Text(text.to_string())]);
+            self.frame(Vec::new());
+        }
+    }
+
+    fn not_set(attribute: &str) -> AttributeView {
+        AttributeView { attribute: attribute.to_string(), value: None, from: ValueFrom::NotSet }
+    }
+
+    /// Leaving a field applies it, and Apply stays where it was, greyed out, so a click where it
+    /// was a moment before never lands on Add a profile (issue 389).
+    #[test]
+    fn apply_keeps_its_place_once_a_field_left_was_applied() {
+        let mut fields = Fields::new(vec![not_set("failures")], Group::Failures);
+        fields.click(fields.at("Add a profile"));
+        assert!(fields.saved.is_empty(), "added, it waits for Apply: {:?}", fields.saved);
+        fields.type_over("95", "90");
+        let apply = fields.at("Apply");
+        let add = fields.at("Add a profile");
+        fields.type_over("00:01:00", "0:10:00");
+        assert_eq!(fields.saved.len(), 1, "leaving the availability applied it");
+        assert_eq!((fields.at("Apply"), fields.at("Add a profile")), (apply, add), "nothing moved");
+        fields.click(apply);
+        assert_eq!(fields.saved.len(), 2, "{:?}", fields.saved);
+        assert_eq!((fields.at("Apply"), fields.at("Add a profile")), (apply, add), "nothing moved");
+        // Greyed out, a second click on it does nothing.
+        fields.click(apply);
+        assert_eq!(fields.saved.len(), 2, "{:?}", fields.saved);
+        let AttributeChange::Set(_, value) = &fields.saved[1] else { panic!("{:?}", fields.saved) };
+        assert_eq!(value.as_array().unwrap().len(), 1, "{value}");
+        assert_eq!((&value[0]["availability"], &value[0]["repair_time"]["constant"]), (&serde_json::json!(0.9), &serde_json::json!("0:10:00")));
+    }
+
+    /// A profile added with the cursor still in another's field isn't saved with it, but waits for
+    /// Apply as any added does (issue 389).
+    #[test]
+    fn a_profile_added_from_a_field_waits_for_apply() {
+        let mut fields = Fields::new(vec![not_set("failures")], Group::Failures);
+        fields.click(fields.at("Add a profile"));
+        fields.type_over("95", "90");
+        fields.click(fields.at("Add a profile"));
+        assert!(fields.saved.is_empty(), "{:?}", fields.saved);
+        assert_eq!(fields.forms["failures"].profiles.as_ref().unwrap().len(), 2);
+        fields.click(fields.at("Apply"));
+        let [AttributeChange::Set(_, value)] = fields.saved.as_slice() else { panic!("{:?}", fields.saved) };
+        assert_eq!((&value[0]["availability"], &value[1]["availability"]), (&serde_json::json!(0.9), &serde_json::json!(0.95)));
+    }
+
+    /// An attribute shows no Apply until it has had something to apply.
+    #[test]
+    fn apply_shows_only_where_something_was_changed() {
+        let time = AttributeView { attribute: "process_time".to_string(), value: Some(serde_json::json!("00:00:45")), from: ValueFrom::Instance };
+        let mut fields = Fields::new(vec![time, not_set("capacity")], Group::Work);
+        assert!(!fields.drawn.iter().any(|(words, _)| words == "Apply"), "{:?}", fields.drawn);
+        fields.type_over("00:00:45", "0:50");
+        fields.click(fields.at("Apply"));
+        assert_eq!(fields.saved.len(), 1);
+        assert_eq!(fields.drawn.iter().filter(|(words, _)| words == "Apply").count(), 1, "only the process time's, greyed out: {:?}", fields.drawn);
     }
 
     #[test]

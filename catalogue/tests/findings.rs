@@ -85,14 +85,14 @@ fn a_run_without_a_gridlock_has_no_findings() {
 fn a_check_whose_lines_are_all_met_still_names_the_gridlock_it_found_before_saying_all_is_met() {
     let (_folder, user) = folder("findings-check", false);
 
-    let checked = user.call("check_stage", json!({ "path": "line.json", "wait": 60, "full": true })).unwrap();
-    common::assert_fits_its_schema(&user, "check_stage", &checked);
+    let checked = user.call("run_scenarios", json!({ "path": "line.json", "wait": 60, "full": true })).unwrap();
+    common::assert_fits_its_schema(&user, "run_scenarios", &checked);
     let status = user.call("get_status", json!({ "path": "line.json" })).unwrap();
 
-    assert_eq!(status["stage"], "verified", "a finding is no verdict: {status:#}");
-    assert_eq!(status["verification"]["findings"][0]["objects"], json!(["Press A", "Press B"]));
+    assert_eq!(status["summary"], "1 of 1 scenario met", "a finding is no verdict: {status:#}");
+    assert_eq!(status["scenarios"][0]["findings"][0]["objects"], json!(["Press A", "Press B"]));
     assert_eq!(status["next_step"]["kind"], "gridlock", "{status:#}");
-    assert_eq!(status["next_step"]["stage"], "verification");
+    assert_eq!(status["next_step"]["scenarios"], json!(["Without breakdowns"]));
     assert!(status["next"].as_str().unwrap().contains("Press A > Press B > Press A"), "{}", status["next"]);
 }
 

@@ -9,7 +9,7 @@ use rusqlite::{params, Connection};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-/// A note crabsim made on a run by itself. It is never a verdict, and changes no stage.
+/// A note crabsim made on a run by itself. It is never a verdict, and changes none.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Finding {
     /// What was found: `gridlock`, objects each blocked by the next in a cycle, all full and none

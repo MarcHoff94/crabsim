@@ -64,11 +64,11 @@ fn an_agent_writing_expectations_into_the_file_is_shown_the_request_that_propose
     agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     // add_expectations isn't offered an agent whose profile doesn't name it (spec issue 353, PR
     // E4); called anyway, it shows the request that proposes the same lines.
-    let refused = agent.call("add_expectations", json!({ "path": "line.json", "expectations": [{ "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }] })).unwrap_err();
+    let refused = agent.call("add_expectations", json!({ "path": "line.json", "expectations": [{ "text": "Press A.working_share since start >= 70%", "scenarios": ["Without breakdowns"], "source": "the line's spec" }] })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
     let (_, call) = refused.message.split_once("instead: add_request ").unwrap_or_else(|| panic!("{refused}"));
     let call: serde_json::Value = serde_json::from_str(call).unwrap_or_else(|error| panic!("{error}: {call}"));
-    assert_eq!(call["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "source": "the line's spec" }]));
+    assert_eq!(call["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "scenarios": ["Without breakdowns"], "source": "the line's spec" }]));
     assert!(agent.call("add_request", call).is_ok(), "the call shown goes through as it is");
 }
 
@@ -83,5 +83,5 @@ fn a_whole_model_adding_expectations_is_refused_showing_the_request() {
     assert_eq!(refused.kind, ErrorKind::Agreed, "{refused}");
     let (_, change) = refused.message.split_once("by answering it: add_request ").unwrap_or_else(|| panic!("{refused}"));
     let change: serde_json::Value = serde_json::from_str(change).unwrap_or_else(|error| panic!("{error}: {change}"));
-    assert_eq!(change["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "stage": "validation" }]));
+    assert_eq!(change["drafts"], json!([{ "text": "Press A.working_share since start >= 70%", "scenarios": ["With breakdowns"] }]));
 }

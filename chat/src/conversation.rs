@@ -136,19 +136,19 @@ impl ToolCall {
 }
 
 impl ToolCall {
-    /// The runs a call of crabsim's `start_run` or `check_stage` started or gave, read from its
-    /// output, for their progress (spec issue 174, PR 6): `start_run`'s run and the runs verifying
-    /// the model first, `check_stage`'s runs.
+    /// The runs a call of crabsim's `start_run` or `run_scenarios` started or gave, read from its
+    /// output, for their progress (spec issue 174, PR 6): `start_run`'s run and those of the
+    /// scenarios checked first, `run_scenarios`' runs.
     pub fn runs(&self) -> Vec<String> {
         let Whose::Crabsim { operation, .. } = &self.whose else { return Vec::new() };
-        if operation != "start_run" && operation != "check_stage" {
+        if operation != "start_run" && operation != "run_scenarios" {
             return Vec::new();
         }
         let outputs = std::iter::once(self.output.clone()).chain(self.content.iter().filter_map(|text| serde_json::from_str::<Value>(text).ok()));
         for output in outputs.filter(Value::is_object) {
             let mut runs: Vec<String> = output["run"].as_str().map(str::to_string).into_iter().collect();
-            for key in ["verifying", "runs"] {
-                runs.extend(output[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+            for key in ["checks", "runs"] {
+                runs.extend(output[key].as_array().into_iter().flatten().filter_map(|of| of["run"].as_str()).map(str::to_string));
             }
             if !runs.is_empty() {
                 return runs;

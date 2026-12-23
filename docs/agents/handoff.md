@@ -483,6 +483,26 @@ Built on 2026-12-22 on the joining branch of E2 and F3, as ADR 0041 settles, wit
 - **Not done:** `connect` with exits and entrances given applies its list in order, so a list copied from a file whose entrance 2 comes before entrance 1 is refused (leave the numbers out); quick runs, the mark and variants by commands (E5).
 - **Tests:** `catalogue/tests/edits.rs`; the tests that used edit_model as an agent go through `common::edit`, which sends each change to its operation.
 
+### Scenarios outside the window (spec issue 386, S2)
+
+Built on 2026-12-23, on S1, as ADR 0043 and spec issue 386 settle. It merges only together with S3, the window's part: `ui/` doesn't work without it.
+
+- **What changed:** format version 4 is what crabsim reads and writes, versions 2 and 3 converted. `check_stage` became `run_scenarios`, `set_stage_settings` went, and `add_scenario`, `set_scenario` and `remove_scenario` are the user's unless a profile gives them, like the operations on agreed lines. `start_run` and the CLI's runs take a scenario, and without one an experiment judges nothing. The results store is at tables version 17.
+- **For the window:** `get_status` gives `scenarios`, a verdict per scenario for each expectation, and `next_step` with the `scenarios` it is about; `start_run` and `release_model` give `checks`. A checked run's `model_hash` is of the model with the scenario's values, so whether a run is of the open model compares `base_hash` where there is one. `scenario_words` and `changed_value_words` word a scenario and a row alike everywhere.
+- **Decided while building,** within the spec: a scenario's own problems are shown apart and leave the model valid; a renaming of what a scenario's rows name doesn't count as changing it for the agreed-lines guard; a check on a library draft makes no scenario met, as before; the two scenarios a new file starts with are nobody's agreement, so an agent may delete such a file.
+- **An edge left:** a file of version 3 with a problem inside its expectations, requests or stages can't be converted by a change operation, which is refused naming `write_model`.
+- **Budget:** unchanged at 87,050, the list measured at 87.0 KB: what the scenarios cost was paid for by trimming the descriptions of `syntax`, `start_run`, `get_status` and `run_scenarios` of what they said twice.
+
+### Scenarios in the window (spec issue 386, S3)
+
+Built on 2026-12-23, stacked on S2 and merged together with it, as ADR 0043, spec issue 386 and the drawings of its design round settle. S4, playing a scenario on the canvas and Results beside the last check, follows.
+
+- **What changed:** What the model must do shows a block per scenario in place of the two stages, described in `ui/CLAUDE.md`. Verify and Validate, the stage settings and an expectation's stage menu went; Validate in the model menu, a model file's problems, stayed.
+- **Modules:** `scenarios.rs` (a scenario's fields, its rows, the names suggested, what stands beside a row), `status.rs` (what `get_status` says and the tab's state), `behind.rs` (questions asked away from the drawing thread) and, in the binary, `must_do.rs`, which draws the tab.
+- **Decided while building,** within the spec: a row is saved once it can be read, by Enter or Save, never half typed; relative values in a scenario's rows apply from the top, each on what the rows above left, which the heading's hover says; a scenario with a row that no longer fits the model is shown as one that can't run, with the reason beside the row; proposed scenarios on a request's card can be taken out but not changed there, since Ask for changes covers it.
+- **Left open on purpose:** picking an expectation from fields instead of typing its formula. `expectation_entry` in `must_do.rs` is the one place an expectation is typed, for a new one and a changed one, and gives back a formula, so fields can go in there without touching the forms around it. The value rows stay simple until tables come with the type system.
+- **Tests:** `ui/tests/scenarios.rs`, `ui/tests/status.rs`, and those of `behind.rs` in the file. A test that reads the status right after `open_model` waits for the runs first (`Workspace::wait_for_runs`), since opening starts them on a thread.
+
 ### The validated mark and quick runs (spec issue 353, PR E5)
 
 Built on 2026-12-22, stacked on E4.

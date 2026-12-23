@@ -147,14 +147,15 @@ fn every_time_it_gives_as_an_example_is_read_the_same_in_a_model_file_and_a_line
     let notes = syntax["notes"].to_string();
     assert!(notes.contains("`\\\"00:05:00\\\"`") && notes.contains("`1h 30min` is refused"), "{notes}");
     let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw", "process_time": "300s" }]), json!([]))).unwrap();
-    model["stages"] = json!({ "verification": { "warm_up": "1.5h" } });
+    model["format_version"] = json!(4);
+    model["scenarios"] = json!([{ "name": "Late", "warm_up": "1.5h" }]);
     setup.ok("write_model", json!({ "path": "times.json", "text": model.to_string() }));
     let saved: Value = serde_json::from_str(setup.ok("read_model", json!({ "path": "times.json" }))["text"].as_str().unwrap()).unwrap();
-    assert_eq!(saved["stages"]["verification"]["warm_up"], "01:30:00", "{saved}");
+    assert_eq!(saved["scenarios"][0]["warm_up"], "01:30:00", "{saved}");
     assert!(saved.to_string().contains(r#""process_time":"00:05:00""#), "{saved}");
-    model["stages"] = json!({ "verification": { "warm_up": "1h 30min" } });
+    model["scenarios"] = json!([{ "name": "Late", "warm_up": "1h 30min" }]);
     let checked = setup.ok("validate_model", json!({ "text": model.to_string() }));
-    assert!(checked["problems"].as_array().unwrap().iter().any(|problem| problem["pointer"] == "/stages/verification/warm_up"), "{checked}");
+    assert!(checked["problems"].as_array().unwrap().iter().any(|problem| problem["pointer"] == "/scenarios/0/warm_up"), "{checked}");
 }
 
 #[test]

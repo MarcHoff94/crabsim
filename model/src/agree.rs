@@ -7,12 +7,12 @@
 //! removing an agreed line, and a thread of the user's answers and of what each side changed
 //! since. It waits until the user accepts it, its drafts then becoming agreed lines with the same
 //! ids, or declines it, when it stays as the record of what was declined. Drafts of a waiting
-//! request are judged in checks but count for no stage. What a check found, such as a request
+//! request are judged in checks but count for no scenario's verdict. What a check found, such as a request
 //! being met, never goes into the model file: crabsim works it out from the checks it keeps, so
 //! checking a model never changes it, and nor does it say whether a request is superseded, which
 //! crabsim works out from the later requests.
 
-use crate::expect::{CheckStage, Verdict};
+use crate::expect::Verdict;
 use crate::{Expectation, Model, Problem};
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
@@ -26,8 +26,8 @@ pub const USER: &str = "user";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestState {
-    /// Not answered yet, or the user asked for changes: its drafts are judged, but no stage rests
-    /// on them.
+    /// Not answered yet, or the user asked for changes: its drafts are judged, but no
+    /// scenario's verdict rests on them.
     #[default]
     Waiting,
     /// The user accepted it: its drafts are agreed lines, and it stays as their record.
@@ -292,7 +292,7 @@ pub enum Standing {
     Declined,
     /// Accepted, and every line of it since replaced or removed by later requests.
     Superseded,
-    /// Accepted, and every line of it met in its stage's latest check.
+    /// Accepted, and every line of it met in every scenario it counts in, in its latest check.
     Met,
     /// Accepted, and a line of it met in an earlier check but not in the latest.
     Broken,
@@ -349,8 +349,7 @@ impl Model {
     }
 
     /// Every line crabsim judges: the agreed expectations, then the drafts of the requests still
-    /// waiting, in file order. A line's place in this list is its index in a `Bound`, a check's
-    /// groups and `settings_of`.
+    /// waiting, in file order. A line's place in this list is its index in a `Bound`.
     pub fn lines(&self) -> Vec<Line<'_>> {
         let mut lines: Vec<Line<'_>> = self.expectations.iter().enumerate().map(|(index, expectation)| Line { place: LinePlace::Agreed(index), expectation }).collect();
         for (at, request) in self.requests.iter().enumerate().filter(|(_, request)| request.state == RequestState::Waiting) {
@@ -409,7 +408,7 @@ impl Model {
             .collect()
     }
 
-    /// Where the request `id` stands, given each line's verdict in its stage's latest check, if
+    /// Where the request `id` stands, given each line's verdict over its scenarios' latest checks, if
     /// that judged it as it is, and whether an earlier check met it.
     pub fn standing(&self, id: &str, verdict: impl Fn(&Expectation) -> Option<Verdict>, met_before: impl Fn(&Expectation) -> bool) -> Standing {
         let Some(request) = self.request(id) else { return Standing::NotMetYet };
@@ -512,8 +511,8 @@ impl LinePlace {
     }
 }
 
-/// How long a check runs and how often, as a file gives it: each part left out takes the
-/// stage's, and the stage's its default.
+/// How long a scenario's check runs and how often, as a file gives it: each part left out takes
+/// its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunSettings {
     /// How long each observation runs after the warm-up.
@@ -558,60 +557,8 @@ fn written_time<S: serde::Serializer>(time: &SimTime, serializer: S) -> Result<S
 /// The most observations a check may have, as for any run.
 pub const MAX_OBSERVATIONS: u32 = 10_000;
 
-/// Each stage's run settings, as the model gives them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Stages {
-    pub verification: RunSettings,
-    pub validation: RunSettings,
-}
-
-impl Stages {
-    pub fn is_empty(&self) -> bool {
-        self.verification.is_empty() && self.validation.is_empty()
-    }
-
-    pub fn of(&self, stage: CheckStage) -> &RunSettings {
-        match stage {
-            CheckStage::Verification => &self.verification,
-            CheckStage::Validation => &self.validation,
-        }
-    }
-
-    pub fn of_mut(&mut self, stage: CheckStage) -> &mut RunSettings {
-        match stage {
-            CheckStage::Verification => &mut self.verification,
-            CheckStage::Validation => &mut self.validation,
-        }
-    }
-
-    /// A stage's settings: a day after no warm-up, one observation for verification, which is
-    /// deterministic, and ten for validation.
-    pub fn settings(&self, stage: CheckStage) -> Settings {
-        let default = Settings { length: SimTime::from_secs(86_400), warm_up: SimTime::ZERO, observations: if stage == CheckStage::Verification { 1 } else { 10 } };
-        self.of(stage).over(default)
-    }
-}
-
 impl Model {
-    /// The settings the line at `index` in `lines` is checked with: its own, over its stage's.
-    pub fn settings_of(&self, index: usize) -> Settings {
-        let line = self.line(index);
-        line.run.over(self.stages.settings(line.stage))
-    }
-
-    /// The lines of a stage, agreed and drafts alike, by their place in `lines`, grouped by the
-    /// settings they are checked with: one run for each group.
-    pub fn checks_of(&self, stage: CheckStage) -> BTreeMap<Settings, Vec<usize>> {
-        let mut groups: BTreeMap<Settings, Vec<usize>> = BTreeMap::new();
-        for (index, line) in self.lines().iter().enumerate() {
-            if line.expectation.stage == stage {
-                groups.entry(self.settings_of(index)).or_default().push(index);
-            }
-        }
-        groups
-    }
-
-    /// The problems in the model's requests, agreement and run settings.
+    /// The problems in the model's requests and agreement.
     pub(crate) fn agreement_problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let accepted: Vec<&str> = self.requests.iter().filter(|request| request.state == RequestState::Accepted).map(|request| request.id.as_str()).collect();
@@ -622,10 +569,6 @@ impl Model {
             {
                 problem("/request", format!("there is no accepted request `{request}`: an agreed line names the request it came from, or none for the user's own"));
             }
-            run_problems(&expectation.run, &mut |at, message| problem(at, message));
-        }
-        for stage in [CheckStage::Verification, CheckStage::Validation] {
-            run_problems(self.stages.of(stage), &mut |at, message| problems.push(Problem { pointer: format!("/stages/{}{at}", stage.name()), name: None, message }));
         }
         let agreed: Vec<&str> = self.expectations.iter().map(|expectation| expectation.id.as_str()).collect();
         let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
@@ -662,9 +605,6 @@ impl Model {
                     }
                     if request.drafts[..place].iter().any(|earlier| earlier.id() == Some(line.id.as_str())) {
                         problem(&format!("{at}/id"), format!("`{}` is another draft of this request's id", line.id));
-                    }
-                    if waiting {
-                        run_problems(&line.run, &mut |field, message| problem(&format!("{at}{field}"), message));
                     }
                 }
                 let Some(out) = draft.replaces.as_deref() else { continue };
@@ -816,15 +756,5 @@ mod tests {
         let refused = model.answer("r3", Answer::Accept, None, "t").unwrap_err();
         assert!(refused.contains("`e1`, which is no longer agreed: `r2` took it out"), "{refused}");
         assert_eq!(model.requests[2].state, RequestState::Waiting, "nothing changed");
-    }
-
-    #[test]
-    fn settings_come_from_the_expectation_then_its_stage_then_the_default() {
-        let mut stages = Stages::default();
-        assert_eq!(stages.settings(CheckStage::Verification), Settings { length: SimTime::from_secs(86_400), warm_up: SimTime::ZERO, observations: 1 });
-        assert_eq!(stages.settings(CheckStage::Validation).observations, 10);
-        stages.validation.length = Some(SimTime::from_secs(3600));
-        let own = RunSettings { observations: Some(30), ..RunSettings::default() };
-        assert_eq!(own.over(stages.settings(CheckStage::Validation)), Settings { length: SimTime::from_secs(3600), warm_up: SimTime::ZERO, observations: 30 });
     }
 }

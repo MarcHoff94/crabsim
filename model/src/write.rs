@@ -2,19 +2,17 @@
 //! need left out, times as `format_time_exact` writes them, two-space indentation and a final
 //! newline. Saving, loading and saving again gives the same bytes.
 
-use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, SCENARIOS_VERSION};
+use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, FORMAT_VERSION};
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use serde_json::{json, Map, Value};
 
-/// The model as a file of this format version, 3 with stages or 4 with scenarios.
-pub(crate) fn write(model: &Model, version: u64) -> String {
-    let scenarios = version >= SCENARIOS_VERSION;
+pub(crate) fn write(model: &Model) -> String {
     let mut file = Map::new();
     if let Some(schema) = &model.schema {
         file.insert("$schema".into(), json!(schema));
     }
-    file.insert("format_version".into(), json!(version));
+    file.insert("format_version".into(), json!(FORMAT_VERSION));
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
     }
@@ -59,26 +57,14 @@ pub(crate) fn write(model: &Model, version: u64) -> String {
         };
         file.insert("libraries".into(), Value::Object(model.libraries.iter().map(|(name, version)| (name.clone(), entry(name, version))).collect()));
     }
-    if scenarios && !model.scenarios.is_empty() {
+    if !model.scenarios.is_empty() {
         file.insert("scenarios".into(), Value::Array(model.scenarios.iter().map(|own| scenario(model, own)).map(Value::Object).collect()));
     }
-    if !scenarios && !model.stages.is_empty() {
-        let mut stages = Map::new();
-        for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
-            let settings = model.stages.of(stage);
-            if !settings.is_empty() {
-                let mut fields = Map::new();
-                run_settings(settings, &mut fields);
-                stages.insert(stage.name().into(), Value::Object(fields));
-            }
-        }
-        file.insert("stages".into(), Value::Object(stages));
-    }
     if !model.requests.is_empty() {
-        file.insert("requests".into(), Value::Array(model.requests.iter().map(|own| request(model, own, scenarios)).collect()));
+        file.insert("requests".into(), Value::Array(model.requests.iter().map(|own| request(model, own)).collect()));
     }
     if !model.expectations.is_empty() {
-        file.insert("expectations".into(), Value::Array(model.expectations.iter().map(|own| expectation(own, scenarios)).collect()));
+        file.insert("expectations".into(), Value::Array(model.expectations.iter().map(expectation).collect()));
     }
     // The keys and connections in their order.
     crate::form::fixed_form(Value::Object(file))
@@ -119,14 +105,11 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
     crate::form::fixed_library_form(Value::Object(file))
 }
 
-/// An expectation, its stage left out while it is verification, the default.
-fn expectation(expectation: &crate::Expectation, scenarios: bool) -> Value {
-    let mut fields = line(expectation, scenarios);
+/// An agreed line.
+fn expectation(expectation: &crate::Expectation) -> Value {
+    let mut fields = line(expectation);
     if let Some(request) = &expectation.request {
         fields.insert("request".into(), json!(request));
-    }
-    if !scenarios {
-        run_settings(&expectation.run, &mut fields);
     }
     Value::Object(fields)
 }
@@ -187,16 +170,13 @@ fn scenario_draft(model: &Model, draft: &crate::ScenarioDraft) -> Value {
     Value::Object(fields)
 }
 
-/// What an expectation and a draft line share but their check settings, in that order.
-fn line(line: &crate::Expectation, scenarios: bool) -> Map<String, Value> {
+/// What an expectation and a draft line share, in that order.
+fn line(line: &crate::Expectation) -> Map<String, Value> {
     let mut fields = Map::new();
     fields.insert("id".into(), json!(line.id));
     fields.insert("text".into(), json!(line.text));
-    if scenarios && !line.scenarios.is_empty() {
+    if !line.scenarios.is_empty() {
         fields.insert("scenarios".into(), json!(line.scenarios));
-    }
-    if line.stage != crate::CheckStage::default() {
-        fields.insert("stage".into(), json!(line.stage.name()));
     }
     if let Some(assumptions) = &line.assumptions {
         fields.insert("assumptions".into(), json!(assumptions));
@@ -208,13 +188,18 @@ fn line(line: &crate::Expectation, scenarios: bool) -> Map<String, Value> {
 }
 
 /// A draft line, or a removal, `removes` alone.
-fn draft(draft: &crate::Draft, scenarios: bool) -> Value {
+fn draft(draft: &crate::Draft) -> Value {
     let Some(drafted) = &draft.line else {
         return json!({ "removes": draft.replaces.clone().unwrap_or_default() });
     };
+    let mut fields = line(drafted);
     // An answered request's drafts are its record: one from before scenarios keeps its stage.
-    let mut fields = line(drafted, scenarios);
-    run_settings(&drafted.run, &mut fields);
+    if let Some(in_stage) = &drafted.in_stage {
+        if in_stage.validation {
+            fields.insert("stage".into(), json!(in_stage.stage()));
+        }
+        run_settings(&in_stage.run, &mut fields);
+    }
     if let Some(replaces) = &draft.replaces {
         fields.insert("replaces".into(), json!(replaces));
     }
@@ -249,7 +234,7 @@ fn run_settings(run: &crate::RunSettings, fields: &mut Map<String, Value>) {
 }
 
 /// A request, waiting left out as the default.
-fn request(model: &Model, request: &crate::Request, scenarios: bool) -> Value {
+fn request(model: &Model, request: &crate::Request) -> Value {
     let mut fields = Map::new();
     fields.insert("id".into(), json!(request.id));
     for (key, value) in [("words", &request.words), ("reason", &request.reason), ("agent", &request.agent), ("restatement", &request.restatement)] {
@@ -257,11 +242,11 @@ fn request(model: &Model, request: &crate::Request, scenarios: bool) -> Value {
             fields.insert(key.into(), json!(value));
         }
     }
-    if scenarios && !request.scenarios.is_empty() {
+    if !request.scenarios.is_empty() {
         fields.insert("scenarios".into(), Value::Array(request.scenarios.iter().map(|draft| scenario_draft(model, draft)).collect()));
     }
     if !request.drafts.is_empty() {
-        fields.insert("drafts".into(), Value::Array(request.drafts.iter().map(|own| draft(own, scenarios)).collect()));
+        fields.insert("drafts".into(), Value::Array(request.drafts.iter().map(draft).collect()));
     }
     if !request.thread.is_empty() {
         fields.insert("thread".into(), Value::Array(request.thread.iter().map(said).collect()));

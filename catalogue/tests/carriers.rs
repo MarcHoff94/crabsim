@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// the parts to Shipping and the pallet back round through a Buffer.
 fn carrier_loop(lines: Value) -> String {
     json!({
-        "format_version": 3,
+        "format_version": 4,
         "classes": [
             { "name": "Pallet", "parent": "MU", "attributes": { "capacity": { "x": 2 } } },
             { "name": "Part", "parent": "MU" }
@@ -32,7 +32,8 @@ fn carrier_loop(lines: Value) -> String {
             { "from": "Disassembly", "to": "Return", "exit": 2, "entrance": 1 },
             { "from": "Return", "to": "Assembly", "exit": 1, "entrance": 3 }
         ],
-        "expectations": lines
+        "scenarios": [{ "name": "Without breakdowns", "length": "1h" }],
+        "expectations": lines.as_array().unwrap().iter().map(|line| { let mut line = line.clone(); line["scenarios"] = json!(["Without breakdowns"]); line }).collect::<Vec<_>>()
     })
     .to_string()
 }
@@ -45,7 +46,7 @@ fn a_run_keeps_each_mu_classs_figures_and_judges_lines_about_them() {
         { "id": "pallets-empty", "text": "Pallet.empty_share since start <= 50%" }
     ]);
     setup.ok("write_model", json!({ "path": "loop.json", "text": carrier_loop(lines) }));
-    let started = setup.ok("start_run", json!({ "model": "loop.json", "length": "1h", "deterministic": true }));
+    let started = setup.ok("start_run", json!({ "model": "loop.json", "scenario": "Without breakdowns" }));
     setup.catalogue.wait_for_runs();
     let run = started["run"].as_str().unwrap();
 
@@ -91,7 +92,7 @@ fn an_instance_named_like_an_mu_class_keeps_its_own_figures() {
     let setup = Setup::new("carriers-same-name");
     let text = carrier_loop(json!([])).replace("\"Return\"", "\"Pallet\"");
     setup.ok("write_model", json!({ "path": "loop.json", "text": text }));
-    let started = setup.ok("start_run", json!({ "model": "loop.json", "length": "1h", "deterministic": true }));
+    let started = setup.ok("start_run", json!({ "model": "loop.json", "scenario": "Without breakdowns" }));
     setup.catalogue.wait_for_runs();
     let run = started["run"].as_str().unwrap();
     let stored = setup.ok(
@@ -131,7 +132,7 @@ fn a_run_judges_lines_about_each_entering_mus_load() {
         { "id": "overfull", "text": "Disassembly.entering_mu.load >= 3" }
     ]);
     setup.ok("write_model", json!({ "path": "loop.json", "text": carrier_loop(lines) }));
-    let started = setup.ok("start_run", json!({ "model": "loop.json", "length": "1h", "deterministic": true }));
+    let started = setup.ok("start_run", json!({ "model": "loop.json", "scenario": "Without breakdowns" }));
     setup.catalogue.wait_for_runs();
     let results = setup.ok("run_results", json!({ "run": started["run"] }));
     let lines = results["expectations"].as_array().unwrap();

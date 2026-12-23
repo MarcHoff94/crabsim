@@ -34,7 +34,7 @@ fn line(frames: u32) -> String {
 }
 
 fn verdict(setup: &Setup) -> Value {
-    let started = setup.ok("start_run", json!({ "model": "line.json", "length": "1d", "deterministic": true }));
+    let started = setup.ok("start_run", json!({ "model": "line.json", "scenario": "Without breakdowns" }));
     setup.catalogue.wait_for_runs();
     let results = setup.ok("run_results", json!({ "run": started["run"] }));
     results["expectations"][0].clone()

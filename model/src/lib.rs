@@ -21,12 +21,13 @@ pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIB
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, ClashAnswer, ClashChoice, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Stages, Standing, UseLibrary, WaitingFor};
+pub use agree::{Answer, ClashAnswer, ClashChoice, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 mod form;
 mod from_stages;
+pub use from_stages::InStage;
 pub use form::{fixed_form, fixed_library_form};
-pub use expect::{CheckStage, Expectation};
+pub use expect::Expectation;
 pub use crabsim_code;
 pub mod needed;
 pub mod observe;
@@ -63,17 +64,13 @@ use std::fmt;
 /// The format version this crabsim writes. Version 2 made connections a list of their own (ADR
 /// 0014), and version 1 isn't read any more. Version 3 made requests hold their draft lines and
 /// the user's answers, the expectations only what is agreed (ADR 0030, amended on 2026-11-28):
-/// version 2 is still read, its requests and expectations converted (`OLDER_VERSION`).
-pub const FORMAT_VERSION: u64 = 3;
+/// version 2 is still read, its requests and expectations converted. Version 4 made models
+/// checked in scenarios (ADR 0043): version 3 is still read, its stages converted.
+pub const FORMAT_VERSION: u64 = 4;
 
-/// The older format version this crabsim reads and converts: its expectations each had a
-/// `state`, `proposed` when left out, and its requests listed them.
-pub const OLDER_VERSION: u64 = 2;
-
-/// The format version whose models are checked in scenarios rather than stages (ADR 0043), read
-/// by [`scenario::load`] and saved by [`Model::save_version_4`] until it becomes `FORMAT_VERSION`
-/// (spec issue 386, S2).
-pub const SCENARIOS_VERSION: u64 = 4;
+/// The older format versions this crabsim reads and converts. In version 2, expectations each had
+/// a `state`, `proposed` when left out, and requests listed them. In both, a model had stages.
+pub const OLDER_VERSIONS: [u64; 2] = [3, 2];
 
 /// An exit strategy's name in a file.
 pub fn exit_strategy_name(strategy: ExitStrategy) -> &'static str {
@@ -206,10 +203,7 @@ pub struct Model {
     /// What the user or an agent wants from the model, each with the draft lines that would
     /// check it and the user's answers (ADR 0030).
     pub requests: Vec<Request>,
-    /// How each stage's checks run, where it differs from the defaults.
-    pub stages: Stages,
     /// The conditions the model is checked under (ADR 0043), in the order the file lists them.
-    /// Empty in a model read from a file with stages, but by [`scenario::load`].
     pub scenarios: Vec<Scenario>,
     /// The libraries it uses as loaded with them (ADR 0040, spec issue 339, PR M3): those
     /// `libraries` names and the ones they build on, their classes among `classes`. Never saved.
@@ -1494,23 +1488,22 @@ pub fn load(text: &str) -> Result<Model, Vec<Problem>> {
 /// couldn't be read is left at its default, such as an empty name. For a summary of a model
 /// being worked on: only a model without problems can be run.
 pub fn load_what_can_be_read(text: &str) -> (Model, Vec<Problem>) {
-    read_and_check(text, None, FORMAT_VERSION)
+    read_and_check(text, None)
 }
 
-/// Reads a file of format version `newest` or an older one, linking the libraries it uses when
-/// given where they are, with every problem in file order.
-pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>, newest: u64) -> (Model, Vec<Problem>) {
-    let (mut model, mut problems, mut broken) = read::read(text, newest);
+/// Reads a file, linking the libraries it uses when given where they are, with every problem in
+/// file order. The stages of an older one become scenarios (`from_stages`).
+pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (Model, Vec<Problem>) {
+    let (mut model, mut problems, mut broken) = read::read(text);
     model.assign_streams();
     if let Some(places) = libraries {
         problems.extend(model.read_and_link_libraries(places));
     }
     let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };
     problems.extend(check(&model, &broken));
-    if newest >= SCENARIOS_VERSION && !broken.scenarios {
+    if let Some(stages) = broken.stages.take() {
         // Checked as written first, so that each problem is where the file has it.
-        model.turn_stages_into_scenarios();
-        broken.scenarios = true;
+        model.turn_stages_into_scenarios(&stages);
         if problems.is_empty() {
             problems.extend(check(&model, &broken));
         }
@@ -1546,15 +1539,7 @@ impl Model {
     pub fn save(&self) -> String {
         let mut model = self.clone();
         model.assign_streams();
-        write::write(&model, FORMAT_VERSION)
-    }
-
-    /// The model as a file of format version 4 saves it (ADR 0043), for one [`scenario::load`]
-    /// gave or with scenarios of its own.
-    pub fn save_version_4(&self) -> String {
-        let mut model = self.clone();
-        model.assign_streams();
-        write::write(&model, SCENARIOS_VERSION)
+        write::write(&model)
     }
 
     /// Gives every instance without a stream one more than the highest stream in the model, in

@@ -14,19 +14,20 @@ cargo run --release --bin crabsim -- --model models/demo.json
 # The same with a seed and a simulated length, a time in any form crabsim reads (300s, 8h, 365d, 8:00:00)
 cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 365d
 
-# Run a model without randomness (no failures), then print its statistics and its expectations' verdicts
+# Run a model without randomness (no failures), then print its statistics; or in a scenario of the model, with its length and values, judging its expectations
 cargo run --release --bin crabsim -- --model models/demo.json --length 8:00:00 --deterministic
+cargo run --release --bin crabsim -- --model models/demo.json --scenario "With breakdowns"
 
 # Run an experiment of 5 observations, keep it in the models folder's results store, then list the runs
 cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --observations 5
 cargo run --release --bin crabsim -- runs --models my-models
 
-# Where a model stands (its stage, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and verify it
+# Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
 cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
-cargo run --release --bin crabsim -- check --models my-models line.json --stage verification
+cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
 
-# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time or on_change
+# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change or scenario
 cargo run --release --bin crabsim -- syntax --models my-models entering_mu
 
 # Why MU 4711 went where it went in run-3: the decision record, read by running its observation again

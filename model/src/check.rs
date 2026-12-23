@@ -32,7 +32,8 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     checker.routing_limits();
     checker.problems.extend(model.expectation_problems());
     checker.problems.extend(model.agreement_problems());
-    if broken.scenarios || model.uses_scenarios() {
+    // An older file's stages become scenarios once it is checked as written.
+    if broken.stages.is_none() {
         checker.problems.extend(model.scenario_form_problems());
     }
     checker.problems.extend(model.rule_problems());

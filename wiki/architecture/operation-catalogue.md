@@ -25,11 +25,11 @@ A model inside an input is the model file's text, whose schema carries the model
 | Group | Operations |
 |---|---|
 | Model files | `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `adopt_model`, `model_file_format`, `syntax` |
-| Changing a model | the change operations, one per action, each on a list (`add_instances`, `remove_instances`, `rename_instance`, `move_instances`, `change_class`, `set_instance_values`, `connect`, `disconnect`, `set_connection`, `set_model_description`, `add_classes`, `remove_classes`, `rename_class`, `set_parent`, `set_class_values`, `add_folder`, `move_to_folder`, `add_request`, `revise_request`, `withdraw_request`, `add_draft`, `set_draft`, `remove_draft`, `set_stage_settings`; a profile's `add_expectations`, `set_expectation`, `remove_expectations`; the user's `set_stream`), `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`). `edit_model`, one tool taking a batch, went with spec issue 353's PR E8 (ADR 0041) |
+| Changing a model | the change operations, one per action, each on a list (`add_instances`, `remove_instances`, `rename_instance`, `move_instances`, `change_class`, `set_instance_values`, `connect`, `disconnect`, `set_connection`, `set_model_description`, `add_classes`, `remove_classes`, `rename_class`, `set_parent`, `set_class_values`, `add_folder`, `move_to_folder`, `add_request`, `revise_request`, `withdraw_request`, `add_draft`, `set_draft`, `remove_draft`; a profile's `add_expectations`, `set_expectation`, `remove_expectations`, `add_scenario`, `set_scenario`, `remove_scenario`; the user's `set_stream`), `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`). `edit_model`, one tool taking a batch, went with spec issue 353's PR E8 (ADR 0041) |
 | Who may change it (ADR 0011, 0013) | `claim_model`, `release_model`, `get_editors`, and the user's `take_model`, `revoke_claim`, `block_agent`, `unblock_agent` |
 | History (ADR 0017) | `get_history`, `undo_model`, `redo_model` |
 | Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions` |
-| Expectations and requests (ADR 0030) | `list_figures`, `check_stage`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
+| Expectations, scenarios and requests (ADR 0030, ADR 0043) | `list_figures`, `run_scenarios`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
 | Structure | `describe_model`, `query_model`, `export_model` |
 
 Every change to a model file goes through `edit.rs`'s or `model_files.rs`'s operations, which check the caller's claim (`editing.rs`), keep the change in the history (`history.rs`) and refuse an agent anything that would change what the user agreed (`agreeing.rs`).
@@ -66,7 +66,7 @@ Nothing here touches the per-event path: a run is built from a `ModelDescription
 - `run_results`, `label_run`, `forget_run`, `STATISTICS` — `catalogue/src/results.rs`
 - the change core, `call_together` and `get_attributes` — `catalogue/src/edit.rs`; the change operations — `catalogue/src/edits.rs`; the command language — `catalogue/src/commands.rs`
 - Claims — `catalogue/src/editing.rs`; history — `catalogue/src/history.rs`; agreeing — `catalogue/src/agreeing.rs`
-- Stages and `get_status` — `catalogue/src/stages.rs`; answers — `catalogue/src/answers.rs`
+- Scenarios and `get_status` — `catalogue/src/scenarios.rs`; answers — `catalogue/src/answers.rs`
 - `describe_model`, `query_model` — `catalogue/src/graph.rs`; `export_model` — `catalogue/src/export.rs`
 - `Store`, `Store::sweep`, `query_results` — `catalogue/src/store.rs`
 - `ProcessLock`, `is_alive` — `catalogue/src/process.rs`

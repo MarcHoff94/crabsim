@@ -70,8 +70,9 @@ pub struct ModelFile {
     /// place of the one they pin. A library and a module of the model's own code can't share a
     /// name.
     pub libraries: Option<std::collections::BTreeMap<String, LibraryUse>>,
-    /// How each stage's checks run (ADR 0030), where they differ from the defaults: verification
-    /// a day after no warm-up, one deterministic observation; validation a day, ten observations.
+    /// From a file of version 3 or older, checked in stages, which become scenarios. Not written
+    /// again.
+    #[schemars(extend("deprecated" = true))]
     pub stages: Option<StagesFile>,
     /// The conditions the model is checked under (ADR 0043), in the order people see them. Each
     /// expectation names the scenarios it counts in.
@@ -214,7 +215,7 @@ pub struct ScenarioRemovalFile {
     pub removes: String,
 }
 
-/// Each stage's run settings.
+/// Each stage's run settings, in a file older than scenarios.
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StagesFile {
@@ -487,11 +488,17 @@ pub struct DraftLineFile {
     pub text: String,
     /// The scenarios it is to count in, by name, at least one: the model's or its request's own.
     pub scenarios: Option<Vec<String>>,
+    /// From before scenarios, as are `length`, `warm_up` and `observations`: only a request
+    /// answered then still has them, as its record.
+    #[schemars(extend("deprecated" = true))]
     pub stage: Option<StageFile>,
     pub assumptions: Option<String>,
     pub source: Option<String>,
+    #[schemars(extend("deprecated" = true))]
     pub length: Option<Time>,
+    #[schemars(extend("deprecated" = true))]
     pub warm_up: Option<Time>,
+    #[schemars(extend("deprecated" = true))]
     #[schemars(range(min = 1, max = 10_000))]
     pub observations: Option<u32>,
     /// The agreed expectation it replaces when the request is accepted.
@@ -558,8 +565,9 @@ pub struct ExpectationFile {
     pub text: String,
     /// The scenarios it counts in, by name, at least one, with a verdict for each.
     pub scenarios: Option<Vec<String>>,
-    /// The stage it belongs to: `verification`, the default, checked in a deterministic run, or
-    /// `validation`, checked in runs with randomness.
+    /// From an older file, as are `length`, `warm_up` and `observations`, which its scenarios
+    /// have now. Not written again.
+    #[schemars(extend("deprecated" = true))]
     pub stage: Option<StageFile>,
     /// What it takes for granted, such as "two shifts a day".
     pub assumptions: Option<String>,
@@ -575,11 +583,11 @@ pub struct ExpectationFile {
     /// From an older file: why an agent questioned it. Dropped as the line is agreed again.
     #[schemars(extend("deprecated" = true))]
     pub question: Option<String>,
-    /// How long its check runs after the warm-up, where it differs from its stage's.
+    #[schemars(extend("deprecated" = true))]
     pub length: Option<Time>,
-    /// Its check's warm-up, where it differs from its stage's.
+    #[schemars(extend("deprecated" = true))]
     pub warm_up: Option<Time>,
-    /// Its check's observations, where they differ from its stage's.
+    #[schemars(extend("deprecated" = true))]
     #[schemars(range(min = 1, max = 10_000))]
     pub observations: Option<u32>,
 }
@@ -1580,28 +1588,10 @@ pub struct DimensionsFile {
 
 /// The JSON Schema of a model file.
 pub fn schema() -> Value {
-    let mut schema = version_4_schema();
-    // What only format version 4 has stays out until files are of it (spec issue 386, S2).
-    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::FORMAT_VERSION, crate::OLDER_VERSION]);
-    let definitions = schema["$defs"].as_object_mut().expect("a schema has definitions");
-    definitions.retain(|name, _| !SCENARIO_TYPES.contains(&name.as_str()));
-    for holder in ["RequestFile", "DraftLineFile", "ExpectationFile"] {
-        definitions[holder]["properties"].as_object_mut().expect("it has fields").shift_remove("scenarios");
-    }
-    schema["properties"].as_object_mut().expect("a model file has fields").shift_remove("scenarios");
-    schema
-}
-
-/// The types above that only `scenarios` uses.
-const SCENARIO_TYPES: [&str; 8] = ["ScenarioFile", "ChangedValueFile", "ExceptFile", "ChangeableFile", "NewValueFile", "ScenarioDraftFile", "ProposedScenarioFile", "ScenarioRemovalFile"];
-
-/// The JSON Schema of a model file of format version 4, checked in scenarios (ADR 0043), and the
-/// older ones [`crate::scenario::load`] reads.
-pub fn version_4_schema() -> Value {
     let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     let mut schema = serde_json::to_value(generator.into_root_schema_for::<ModelFile>()).expect("a schema always serialises");
     tidy(&mut schema);
-    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::SCENARIOS_VERSION, crate::FORMAT_VERSION, crate::OLDER_VERSION]);
+    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::FORMAT_VERSION, crate::OLDER_VERSIONS[0], crate::OLDER_VERSIONS[1]]);
     schema
 }
 

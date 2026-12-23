@@ -2,8 +2,9 @@
 //! stopping at the first. What can't be read is left at its default, and noted in `Broken`, so the
 //! checks that follow don't report it a second time.
 
-use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, SCENARIOS_VERSION, escape};
+use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, OLDER_VERSIONS, escape};
 use crate::form::*;
+use crate::from_stages::Stages;
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
 use crabsim::{Dimensions, Position, SimTime};
@@ -38,9 +39,9 @@ pub(crate) struct Broken {
     /// A library's code modules and moves, by index, that couldn't be read.
     pub code: HashSet<usize>,
     pub moves: HashSet<usize>,
-    /// The file is checked in scenarios (ADR 0043), of a format version that has them, so its
-    /// lines must name some even if it has none.
-    pub scenarios: bool,
+    /// How the stages of a file older than scenarios (ADR 0043) are checked, until they become
+    /// scenarios.
+    pub stages: Option<Stages>,
 }
 
 /// Why an observer in the first form, `{"code": …, "when": […]}`, isn't read: the table it would
@@ -67,9 +68,8 @@ pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>
     (library, reader.problems, reader.broken)
 }
 
-/// Reads a file of format version `newest`, or an older one crabsim still reads.
-pub(crate) fn read(text: &str, newest: u64) -> (Model, Vec<Problem>, Broken) {
-    let mut reader = Reader { newest, ..Reader::default() };
+pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
+    let mut reader = Reader::default();
     let model = match serde_json::from_str::<Value>(text) {
         Ok(value) => reader.model(&value),
         Err(error) => {
@@ -156,10 +156,8 @@ fn convert_older(expectations: Vec<(crate::Expectation, Option<Older>)>, request
 struct Reader {
     problems: Vec<Problem>,
     broken: Broken,
-    /// The file is of the older format version, whose requests and expectations are converted.
+    /// The file is of format version 2, whose requests and expectations are converted.
     older: bool,
-    /// The newest format version read.
-    newest: u64,
 }
 
 /// Why a file with scenarios has no `stages`, `stage` or check settings on a line.
@@ -315,25 +313,32 @@ impl Reader {
             return Model::default();
         };
         match fields.get("format_version") {
-            None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {}", self.newest)),
-            Some(version) if version.as_u64() == Some(SCENARIOS_VERSION) && self.newest == SCENARIOS_VERSION => self.broken.scenarios = true,
+            None => {
+                self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads version {FORMAT_VERSION}"));
+                // Lines written before scenarios would each be a problem of their own.
+                let older_line = |line: &Value| line.get("scenarios").is_none();
+                if !fields.contains_key("scenarios") && (fields.contains_key("stages") || fields.get("expectations").and_then(Value::as_array).is_some_and(|lines| lines.iter().any(older_line))) {
+                    self.broken.stages = Some(Stages::default());
+                }
+            }
             Some(version) if version.as_u64() == Some(FORMAT_VERSION) => {}
-            Some(version) if version.as_u64() == Some(crate::OLDER_VERSION) => self.older = true,
+            Some(version) if version.as_u64().is_some_and(|version| OLDER_VERSIONS.contains(&version)) => {
+                self.older = version.as_u64() == Some(2);
+                self.broken.stages = Some(Stages::default());
+            }
             // Nothing else is read: every instance's successors would be a problem of its own.
             Some(version) if version.as_u64() == Some(1) => {
                 self.problem(
                     "/format_version".into(),
                     None,
-                    format!(
-                        "format version 1 isn't read any more: since version {FORMAT_VERSION}, connections are their own list beside the instances, each with `from`, `to`, its `exit` and its `entrance`, instead of each instance's `successors`. model_file_format shows the format"
-                    ),
+                    "format version 1 isn't read any more: since version 2, connections are their own list beside the instances, each with `from`, `to`, its `exit` and its `entrance`, instead of each instance's `successors`. model_file_format shows the format".to_string(),
                 );
                 return Model::default();
             }
             Some(version) => self.problem(
                 "/format_version".into(),
                 None,
-                format!("format version {version} isn't supported: this crabsim reads version {0}, and {1}, which it saves as {0}", self.newest, if self.newest == FORMAT_VERSION { "version 2" } else { "versions 2 and 3" }),
+                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}, and versions 2 and 3, which it saves as {FORMAT_VERSION}"),
             ),
         }
         let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
@@ -390,7 +395,7 @@ impl Reader {
         let mut scenarios = Vec::new();
         match fields.get("scenarios") {
             None => {}
-            Some(_) if !self.broken.scenarios => self.no_scenarios_yet("", None),
+            Some(_) if self.broken.stages.is_some() => self.no_scenarios("", None),
             Some(Value::Array(list)) => {
                 for (index, value) in list.iter().enumerate() {
                     scenarios.push(self.scenario(value, &format!("/scenarios/{index}"), &SCENARIO[..6]).unwrap_or_default());
@@ -398,31 +403,33 @@ impl Reader {
             }
             Some(_) => self.problem("/scenarios".into(), None, "`scenarios` should be a list"),
         }
-        let mut stages = crate::Stages::default();
-        if self.broken.scenarios && fields.contains_key("stages") {
-            self.problem("/stages".into(), None, format!("there are no `stages` {NO_STAGE}"));
-        } else if let Some(value) = fields.get("stages")
-            && let Some(fields) = self.object(value, "/stages", None, "`stages`", &STAGES) {
-                for stage in [crate::CheckStage::Verification, crate::CheckStage::Validation] {
-                    if let Some(value) = fields.get(stage.name()) {
-                        let pointer = format!("/stages/{}", stage.name());
+        match (fields.get("stages"), self.broken.stages) {
+            (None, _) => {}
+            (Some(_), None) => self.problem("/stages".into(), None, format!("there are no `stages` {NO_STAGE}")),
+            (Some(value), Some(mut stages)) => {
+                if let Some(fields) = self.object(value, "/stages", None, "`stages`", &STAGES) {
+                    for (stage, run) in STAGES.into_iter().zip([&mut stages.verification, &mut stages.validation]) {
+                        let Some(value) = fields.get(stage) else { continue };
+                        let pointer = format!("/stages/{stage}");
                         if let Some(settings) = self.object(value, &pointer, None, "a stage's settings", &RUN_SETTINGS) {
-                            *stages.of_mut(stage) = self.run_settings(settings, &pointer, None);
+                            *run = self.run_settings(settings, &pointer, None);
+                            self.run_problems(run, &pointer, None);
                         }
                     }
                 }
+                self.broken.stages = Some(stages);
             }
+        }
         let (libraries, version_choices) = match fields.get("libraries") {
             None => Default::default(),
             Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, stages, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
+        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
     }
 
     /// Notes that a file of this version has no `scenarios`, given at `pointer`.
-    fn no_scenarios_yet(&mut self, pointer: &str, name: Option<&str>) {
-        let message = if self.newest >= SCENARIOS_VERSION { "`scenarios` came with format version 4, and this file says it is an older one" } else { "unknown field `scenarios`" };
-        self.problem(format!("{pointer}/scenarios"), name, message);
+    fn no_scenarios(&mut self, pointer: &str, name: Option<&str>) {
+        self.problem(format!("{pointer}/scenarios"), name, "`scenarios` came with format version 4, and this file says it is an older one");
     }
 
     /// One scenario (ADR 0043), with the fields in `known`. A row that can't be read is left out,
@@ -508,8 +515,8 @@ impl Reader {
 
     /// The scenarios a line names, in a file that has them.
     fn scenarios_named(&mut self, fields: &Map<String, Value>, pointer: &str, name: Option<&str>) -> Vec<String> {
-        if fields.contains_key("scenarios") && !self.broken.scenarios {
-            self.no_scenarios_yet(pointer, name);
+        if fields.contains_key("scenarios") && self.broken.stages.is_some() {
+            self.no_scenarios(pointer, name);
             return Vec::new();
         }
         self.names(fields, "scenarios", pointer, name).unwrap_or_default()
@@ -529,6 +536,12 @@ impl Reader {
         let scenario = self.scenario(value, pointer, &SCENARIO)?;
         let replaces = value.get("replaces").and_then(|value| self.text(value, &format!("{pointer}/replaces"), name));
         Some(crate::ScenarioDraft { scenario: Some(scenario), replaces })
+    }
+
+    /// What is wrong with how a stage or a line of one was checked, a file with scenarios having
+    /// neither once it is read.
+    fn run_problems(&mut self, run: &crate::RunSettings, pointer: &str, name: Option<&str>) {
+        crate::agree::run_problems(run, &mut |at, message| self.problem(format!("{pointer}{at}"), name, message));
     }
 
     /// How a check runs: its length, warm-up and observations, each optional.
@@ -570,7 +583,7 @@ impl Reader {
         }
         match fields.get("scenarios") {
             None => {}
-            Some(_) if !self.broken.scenarios => self.no_scenarios_yet(&pointer, name),
+            Some(_) if self.broken.stages.is_some() => self.no_scenarios(&pointer, name),
             Some(Value::Array(scenarios)) => {
                 for (place, value) in scenarios.iter().enumerate() {
                     request.scenarios.extend(self.scenario_draft(&format!("{pointer}/scenarios/{place}"), value, name));
@@ -623,7 +636,7 @@ impl Reader {
                     self.problem(
                         format!("{pointer}/{key}"),
                         name,
-                        format!("a request has no `{key}` since format version {FORMAT_VERSION}: it holds its `drafts`, which the user accepts with it, and its `state` says whether the user did"),
+                        format!("a request has no `{key}` since format version 3: it holds its `drafts`, which the user accepts with it, and its `state` says whether the user did"),
                     );
                 }
             }
@@ -906,7 +919,7 @@ impl Reader {
                     self.problem(
                         format!("{pointer}/{key}"),
                         id.as_deref(),
-                        format!("an expectation has no `{key}` since format version {FORMAT_VERSION}: the expectations are what's agreed, an agent proposes lines as a request's `drafts`, and proposes a change to an agreed line as a request saying why"),
+                        format!("an expectation has no `{key}` since format version 3: the expectations are what's agreed, an agent proposes lines as a request's `drafts`, and proposes a change to an agreed line as a request saying why"),
                     );
                 }
             }
@@ -944,19 +957,23 @@ impl Reader {
         line.scenarios = self.scenarios_named(fields, pointer, id.as_deref());
         line.assumptions = fields.get("assumptions").and_then(|value| self.text(value, &format!("{pointer}/assumptions"), id.as_deref()));
         line.source = fields.get("source").and_then(|value| self.text(value, &format!("{pointer}/source"), id.as_deref()));
-        if self.broken.scenarios && !record {
+        if self.broken.stages.is_none() && !record {
             for key in ["stage", "length", "warm_up", "observations"].into_iter().filter(|key| fields.contains_key(*key)) {
                 self.problem(format!("{pointer}/{key}"), id.as_deref(), format!("a line has no `{key}` {NO_STAGE}"));
             }
             return line;
         }
-        if let Some(value) = fields.get("stage") {
-            match value.as_str().and_then(crate::CheckStage::named) {
-                Some(stage) => line.stage = stage,
-                None => self.problem(format!("{pointer}/stage"), id.as_deref(), "`stage` is `verification` or `validation`"),
-            }
+        let mut in_stage = crate::InStage::default();
+        match fields.get("stage").map(Value::as_str) {
+            None | Some(Some("verification")) => {}
+            Some(Some("validation")) => in_stage.validation = true,
+            Some(_) => self.problem(format!("{pointer}/stage"), id.as_deref(), "`stage` is `verification` or `validation`"),
         }
-        line.run = self.run_settings(fields, pointer, id.as_deref());
+        in_stage.run = self.run_settings(fields, pointer, id.as_deref());
+        if !record {
+            self.run_problems(&in_stage.run, pointer, id.as_deref());
+        }
+        line.in_stage = Some(in_stage).filter(|in_stage| *in_stage != crate::InStage::default());
         line
     }
 

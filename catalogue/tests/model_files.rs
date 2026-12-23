@@ -183,7 +183,7 @@ fn the_format_covers_every_attribute_state_and_statistic() {
         ("conveyors", &["path", "helix", "accumulating", "booking point", "CrossConveyor", "switch_time", "exits", "from_side"][..]),
         ("mu_classes", &["booking_point", "mu_values", "work_plan", "detour", "by_destination"][..]),
         ("rules", &["when", "otherwise", "among those free", "and wait", "process_time", "default"][..]),
-        ("expectations", &["entering_mu", "±", "requests", "drafts", "stages", "validation"][..]),
+        ("expectations", &["entering_mu", "±", "requests", "drafts", "scenarios", "run_scenarios"][..]),
         ("code", &["on_entry", "on_exit", "asked_on_entry", "before_init", "booking_point"][..]),
     ] {
         let text = topic(name);
@@ -301,7 +301,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("query_results", json!({ "sql": "SELECT 1" })),
         ("list_figures", json!({})),
         ("syntax", json!({ "kind": "time" })),
-        ("check_stage", json!({ "path": "line.json" })),
+        ("run_scenarios", json!({ "path": "line.json" })),
         ("get_status", json!({ "path": "line.json" })),
         ("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })),
         ("wait_for_answer", json!({ "path": "line.json" })),
@@ -335,7 +335,9 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("add_draft", json!({ "path": "line.json", "request": "r1", "draft": {} })),
         ("set_draft", json!({ "path": "line.json", "request": "r1", "id": "d1", "draft": {} })),
         ("remove_draft", json!({ "path": "line.json", "request": "r1", "id": "d1" })),
-        ("set_stage_settings", json!({ "path": "line.json", "stage": "verification" })),
+        ("add_scenario", json!({ "path": "line.json", "name": "Slow" })),
+        ("set_scenario", json!({ "path": "line.json", "name": "Slow" })),
+        ("remove_scenario", json!({ "path": "line.json", "name": "Slow" })),
         ("add_expectations", json!({ "path": "line.json" })),
         ("set_expectation", json!({ "path": "line.json", "id": "e1" })),
         ("remove_expectations", json!({ "path": "line.json", "ids": [] })),
@@ -585,7 +587,7 @@ fn every_operation_on(path: &str) -> Vec<(&'static str, Value)> {
         ("copy_model", json!({ "from": path, "to": "copy.json" })),
         ("copy_model", json!({ "from": "small.json", "to": path })),
         ("delete_model", json!({ "path": path })),
-        ("check_stage", json!({ "path": path })),
+        ("run_scenarios", json!({ "path": path })),
         ("get_status", json!({ "path": path })),
     ]
 }

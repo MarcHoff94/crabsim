@@ -322,7 +322,7 @@ pub fn long_line() -> String {
 pub fn call(catalogue: &Catalogue, name: &str, input: Value) -> Result<Value, OperationError> {
     match name {
         "edit_model" => edit(catalogue, input),
-        "start_run" | "check_stage" if !catalogue.source().is_user() && input["quick"] != json!(true) => {
+        "start_run" | "run_scenarios" if !catalogue.source().is_user() && input["quick"] != json!(true) => {
             let path = input.get("model").or_else(|| input.get("path")).cloned().unwrap_or_default();
             let _ = catalogue.call("validate_model", json!({ "path": path }));
             catalogue.call(name, input)
@@ -391,7 +391,21 @@ fn together(catalogue: &Catalogue, input: Value) -> Result<Value, OperationError
 
 /// The change operation making edit_model's `change`, and its input but for `path`, as the
 /// catalogue reads a recorded one (`recorded_call`).
+/// A new line that names no scenario counts in the one a new model has without breakdowns, which
+/// most tests mean.
 pub fn as_operation(change: &Value) -> Result<(&'static str, Map<String, Value>), OperationError> {
+    let mut change = change.clone();
+    let counted = |line: &mut Value| {
+        if line.get("text").is_some() && ["scenarios", "replaces", "removes"].iter().all(|field| line.get(field).is_none()) {
+            line["scenarios"] = json!(["Without breakdowns"]);
+        }
+    };
+    match change["change"].as_str() {
+        Some("add_expectation" | "add_draft") => counted(&mut change),
+        Some("add_request") => change["drafts"].as_array_mut().into_iter().flatten().for_each(counted),
+        _ => {}
+    }
+    let change = &change;
     let (name, call) = crabsim_catalogue::recorded_call(change).ok_or_else(|| OperationError::invalid_input(format!("no change operation makes `{}`", change["change"])))?;
     let Value::Object(mut call) = call else { unreachable!("a call's input is an object") };
     call.remove("path");

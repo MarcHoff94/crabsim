@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Source every 10 s into a Press of 8 s, then Out: about 360 an hour, agreed as at least 300.
-const LINE: &str = r#"{"format_version":3,"instances":[
+const LINE: &str = r#"{"format_version":4,"instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},
   {"name":"Press","class":"Station","position":{"x":3,"y":0},"attributes":{"process_time":"8"}},
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
   {"from":"In","to":"Press","exit":1,"entrance":1},
   {"from":"Press","to":"Out","exit":1,"entrance":1}],
-  "expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","stage":"validation"}]}"#;
+  "expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["A shift"]}],
+  "scenarios":[{"name":"A shift","length":"4h","observations":3}]}"#;
 
 struct Folder(PathBuf);
 
@@ -37,14 +38,15 @@ impl Drop for Folder {
     }
 }
 
-/// A run on its own, then an experiment of the line and two variants, its Press slower.
+/// A run on its own, then an experiment of the line and two variants, its Press slower, both in
+/// a scenario, whose expectations they judge.
 fn runs(workspace: &Workspace) -> String {
     let catalogue = workspace.catalogue().unwrap();
-    catalogue.call("start_run", json!({ "model": "line.json", "length": "4h", "observations": 3, "label": "alone" })).unwrap();
+    catalogue.call("start_run", json!({ "model": "line.json", "scenario": "A shift", "label": "alone" })).unwrap();
     let started = catalogue
         .call(
             "start_run",
-            json!({ "model": "line.json", "length": "4h", "observations": 3, "label": "press", "variants": [
+            json!({ "model": "line.json", "scenario": "A shift", "label": "press", "variants": [
                 { "label": "9 s", "commands": "set Press.process_time 9" },
                 { "label": "13 s", "commands": "set Press.process_time 13" }
             ] }),
@@ -85,7 +87,7 @@ fn the_runs_list_groups_an_experiments_variants_under_it_newest_first() {
     let experiment = runs(&workspace);
 
     let rows = workspace.runs().unwrap();
-    // The check opening the model ran is a stage's, not listed; the experiment is newest.
+    // The check opening the model ran is a check's, not listed; the experiment is newest.
     assert_eq!(rows.len(), 2, "{rows:#?}");
     let (newest, alone) = (&rows[0], &rows[1]);
     assert_eq!(newest.id, experiment);
@@ -254,13 +256,13 @@ fn another_model_opening_closes_what_shows_unless_it_is_that_models_or_every_mod
     }
 }
 
-/// Issue 383: the tab said "No runs of this model yet" after Validate had named run-1 and run-2.
+/// Issue 383: the tab said "No runs of this model yet" after a check had named run-1 and run-2.
 #[test]
 fn an_empty_list_says_that_checks_are_not_in_it() {
     let mut runs = Runs { rows: Some(Ok(Vec::new())), ..Runs::default() };
-    assert!(runs.why_empty(Some("line.json")).contains("Verify and Validate aren't listed here"));
+    assert!(runs.why_empty(Some("line.json")).contains("that check a scenario aren't listed here"));
     runs.all_models = true;
-    assert!(runs.why_empty(Some("line.json")).contains("Verify and Validate aren't listed here"));
+    assert!(runs.why_empty(Some("line.json")).contains("that check a scenario aren't listed here"));
     runs.search = "press".to_string();
     assert_eq!(runs.why_empty(Some("line.json")), "No runs found.");
 }

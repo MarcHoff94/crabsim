@@ -57,7 +57,7 @@ impl Place {
 #[test]
 fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
     let place = Place::new("edits-every");
-    let given: Vec<String> = ["add_expectations", "set_expectation", "remove_expectations"].map(String::from).to_vec();
+    let given: Vec<String> = ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"].map(String::from).to_vec();
     place.agent.give_operations(&given);
     let path = json!("line.json");
     // In order, each with whether it leaves the model valid: a Buffer's capacity of "many" is a
@@ -81,13 +81,15 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("rename_class", json!({ "path": path, "name": "Cells/Lathe", "to": "Cells/Big lathe" }), true),
         ("move_to_folder", json!({ "path": path, "names": ["Cells/Big lathe"], "folder": "" }), true),
         ("remove_classes", json!({ "path": path, "names": ["Cells", "Big lathe"], "delete_dependents": true }), true),
-        ("set_stage_settings", json!({ "path": path, "stage": "verification", "length": "1d" }), true),
-        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), true),
+        ("add_scenario", json!({ "path": path, "name": "Slow" }), true),
+        ("set_scenario", json!({ "path": path, "name": "Slow", "length": "2d" }), true),
+        ("remove_scenario", json!({ "path": path, "name": "Slow" }), true),
+        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), true),
         ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), true),
-        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h" }] }), true),
+        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("revise_request", json!({ "path": path, "id": "r1", "reason": "a faster line, soon" }), true),
-        ("add_draft", json!({ "path": path, "request": "r1", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h" } }), true),
+        ("add_draft", json!({ "path": path, "request": "r1", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h", "scenarios": ["Without breakdowns"] } }), true),
         ("set_draft", json!({ "path": path, "request": "r1", "id": "d2", "draft": { "text": "Out.throughput_per_hour since start >= 3/h" } }), true),
         ("remove_draft", json!({ "path": path, "request": "r1", "id": "d2" }), true),
         ("withdraw_request", json!({ "path": path, "id": "r1" }), true),
@@ -262,7 +264,7 @@ fn copying_a_librarys_class_names_the_classes_it_also_copied() {
 #[test]
 fn the_expectations_operations_are_an_agents_only_when_given() {
     let place = Place::new("edits-given");
-    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h" }] });
+    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["With breakdowns"] }] });
     let refused = place.agent.call("add_expectations", input.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
     assert!(refused.message.contains("add_request"), "the refusal shows the request instead: {refused}");

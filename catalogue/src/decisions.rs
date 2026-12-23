@@ -31,7 +31,7 @@ pub struct GetDecisions;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetDecisionsInput {
-    /// The run, such as `run-3`: an experiment or a stage's check.
+    /// The run, such as `run-3`: an experiment or a scenario's check.
     pub run: String,
     /// Which of its observations, from 1: 1 if left out.
     pub observation: Option<u32>,

@@ -17,7 +17,8 @@ Parsed by `clap` in `cli/src/main.rs`. Without a subcommand it runs one model fi
 | `--model <FILE>` | required | A model file to run. An invalid one prints every problem and runs nothing |
 | `--seed <N>` | `0` | Seed for the run's random numbers. The same seed gives the same results |
 | `--length <TIME>` | `1d` | Simulated length, as any time crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` (seconds), `1:30`, `8:00:00`, `30d 12:00:00`. Anything else is refused |
-| `--deterministic` | off | Runs without randomness, for verification: no object fails (ADR 0030) |
+| `--deterministic` | off | Runs without randomness: no object fails (ADR 0030) |
+| `--scenario` | none | Runs in a scenario of the model, with its length, warm-up and changed values, and judges the expectations that count there (ADR 0043) |
 | `--code-log <FILE>` | none | Writes the lines the model's code logs to this file |
 
 Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--models <FOLDER>`; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.

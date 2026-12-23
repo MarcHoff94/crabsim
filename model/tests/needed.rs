@@ -160,7 +160,7 @@ fn a_needed_line_is_not_met_with_more_stations_than_needed_and_bounds_say_so() {
     let [judgement] = &judged(&text)[..] else { panic!() };
     assert_eq!(judgement.verdict, Verdict::NotMet);
     assert!(judgement.advice.as_deref().unwrap().contains("Weld has 2 Stations, 1 needed: 48/h × 45s mean ÷ capacity 1 = 0.6, so 1"), "{judgement:?}");
-    let bounds = load(&text).unwrap().expectation_bounds();
+    let bounds = load(&text).unwrap().scenario_bounds("Without breakdowns");
     assert!(bounds.iter().any(|bound| bound.message.contains("it can't be met: Weld has 2, 1 needed")), "{bounds:?}");
 }
 

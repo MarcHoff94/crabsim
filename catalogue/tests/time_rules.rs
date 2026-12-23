@@ -79,7 +79,8 @@ fn a_limit_on_which_mus_an_object_takes_is_judged_with_the_first_mu_that_broke_i
     let refused = setup.error("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "bad", "text": "Mill.step always in Nowhere" }] }));
     assert!(refused.problems.iter().any(|problem| problem.pointer == "/expectations/3/text" && problem.message.contains("`Nowhere` isn't")), "{refused:?}");
 
-    let run = setup.start(json!({ "model": "line.json", "length": "1:00:00", "deterministic": true }));
+    setup.ok("set_scenario", json!({ "path": "line.json", "name": "Without breakdowns", "length": "1:00:00" }));
+    let run = setup.start(json!({ "model": "line.json", "scenario": "Without breakdowns" }));
     setup.finished(&run);
     let results = setup.ok("run_results", json!({ "run": run }));
     let expectation = |id: &str| results["expectations"].as_array().unwrap().iter().find(|found| found["id"] == id).unwrap().clone();
@@ -99,7 +100,8 @@ fn a_limit_on_which_mus_an_object_takes_is_judged_with_the_first_mu_that_broke_i
 
     // Without the totes, each limit of frames is met.
     setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "remove_instance", "name": "Totes" }, { "change": "remove_expectation", "id": "no-crates" }] }));
-    let run = setup.start(json!({ "model": "line.json", "length": "1:00:00", "observations": 3 }));
+    setup.ok("set_scenario", json!({ "path": "line.json", "name": "Without breakdowns", "observations": 3 }));
+    let run = setup.start(json!({ "model": "line.json", "scenario": "Without breakdowns" }));
     setup.finished(&run);
     let results = setup.ok("run_results", json!({ "run": run }));
     for expectation in results["expectations"].as_array().unwrap() {
@@ -112,7 +114,7 @@ fn a_store_of_the_ninth_version_gains_the_violations_class_and_step() {
     let setup = Setup::new("violations-upgrade");
     setup.ok("write_model", json!({ "path": "line.json", "text": line() }));
     setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "frames-only", "text": "Mill.class always in Frame" }] }));
-    let run = setup.start(json!({ "model": "line.json", "length": "1:00:00", "deterministic": true }));
+    let run = setup.start(json!({ "model": "line.json", "scenario": "Without breakdowns" }));
     setup.finished(&run);
     let folder = setup.folder.join("");
     drop(setup.catalogue);
@@ -122,7 +124,7 @@ fn a_store_of_the_ninth_version_gains_the_violations_class_and_step() {
     }
     let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder, crabsim_catalogue::Source::Cli)).unwrap();
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 16);
+    assert_eq!(version["rows"][0][0], 17);
     // The older run's violation has no class or step, and is still judged.
     let results = catalogue.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!(results["expectations"][0]["verdict"], "not_met");

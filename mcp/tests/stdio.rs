@@ -178,13 +178,13 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 75, "{listed}");
+    assert_eq!(tools.len(), 74, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
-    for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations"] {
+    for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"] {
         assert!(!tools.iter().any(|tool| tool["name"] == given_by_a_profile), "{given_by_a_profile} only where a profile names it");
     }
     for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop"] {
@@ -291,7 +291,7 @@ fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
     user.call("write_model", json!({ "path": "line.json", "text": SMALL.replace(r#""format_version":2"#, r#""format_version":3"#) })).unwrap();
     let mut server = Server::start(&models);
     server.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line does", "doing": "proposing" }));
-    let proposed = server.call("add_request", json!({ "path": "line.json", "words": "keep it busy", "drafts": [{ "id": "busy", "text": "Work.working_share since start >= 70%" }] }));
+    let proposed = server.call("add_request", json!({ "path": "line.json", "words": "keep it busy", "drafts": [{ "id": "busy", "text": "Work.working_share since start >= 70%", "scenarios": ["Without breakdowns"] }] }));
     assert!(proposed.get("isError").is_none_or(|error| error == &json!(false)), "{proposed}");
     // The wait, which the client gives up on, as Claude Code does when its user presses Esc.
     let id = server.next_id;
@@ -329,10 +329,10 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 78, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 77, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
-    let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%" }] }));
+    let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
     assert!(added.get("isError").is_none_or(|error| error == &json!(false)), "{added}");
     let model: Value = serde_json::from_str(&std::fs::read_to_string(models.0.join("small.json")).unwrap()).unwrap();
     assert_eq!(model["expectations"][0]["id"], "busy", "agreed at once: {model}");
@@ -357,7 +357,7 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
 /// edit_model, which both loaded, is gone (spec issue 353, PR E8), so it counts nothing now.
 const CHAT_2_LOADED: [&str; 10] = ["edit_model", "syntax", "start_run", "query_results", "query_model", "get_status", "get_attributes", "find_bottleneck", "delete_model", "claim_model"];
 const CHAT_3_LOADED: [&str; 12] =
-    ["get_status", "describe_model", "syntax", "list_figures", "edit_model", "find_bottleneck", "run_results", "get_attributes", "claim_model", "release_model", "check_stage", "run_status"];
+    ["get_status", "describe_model", "syntax", "list_figures", "edit_model", "find_bottleneck", "run_results", "get_attributes", "claim_model", "release_model", "run_scenarios", "run_status"];
 
 /// What a model sees of a tool: its name, description and input schema, in bytes. Output schemas
 /// aren't shown to it: the Messages API has no field for them.
@@ -415,7 +415,8 @@ fn the_tool_lists_size() {
 /// to 85,031, variants' `changes` leaving the schema. Libraries' export and import (spec issue
 /// 339, PR A3) took it to 86,220, measured with `list_libraries` switched on as #339 says: 200
 /// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
-/// 1,000. Raise them only on purpose, saying why in the handoff.
+/// 1,000. Scenarios (spec issue 386, S2) went 1,500 over and were paid for by trimming
+/// descriptions. Raise them only on purpose, saying why in the handoff.
 const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 

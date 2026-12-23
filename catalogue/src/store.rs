@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 16;
+const TABLES_VERSION: i64 = 17;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -52,7 +52,10 @@ CREATE TABLE IF NOT EXISTS runs (
     expectations TEXT,
     experiment TEXT,
     variant TEXT,
-    quick INTEGER NOT NULL DEFAULT 0
+    quick INTEGER NOT NULL DEFAULT 0,
+    scenario TEXT,
+    scenario_text TEXT,
+    base_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS observations (
     run TEXT NOT NULL,
@@ -266,6 +269,15 @@ impl Store {
                 transaction.execute_batch("ALTER TABLE runs ADD COLUMN quick INTEGER NOT NULL DEFAULT 0")?;
             }
         }
+        // Versions before 17 had stages rather than scenarios (ADR 0043): their checks keep `stage`.
+        if (1..=16).contains(&version) {
+            for column in ["scenario", "scenario_text", "base_hash"] {
+                let has: bool = transaction.query_row("SELECT count(*) FROM pragma_table_info('runs') WHERE name = ?1", [column], |row| row.get(0))?;
+                if !has {
+                    transaction.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {column} TEXT"))?;
+                }
+            }
+        }
         transaction.pragma_update(None, "user_version", TABLES_VERSION)?;
         transaction.commit()?;
         Ok(Store { connection, path })
@@ -421,7 +433,7 @@ pub struct QueryResultsOutput {
 
 impl Operation for QueryResults {
     const NAME: &'static str = "query_results";
-    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, which holds every run's settings and results, by agents and people alike. Use it to compare runs or models side by side, or ask anything run_results doesn't. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, stage, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the models folder's .crabsim/results-tables.md, whose full path the MCP instructions give and a refused query names; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
+    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, which holds every run's settings and results, by agents and people alike. Use it to compare runs or models side by side, or ask anything run_results doesn't. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, scenario, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the models folder's .crabsim/results-tables.md, whose full path the MCP instructions give and a refused query names; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = QueryResultsInput;
     type Output = QueryResultsOutput;

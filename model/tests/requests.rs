@@ -2,7 +2,7 @@
 //! checked, saved canonical, judged as drafts, and older files converted as they are read.
 
 use crabsim::SimTime;
-use crabsim_model::{load, Answer, CheckStage, Draft, LinePlace, RequestState};
+use crabsim_model::{load, Answer, Draft, LinePlace, RequestState};
 use serde_json::{json, Value};
 
 /// Source every 10 s, Press A 8 s, Buffer, Press B 12 s, Drain, with `expectations`, `requests`
@@ -83,11 +83,18 @@ fn requests_with_their_origin_drafts_and_thread_are_read_and_saved_canonical() {
         [("busy", LinePlace::Agreed(0)), ("full", LinePlace::Agreed(1)), ("fuller", LinePlace::Draft { request: 1, draft: 0 }), ("rate", LinePlace::Draft { request: 1, draft: 2 })]
     );
     assert_eq!(model.line_pointer(3), "/requests/1/drafts/2");
-    // A draft's settings come from it, its stage and the defaults, as an agreed line's do.
+    // A waiting draft counts in a scenario with the settings it was to be checked with, as an
+    // agreed line does.
+    let of = |index: usize| {
+        let name = &model.line(index).scenarios[0];
+        let run = model.in_scenario(name).unwrap().unwrap();
+        assert!(run.lines.contains(&index));
+        run.settings
+    };
     let day = SimTime::from_secs(86_400);
-    assert_eq!(model.settings_of(1), crabsim_model::Settings { length: SimTime::from_secs(8 * 3600), warm_up: SimTime::ZERO, observations: 1 });
-    assert_eq!(model.settings_of(3), crabsim_model::Settings { length: SimTime::from_secs(30 * 86_400), warm_up: day, observations: 30 });
-    assert_eq!(model.checks_of(CheckStage::Verification).values().flatten().copied().collect::<Vec<_>>(), [1, 0, 2], "drafts judged too, grouped by settings, the 8-hour group first");
+    assert_eq!(of(1), crabsim_model::Settings { length: SimTime::from_secs(8 * 3600), warm_up: SimTime::ZERO, observations: 1 });
+    assert_eq!(of(3), crabsim_model::Settings { length: SimTime::from_secs(30 * 86_400), warm_up: day, observations: 30 });
+    assert_eq!(model.lines_in("Without breakdowns"), [0, 2], "drafts judged too");
     let saved = model.save();
     assert_eq!(load(&saved).unwrap(), model);
     assert_eq!(load(&saved).unwrap().save(), saved);
@@ -192,10 +199,10 @@ fn a_draft_is_warned_of_where_it_is_and_contradicts_only_what_its_request_leaves
         Value::Null,
     );
     let model = load(&text).unwrap();
-    let warnings: Vec<String> = model.expectation_bounds().iter().map(|warning| format!("{}: {}", warning.pointer, warning.message)).collect();
-    assert!(warnings.iter().any(|warning| warning.starts_with("/requests/0/drafts/1/text: it can't be met: a share is at most 100%")), "{warnings:#?}");
+    let warnings: Vec<String> = model.scenario_bounds("Without breakdowns").iter().map(|warning| format!("{}: {}", warning.pointer, warning.message)).collect();
+    assert!(warnings.iter().any(|warning| warning.starts_with("/requests/0/drafts/1/text: in \"Without breakdowns\", it can't be met: a share is at most 100%")), "{warnings:#?}");
     assert!(!warnings.iter().any(|warning| warning.starts_with("/requests/0/drafts/0")), "it replaces busy, so doesn't contradict it: {warnings:#?}");
-    assert!(warnings.iter().any(|warning| warning.starts_with("/requests/1/drafts/0/text: it contradicts busy")), "r2 leaves busy: {warnings:#?}");
+    assert!(warnings.iter().any(|warning| warning.starts_with("/requests/1/drafts/0/text: in \"Without breakdowns\", it contradicts busy")), "r2 leaves busy: {warnings:#?}");
 }
 
 #[test]
@@ -227,7 +234,7 @@ fn an_older_file_is_read_as_requests_with_drafts_and_saved_in_the_new_form() {
     assert_eq!((r3.words.as_deref(), r3.reason.as_deref()), (None, Some(crabsim_model::CONVERTED_REASON)), "the agent's own");
     assert_eq!(r3.lines().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["rate"], "a proposed line no request lists");
     let saved = model.save();
-    assert!(saved.contains("\"format_version\": 3"), "{saved}");
+    assert!(saved.contains("\"format_version\": 4"), "{saved}");
     for gone in ["\"accepted\": true", "\"questioned\"", "\"question\"", "\"built\"", "\"proposed\""] {
         assert!(!saved.contains(gone), "{gone} in {saved}");
     }

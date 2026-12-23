@@ -58,9 +58,9 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
         .unwrap();
     let seen = status(&agent);
     let drafts = &seen["requests"][0]["drafts"];
-    let why = drafts[0]["cannot_be_met"].as_str().expect("a bound");
+    let why = drafts[0]["scenarios"][0]["cannot_be_met"].as_str().expect("a bound");
     assert!(why.contains("In (an MU every 10s)") && why.contains("360/h"), "{why}");
-    assert!(drafts[1].get("cannot_be_met").is_none(), "{seen:#}");
+    assert!(drafts[1]["scenarios"][0].get("cannot_be_met").is_none(), "{seen:#}");
     let next = seen["next"].as_str().unwrap();
     assert!(next.starts_with("crabsim works out that fast, drafted in r1, can't be met as the model is") && next.ends_with("revise it (set_draft; syntax gives the form of a line) before the user answers"), "{seen:#}");
     assert!(status(&user)["next"].as_str().unwrap().ends_with("ask for changes, decline it, or change the model"), "{:#}", status(&user));
@@ -75,7 +75,7 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     // Accepted anyway, the agent is to propose replacing it.
     user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();
     let seen = status(&agent);
-    assert_eq!(expectation(&seen, "fast")["cannot_be_met"].as_str(), Some(why));
+    assert_eq!(expectation(&seen, "fast")["scenarios"][0]["cannot_be_met"].as_str(), Some(why));
     let next = seen["next"].as_str().unwrap().to_string();
     assert!(next.contains("change the model, or propose a request whose drafts replace or remove it, giving your reason"), "{next}");
     assert!(status(&user)["next"].as_str().unwrap().ends_with("change the model, or change or remove it"), "{:#}", status(&user));
@@ -89,7 +89,7 @@ fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do()
     assert!(next.starts_with("validate the model"), "an agent validates before it checks (spec issue 353, PR E5): {next}");
     agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
     let next = status(&agent)["next"].as_str().unwrap().to_string();
-    assert!(next.starts_with("check the verification stage"), "{next}");
+    assert!(next.starts_with("run \"Without breakdowns\": run_scenarios"), "{next}");
 }
 
 #[test]
@@ -102,11 +102,11 @@ fn a_reference_figure_is_met_once_its_interval_lies_within_its_tolerance() {
     // MUs a day rather than 8640.
     model["instances"][1]["attributes"]["failures"] = json!([{ "name": "Wear", "availability": 0.95, "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } }]);
     let (_folder, user) = open("bounds-reference", &model);
-    let checked = user.call("check_stage", json!({ "path": "line.json", "stage": "validation", "wait": 60, "full": true })).unwrap();
+    let checked = user.call("run_scenarios", json!({ "path": "line.json", "names": ["With breakdowns"], "wait": 60, "full": true })).unwrap();
     assert_eq!(expectation(&checked["status"], "measured")["verdict"], "met", "{checked:#}");
     assert_eq!(expectation(&checked["status"], "measured")["source"], "MES, October");
     assert_eq!(expectation(&checked["status"], "too-tight")["verdict"], "not_met", "{checked:#}");
-    let run = checked["runs"][0].as_str().unwrap();
+    let run = checked["runs"][0]["run"].as_str().unwrap();
     let results = user.call("run_results", json!({ "run": run })).unwrap();
     let measured = results["expectations"].as_array().unwrap().iter().find(|result| result["id"] == "measured").unwrap();
     assert_eq!((measured["value"].clone(), measured["tolerance"].clone(), measured["band"].clone()), (json!("8200"), json!("3%"), json!(["7954", "8446"])), "{measured:#}");

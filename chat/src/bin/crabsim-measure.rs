@@ -1,5 +1,5 @@
 //! What crabsim's operations sent the agent in recorded chat sessions (issue 58): each operation's
-//! calls, bytes and largest answer, and get_status's and check_stage's statuses replayed folded,
+//! calls, bytes and largest answer, and get_status's and run_scenarios' statuses replayed folded,
 //! and folded with a cache of the status before.
 //!
 //! `cargo run -p crabsim-chat --bin crabsim-measure -- chat.acp [more.acp ...]`

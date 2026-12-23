@@ -259,6 +259,16 @@ pub struct RunResultsOutput {
     pub observations: u32,
     /// A run without randomness, no object failing (ADR 0030).
     pub deterministic: bool,
+    /// The scenario it ran (ADR 0043), by its name then: `model_hash` is of the model with the
+    /// scenario's values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
+    /// The scenario as it was: how it ran and its changed values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario_as_run: Option<serde_json::Value>,
+    /// For a check from before scenarios, its stage: verification or validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// A quick run, of a model not validated since its last change (start_run's `quick`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
@@ -292,8 +302,9 @@ pub struct RunResultsOutput {
     /// blocked and idle shares as evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bottleneck: Option<crate::bottleneck::Likely>,
-    /// The verdict on each of the model's expectations, judged on the observations that ran to
-    /// their end, in the model's order. Left out for a model without any.
+    /// The verdict on each expectation counting in the run's scenario, judged on the
+    /// observations that ran to their end, in the model's order. Left out for a run without a
+    /// scenario, which judges nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expectations: Vec<crate::expectations::ExpectationResults>,
     /// crabsim's own notes on the run, never verdicts (ADR 0030): a gridlock, objects stuck for
@@ -344,7 +355,7 @@ const DECIDING: [&str; 2] = ["throughput_per_hour", "mean_lead_time_s"];
 
 impl Operation for RunResults {
     const NAME: &'static str = "run_results";
-    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default only what decides: each Drain's throughput_per_hour and mean_lead_time_s, the expectations' verdicts and the likely `bottleneck` with its neighbours' blocked and idle shares. `figures: \"all\"` gives a summary of every figure whatever the model's size: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest, the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives the verdict on each of the model's expectations (ADR 0030): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. `findings` are crabsim's own notes, never verdicts: a gridlock, objects stuck for good in a cycle at an observation's end, with the MUs they hold and when it began, or a `timer` of code firing over once per 200 events, likely polling. For full precision, comparing runs, or anything else, use query_results.";
+    const DESCRIPTION: &'static str = "Reads a run's results from the results store: its settings, `events` and `wall_time_s` (every observation's, added up: they run in parallel, so the run took less), any observation that failed with its error, and per object every figure to 4 significant digits: for a run of one observation, such as a deterministic one, its value alone, and otherwise its mean over the observations and 95% confidence interval, with `min_max` its minimum and maximum too. Figures are named as in the store, such as blocked_share (0 to 1) and mean_lead_time_s (seconds), and those that are 0 in every observation are left out. By default only what decides: each Drain's throughput_per_hour and mean_lead_time_s, the expectations' verdicts and the likely `bottleneck` with its neighbours' blocked and idle shares. `figures: \"all\"` gives a summary of every figure whatever the model's size: a model of 20 or fewer instances whole, and otherwise every Drain, the 10 busiest, the 10 most blocked above 1%, and the objects whose failed share is clearly above the rest. Each object's `why` says which of these put it there: all, drain, busiest, most_blocked, most_failed, or chosen. Give `objects` or `classes` to read exactly those instead, and `values` for each observation's own figures and seed. `expectations` gives, for a run of a scenario, the verdict on each expectation counting in it (ADR 0043): met, not_met, undecided when the 95% interval straddles its value, with how many observations would decide it, or error, with the mean and interval in the line's own unit, and for a limit with `always` where and by which MU it was first broken. `findings` are crabsim's own notes, never verdicts: a gridlock, objects stuck for good in a cycle at an observation's end, with the MUs they hold and when it began, or a `timer` of code firing over once per 200 events, likely polling. For full precision, comparing runs, or anything else, use query_results.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = RunResultsInput;
     type Output = RunResultsOutput;
@@ -475,6 +486,8 @@ impl Operation for RunResults {
         }
 
         let expectations = crate::expectations::verdicts(connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
+        let (scenario, scenario_text, stage): (Option<String>, Option<String>, Option<String>) =
+            connection.query_row("SELECT scenario, scenario_text, stage FROM runs WHERE number = ?1", [number], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         let findings = crate::findings::of_runs(connection, std::slice::from_ref(&id))?;
         let bottleneck = if deciding { crate::bottleneck::likely_in(connection, &id, &model_text)?.0 } else { None };
         let drafts: Vec<String> = connection
@@ -493,6 +506,9 @@ impl Operation for RunResults {
             warm_up: format_time_exact(SimTime::from_secs_f64(warm_up)),
             observations,
             deterministic,
+            scenario,
+            scenario_as_run: scenario_text.and_then(|text| serde_json::from_str(&text).ok()),
+            stage,
             quick,
             drafts,
             source,

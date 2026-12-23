@@ -3,7 +3,7 @@
 
 use crabsim::{OccurrenceKind, Recording, SimTime};
 use crabsim_model::expect::{self, Observed, Verdict};
-use crabsim_model::{load, CheckStage, Model};
+use crabsim_model::{load, Model};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -76,10 +76,8 @@ fn expectations_are_read_saved_in_their_canonical_form_and_read_back_the_same() 
     let model = load(&text).unwrap();
     assert_eq!(model.expectations[0].text, "every Press.working_share since start >= 60%");
     assert_eq!(model.expectations[0].assumptions.as_deref(), Some("one shift"));
-    assert_eq!(model.expectations[0].stage, CheckStage::Verification);
-    assert_eq!(model.expectations[1].stage, CheckStage::Validation);
+    assert_eq!(model.expectations.iter().map(|line| line.scenarios.concat()).collect::<Vec<_>>(), ["Without breakdowns", "With breakdowns"], "as its stage was");
     let saved = model.save();
-    assert!(!saved.contains("\"stage\": \"verification\""), "the default stage isn't written");
     assert_eq!(load(&saved).unwrap(), model);
     assert_eq!(load(&saved).unwrap().save(), saved);
 }

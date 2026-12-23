@@ -364,7 +364,7 @@ fn edit_and_call_read_json_that_begins_with_a_byte_order_mark() {
 
     let called = crabsim_with_stdin(&["call", "--models", models.arg(), "get_status", "-"], "\u{feff}{\"path\": \"demo.json\"}\r\n");
     assert!(called.status.success(), "{}", stdout(&called));
-    assert!(stdout(&called).contains("\"stage\""), "{}", stdout(&called));
+    assert!(stdout(&called).contains("\"scenarios\""), "{}", stdout(&called));
 }
 
 #[test]
@@ -712,31 +712,42 @@ fn a_model_whose_module_is_missing_says_so_and_runs_nothing() {
     assert!(errors.contains("/instances/1/attributes/distribution/code/function \"Fork\": there is no code module `routing`: no file code/routing.wasm"), "{errors}");
 }
 
+/// The one scenario the tests' expectations count in: four hours without breakdowns.
+fn short() -> serde_json::Value {
+    serde_json::json!([{ "name": "Short", "length": "4:00:00", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] }])
+}
+
 /// The demo model with expectations, in a models folder.
 fn demo_with_expectations(models: &Models) -> std::path::PathBuf {
     let mut model: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(demo_file()).unwrap()).unwrap();
     model["expectations"] = serde_json::json!([
-        { "id": "rate", "text": "model.throughput_per_hour last 1h >= 200/h" },
-        { "id": "failed", "text": "Station 2.failed_share since start = 0%" },
-        { "id": "lead", "text": "Drain.lead_time_s always <= 1min" }
+        { "id": "rate", "text": "model.throughput_per_hour last 1h >= 200/h", "scenarios": ["Short"] },
+        { "id": "failed", "text": "Station 2.failed_share since start = 0%", "scenarios": ["Short"] },
+        { "id": "lead", "text": "Drain.lead_time_s always <= 1min", "scenarios": ["Short"] }
     ]);
+    model["scenarios"] = short();
     let path = models.0.join("expected.json");
     std::fs::write(&path, model.to_string()).unwrap();
     path
 }
 
 #[test]
-fn a_deterministic_single_run_prints_each_expectations_verdict() {
+fn a_single_run_in_a_scenario_prints_the_verdict_of_each_expectation_counting_in_it() {
     let models = Models::new("expectations-single");
     let path = demo_with_expectations(&models);
-    let output = crabsim(&["--model", path.to_str().unwrap(), "--length", "4:00:00", "--deterministic"]);
+    let output = crabsim(&["--model", path.to_str().unwrap(), "--scenario", "Short"]);
     assert!(output.status.success(), "a verdict isn't a failure: {output:?}");
     let printed = stdout(&output);
-    assert!(printed.contains("seed 0, deterministic"), "{printed}");
+    assert!(printed.contains("seed 0, in the scenario \"Short\", for 04:00:00"), "{printed}");
     let verdict = |id: &str| printed.lines().find(|line| line.starts_with(&format!("{id} "))).unwrap_or_else(|| panic!("no {id}: {printed}")).to_string();
     assert!(verdict("rate").contains(" met "), "{printed}");
-    assert!(verdict("failed").contains(" met "), "no failures in a deterministic run: {printed}");
+    assert!(verdict("failed").contains(" met "), "no failures without breakdowns: {printed}");
     assert!(verdict("lead").contains("not met") && verdict("lead").contains("first broken at"), "{printed}");
+    // Without a scenario it says where they are judged, and judges none.
+    let plain = stdout(&crabsim(&["--model", path.to_str().unwrap(), "--length", "1:00:00"]));
+    assert!(plain.contains("Its expectations are judged in a scenario: give --scenario with one of \"Short\"") && !plain.contains("not met"), "{plain}");
+    let unknown = crabsim(&["--model", path.to_str().unwrap(), "--scenario", "Long"]);
+    assert!(!unknown.status.success() && stderr(&unknown).contains("it has \"Short\""), "{unknown:?}");
 }
 
 #[test]
@@ -745,12 +756,13 @@ fn a_single_run_watches_which_mus_an_object_takes_and_names_the_first_that_broke
     let mut model: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(demo_file()).unwrap()).unwrap();
     model["classes"].as_array_mut().unwrap().push(serde_json::json!({ "name": "Box", "parent": "MU", "attributes": { "length": 1 } }));
     model["expectations"] = serde_json::json!([
-        { "id": "boxes", "text": "every Station.class always in Box" },
-        { "id": "any", "text": "Drain.class always in MU" }
+        { "id": "boxes", "text": "every Station.class always in Box", "scenarios": ["Short"] },
+        { "id": "any", "text": "Drain.class always in MU", "scenarios": ["Short"] }
     ]);
+    model["scenarios"] = short();
     let path = models.0.join("entry.json");
     std::fs::write(&path, model.to_string()).unwrap();
-    let output = crabsim(&["--model", path.to_str().unwrap(), "--length", "1:00:00", "--deterministic"]);
+    let output = crabsim(&["--model", path.to_str().unwrap(), "--scenario", "Short"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     let verdict = |id: &str| printed.lines().find(|line| line.starts_with(&format!("{id} "))).unwrap_or_else(|| panic!("no {id}: {printed}")).to_string();
@@ -760,13 +772,13 @@ fn a_single_run_watches_which_mus_an_object_takes_and_names_the_first_that_broke
 }
 
 #[test]
-fn run_takes_a_deterministic_experiment_and_figures_lists_the_vocabulary() {
+fn run_takes_an_experiment_in_a_scenario_and_figures_lists_the_vocabulary() {
     let models = Models::new("expectations-run");
     demo_with_expectations(&models);
-    let output = crabsim(&["run", "--models", models.arg(), "--model", "expected.json", "--length", "4:00:00", "--deterministic"]);
+    let output = crabsim(&["run", "--models", models.arg(), "--model", "expected.json", "--scenario", "Short"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
-    assert!(printed.contains("1 observation of 04:00:00"), "one observation for a deterministic run: {printed}");
+    assert!(printed.contains("1 observation of 04:00:00"), "one observation without randomness: {printed}");
     assert!(printed.contains("Expectations\n"), "{printed}");
     assert!(printed.lines().any(|line| line.starts_with("failed ") && line.contains(" met ")), "{printed}");
     let figures = stdout(&crabsim(&["figures", "--models", models.arg(), "--of", "Drain"]));
@@ -797,9 +809,9 @@ fn operations_lists_every_operation_and_gives_one_in_full() {
     assert!(listed.lines().any(|line| line.starts_with("take_model") && line.contains("user only")), "{listed}");
     let for_agents = stdout(&crabsim(&["operations", "--agent", "tester"]));
     assert!(!for_agents.contains("take_model"), "an agent isn't shown the user's own");
-    let one = json_out(&crabsim(&["operations", "check_stage"]));
-    assert_eq!(one["name"], "check_stage");
-    assert!(one["input_schema"]["properties"]["stage"].is_object(), "{one:#}");
+    let one = json_out(&crabsim(&["operations", "run_scenarios"]));
+    assert_eq!(one["name"], "run_scenarios");
+    assert!(one["input_schema"]["properties"]["names"].is_object(), "{one:#}");
     assert!(!crabsim(&["operations", "no_such"]).status.success());
 }
 
@@ -816,7 +828,7 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     };
     assert!(call(None, "adopt_model", r#"{"path": "demo.json"}"#).status.success());
     // An agent through the CLI needs a claim, as over MCP.
-    let propose = r#"{"path": "demo.json", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h"}]}"#;
+    let propose = r#"{"path": "demo.json", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#;
     let refused = call(Some("tester"), "add_request", propose);
     assert!(!refused.status.success());
     assert_eq!(json_out(&refused)["kind"], "not_editor");
@@ -830,7 +842,7 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     assert!(!call(Some("tester"), "revoke_claim", r#"{"path": "demo.json"}"#).status.success());
     let answer = call(Some("tester"), "answer_request", r#"{"path": "demo.json", "request": "r1", "answer": "accept"}"#);
     assert!(stdout(&answer).contains("only for the user"), "{answer:?}");
-    let agreed = call(Some("tester"), "add_expectations", r#"{"path": "demo.json", "expectations": [{"text": "model.throughput_per_hour since start >= 1/h"}]}"#);
+    let agreed = call(Some("tester"), "add_expectations", r#"{"path": "demo.json", "expectations": [{"text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(stdout(&agreed).contains("profile names it"), "{agreed:?}");
     // set_stream is the user's (spec issue 353, PR E4).
     let stream = call(Some("tester"), "set_stream", r#"{"path": "demo.json", "name": "Source", "stream": 40}"#);
@@ -838,9 +850,9 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     // Its own change it may undo, in another command.
     let history = json_out(&call(Some("tester"), "get_history", r#"{"path": "demo.json"}"#));
     assert_eq!(history["entries"][0]["yours"], true, "{history:#}");
-    // Releasing verifies the model, and the command waits for that run.
+    // Releasing checks the model without breakdowns, and the command waits for that run.
     let released = json_out(&call(Some("tester"), "release_model", r#"{"path": "demo.json"}"#));
-    let run = released["verification"][0].as_str().expect("verifying").to_string();
+    let run = released["checks"][0]["run"].as_str().expect("a check").to_string();
     let status = json_out(&call(Some("tester"), "run_status", &format!(r#"{{"run": "{run}"}}"#)));
     assert_eq!(status["state"], "done", "{status:#}");
 }
@@ -851,10 +863,10 @@ fn the_user_sees_the_status_answers_and_checks() {
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent("add_request", r#"{"path": "demo.json", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h"}]}"#);
+    let proposed = agent("add_request", r#"{"path": "demo.json", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
-    assert!(status.starts_with("demo.json: draft"), "{status}");
+    assert!(status.starts_with("demo.json: nothing agreed yet"), "{status}");
     assert!(status.contains("r1  waiting for the user  out"), "{status}");
     assert!(status.contains("Drafts\n"), "{status}");
     let asked = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "ask-for-changes"]);
@@ -872,8 +884,8 @@ fn the_user_sees_the_status_answers_and_checks() {
     let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
     assert!(checked.status.success(), "{checked:?}");
     let printed = stdout(&checked);
-    assert!(printed.starts_with("demo.json: verified"), "{printed}");
-    assert!(printed.contains("out  verification  r1       met"), "{printed}");
+    assert!(printed.starts_with("demo.json: 1 of 1 scenario met"), "{printed}");
+    assert!(printed.lines().any(|line| line.starts_with("out  r1") && line.contains("Without breakdowns  met")), "{printed}");
 }
 
 #[test]
@@ -882,7 +894,7 @@ fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
-    let proposed = agent("add_request", r#"{"path": "demo.json", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h"}]}"#);
+    let proposed = agent("add_request", r#"{"path": "demo.json", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
     let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
     assert!(status.contains("it can't be met: at most"), "{status}");

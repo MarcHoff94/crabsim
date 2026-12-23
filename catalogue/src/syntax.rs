@@ -15,8 +15,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SyntaxKind {
-    /// An expectation: one line crabsim judges after every run, such as `every Press.working_share
-    /// since start >= 60%`.
+    /// An expectation, such as `every Press.working_share since start >= 60%`.
     Expectation,
     /// A limit on each MU entering an object, such as `Weld 1.entering_mu.class = Frame`.
     EnteringMu,
@@ -32,6 +31,8 @@ pub enum SyntaxKind {
     Time,
     /// An observer's `when`.
     OnChange,
+    /// A scenario, with its rows of changed values.
+    Scenario,
 }
 
 impl SyntaxKind {
@@ -45,6 +46,7 @@ impl SyntaxKind {
             SyntaxKind::WorkPlan => "work_plan",
             SyntaxKind::Time => "time",
             SyntaxKind::OnChange => "on_change",
+            SyntaxKind::Scenario => "scenario",
         }
     }
 
@@ -52,9 +54,11 @@ impl SyntaxKind {
     /// refusal names, so an agent asks for that form.
     pub(crate) fn at(pointer: &str) -> Option<SyntaxKind> {
         let line = pointer.ends_with("/text") && (pointer.starts_with("/expectations/") || pointer.contains("/drafts/"));
-        let settings = pointer.starts_with("/stages/") || pointer.starts_with("/expectations/") || pointer.contains("/drafts/");
+        let scenario = pointer.starts_with("/scenarios/") || pointer.starts_with("/requests/") && pointer.contains("/scenarios/");
         Some(if line {
             SyntaxKind::Expectation
+        } else if scenario {
+            SyntaxKind::Scenario
         } else if pointer.contains("/distribution/rules") {
             SyntaxKind::DistributionRules
         } else if pointer.contains("/process_time/rules") {
@@ -66,9 +70,7 @@ impl SyntaxKind {
             SyntaxKind::Failures
         } else if pointer.contains("/work_plan") {
             SyntaxKind::WorkPlan
-        } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end))
-            || (settings && ["/length", "/warm_up"].iter().any(|end| pointer.ends_with(end)))
-        {
+        } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end)) {
             SyntaxKind::Time
         } else {
             return None;
@@ -97,8 +99,6 @@ pub struct Syntax;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyntaxInput {
-    /// The kind of line or value: `expectation`, `entering_mu` (a limit on each MU entering an
-    /// object), `distribution_rules`, `process_time_rules`, `failures`, `work_plan`, `time` or `on_change`.
     pub kind: SyntaxKind,
 }
 
@@ -134,7 +134,7 @@ fn notes(notes: &[&str]) -> Vec<String> {
 pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
     let (what, form, examples, notes) = match kind {
         SyntaxKind::Expectation => (
-            "An expectation: one line crabsim judges after every run, the `text` of a model file's `expectations` or of a request's `drafts` (add_request), with its `id`, `stage` (verification, run without randomness, or validation), `assumptions` and `source`.",
+            "An expectation: one line crabsim judges in each scenario it counts in, the `text` of a model file's `expectations` or of a request's `drafts` (add_request), with its `id`, the `scenarios` it counts in by name, at least one, `assumptions` and `source`.",
             "[every|mean] <instance, class, model or MU class>.<figure> <scope> <comparison> <value> [± <tolerance>]",
             vec![
                 example("every Press.working_share since start >= 60%", "each instance of the class Press is busy at least 60% of the time since statistics began, after the warm-up"),
@@ -157,6 +157,24 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "A line about each MU entering an object, its class, step, orientation or lead time, has a form of its own: kind `entering_mu`.",
                 "A needed line, `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, sizes a class of Stations: needed is the rate times the mix's mean process time (the class's time lines on class, a work plan step's own time first) divided by capacity, rounded up, failures not counted; the share left over is the other MU classes reaching them. A run counts the classes entering them, and the line isn't met when a share drifts from the line's by more than the tolerance, 5 points by default. query_model's `mix` works out the mix the model sends there without a run.",
                 "A line that doesn't read is refused saying at which character, and saved in its canonical form once it reads.",
+            ]),
+        ),
+        SyntaxKind::Scenario => (
+            "A scenario (ADR 0043): the conditions a model is checked under, named by the expectations that count in it. An entry of a model file's `scenarios`, proposed in a request's `scenarios` (add_request, add_draft), or added and changed by the user (add_scenario, set_scenario). Its changed values hold in the scenario alone: the model stays as it is.",
+            "{\"name\": \"<name>\"[, \"length\": \"<time>\"][, \"warm_up\": \"<time>\"][, \"observations\": <1 to 10000>][, \"runs_by_itself\": <true or false>][, \"changes\": [{\"all\": true, or \"objects\": [<names>] and \"classes\": [<names>][, \"except\": {\"objects\": [<names>], \"classes\": [<names>]}], \"attribute\": \"<attribute>\"[, \"profile\": \"<failure profile>\"], \"value\": <value>}, …]]}",
+            vec![
+                example("{\"name\": \"Without breakdowns\", \"length\": \"30d\", \"warm_up\": \"1d\", \"changes\": [{\"all\": true, \"attribute\": \"breakdowns\", \"value\": \"off\"}]}", "30 days after a day of warm-up with nothing breaking down, so one run says it all"),
+                example("{\"name\": \"With breakdowns\", \"length\": \"30d\", \"observations\": 20}", "the model as it is, in 20 runs"),
+                example("{\"name\": \"A bad month\", \"length\": \"30d\", \"changes\": [{\"classes\": [\"Press\"], \"except\": {\"objects\": [\"Press B\"]}, \"attribute\": \"availability\", \"value\": \"94%\"}]}", "every object of the class Press but Press B is available 94% of the time"),
+                example("{\"name\": \"Faster belts\", \"changes\": [{\"classes\": [\"Conveyor\"], \"attribute\": \"speed\", \"value\": \"+10%\"}, {\"objects\": [\"Press B\"], \"attribute\": \"process_time\", \"value\": \"45s\"}]}", "every conveyor runs 10% faster than its own speed, and Press B takes 45 s"),
+            ],
+            notes(&[
+                "Left out, `length` is a day, `warm_up` none, `observations` 10, or 1 where nothing is random, and `runs_by_itself` true only where nothing is random: it then runs when the model is opened or released and before an experiment. Code that draws random numbers isn't seen: give its scenarios their `observations`.",
+                "A row's objects are `all`, or names in `objects` and `classes`: a class reaches every object of it, also one with a value of its own. `except` leaves objects or classes out again. A row that reaches no object is a problem.",
+                "`attribute` is a time (interval, process_time, load_time, unload_time, index_time, dwelling_time, switch_time, release_time, turn_time), speed, gap, capacity, starting_mus, limit, accumulating, stop_freezes_dwelling, or about breakdowns: `breakdowns`, whose value is only `\"off\"`, `availability` or `repair_time`, of every failure profile or the one `profile` names. Connections, positions, code and distributions don't change in a scenario: that is a variant (start_run's `variants`).",
+                "`value` is fixed, or for a time, a speed or a gap relative to each object's own, with its sign: `\"+10%\"`, `\"-10%\"`.",
+                "Rows apply in order: where two change the same value of the same object, the lower one holds.",
+                "In a request a scenario is new, changes the one its `replaces` names, keeping what you leave out, or is a removal, `{\"removes\": \"<name>\"}` alone. Drafts of the same request may count in it. A scenario can't go while an expectation counts in it alone.",
             ]),
         ),
         SyntaxKind::EnteringMu => (
@@ -247,7 +265,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`repair_time` is `{\"constant\": t}`, `{\"exponential\": {\"mean\": t}}`, `{\"uniform\": {\"min\": t, \"max\": t}}`, `{\"normal\": {\"mean\": t, \"std\": t}}` or `{\"erlang\": {\"mean\": t, \"k\": n}}`, each a time (kind `time`), such as `\"90s\"` or `\"1:30\"`, its mean above 0.",
                 "`time_basis` is what counts down to the next failure: `simulation`, all time, the default; `working`, all but paused time; or `processing`, only time busy, which only a Station or Source has.",
                 "`stream`, unique in the object, gives the profile its own random numbers, so adding or removing another changes nothing for it; without one, its place in the list.",
-                "The list is inherited as a whole, and at most 255 profiles. A verification run has no randomness, so no failures.",
+                "The list is inherited as a whole, and at most 255 profiles. A scenario can turn them off, or change their availability or repair time (kind `scenario`).",
                 "Set it with set_instance_values or set_class_values, `attribute` failures and the list as its `value`.",
             ]),
         ),
@@ -313,7 +331,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
 
 impl Operation for Syntax {
     const NAME: &'static str = "syntax";
-    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples and what each means, and its rules: an `expectation`, a limit on each MU entering an object (`entering_mu`, such as `Weld 1.entering_mu.class = Frame`), `distribution_rules`, `process_time_rules`, `failures`, a `work_plan`, a `time` or `on_change`. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format, which gives the whole file format. list_figures gives the figures a line can read.";
+    const DESCRIPTION: &'static str = "Gives the form of one kind of line or value crabsim reads, with examples, what each means and its rules. Read it before writing one, or when crabsim refuses one and names its kind, rather than searching model_file_format. list_figures gives the figures a line can read.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = SyntaxInput;
     type Output = SyntaxOutput;

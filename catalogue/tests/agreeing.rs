@@ -156,8 +156,8 @@ fn the_user_alone_answers_and_accepting_makes_the_drafts_agreed() {
     let changed = both.agent.call("write_model", json!({ "path": "line.json", "text": both.folder.read("line.json").replace(">= 70%", ">= 10%"), "overwrite": true })).unwrap_err();
     assert_eq!(changed.kind, ErrorKind::Agreed, "{changed}");
     assert!(changed.message.contains("changes the agreed expectation `e1`"), "{changed}");
-    let settings = Both::edit(&both.agent, json!([{ "change": "set_stage_settings", "stage": "verification", "length": "1:00" }])).unwrap_err();
-    assert!(settings.message.contains("how `e1` is checked"), "{settings}");
+    let scenario = both.agent.call("set_scenario", json!({ "path": "line.json", "name": "Without breakdowns", "length": "1:00" })).unwrap_err();
+    assert!(scenario.message.contains("add_request"), "nor how it is checked: {scenario}");
     for (change, says) in [
         (json!({ "change": "set_request", "id": "r1", "words": "anything" }), "is accepted"),
         (json!({ "change": "remove_request", "id": "r1" }), "stays as the record"),
@@ -278,23 +278,22 @@ fn a_declined_request_stays_with_its_reason_and_only_the_user_removes_it() {
 fn an_answer_neither_refuses_the_agents_next_change_nor_makes_the_check_stale() {
     let both = Both::new("agreeing-answer-no-change");
     both.propose();
-    let checked = both.user.call("check_stage", json!({ "path": "line.json", "wait": 60 })).unwrap();
-    assert_eq!(checked["status"]["stage"], "draft", "drafts are judged, but no stage rests on them");
+    let checked = both.user.call("run_scenarios", json!({ "path": "line.json", "names": ["Without breakdowns"], "wait": 60 })).unwrap();
+    assert_eq!(checked["status"]["summary"], "nothing agreed yet", "drafts are judged, but no verdict of a scenario rests on them");
     let r1 = request(&checked["status"], "r1");
     assert_eq!(r1["drafts"][0]["verdict"], "met", "{checked:#}");
     both.answer("r1", "accept", Some("good")).unwrap();
     let status = both.status(&both.user);
-    assert_eq!((status["stage"].clone(), status["verification"]["current"].clone()), (json!("verified"), json!(true)), "the check of the drafts counts at once: {status:#}");
+    assert_eq!((status["summary"].clone(), status["scenarios"][0]["current"].clone()), (json!("1 of 1 scenario met"), json!(true)), "the check of the drafts counts at once: {status:#}");
     assert_eq!(request(&status, "r1")["state"], "met");
     assert!(status["expectations"].as_array().unwrap().iter().all(|line| line["current"] == true && line["verdict"] == "met"), "{status:#}");
     // The agent carries on without reading the model again, and the change since the check is its
     // own, not the answer.
-    both.agent_edits(json!([{ "change": "move_instance", "name": "Out", "position": { "x": 9, "y": 0 } }]));
+    both.agent_edits(json!([{ "change": "set_attribute", "target": { "instance": "Press A" }, "attribute": "process_time", "value": "8.5" }]));
     let history = both.user.call("get_history", json!({ "path": "line.json" })).unwrap();
-    assert_eq!((history["entries"][0]["what"].clone(), history["entries"][1]["kind"].clone()), (json!("move Out to 9 0"), json!("answer")), "{history:#}");
+    assert_eq!((history["entries"][0]["what"].clone(), history["entries"][1]["kind"].clone()), (json!("set Press A.process_time 8.5"), json!("answer")), "{history:#}");
     let status = both.status(&both.user);
-    assert_eq!(status["verification"]["not_checked_since"], history["entries"][0]["number"], "{status:#}");
-    assert_eq!(status["verification"]["changes_since"], 1);
+    assert_eq!(status["scenarios"][0]["not_checked_since"], history["entries"][0]["number"], "{status:#}");
     // Asking for changes and declining don't refuse it either.
     both.agent_edits(json!([{ "change": "add_request", "words": "and quicker", "drafts": [{ "text": "Out.mean_lead_time_s since start <= 1min" }] }]));
     both.answer("r2", "ask_for_changes", Some("30 seconds")).unwrap();
@@ -393,7 +392,7 @@ fn a_file_of_the_older_version_is_answered_as_requests_and_saved_in_the_new_form
     older["requests"] = json!([{ "id": "r1", "words": "keep the press busy", "expectations": ["busy"], "state": "built" }]);
     user.call("write_model", json!({ "path": "line.json", "text": older.to_string() })).unwrap();
     let saved = folder.read("line.json");
-    assert!(saved.contains("\"format_version\": 3") && saved.contains("\"drafts\"") && !saved.contains("\"built\""), "{saved}");
+    assert!(saved.contains("\"format_version\": 4") && saved.contains("\"drafts\"") && !saved.contains("\"built\""), "{saved}");
     let status = user.call("get_status", json!({ "path": "line.json" })).unwrap();
     assert_eq!(request(&status, "r1")["drafts"][0]["id"], "busy", "{status:#}");
     user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();

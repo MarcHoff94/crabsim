@@ -24,10 +24,8 @@ pub struct Expectation {
     /// The check as one line, such as `every Press.working_share since start >= 60%`. Saved in its
     /// canonical form once it parses.
     pub text: String,
-    /// The scenarios it counts in, by name (ADR 0043). Empty for a line of a stage.
+    /// The scenarios it counts in, by name, at least one (ADR 0043).
     pub scenarios: Vec<String>,
-    /// Which stage it belongs to: verification, the default, or validation.
-    pub stage: CheckStage,
     /// What it takes for granted, such as "two shifts a day".
     pub assumptions: Option<String>,
     /// Where it comes from: a SysML element, a document or a person.
@@ -35,8 +33,9 @@ pub struct Expectation {
     /// As an agreed line, the request it came from, or none for the user's own. A draft names
     /// none: its request holds it.
     pub request: Option<String>,
-    /// How its check runs, where it differs from its stage's settings.
-    pub run: crate::RunSettings,
+    /// The stage it belonged to and how it was checked there, for a draft of a request answered
+    /// before models had scenarios, whose drafts stay as written, as its record.
+    pub in_stage: Option<crate::InStage>,
 }
 
 impl Expectation {
@@ -45,36 +44,11 @@ impl Expectation {
             id: id.into(),
             text: text.into(),
             scenarios: Vec::new(),
-            stage: CheckStage::Verification,
             assumptions: None,
             source: None,
             request: None,
-            run: crate::RunSettings::default(),
+            in_stage: None,
         }
-    }
-}
-
-/// The stage an expectation belongs to (ADR 0030).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStage {
-    /// What was specified, checked in a deterministic run.
-    #[default]
-    Verification,
-    /// How the real line behaves, checked in runs with randomness.
-    Validation,
-}
-
-impl CheckStage {
-    pub fn name(self) -> &'static str {
-        match self {
-            CheckStage::Verification => "verification",
-            CheckStage::Validation => "validation",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<CheckStage> {
-        [CheckStage::Verification, CheckStage::Validation].into_iter().find(|stage| stage.name() == name)
     }
 }
 
@@ -1705,6 +1679,9 @@ pub fn judge(bound: &Bound, observations: &[Observed], deterministic: bool, leng
         Verdict::Undecided => {
             let needed = judged.iter().filter_map(|subject| subject.observations_needed).max();
             Some(match needed {
+                Some(needed) if needed > crate::agree::MAX_OBSERVATIONS => {
+                    "its figure lies too close to its limit for 10,000 observations to decide it: change the model, or ask the user about the limit".into()
+                }
                 Some(needed) => format!("run more observations: about {needed} in all would decide it"),
                 None => "run more observations".into(),
             })
@@ -1849,10 +1826,10 @@ fn half_width(values: &[f64], mean: f64) -> f64 {
 
 /// About how many observations in all would decide an undecided verdict: the interval narrows as
 /// one over the root of the observations, so enough of them to bring its half-width under the
-/// mean's distance from what decides it.
+/// mean's distance from what decides it. A mean right on it needs more than anyone can run.
 fn observations_needed(verdict: Verdict, n: usize, half: f64, distance: f64) -> Option<u32> {
-    (verdict == Verdict::Undecided && distance > 0.0).then(|| {
-        let ratio = half / distance;
+    (verdict == Verdict::Undecided && half > 0.0).then(|| {
+        let ratio = half / distance; // Infinite on the limit, and then as many as a u32 holds.
         ((n as f64 * ratio * ratio).ceil().min(f64::from(u32::MAX)) as u32).max(n as u32 + 1)
     })
 }
@@ -1983,6 +1960,22 @@ mod tests {
         // One observation decides a deterministic run, and says "so far" for a random one.
         assert_eq!(judge(&expectation, &observed(&[0.61]), true, day), Judgement { advice: None, ..judge(&expectation, &observed(&[0.61]), true, day) });
         assert!(judge(&expectation, &observed(&[0.61]), false, day).advice.unwrap().contains("so far"));
+    }
+
+    /// No one can run more than 10,000 observations: beyond that the advice is another one, and a
+    /// mean right on its limit is the closest of all.
+    #[test]
+    fn a_figure_too_close_to_its_limit_isnt_told_to_run_more() {
+        let expectation = bound("Mill.working_share since start >= 60%");
+        let around = |distance: f64| judge(&expectation, &observed(&[-0.05, 0.02, 0.06, -0.02, -0.01].map(|off| 0.6 + distance + off)), false, SimTime::from_secs(86_400));
+        let (below, above, on) = (around(0.00117), around(0.00115), around(0.0));
+        assert!((9_000..=10_000).contains(&below.subjects[0].observations_needed.unwrap()), "{below:?}");
+        assert!(below.advice.unwrap().starts_with("run more observations: about 9"));
+        assert!((10_001..11_000).contains(&above.subjects[0].observations_needed.unwrap()), "{above:?}");
+        for too_close in [above, on] {
+            assert_eq!(too_close.verdict, Verdict::Undecided);
+            assert!(too_close.advice.unwrap().contains("too close to its limit for 10,000 observations"));
+        }
     }
 
     #[test]

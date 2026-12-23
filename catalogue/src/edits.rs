@@ -6,7 +6,7 @@
 //! problems* (`Catalogue::set_no_new_problems`).
 
 use crate::drafts::Given;
-use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, Changed, DraftInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
+use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, ChangedValueInput, Changed, DraftInput, ScenarioDraftInput, ScenarioInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -67,10 +67,12 @@ change_operations!(
     AddDraft,
     SetDraft,
     RemoveDraft,
-    SetStageSettings,
     AddExpectations,
     SetExpectation,
     RemoveExpectations,
+    AddScenario,
+    SetScenario,
+    RemoveScenario,
     SetStream,
 );
 
@@ -161,7 +163,6 @@ pub fn recorded_call(change: &Value) -> Option<(&'static str, Value)> {
             ("set_draft", call)
         }
         "remove_draft" => ("remove_draft", fields),
-        "set_stage_settings" => ("set_stage_settings", fields),
         _ => return None,
     };
     call.insert("path".to_string(), json!(""));
@@ -172,6 +173,24 @@ pub fn recorded_call(change: &Value) -> Option<(&'static str, Value)> {
 /// `input`, for an agent its profile doesn't give it to.
 pub(crate) fn instead(name: &str, input: &Value) -> Option<Value> {
     let reason = json!("<why the model must do this>");
+    let mut given = input.as_object()?.clone();
+    given.retain(|field, _| !["path", "expected_hash"].contains(&field.as_str()));
+    let scenario = match name {
+        "add_scenario" => Some(Value::Object(given)),
+        "set_scenario" => {
+            let name = given.remove("name")?;
+            if let Some(to) = given.remove("to") {
+                given.insert("name".to_string(), to);
+            }
+            given.insert("replaces".to_string(), name);
+            Some(Value::Object(given))
+        }
+        "remove_scenario" => Some(json!({ "removes": given["name"] })),
+        _ => None,
+    };
+    if let Some(scenario) = scenario {
+        return Some(json!({ "path": input["path"], "reason": reason, "scenarios": [scenario] }));
+    }
     let drafts: Vec<Value> = match name {
         "add_expectations" => input["expectations"].as_array()?.clone(),
         "set_expectation" => {
@@ -207,6 +226,9 @@ pub struct ChangeOutput {
     pub valid: bool,
     /// How many problems it has now: validate_model gives them.
     pub problems: usize,
+    /// What keeps the scenarios from running that this change gave: the model itself runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenario_problems: Vec<crate::ModelProblem>,
     /// While nothing is agreed about the model and no request waits: what to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
@@ -323,6 +345,7 @@ impl ChangeOutput {
             not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
             valid: changed.problems.is_empty(),
             problems: changed.problems.len(),
+            scenario_problems: changed.scenario_problems.iter().map(crate::ModelProblem::from).collect(),
             next: changed.next,
         }
     }
@@ -1109,6 +1132,8 @@ pub struct AddRequestInput {
     pub restatement: Option<String>,
     /// The lines proposed; syntax gives their form.
     pub drafts: Option<Vec<DraftInput>>,
+    /// The scenarios proposed; syntax gives their form.
+    pub scenarios: Option<Vec<ScenarioDraftInput>>,
     /// An own module, or your draft of `library`, as its next version.
     pub publish: Option<PublishInput>,
     /// A library to use, or a later version (get_library).
@@ -1122,7 +1147,7 @@ pub struct AddRequestInput {
 
 impl Operation for AddRequest {
     const NAME: &'static str = "add_request";
-    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its drafts become agreed lines with their ids, which crabsim judges after every run.";
+    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, scenarios they count in, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its scenarios become the model's and its drafts agreed lines with their ids, which crabsim judges in each scenario they count in.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = AddRequestInput;
@@ -1141,6 +1166,7 @@ impl Asks for AddRequest {
             reason: input.reason.clone(),
             restatement: input.restatement.clone(),
             drafts: input.drafts.clone(),
+            scenarios: input.scenarios.clone(),
             publish: input.publish.clone(),
             use_library: input.use_library.clone(),
             grant: input.grant.clone(),
@@ -1222,14 +1248,17 @@ pub struct AddDraftInput {
     /// The waiting request's id.
     pub request: String,
     /// The line, as add_request's `drafts` take it, whose schema gives its fields.
-    #[schemars(with = "Map<String, Value>")]
-    pub draft: DraftInput,
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub draft: Option<DraftInput>,
+    /// Or the scenario, as its `scenarios` take it.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub scenario: Option<ScenarioDraftInput>,
     pub expected_hash: Option<String>,
 }
 
 impl Operation for AddDraft {
     const NAME: &'static str = "add_draft";
-    const DESCRIPTION: &'static str = "Adds a draft line to a request still waiting for the user's answer.";
+    const DESCRIPTION: &'static str = "Adds a draft line or scenario to a request still waiting for the user's answer.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = AddDraftInput;
@@ -1242,19 +1271,20 @@ impl Operation for AddDraft {
 
 impl Asks for AddDraft {
     fn asked(input: &AddDraftInput) -> Result<Asked, OperationError> {
-        let draft = input.draft.clone();
-        let change = Change::AddDraft {
-            request: input.request.clone(),
-            id: draft.id,
-            text: draft.text,
-            stage: draft.stage,
-            assumptions: draft.assumptions,
-            source: draft.source,
-            length: draft.length,
-            warm_up: draft.warm_up,
-            observations: draft.observations,
-            replaces: draft.replaces,
-            removes: draft.removes,
+        let request = input.request.clone();
+        let change = match (input.draft.clone(), input.scenario.clone()) {
+            (Some(draft), None) => Change::AddDraft {
+                request,
+                id: draft.id,
+                text: draft.text,
+                scenarios: draft.scenarios,
+                assumptions: draft.assumptions,
+                source: draft.source,
+                replaces: draft.replaces,
+                removes: draft.removes,
+            },
+            (None, Some(scenario)) => Change::AddScenarioDraft { request, scenario },
+            _ => return Err(OperationError::invalid_input("give the line as `draft`, or the scenario as `scenario`: one of them")),
         };
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }
@@ -1267,20 +1297,24 @@ pub struct SetDraft;
 pub struct SetDraftInput {
     pub path: String,
     pub request: String,
-    /// The draft's id, or for a removal the line it removes.
+    /// The draft line's id, or for a removal the line it removes; or else a proposed scenario's
+    /// name.
     pub id: String,
-    /// What changes, of the fields add_request's `drafts` take, `""` removing any but the text,
-    /// `0` the observations.
-    #[schemars(with = "Map<String, Value>")]
-    pub draft: DraftInput,
-    /// The draft's text as you read it: refused as a conflict if it reads otherwise now.
+    /// What changes of the line, of the fields add_request's `drafts` take, `""` removing its
+    /// assumptions, source or `replaces`.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub draft: Option<DraftInput>,
+    /// Or what changes of the scenario, of the fields its `scenarios` take, a `name` renaming it.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub scenario: Option<ScenarioDraftInput>,
+    /// The line's text as you read it: refused as a conflict if it reads otherwise now.
     pub was: Option<String>,
     pub expected_hash: Option<String>,
 }
 
 impl Operation for SetDraft {
     const NAME: &'static str = "set_draft";
-    const DESCRIPTION: &'static str = "Changes a draft of a waiting request: only its agent, or the user, whose change its thread notes.";
+    const DESCRIPTION: &'static str = "Changes a draft line or scenario of a waiting request: only its agent, or the user, whose change its thread notes.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = SetDraftInput;
@@ -1293,22 +1327,42 @@ impl Operation for SetDraft {
 
 impl Asks for SetDraft {
     fn asked(input: &SetDraftInput) -> Result<Asked, OperationError> {
-        let draft = input.draft.clone();
-        if draft.removes.is_some() {
-            return Err(OperationError::invalid_input("a draft's `removes` doesn't change: remove the draft and add another"));
-        }
-        let change = Change::SetDraft {
-            request: input.request.clone(),
-            id: input.id.clone(),
-            text: draft.text,
-            stage: draft.stage,
-            assumptions: draft.assumptions,
-            source: draft.source,
-            length: draft.length,
-            warm_up: draft.warm_up,
-            observations: draft.observations,
-            replaces: draft.replaces,
-            was: input.was.clone(),
+        let request = input.request.clone();
+        let change = match (input.draft.clone(), input.scenario.clone()) {
+            (Some(draft), None) => {
+                if draft.removes.is_some() {
+                    return Err(OperationError::invalid_input("a draft's `removes` doesn't change: remove the draft and add another"));
+                }
+                Change::SetDraft {
+                    request,
+                    id: input.id.clone(),
+                    text: draft.text,
+                    scenarios: draft.scenarios,
+                    assumptions: draft.assumptions,
+                    source: draft.source,
+                    replaces: draft.replaces,
+                    was: input.was.clone(),
+                }
+            }
+            (None, Some(scenario)) => {
+                if scenario.removes.is_some() {
+                    return Err(OperationError::invalid_input("a proposed scenario's `removes` doesn't change: remove it with remove_draft and add another"));
+                }
+                Change::SetScenarioDraft {
+                    request,
+                    to: scenario.name,
+                    replaces: scenario.replaces,
+                    scenario: ScenarioInput {
+                        name: input.id.clone(),
+                        length: scenario.length,
+                        warm_up: scenario.warm_up,
+                        observations: scenario.observations,
+                        runs_by_itself: scenario.runs_by_itself,
+                        changes: scenario.changes,
+                    },
+                }
+            }
+            _ => return Err(OperationError::invalid_input("give what changes of the line as `draft`, or of the scenario as `scenario`: one of them")),
         };
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }
@@ -1321,8 +1375,10 @@ pub struct RemoveDraft;
 pub struct RemoveDraftInput {
     pub path: String,
     pub request: String,
-    /// The draft's id, or for a removal the line it removes.
-    pub id: String,
+    /// The draft line's id, or for a removal the line it removes.
+    pub id: Option<String>,
+    /// Or the proposed scenario's name, or for a removal the one it removes.
+    pub scenario: Option<String>,
     /// As for set_draft.
     pub was: Option<String>,
     pub expected_hash: Option<String>,
@@ -1330,7 +1386,7 @@ pub struct RemoveDraftInput {
 
 impl Operation for RemoveDraft {
     const NAME: &'static str = "remove_draft";
-    const DESCRIPTION: &'static str = "Removes a draft line of a request still waiting for the user's answer.";
+    const DESCRIPTION: &'static str = "Removes a draft line or scenario of a request still waiting for the user's answer.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = RemoveDraftInput;
@@ -1343,41 +1399,13 @@ impl Operation for RemoveDraft {
 
 impl Asks for RemoveDraft {
     fn asked(input: &RemoveDraftInput) -> Result<Asked, OperationError> {
-        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RemoveDraft { request: input.request.clone(), id: input.id.clone(), was: input.was.clone() }))
-    }
-}
-
-pub struct SetStageSettings;
-
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetStageSettingsInput {
-    pub path: String,
-    /// `verification` or `validation`.
-    pub stage: String,
-    /// Each given replaces the stage's, `""` or `0` going back to the default.
-    pub length: Option<String>,
-    pub warm_up: Option<String>,
-    pub observations: Option<u32>,
-    pub expected_hash: Option<String>,
-}
-
-impl Operation for SetStageSettings {
-    const NAME: &'static str = "set_stage_settings";
-    const DESCRIPTION: &'static str = "Sets how a stage's checks run: by default a day, no warm-up, 1 observation for verification and 10 for validation. An agent may not change how an accepted line is checked.";
-    const EFFECT: Effect = Effect::Destructive;
-    const CHANGES_MODELS: bool = true;
-    type Input = SetStageSettingsInput;
-    type Output = ChangeOutput;
-
-    fn run(catalogue: &Catalogue, input: SetStageSettingsInput) -> Result<ChangeOutput, OperationError> {
-        perform::<Self>(catalogue, input)
-    }
-}
-
-impl Asks for SetStageSettings {
-    fn asked(input: &SetStageSettingsInput) -> Result<Asked, OperationError> {
-        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetStageSettings { stage: input.stage.clone(), length: input.length.clone(), warm_up: input.warm_up.clone(), observations: input.observations }))
+        let request = input.request.clone();
+        let change = match (&input.id, &input.scenario) {
+            (Some(id), None) => Change::RemoveDraft { request, id: id.clone(), was: input.was.clone() },
+            (None, Some(name)) => Change::RemoveScenarioDraft { request, name: name.clone() },
+            _ => return Err(OperationError::invalid_input("give the line's `id`, or the `scenario`'s name: one of them")),
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }
 }
 
@@ -1393,14 +1421,10 @@ pub struct NewExpectation {
     pub id: Option<String>,
     /// Such as `every Press.working_share since start >= 60%`: syntax gives the form.
     pub text: String,
-    /// `verification`, the default, or `validation`.
-    pub stage: Option<String>,
+    /// The scenarios it counts in, by name, at least one.
+    pub scenarios: Option<Vec<String>>,
     pub assumptions: Option<String>,
     pub source: Option<String>,
-    /// For a check unlike its stage's.
-    pub length: Option<String>,
-    pub warm_up: Option<String>,
-    pub observations: Option<u32>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -1415,7 +1439,7 @@ pub struct AddExpectationsInput {
 
 impl Operation for AddExpectations {
     const NAME: &'static str = "add_expectations";
-    const DESCRIPTION: &'static str = "For the user: adds expectations (ADR 0030), agreed at once, each a line crabsim judges after every run.";
+    const DESCRIPTION: &'static str = "For the user: adds expectations (ADR 0030), agreed at once, each a line crabsim judges in each scenario it counts in.";
     const EFFECT: Effect = Effect::Additive;
     const AUDIENCE: Audience = Audience::Profile;
     const CHANGES_MODELS: bool = true;
@@ -1438,12 +1462,9 @@ impl Asks for AddExpectations {
                 let change = Change::AddExpectation {
                     id: line.id.clone(),
                     text: line.text.clone(),
-                    stage: line.stage.clone(),
+                    scenarios: line.scenarios.clone(),
                     assumptions: line.assumptions.clone(),
                     source: line.source.clone(),
-                    length: line.length.clone(),
-                    warm_up: line.warm_up.clone(),
-                    observations: line.observations,
                 };
                 (label, change)
             })
@@ -1467,14 +1488,12 @@ pub struct SetExpectation;
 pub struct SetExpectationInput {
     pub path: String,
     pub id: String,
-    /// What changes, `""` removing any but the text, `0` the observations.
+    /// What changes, `""` removing its assumptions or source.
     pub text: Option<String>,
-    pub stage: Option<String>,
+    /// Every scenario it counts in.
+    pub scenarios: Option<Vec<String>>,
     pub assumptions: Option<String>,
     pub source: Option<String>,
-    pub length: Option<String>,
-    pub warm_up: Option<String>,
-    pub observations: Option<u32>,
     pub expected_hash: Option<String>,
 }
 
@@ -1497,12 +1516,9 @@ impl Asks for SetExpectation {
         let change = Change::SetExpectation {
             id: input.id.clone(),
             text: input.text.clone(),
-            stage: input.stage.clone(),
+            scenarios: input.scenarios.clone(),
             assumptions: input.assumptions.clone(),
             source: input.source.clone(),
-            length: input.length.clone(),
-            warm_up: input.warm_up.clone(),
-            observations: input.observations,
         };
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }
@@ -1540,6 +1556,146 @@ impl Asks for RemoveExpectations {
     fn asked(input: &RemoveExpectationsInput) -> Result<Asked, OperationError> {
         let labelled = input.ids.iter().enumerate().map(|(place, id)| (format!("ids/{place} ({id})"), Change::RemoveExpectation { id: id.clone() })).collect();
         Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.ids.len()))
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+// --- Scenarios: the user's too (ADR 0043) ---
+
+pub struct AddScenario;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddScenarioInput {
+    pub path: String,
+    pub name: String,
+    /// After the warm-up, a day by default.
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    /// Its number of runs: 10, or 1 where nothing is random, by default.
+    pub observations: Option<u32>,
+    /// By default only where nothing is random.
+    pub runs_by_itself: Option<bool>,
+    /// Its changed values, a row each, as syntax gives them with `kind` scenario.
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub changes: Option<Vec<ChangedValueInput>>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for AddScenario {
+    const NAME: &'static str = "add_scenario";
+    const DESCRIPTION: &'static str = "For the user: adds a scenario (ADR 0043), conditions the model is checked under: its length, warm-up and number of runs, and the values that differ from the model's.";
+    const EFFECT: Effect = Effect::Additive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = AddScenarioInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: AddScenarioInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for AddScenario {
+    fn asked(input: &AddScenarioInput) -> Result<Asked, OperationError> {
+        let scenario = ScenarioInput {
+            name: input.name.clone(),
+            length: input.length.clone(),
+            warm_up: input.warm_up.clone(),
+            observations: input.observations,
+            runs_by_itself: input.runs_by_itself,
+            changes: input.changes.clone(),
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::AddScenario(scenario)))
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+pub struct SetScenario;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetScenarioInput {
+    pub path: String,
+    pub name: String,
+    /// A new name, which the lines counting in it follow.
+    pub to: Option<String>,
+    /// What changes: `""`, or `0` runs, goes back to the default.
+    pub length: Option<String>,
+    pub warm_up: Option<String>,
+    pub observations: Option<u32>,
+    pub runs_by_itself: Option<bool>,
+    /// Every row, replacing those it had.
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub changes: Option<Vec<ChangedValueInput>>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetScenario {
+    const NAME: &'static str = "set_scenario";
+    const DESCRIPTION: &'static str = "For the user: changes a scenario, or renames it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetScenarioInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetScenarioInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetScenario {
+    fn asked(input: &SetScenarioInput) -> Result<Asked, OperationError> {
+        let scenario = ScenarioInput {
+            name: input.name.clone(),
+            length: input.length.clone(),
+            warm_up: input.warm_up.clone(),
+            observations: input.observations,
+            runs_by_itself: input.runs_by_itself,
+            changes: input.changes.clone(),
+        };
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetScenario { to: input.to.clone(), scenario }))
+    }
+
+    fn for_user(catalogue: &Catalogue) -> bool {
+        catalogue.given(Self::NAME)
+    }
+}
+
+pub struct RemoveScenario;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveScenarioInput {
+    pub path: String,
+    pub name: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RemoveScenario {
+    const NAME: &'static str = "remove_scenario";
+    const DESCRIPTION: &'static str = "For the user: removes a scenario, refused while an expectation counts in it alone.";
+    const EFFECT: Effect = Effect::Destructive;
+    const AUDIENCE: Audience = Audience::Profile;
+    const CHANGES_MODELS: bool = true;
+    type Input = RemoveScenarioInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RemoveScenarioInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RemoveScenario {
+    fn asked(input: &RemoveScenarioInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RemoveScenario { name: input.name.clone() }))
     }
 
     fn for_user(catalogue: &Catalogue) -> bool {

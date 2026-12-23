@@ -2,7 +2,7 @@
 //! the right to edit a library, by a request with `grant`, which the user's accepting gives it with
 //! its claim and makes the model's draft of the library; the code operations work on that draft;
 //! the model runs on it, its runs recording the draft, and running one of their observations again
-//! is refused once the draft changed; a check on a draft moves no stage.
+//! is refused once the draft changed; a check on a draft leaves its scenario unmet.
 
 mod common;
 
@@ -174,8 +174,8 @@ fn a_model_runs_on_its_draft_and_its_runs_say_so() {
 }
 
 #[test]
-fn a_check_on_a_library_draft_shows_its_verdicts_and_moves_no_stage() {
-    let place = Place::new("stage");
+fn a_check_on_a_library_draft_shows_its_verdicts_and_meets_no_scenario() {
+    let place = Place::new("scenario");
     let user = place.open(Source::Cli);
     let mut line: Value = serde_json::from_str(LINE).unwrap();
     line["expectations"] = json!([{ "id": "busy", "text": "Work.working_share since start >= 10%" }]);
@@ -184,13 +184,13 @@ fn a_check_on_a_library_draft_shows_its_verdicts_and_moves_no_stage() {
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "y" }));
     ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "grant": "conveyors" }] }));
     ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
-    // Releasing the model verifies it, on its draft.
+    // Releasing the model checks it, on its draft.
     let released = ok(&agent, "release_model", json!({ "path": "line.json" }));
-    assert!(!released["verification"].as_array().unwrap().is_empty(), "{released}");
+    assert!(!released["checks"].as_array().is_none_or(Vec::is_empty), "{released}");
     agent.wait_for_runs();
     let status = ok(&user, "get_status", json!({ "path": "line.json", "full": true }));
-    assert_eq!(status["stage"], "draft", "{status:#}");
-    assert!(status["verification"]["summary"].as_str().unwrap().starts_with("met on a library draft"), "{status:#}");
+    assert_eq!(status["summary"], "0 of 1 scenario met", "{status:#}");
+    assert!(status["scenarios"][0]["summary"].as_str().unwrap().starts_with("met on a library draft"), "{status:#}");
 }
 
 #[test]

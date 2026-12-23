@@ -1,8 +1,8 @@
 # crabsim's model file format
 
-A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve and the user's requests. A run's seed, length, warm-up and observations are never in it. Change a model through crabsim's operations: the change operations, one an action taking a list, such as `add_instances`, `connect` or `set_instance_values`, `run_commands` with crabsim's command language, or `write_model` with a whole new text. A model is saved with the problems a change leaves, which its answer counts, so a model can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder `.crabsim/drafts/<your name>/`, such as a model or a list your script generated, so it needn't pass through you; a whole text without `expectations`, `requests` and `stages` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
+A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve, the scenarios it is checked in and the user's requests, never an experiment's settings. Change a model through crabsim's operations: the change operations, one an action taking a list, such as `add_instances`, `connect` or `set_instance_values`, `run_commands` with crabsim's command language, or `write_model` with a whole new text. A model is saved with the problems a change leaves, which its answer counts, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder `.crabsim/drafts/<your name>/`, such as a model or a list your script generated, so it needn't pass through you; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
 
-This is the overview of ten topics. Each is a file of its own beside this one in `.crabsim/format/`, named as listed, so read only the one you need; `model_file_format` gives the same text by the topic's name:
+This is the overview of nine topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
 
 {topics}
 
@@ -10,7 +10,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 
 ```json
 {
-  "format_version": 3,
+  "format_version": 4,
   "description": "A line with two branches",
   "classes": [ ... ],
   "folders": [ ... ],
@@ -20,17 +20,17 @@ This is the overview of ten topics. Each is a file of its own beside this one in
   "libraries": { ... },
   "expectations": [ ... ],
   "requests": [ ... ],
-  "stages": { ... }
+  "scenarios": [ ... ]
 }
 ```
 
-- `format_version` is required, and is 3. Version 2 is read and saved as 3 on its next change; version 1, where each instance listed its `successors`, is refused.
-- `$schema` is optional: where the JSON Schema is, for an editor. crabsim keeps it and otherwise ignores it.
+- `format_version` is required, and is 4. Versions 2 and 3 are read and saved as 4 on their next change; version 1 is refused.
+- `$schema` is optional, for an editor: crabsim keeps it and ignores it.
 - `description` is optional, for the model as a whole.
-- `instances` are the placed objects, in Init order (topic `classes`). `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
-- `connections` are the edges MUs move along, a list of their own whose order means nothing (topic `objects`).
+- `instances` are the placed objects, in Init order. `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
+- `connections` are the edges MUs move along, in any order (topic `objects`).
 - `hooks` are user code around Init and Reset, `libraries` the published code its hooks may call, each with its version (topic `code`). Where two versions of a library meet, an entry says which: `{"version": 4, "kept": [3]}` keeps version 3 too, its classes named `conveyors@3/Pallet` and its module `conveyors@3`; `{"version": 2, "uses": {"conveyors": 4}}` has that library use version 4.
-- `expectations`, `requests` and `stages` are what the model must achieve, what was proposed, and how it is checked (topic `expectations`).
+- `expectations`, `requests` and `scenarios` are what the model must achieve, what was proposed, and the conditions it is checked under (topic `expectations`).
 
 **Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included, but `/` and `@`: an instance's name holds neither, and a class's name is its path, with `/` only between folders (topic `classes`). Instances and classes are separate namespaces.
 
@@ -38,7 +38,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 
 **Saving** writes one canonical form: crabsim's own order, defaults left out, connections by the instance they leave and then by exit. A model with problems is refused with every problem at once, each with a JSON Pointer into the file, such as `/instances/3/attributes/process_time`, the instance or class it is about, and a message.
 
-**A small valid model**, in canonical form as crabsim saves it:
+**A small valid model**, as crabsim saves it:
 
 ```json
 {example}
@@ -105,7 +105,7 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 - `time_basis` is what counts down to the next failure: `"simulation"`, all time, the default; `"working"`, all time but paused; or `"processing"`, only busy time, which only a Station or Source has.
 - Each name is unique within its object. `stream` is the profile's own within its object, unique there; without one, its place in the list counts as its stream. At most 255 profiles.
 - The list is inherited as a whole, and an empty list says an instance never fails though its class does. A single `failures` object, as older files have it, reads as a list of one named "Failures".
-- A run with `deterministic` true, as every verification is, leaves every failure out.
+- A scenario can turn breakdowns off, for every object or some, or change their availability or repair time (topic `expectations`). A run with `deterministic` true leaves every failure out.
 
 **Random numbers.** Each instance's random numbers come from the run's seed and its `stream`, which crabsim gives it when it is placed and keeps through every edit, so changing a model changes no other instance's random numbers and variants compare pair by pair. Instances are built in file order.
 
@@ -359,19 +359,19 @@ This is the overview of ten topics. Each is a file of its own beside this one in
 
 **Problems** point at the line where it is written, such as `/instances/2/attributes/distribution/rules/1`, and say why: a line that doesn't read, or the successor, class, destination, figure or state that is wrong. `syntax` with `distribution_rules` or `process_time_rules` gives every form with examples, and `get_decisions` shows, for a stored run, what each rule read and answered for an MU.
 
-## Expectations, requests and stages
+## Expectations, requests and scenarios
 
-**Expectations** say what a model must achieve, as checks crabsim judges itself after every run:
+**Expectations** say what a model must achieve, as checks crabsim judges itself, in each scenario they count in:
 
 ```json
 "expectations": [
-  { "id": "presses-busy", "text": "every Press.working_share since start >= 60%", "assumptions": "one shift", "source": "the planner", "request": "r1" },
-  { "id": "buffer-limit", "text": "Buffer X.mus always <= 20" },
-  { "id": "measured", "text": "Drain.throughput_per_hour since start = 4100/d ± 3%", "stage": "validation", "source": "the line's MES, October" }
+  { "id": "presses-busy", "text": "every Press.working_share since start >= 60%", "scenarios": ["Without breakdowns", "With breakdowns"], "assumptions": "one shift", "source": "the planner", "request": "r1" },
+  { "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "scenarios": ["With breakdowns"] },
+  { "id": "measured", "text": "Drain.throughput_per_hour since start = 4100/d ± 3%", "scenarios": ["With breakdowns"], "source": "the line's MES, October" }
 ]
 ```
 
-- `id` is required, unique and without spaces. `text` is one line, saved canonical. `stage` is `verification`, the default, or `validation`. `assumptions` and `source` are optional text. `length`, `warm_up` and `observations` are optional settings for its own check. `request` names the request it came from, none for the user's own.
+- `id` is required, unique and without spaces. `text` is one line, saved canonical. `scenarios` names the scenarios it counts in, at least one, with a verdict in each. `assumptions` and `source` are optional text. `request` names the request it came from, none for the user's own.
 - **A line** is `[every|mean] <subject>.<figure> <scope> <comparison> <value>`:
   - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; `model`, its Drains together; or an MU class, its MUs in the run (topic `carriers`);
   - the figure is one of `list_figures`', one its subject's class has;
@@ -381,36 +381,45 @@ This is the overview of ten topics. Each is a file of its own beside this one in
   - Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h`, `model.mean_lead_time_s last 8h <= 2h`.
 - **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step, orientation, lead_time_s, load[.<MU class>] or an attribute> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Weld 1.entering_mu.orientation = lengthwise`, `Unload.entering_mu.load.Part = 2`, `Assembly.entering_mu.order >= 1`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `orientation` takes `=` or `!=` with `lengthwise` or `crosswise`, how the MU lies as it enters, crosswise only off a conveyor it lies across, having turned at a cross conveyor; `lead_time_s` takes `<=`, `<`, `>=` or `>`. `load` counts the MUs directly on the MU, `load.<MU class>` those of a class, with a whole number; an attribute is compared by its type, and an MU whose class lacks it isn't judged. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
 - **Stations needed:** `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: met when the class has exactly as many Stations as the rate and mix need (the rate times the mix's mean process time, divided by capacity, rounded up; failures don't count; the share left over is the other MU classes reaching them), and the mix entering them in a run is the line's, each share within the tolerance, 5 points by default. Not met, it names both mixes. `query_model` `mix` works out the mix the model sends there without a run.
-- **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Validation lines should be reference figures with their `source`: a bound (`>=`, `<=`, `>`, `<`) at validation is a target rather than a measurement, and `validate_model` warns of it.
-- **Verdicts:** met, not met, undecided while an experiment's 95% interval straddles the value (with about how many observations would decide it), or error when it couldn't be judged, such as a figure with no value. One observation, or a deterministic run, decides by its value. `every` takes its worst instance. A limit names where it was first broken.
-- **Bounds:** crabsim works out from the model alone, without a run, where a line can't be met (a share above 100%, more MUs than an object holds, more throughput than a maximum flow lets through, a lead time shorter than the work, a failure at verification) or contradicts another, given as `cannot_be_met` in `get_status` and as warnings in `validate_model`.
+- **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Give its `source`, where it was measured, and have it count in a scenario with breakdowns, as the real line has them. `validate_model` warns of one without a tolerance or a source.
+- **Verdicts:** met, not met, undecided while an experiment's 95% interval straddles the value (with about how many observations would decide it), or error when it couldn't be judged, such as a figure with no value. One observation decides by its value. An experiment without a scenario judges nothing. `every` takes its worst instance. A limit names where it was first broken.
+- **Bounds:** crabsim works out from each scenario's model, without a run, where a line can't be met (a share above 100%, more MUs than an object holds, more throughput than a maximum flow lets through, a lead time shorter than the work, a failure where breakdowns are off) or contradicts another, given as `cannot_be_met` in `get_status` and as warnings in `validate_model`.
 - Renaming an instance or class renames it in the lines. `syntax` with `expectation` or `entering_mu` gives every form with examples.
 
-**Requests** are the only way an agent proposes lines; the top-level `expectations` are exactly what is agreed, the user's own and those of accepted requests:
+**Requests** are the only way an agent proposes lines and scenarios; the top-level `expectations` and `scenarios` are exactly what is agreed, the user's own and those of accepted requests:
 
 ```json
 "requests": [
   { "id": "r2", "reason": "Press B is slower than the Source, so the Buffer fills without end", "agent": "claude-code",
     "restatement": "the Buffer never holds more than 20 MUs in an eight-hour shift",
-    "drafts": [{ "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "length": "8:00:00" }, { "removes": "old-limit" }],
+    "drafts": [{ "id": "buffer-limit", "text": "Buffer X.mus always <= 20", "scenarios": ["One shift"] }, { "removes": "old-limit" }],
+    "scenarios": [{ "name": "One shift", "length": "8:00:00" }],
     "thread": [{ "at": "2026-11-28T11:00:00Z", "by": "user", "answer": "ask_for_changes", "comment": "for an eight-hour shift" }] }
 ]
 ```
 
-- A request has an `id` (`r1`, `r2` from `add_request`); the user's own `words`, exactly, or for the agent's own suggestion its `reason`; the `agent` that wrote it; a `restatement`; its `drafts`; a `publish` entry `{module?, library, version}` when it asks to publish a library, without `module` for the model's draft of it; a `use_library` entry `{library, version, versions?}` when it asks for the model to use a library version, `versions` answering where versions of a library would then meet (`{"conveyors": 4}` uses one, `{"conveyors": "keep"}` keeps all); a `grant` entry `{library}` when an agent asks the right to edit a library's draft; an `import_library` entry `{file, clashes?}` when it asks to install the libraries of a `.crablib` or folder in the models folder, each clash `{library, version, choice}` with `keep_both`, `replace` or `use_existing`; its `thread`; and its `state`, `waiting` (the default), `accepted` or `declined`.
-- A draft is a line written as an expectation is, new, naming the agreed line it `replaces`, or a removal, `{"removes": "<id>"}` alone. A waiting request's drafts are checked against the model and judged in checks, but no stage rests on them.
+- A request has an `id` (`r1`, `r2` from `add_request`); the user's own `words`, exactly, or for the agent's own suggestion its `reason`; the `agent` that wrote it; a `restatement`; its `drafts`; its `scenarios`; a `publish` entry `{module?, library, version}` when it asks to publish a library, without `module` for the model's draft of it; a `use_library` entry `{library, version, versions?}` when it asks for the model to use a library version, `versions` answering where versions of a library would then meet (`{"conveyors": 4}` uses one, `{"conveyors": "keep"}` keeps all); a `grant` entry `{library}` when an agent asks the right to edit a library's draft; an `import_library` entry `{file, clashes?}` when it asks to install the libraries of a `.crablib` or folder in the models folder, each clash `{library, version, choice}` with `keep_both`, `replace` or `use_existing`; its `thread`; and its `state`, `waiting` (the default), `accepted` or `declined`.
+- A draft is a line written as an expectation is, new, naming the agreed line it `replaces`, or a removal, `{"removes": "<id>"}` alone. A waiting request's drafts are checked against the model and judged in the scenarios they count in, but no scenario's verdict rests on them.
+- A proposed scenario is written as the model's are: new, taking the place of the one its `replaces` names, or a removal, `{"removes": "<name>"}` alone. Drafts of the same request may count in it; it runs once accepted.
 - The thread holds the user's answers, `accept`, `ask_for_changes` with a comment, or `decline` with a reason, and notes crabsim writes of what changed.
-- Only the user answers (`answer_request`, the Status window, `crabsim answer`): accepting makes the drafts agreed lines with the same ids; asking for changes leaves it waiting for its agent, which alone revises it (`set_request`, `add_draft`, `set_draft`, `remove_draft`); declining keeps it. A request whose lines all went to later requests is superseded.
-- An agent never adds, changes or removes an agreed expectation directly, answers a request, or changes another's: the catalogue refuses it. To change an agreed line, propose a request whose draft replaces or removes it, with a reason.
+- Only the user answers (`answer_request`, the Status window, `crabsim answer`): accepting makes the scenarios the model's and the drafts agreed lines with the same ids; asking for changes leaves it waiting for its agent, which alone revises it (`revise_request`, `add_draft`, `set_draft`, `remove_draft`); declining keeps it. A request whose lines all went to later requests is superseded.
+- An agent never adds, changes or removes an agreed expectation or a scenario directly, answers a request, or changes another's: the catalogue refuses it. To change an agreed line, propose a request whose draft replaces or removes it, with a reason.
 
-**Stages** give how each stage's checks run, every part left out taking its default:
+**Scenarios** are the conditions a model is checked under: how long, after what warm-up, how many runs, and the values that differ from the model's, which hold in the scenario alone. A new model has two, `Without breakdowns` and `With breakdowns`:
 
 ```json
-"stages": { "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } }
+"scenarios": [
+  { "name": "Without breakdowns", "length": "30d", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] },
+  { "name": "A bad month", "length": "30d", "warm_up": "1d", "observations": 20, "changes": [
+    { "classes": ["Press"], "except": { "objects": ["Press B"] }, "attribute": "availability", "value": "94%" },
+    { "objects": ["Press B"], "attribute": "process_time", "value": "-10%" }
+  ] }
+]
 ```
 
-- Verification runs a day, no warm-up, one deterministic observation (no failures). Validation runs a day, no warm-up, ten observations with randomness.
-- `check_stage` checks one, one run for each set of settings its lines have; `get_status` gives the stage, draft, verified or validated, every request and line with its verdict, and the next step.
+- Left out, `length` is a day, `warm_up` none, `observations` 10, or 1 where nothing breaks down, and `runs_by_itself` true only where nothing breaks down: it then runs when the model is opened or released and before an experiment, unless it was checked as it is.
+- A row's objects are `all`, or `objects` and `classes`, a class reaching every object of it, also one with a value of its own; `except` leaves some out. Its `value` is fixed, or relative to each object's own (`"-10%"`) for a time, a speed or a gap. `syntax` with `scenario` gives every attribute. Rows apply in order.
+- `run_scenarios` checks the scenarios named, or every one; `get_status` gives each scenario's verdict, the worst of its agreed lines', whether that is of the model as it is now, every request and line, and the next step. `start_run` with `scenario` runs an experiment in one.
 
 ## Statistics
 
@@ -428,7 +437,7 @@ What a run measures for each object, named as the results store, `run_results`, 
 - **An MU class,** in a model that carries or with a line about one: `mus`, `mean_mus`, `max_mus` and, for carriers, `empty_share` (topic `carriers`).
 - **States,** for lines and rules: `busy` (a Buffer: `holding`), `blocked`, `idle`, `failed`, `stopped`, `paused`, receiving while a Station, Buffer or Drain has reserved a place for an MU a conveyor or a Station unloading is handing over, `loading` and `unloading` for a Station's load and unload times, and `waiting_for_parts` for an Assembly station holding its main MU while parts are missing (topic `carriers`), which its `idle_share` counts.
 - **The bottleneck** is never named in a model: look for the Station, Conveyor or cross conveyor busy and full, loading or unloading, or stopped the largest share of the time, while what comes before it is blocked and what comes after it is idle, as `find_bottleneck` does.
-- **Runs:** a run of one observation, as every verification is, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
+- **Runs:** a run of one observation, as a scenario without breakdowns has, gives each figure's value; an experiment gives each figure's mean over its observations and 95% interval. `compare_runs` compares two runs, paired by observation when they used the same seed and number of observations, `query_results` reads the store with SQL, and `get_decisions` replays an observation to say why an MU went where it went.
 
 ## User code
 
@@ -464,7 +473,7 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
 - **Keeping it fast:** code runs at every MU, distribution or timer it hooks, so a slow call is paid millions of times over a long run. Give objects as `Object` parameters in `with`, which crabsim checks before the run, or `find` each by name once and keep it with `with_state`: building names with `format!` and finding them on every call can cost more than the rest of the model. Act in the hooks where things happen, on entry, on exit, in a distribution or in a row of an `on_change` observer, such as one on `failed`, rather than calling yourself back with `call_after` to look whether something changed: a check every simulated second is 2.6 million calls in 30 days. Use `call_after` for what happens at a time of its own, such as a shift or an hourly report. get_performance shows each function's calls and cost, and a run's findings name a timer that fires often for the model's events.
 - **Checked in two steps:** reading the file checks a hook's shape; building the model with its code checks the module is there and of this interface version, the function exists, and every parameter is given with a value of its type. Each is a problem where it is written, and validate_model checks both. A model with code always runs with it. Its bounds are only range, capacity and contradictions, since code can move MUs and change times, and the analysis takes a distribution by code to reach any successor.
 - **Writing it:** a model's own modules live in `code/models/<model>/<module>/`, written with write_code, edit_code and undo_code while you hold the model's claim, and built with build_code (runs build changed modules themselves); crabsim writes the module's `Cargo.toml`, which uses crabsim-guest alone. Its own module comes ahead of one of the same name directly in `code/`, which you can read but not change.
-- **Libraries:** a module worth sharing is published as a library: propose it with `add_request` and `publish {module, library?}`; when the user accepts, its sources are frozen as the library's next version in `libraries/<library>/v<N>/`, the module named like the library, and built. A model uses it at a version, `"libraries": {"sorting": 2}`, and its hooks call `sorting.<function>`; a library can't share its name with one of the model's own modules. A new version is proposed the same way from any model's own module. Which libraries a model uses, and at which version, changes only by a request: `add_request` with `use_library {library, version?}`, which the user accepts. Libraries the model uses can hold classes too, named by their path with the library's name in front (`robots/Welding/Robot cell`), read-only in the model: derive a class of your own from one to change its values. Where two versions of one library meet (the model's and one a library it uses pins), the model has a problem at that `libraries` entry until the user says which: keep both or use one; a `use_library` request that would make them meet is refused until its `versions` answers it. A library another crabsim exported, a `.crablib` you put in the models folder, is installed by a request's `import_library`, each version installed already with other files answered in `clashes`; `list_libraries` lists what is installed, only while the user has switched it on. get_library gives a library the model uses, and get_code with the model's `path` its code. To change a library, ask once for the right to with `add_request`'s `grant`: accepted, the model has its own draft of that library, in `libraries/<library>/drafts/<model>/`, which it uses in place of the version it started from, and you change its code with write_code, edit_code and build_code given `library`, and its classes and folders with the class operations given `library` (paths in the library), while you hold the model's claim; a class renamed, moved or removed there is renamed or removed in the model too, in one step undo takes back. Runs on a draft say so (`drafts` in run_results), and a check on one moves no stage. Publishing it is a request too, `publish {library}` without `module`: accepted, the draft is the library's next version and the model uses it, which is a change you read again. Only the user removes a version, and the models folder keeps its copy in `libraries/` while a model or a stored run uses it.
+- **Libraries:** a module worth sharing is published as a library: propose it with `add_request` and `publish {module, library?}`; when the user accepts, its sources are frozen as the library's next version in `libraries/<library>/v<N>/`, the module named like the library, and built. A model uses it at a version, `"libraries": {"sorting": 2}`, and its hooks call `sorting.<function>`; a library can't share its name with one of the model's own modules. A new version is proposed the same way from any model's own module. Which libraries a model uses, and at which version, changes only by a request: `add_request` with `use_library {library, version?}`, which the user accepts. Libraries the model uses can hold classes too, named by their path with the library's name in front (`robots/Welding/Robot cell`), read-only in the model: derive a class of your own from one to change its values. Where two versions of one library meet (the model's and one a library it uses pins), the model has a problem at that `libraries` entry until the user says which: keep both or use one; a `use_library` request that would make them meet is refused until its `versions` answers it. A library another crabsim exported, a `.crablib` you put in the models folder, is installed by a request's `import_library`, each version installed already with other files answered in `clashes`; `list_libraries` lists what is installed, only while the user has switched it on. get_library gives a library the model uses, and get_code with the model's `path` its code. To change a library, ask once for the right to with `add_request`'s `grant`: accepted, the model has its own draft of that library, in `libraries/<library>/drafts/<model>/`, which it uses in place of the version it started from, and you change its code with write_code, edit_code and build_code given `library`, and its classes and folders with the class operations given `library` (paths in the library), while you hold the model's claim; a class renamed, moved or removed there is renamed or removed in the model too, in one step undo takes back. Runs on a draft say so (`drafts` in run_results), and a scenario isn't met by a check on one. Publishing it is a request too, `publish {library}` without `module`: accepted, the draft is the library's next version and the model uses it, which is a change you read again. Only the user removes a version, and the models folder keeps its copy in `libraries/` while a model or a stored run uses it.
 - **Seeing it:** get_code lists the modules in `code/` with their functions, parameters and sources; a run records each module's SHA-256 (`code_modules`), `start_run` with `code_log` keeps the lines code logs (`log_lines`), and get_performance gives the time each function took at each object, apart from the engine's.
 - **Debugging it:** debug_start runs the model, or a stored run's observation, and stops just before a hook is called, at the breakpoints you give (a function, an object, a kind of hook, the nth call, the first call after a time); each stop shows the call, the objects around it and what the call will do (its answer, what it read, its actions and refusals, its log lines and fuel). debug_continue and debug_step go on, debug_try makes the call with another function or other values on a copy, and debug_stop ends it. A breakpoint with `line` (and `file`, `src/lib.rs` by default, and `module`) stops inside the call before that line runs, showing the source around it, the call stack and the variables; debug_step then goes statement by statement (`into` to step into functions). crabsim builds a model's own modules and libraries with debug information for this; a shared module stops at lines only if its `.wasm` was built with it (a dev build).
 

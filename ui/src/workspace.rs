@@ -1351,13 +1351,15 @@ impl Workspace {
     }
 
     /// A run's results for the Runs tab, read with `run_results` by default, for its verdicts and
-    /// likely bottleneck, and for every built-in class, for every object's figures. `ended` is how
-    /// many of its observations the list counted as ended.
+    /// likely bottleneck, and for every built-in class, for every object's figures, and with
+    /// `find_bottleneck` for what comes close to the bottleneck. `ended` is how many of its
+    /// observations the list counted as ended.
     pub fn run_results(&self, run: &str, ended: u64) -> Result<crate::stored::StoredRun, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let deciding = catalogue.call("run_results", json!({ "run": run })).map_err(|error| error.to_string())?;
         let every = catalogue.call("run_results", json!({ "run": run, "classes": crate::stored::EVERY_OBJECT })).map_err(|error| error.to_string())?;
-        Ok(crate::stored::StoredRun::from_answers(&deciding, &every, ended))
+        let ranked = catalogue.call("find_bottleneck", json!({ "run": run })).map_err(|error| error.to_string())?;
+        Ok(crate::stored::StoredRun::from_answers(&deciding, &every, &ranked, ended))
     }
 
     /// What each line a run judged is about, by line id, from `run_results`, for the verdict badges.

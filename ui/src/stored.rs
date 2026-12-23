@@ -177,6 +177,9 @@ pub struct Bottleneck {
     pub full_or_interrupted: f64,
     pub upstream: Vec<(String, f64)>,
     pub downstream: Vec<(String, f64)>,
+    /// The objects next in line by the same share, most first: how close they are says how sure
+    /// the likely bottleneck is.
+    pub next: Vec<(String, f64)>,
 }
 
 /// An observation that ended with a run error.
@@ -222,9 +225,9 @@ pub struct StoredRun {
 
 impl StoredRun {
     /// From `run_results`' answer by default (the verdicts and the likely bottleneck) and its
-    /// answer for [`EVERY_OBJECT`] (every object's figures). `ended` is how many observations ended,
-    /// as the list counted them.
-    pub fn from_answers(deciding: &Value, every: &Value, ended: u64) -> StoredRun {
+    /// answer for [`EVERY_OBJECT`] (every object's figures), and `find_bottleneck`'s, for the objects
+    /// next in line. `ended` is how many observations ended, as the list counted them.
+    pub fn from_answers(deciding: &Value, every: &Value, ranked: &Value, ended: u64) -> StoredRun {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let optional = |value: &Value| value.as_str().map(str::to_owned);
         let mut verdicts: Vec<Verdict> = deciding["expectations"]
@@ -250,6 +253,7 @@ impl StoredRun {
             full_or_interrupted: likely["full_or_interrupted_share"].as_f64().unwrap_or_default(),
             upstream: likely["upstream"].as_array().into_iter().flatten().map(|up| (text(&up["instance"]), up["blocked_share"].as_f64().unwrap_or_default())).collect(),
             downstream: likely["downstream"].as_array().into_iter().flatten().map(|down| (text(&down["instance"]), down["idle_share"].as_f64().unwrap_or_default())).collect(),
+            next: ranked["ranking"].as_array().into_iter().flatten().skip(1).map(|next| (text(&next["instance"]), next["full_or_interrupted_share"].as_f64().unwrap_or_default())).collect(),
         });
         let failed = deciding["failed_observations"]
             .as_array()
@@ -360,6 +364,10 @@ mod tests {
         })
     }
 
+    fn ranked() -> Value {
+        json!({"run": "run-12", "rule": "", "likely": null, "ranking": [{"instance": "Mill", "full_or_interrupted_share": 0.93}, {"instance": "Saw", "full_or_interrupted_share": 0.921}]})
+    }
+
     fn every() -> Value {
         json!({"objects": [
             {"name": "Src", "class": "Source", "built_in_class": "Source", "figures": {"mus_out": {"mean": 100.0, "ci95": [98.0, 102.0]}}},
@@ -371,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_run_reads_its_settings_verdicts_and_bottleneck() {
-        let run = StoredRun::from_answers(&deciding(), &every(), 5);
+        let run = StoredRun::from_answers(&deciding(), &every(), &ranked(), 5);
         assert_eq!(run.id, "run-12");
         assert_eq!(run.settings_words(), "Seed 7, 30d after a 02:00:00 warm-up, 5 observations, started by agent-3 (claude-code) 2026-12-15 13:11 UTC");
         assert_eq!(run.verdicts.iter().map(|verdict| verdict.id.as_str()).collect::<Vec<_>>(), ["e2", "e3", "e1"], "not met first, then undecided, then met");
@@ -380,6 +388,7 @@ mod tests {
         assert_eq!(run.verdicts[1].note.as_deref(), Some("run 12 more observations"));
         let bottleneck = run.bottleneck.as_ref().expect("a bottleneck");
         assert_eq!((bottleneck.instance.as_str(), bottleneck.upstream.len(), bottleneck.downstream.len()), ("Mill", 1, 1));
+        assert_eq!(bottleneck.next, vec![("Saw".to_string(), 0.921)], "those after it, not itself");
         assert_eq!(run.failed, vec![Failed { observation: 4, error: "an MU had nowhere to go".to_string(), at: Some("1:00:00".to_string()) }]);
         assert_eq!(run.findings.len(), 1);
         let finding = &run.findings[0];
@@ -389,7 +398,7 @@ mod tests {
 
     #[test]
     fn each_kind_has_a_table_with_the_columns_its_objects_have() {
-        let run = StoredRun::from_answers(&deciding(), &every(), 5);
+        let run = StoredRun::from_answers(&deciding(), &every(), &ranked(), 5);
         let headings: Vec<&str> = run.tables.iter().map(|table| table.heading).collect();
         assert_eq!(headings, ["Drains", "Stations", "Sources"], "in the order of kinds, not of the model");
         let stations = run.table("Stations").expect("stations");
@@ -416,7 +425,7 @@ mod tests {
     fn a_run_going_says_how_far_it_got() {
         let mut answer = deciding();
         answer["state"] = json!("running");
-        let run = StoredRun::from_answers(&answer, &every(), 2);
+        let run = StoredRun::from_answers(&answer, &every(), &ranked(), 2);
         assert!(run.going());
         assert_eq!(run.progress_words().as_deref(), Some("2 of 5 observations ended so far: the figures are of those"));
     }

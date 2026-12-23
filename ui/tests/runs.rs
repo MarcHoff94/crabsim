@@ -57,6 +57,27 @@ fn runs(workspace: &Workspace) -> String {
 }
 
 #[test]
+fn a_runs_bottleneck_comes_with_what_is_next_in_line_and_how_close_it_is() {
+    let folder = Folder::new("next");
+    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let paint = LINE.replace(r#"{"name":"Out","class""#, r#"{"name":"Paint","class":"Station","position":{"x":3,"y":3},"attributes":{"process_time":"7.9"}},{"name":"Out","class""#).replace(
+        r#"{"from":"Press","to":"Out","exit":1,"entrance":1}"#,
+        r#"{"from":"Press","to":"Paint","exit":1,"entrance":1},{"from":"Paint","to":"Out","exit":1,"entrance":1}"#,
+    );
+    user.call("write_model", json!({ "path": "two.json", "text": paint })).unwrap();
+    drop(user);
+    let workspace = Workspace::open(&folder.0);
+    let started = workspace.catalogue().unwrap().call("start_run", json!({ "model": "two.json", "length": "4h", "observations": 2 })).unwrap();
+    workspace.wait_for_runs();
+
+    let run = workspace.run_results(started["run"].as_str().unwrap(), 2).unwrap();
+    let likely = run.bottleneck.expect("two Stations");
+    assert_eq!((likely.instance.as_str(), likely.next.len(), likely.next[0].0.as_str()), ("Press", 1, "Paint"));
+    let behind = likely.full_or_interrupted - likely.next[0].1;
+    assert!(behind > 0.0 && behind < 0.02, "a hundredth behind: {behind}");
+}
+
+#[test]
 fn quick_runs_are_marked_and_can_be_hidden() {
     let folder = Folder::new("quick");
     let mut workspace = Workspace::open(&folder.0);

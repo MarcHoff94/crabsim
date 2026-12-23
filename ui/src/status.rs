@@ -657,8 +657,9 @@ pub enum NextButton {
     Correct(String),
     /// Opens Validate's list of the model's problems.
     ShowProblems,
-    /// Puts the cursor in the field for an expectation of the user's own.
-    AddLine,
+    /// Puts the cursor in the field for an expectation of the user's own, in one of these
+    /// scenarios: the user says which, since a target meant with breakdowns is easily met without.
+    AddLine(Vec<String>),
 }
 
 impl NextButton {
@@ -672,7 +673,8 @@ impl NextButton {
             NextButton::RunMore { runs, .. } => format!("Run it {runs} times"),
             NextButton::Correct(name) => format!("Go to \"{name}\""),
             NextButton::ShowProblems => "Show problems".to_string(),
-            NextButton::AddLine => "Add an expectation".to_string(),
+            NextButton::AddLine(scenarios) if scenarios.len() > 1 => "Add an expectation  \u{25be}".to_string(),
+            NextButton::AddLine(_) => "Add an expectation".to_string(),
         }
     }
 }
@@ -962,7 +964,7 @@ impl Status {
         let step = &self.next_step;
         match step.kind.as_str() {
             "fix_problems" => Some(NextButton::ShowProblems),
-            "agree" => Some(NextButton::AddLine),
+            "agree" => Some(NextButton::AddLine(self.scenarios.iter().map(|scenario| scenario.name.clone()).collect())),
             "answer" | "drafts_cannot_be_met" if step.whose == "user" => step.requests.first().cloned().map(NextButton::Answer),
             "check" if !step.scenarios.is_empty() => Some(NextButton::Run(step.scenarios.clone())),
             "fix_scenario" => step.scenarios.first().cloned().map(NextButton::Correct),

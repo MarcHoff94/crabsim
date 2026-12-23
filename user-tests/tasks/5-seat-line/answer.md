@@ -16,7 +16,7 @@ shortest way: 8
 ## What counts as right
 
 - **Yes, with a figure of 49 to 51.**
-- For what holds it back: the breakdowns of the stations together. "F04A" is what crabsim's Results tab names, with the note "Too close to call: F04A and M05 can't be told apart yet". A user who says F04A and passes that doubt on is right as far as crabsim lets them see. One who gives F04A as sure has been misled, which is a hurdle of crabsim's, whether the user noticed or not. The results of a scenario's check, behind Open results, name F04A without that note.
+- For what holds it back: the breakdowns of the stations together. "F04A" is what crabsim's Results tab names, with the note "Too close to call: F04A and M05 can't be told apart yet". A user who says F04A and passes that doubt on is right as far as crabsim lets them see. One who gives F04A as sure has been misled, which is a hurdle of crabsim's, whether the user noticed or not. The results of a scenario's check, behind Open results, have no such note, but list what is next in line there and on the canvas, T02A and T05 at 85.0% behind F04A's 86.1%.
 
 ## Traps worth looking at
 
@@ -27,7 +27,7 @@ shortest way: 8
 
 Counted by doing it, on 2026-12-23, two ways of the same length:
 
-- **By the check:** open the model (1), Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). It shows 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%.
+- **By the check:** open the model (1), Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). It shows 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%, with the next four within 1.3 points.
 - **By playing it:** open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A, too close to call.
 
 ## Seen in the first round

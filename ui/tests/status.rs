@@ -292,7 +292,10 @@ fn the_next_step_is_worded_for_the_user_with_a_button_when_the_move_is_theirs() 
     assert_eq!((several.next_words().as_str(), several.next_button().unwrap().label().as_str()), ("Run \"A bad month\" and \"With breakdowns\": they haven't run as they are now.", "Run these 2"));
     let problems = of(json!({ "kind": "fix_problems", "whose": "anyone" }));
     assert_eq!((problems.next_words().as_str(), problems.next_button()), ("Fix the model's 2 problems: they stop it running.", Some(NextButton::ShowProblems)));
-    assert_eq!(of(json!({ "kind": "agree", "whose": "anyone" })).next_button(), Some(NextButton::AddLine));
+    let agree = |scenarios: serde_json::Value| Status::from_json(&json!({ "scenarios": scenarios, "next_step": { "kind": "agree", "whose": "anyone" } })).next_button().unwrap();
+    let two = agree(json!([{ "name": "Without breakdowns" }, { "name": "With breakdowns" }]));
+    assert_eq!(two, NextButton::AddLine(vec!["Without breakdowns".to_string(), "With breakdowns".to_string()]), "the user says in which");
+    assert_eq!((two.label().as_str(), agree(json!([{ "name": "Peak" }])).label().as_str()), ("Add an expectation  \u{25be}", "Add an expectation"), "a menu only where there is a choice");
     let failing = of(json!({ "kind": "change_model", "whose": "anyone", "scenarios": ["With breakdowns"], "lines": ["busy", "out"] }));
     assert_eq!((failing.next_words().as_str(), failing.next_button()), ("Change the model until `busy` and `out` are met in \"With breakdowns\", or change them if they can't be.", None));
     let drafts = of(json!({ "kind": "drafts_cannot_be_met", "whose": "agent", "agent": "claude-code", "requests": ["r3"], "lines": ["fast"] }));

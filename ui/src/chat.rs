@@ -29,6 +29,8 @@ pub struct ChatPanel {
     pub comments: std::collections::HashMap<usize, String>,
     /// The card whose answer is being saved.
     pub answering: Option<usize>,
+    /// Why the last thing asked of the chat wasn't done, for its own window, while it is out.
+    pub refused: Option<String>,
     /// The chips the user took off the next message: the open model's name or an object's.
     taken_off: std::collections::HashSet<String>,
     /// The agent's messages with the open model's objects linked.
@@ -174,6 +176,12 @@ impl ChatPanel {
     /// screen, and the docked panel goes, giving the canvas its width back.
     pub fn pop_out(&mut self) {
         self.out = true;
+    }
+
+    /// What was asked of the chat was refused, which its own window says while it is out. Docked,
+    /// the main window it is in does.
+    pub fn refuse(&mut self, why: &str) {
+        self.refused = self.out.then(|| why.to_string());
     }
 
     /// Closing the chat's own window, or Dock in its header, docks it back, still shown, the

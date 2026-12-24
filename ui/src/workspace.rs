@@ -380,6 +380,8 @@ pub enum Came {
     Validated(Result<Vec<Issue>, String>),
     /// What `Workspace::read_behind` read.
     Read(crate::saving::Answer),
+    /// What came of something asked about the MCP servers in Settings.
+    Servers(crate::mcp_servers::Answered),
 }
 
 #[derive(Default)]
@@ -810,6 +812,10 @@ impl Workspace {
                     }
                 }
                 Answer::Read(read) => came.push(Came::Read(read)),
+                Answer::Servers(answered) => {
+                    self.tell_of_servers(&answered.read);
+                    came.push(Came::Servers(answered));
+                }
                 Answer::Requests(read) => {
                     self.behind.requests = false;
                     if let Some(chat) = self.chat.as_mut() {
@@ -1444,6 +1450,33 @@ impl Workspace {
     pub fn read_results_behind(&mut self, work: impl FnOnce(&Catalogue) -> crate::saving::Answer + Send + 'static) {
         let Some(catalogue) = &self.catalogue else { return };
         self.behind.ask(catalogue, move |catalogue| Answer::Read(work(catalogue)));
+    }
+
+    /// Asks the next thing about the MCP servers in Settings (spec issue 417) away from the
+    /// drawing thread, answered by `came`: a change waits for the list's lock and its disk, and
+    /// trying a server takes up to minutes.
+    pub fn ask_servers(&mut self, next: crate::mcp_servers::Next) {
+        use crate::mcp_servers::{only_read, try_it, Next};
+        let Some(catalogue) = &self.catalogue else { return };
+        let profile = self.profile.clone();
+        match next {
+            Next::Read => self.behind.ask(catalogue, move |catalogue| Answer::Servers(only_read(catalogue, &profile))),
+            Next::Make(change) => self.behind.ask(catalogue, move |catalogue| Answer::Servers(change.make(catalogue, &profile))),
+            Next::Try(server, cancel) => self.behind.ask_long(catalogue, cancel.clone(), move |catalogue| Answer::Servers(try_it(catalogue, server, &profile, &cancel))),
+        }
+    }
+
+    /// Gives the chat the MCP servers its profile gets now, so an open conversation says that it
+    /// keeps the tools it has. A profile that can't be used any more changes nothing: Settings
+    /// says so, and a new conversation is refused.
+    fn tell_of_servers(&mut self, read: &crate::mcp_servers::Read) {
+        // One read for the profile the chat had before is of no use to this one, which was given
+        // its servers as it was chosen.
+        if let (Some(chat), Some(given)) = (self.chat.as_mut(), &read.given)
+            && read.profile == self.profile
+        {
+            chat.set_other_servers(given.clone());
+        }
     }
 
     fn issues_of(&self, validated: &Value) -> Vec<Issue> {

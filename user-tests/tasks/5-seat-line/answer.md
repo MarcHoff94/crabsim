@@ -4,7 +4,7 @@ shortest way: 8
 
 - **Throughput with breakdowns:** 49.9 seats an hour (the model's own scenario "With breakdowns", 20 runs of 20 days after a day of warm-up, 2026-12-23), or 50.05 with a 95% interval of 49.88 to 50.21 (10 runs of the same length). Above 48, so yes, by about 2 seats.
 - **Without breakdowns:** 60 an hour.
-- **What holds it back:** the stations are balanced, all at about one seat a minute, so no single one is the cause. crabsim names F04A as the likely bottleneck, at 86.1% busy or interrupted, with four others within 1.3 points of it. Making things better shows which it is (10 runs each):
+- **What holds it back:** the stations are balanced, all at about one seat a minute, so no single one is the cause. crabsim names F04A as the likely bottleneck, its `full_or_interrupted_share` 86.1%, with four others within 1.3 points of it. Making things better shows which it is (10 runs each):
 
 | Changed | Seats an hour |
 |---|---|
@@ -25,9 +25,9 @@ shortest way: 8
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-23, two ways of the same length:
+Counted by doing it, on 2026-12-23, two ways of the same length, the first done again on 2026-12-24:
 
-- **By the check:** open the model (1), Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). It shows 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%, with the next four within 1.3 points.
+- **By the check:** open the model (1), Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). The 49.91 stands in the expectation's row before that already. The results show 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%, with the next four within 1.3 points.
 - **By playing it:** open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A, too close to call.
 
 ## Seen in the first round

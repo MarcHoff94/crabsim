@@ -38,7 +38,7 @@ impl Place {
             Place::Models => "The folder's model files. Click one to open it.",
             Place::Libraries => "This model's classes and code, crabsim's own and the libraries it uses. Drag a class onto the canvas.",
             Place::History => "The open model's changes, newest first, with who made each.",
-            Place::Settings => "Theme, keys, and the agents holding or blocked from the folder's models.",
+            Place::Settings => "Theme, keys, MCP servers for agents, and the agents holding or blocked from the folder's models.",
         }
     }
 

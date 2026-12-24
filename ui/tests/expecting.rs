@@ -39,7 +39,8 @@ fn every_example_crabsim_gives_an_agent_is_written_by_fields_or_said_to_have_non
     };
     let expectations = examples("expectation");
     let without: Vec<&String> = expectations.iter().filter(|line| !round_trip(line)).collect();
-    assert_eq!(without, ["Weld.count = needed for 60/h, 30% Frame ± 2%"]);
+    // An attribute of the user's own has no fields yet (spec issue 403, T8).
+    assert_eq!(without, ["every Press.tool_wear now <= 80%", "Weld.count = needed for 60/h, 30% Frame ± 2%"]);
     assert!(examples("entering_mu").iter().all(|line| !round_trip(line)));
     let _ = std::fs::remove_dir_all(&folder);
 }

@@ -17,6 +17,7 @@ mod expectation_rows;
 mod expected_section;
 mod must_do;
 mod pick_field;
+mod server_windows;
 
 use must_do::{status_in_dock, StatusAsk};
 use bevy::{
@@ -457,6 +458,7 @@ fn main() {
             several_unapplied: Unapplied::default(),
             validation: None,
             validate_again: false,
+            servers: crabsim_ui::mcp_servers::McpServers::default(),
             window_bar: WindowBar::default(),
             code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
             paths: Paths::default(),
@@ -1103,6 +1105,10 @@ fn status_came(ui: &mut Ui, wall: Duration) {
                 (read.downcast::<Then>().expect("everything the window reads is answered by a `Then`").0)(ui);
                 continue;
             }
+            Came::Servers(answered) => {
+                ui.servers.came(answered);
+                continue;
+            }
             Came::Ran(Ok((given, status))) => {
                 ui.status_tab.run_given(&given, Some(&status));
                 Ok(status)
@@ -1326,6 +1332,8 @@ struct Ui {
     validation: Option<Validation>,
     /// The Validate window looks again once every change is saved.
     validate_again: bool,
+    /// The MCP servers agents get beside crabsim's own, and their windows (spec issue 417).
+    servers: crabsim_ui::mcp_servers::McpServers,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
@@ -3089,6 +3097,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut library_asked = None;
     let mut macros_asked = None;
     let mut theme_asked = None;
+    let mut servers_asked = None;
     let mut status_asked = false;
     let building = ui.view.allows_building();
     let rail_clicked = egui::Panel::left("rail")
@@ -3137,6 +3146,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
                         editor_setting(panel, ui);
                         listing_setting(panel, ui);
+                        servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
                         panel.add_space(10.0);
                         editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                     }
@@ -3154,6 +3164,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if let Some(theme) = theme_asked {
         set_theme(ui, theme);
+    }
+    if let Some(asked) = servers_asked {
+        server_windows::does(&ctx, &mut ui.servers, asked);
     }
     if status_asked {
         open_status(ui);
@@ -3380,6 +3393,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let windows_room = if bar_shows { canvas.with_max_y(canvas.max.y - crabsim_ui::window_bar::HEIGHT) } else { canvas };
     object_windows(&ctx, ui, &session, windows_room, wall);
     code_windows(&ctx, ui, windows_room);
+    server_windows::windows(&ctx, ui, windows_room);
+    if ui.workspace.has_folder() {
+        while let Some(next) = ui.servers.next(ui.left.open == Some(Place::Settings)) {
+            ui.workspace.ask_servers(next);
+        }
+    }
     canvas_menu(&ctx, ui);
     if let Some((line, unseen)) = ui.confirm_macro.clone()
         && let Some(run) = confirm_macro(&ctx, &unseen)
@@ -9933,6 +9952,9 @@ fn open_windows(ui: &Ui) -> Vec<BarOpen> {
     for window in ui.code.windows.iter() {
         open.push(BarOpen::new(BarWindow::Code(window.id), window.key.name()));
     }
+    for window in ui.servers.windows() {
+        open.push(BarOpen::new(BarWindow::McpServer(window.id), window.title()));
+    }
     open
 }
 
@@ -9949,6 +9971,7 @@ fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
         BarWindow::Keys => egui::Id::new("Keys"),
         BarWindow::Validation => egui::Id::new("validation"),
         BarWindow::Code(id) => code_window_id(id, ui.code.windows.by_id(id).is_some_and(|window| window.maximized)),
+        BarWindow::McpServer(id) => server_windows::window_id(id),
     };
     egui::LayerId::new(egui::Order::Middle, id)
 }
@@ -9995,6 +10018,7 @@ fn close_bar_window(ui: &mut Ui, window: BarWindow) {
                 ui.code.windows.close(&key);
             }
         }
+        BarWindow::McpServer(id) => ui.servers.close(id),
     }
 }
 
@@ -10661,6 +10685,10 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
         PaletteEnter::Act(PaletteAction::Open(opening)) => {
             match opening {
                 Opening::Settings => show_place(ui, Place::Settings),
+                Opening::NewMcpServer => {
+                    show_place(ui, Place::Settings);
+                    server_windows::does(ctx, &mut ui.servers, server_windows::Ask::Open(None));
+                }
                 Opening::Paths => ui.paths_open = true,
                 Opening::Performance => ui.performance_open = true,
             }
@@ -11772,7 +11800,15 @@ fn stop_the_agent(ui: &mut Ui) {
     }
 }
 
+/// Says why something asked of the chat wasn't done: in the main window's strip of notices, and in
+/// the chat too while that is out in a window of its own, perhaps on another screen.
+fn chat_refused(ui: &mut Ui, why: String) {
+    ui.chat.refuse(&why);
+    ui.build_error = Some(why);
+}
+
 fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
+    ui.chat.refused = None;
     match asked {
         ChatAsk::Stop => stop_the_agent(ui),
         ChatAsk::Withdraw(at) => {
@@ -11872,8 +11908,9 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::Profile(name) => {
             if let Some(waker) = ui.waker.clone()
                 && let Err(why) = ui.workspace.set_profile(&name, waker) {
-                    ui.build_error = Some(why);
+                    chat_refused(ui, why);
                 }
+            ui.servers.read_again();
             ui.chat.comments.clear();
             ui.chat.want_keyboard();
         }
@@ -11894,7 +11931,7 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                     ui.chat.chose_conversation();
                     ui.chat.want_keyboard();
                 }
-                Err(why) => ui.build_error = Some(why),
+                Err(why) => chat_refused(ui, why),
             }
         }
         ChatAsk::NewConversation => match ui.workspace.new_conversation() {
@@ -11902,7 +11939,7 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 ui.chat.chose_conversation();
                 ui.chat.want_keyboard();
             }
-            Err(why) => ui.build_error = Some(why),
+            Err(why) => chat_refused(ui, why),
         },
         ChatAsk::MoreConversations => {
             let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
@@ -12028,6 +12065,12 @@ fn chat_in_window(root: &mut egui::Ui, workspace: &Workspace, selected: &[String
                 ChatAsk::Stop
             }
             Escape::GiveBack => ChatAsk::GiveBack,
+        });
+    }
+    // The strip the main window has for it, which may be on another screen.
+    if let Some(why) = &state.refused {
+        egui::Panel::top("chat refused").frame(egui::Frame::new().fill(c32(pal().panel))).show(root, |strip| {
+            notice(strip, pal().notices.error, |row| error_banner(row, why, false));
         });
     }
     let drawn = egui::CentralPanel::default().show(root, |panel| within_width(panel, |inside| chat_panel(inside, workspace, selected, state, markdown))).inner;
@@ -15304,6 +15347,129 @@ pub(crate) mod tests {
             }))
         };
         assert!(text.contains("Dock") && text.contains("Hide") && !text.contains("Pop out"), "{text}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Why a new conversation was refused shows in the chat's own window while it is out, the main
+    /// one perhaps being on another screen, until something else is asked of the chat.
+    #[test]
+    fn popped_out_the_chat_says_why_something_was_refused() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-out-refused-{}", std::process::id()));
+        let workspace = chatting(&folder);
+        let own = styled();
+        let mut panel = ChatPanel::default();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let why = "The agent profile planner can't be used: its MCP server cad is switched off in Settings. Put that right, or choose another profile.";
+        panel.open();
+        panel.refuse(why);
+        assert_eq!(panel.refused, None, "docked, the main window it is in says it");
+        panel.pop_out();
+        panel.refuse(why);
+        for size in [egui::vec2(480.0, 800.0), egui::vec2(900.0, 1000.0)] {
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let output = own.run_ui(input, |root| {
+                    chat_in_window(root, &workspace, &[], &mut panel, &mut markdown);
+                });
+                assert!(drawn_text(&output).contains(why), "{}", drawn_text(&output));
+                assert_eq!(unreadable_in_the_chat(&output, 0.0), Vec::<String>::new(), "{size:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Settings' MCP servers and a server's window (spec issue 417) at the narrowest and wider,
+    /// one server with 600 tools and long names: nothing is cut off, a window keeps its width, and
+    /// the tools out of sight cost no slow frame.
+    #[test]
+    fn mcp_servers_fit_the_panel_and_their_windows_however_many_tools() {
+        use crabsim_ui::mcp_servers::McpServers;
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-servers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("models")).unwrap();
+        std::fs::create_dir_all(folder.join("home")).unwrap();
+        let tools: Vec<_> = (0..600).map(|n| serde_json::json!({ "name": format!("read_the_layout_of_hall_{n}"), "description": "Reads a layout file and gives its objects. ".repeat(40) })).collect();
+        let kept = serde_json::json!({ "servers": [
+            { "name": "a-server-with-a-rather-long-name-indeed", "command": "npx", "args": ["-y", "@scope/a-rather-long-package-name", "C:\\Users\\me\\my layouts"], "env": [{ "name": "A_RATHER_LONG_VARIABLE_NAME", "value": "a secret key" }], "on": true, "found": tools },
+            { "name": "cad", "command": "cad" },
+        ] });
+        std::fs::write(folder.join("home").join(crabsim_catalogue::MCP_SERVERS_FILE), kept.to_string()).unwrap();
+        let mut settings = crabsim_catalogue::Settings::new(folder.join("models"), crabsim_catalogue::Source::Ui);
+        settings.home = Some(folder.join("home"));
+        let mut workspace = Workspace::open_with(settings);
+        let mut servers = McpServers::default();
+        workspace.ask_servers(servers.next(true).expect("it is read"));
+        workspace.wait_for_runs();
+        for came in workspace.came() {
+            if let Came::Servers(answered) = came {
+                servers.came(answered);
+            }
+        }
+        for name in [Some("a-server-with-a-rather-long-name-indeed"), Some("cad"), None] {
+            assert!(servers.open(name));
+        }
+        let ids: Vec<u64> = servers.windows().iter().map(|window| window.id).collect();
+        // Another server's window is open and drawn first, and the new one's Name has the keyboard.
+        let ctx = styled();
+        let new = *ids.last().unwrap();
+        servers.close(new);
+        server_windows::does(&ctx, &mut servers, server_windows::Ask::Open(None));
+        let new = servers.windows().last().unwrap().id;
+        let ids = [ids[0], ids[1], new];
+        for events in [Vec::new(), Vec::new(), vec![egui::Event::Text("reader".into())]] {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
+                for id in ids {
+                    root.push_id(id, |root| server_windows::contents(root, &mut servers, id, 860.0));
+                }
+            });
+        }
+        assert_eq!(servers.window_mut(new).unwrap().name, "reader");
+        assert!(!servers.window_mut(ids[0]).unwrap().changed());
+        servers.window_mut(new).unwrap().name.clear();
+        let mut problems = Vec::new();
+        let mut slowest = Duration::ZERO;
+        for width in [200.0, 400.0] {
+            let ctx = styled();
+            for _ in 0..3 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+                let mut took = 0.0;
+                let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                    server_windows::section(root, &servers, true);
+                    took = root.min_rect().width();
+                });
+                assert!(took <= width + 0.5, "Settings takes {took} of {width}");
+                problems.extend(unreadable_in_the_chat(&output, 0.0));
+                assert!(drawn_text(&output).contains("600 tools"));
+            }
+        }
+        for width in [340.0, 560.0] {
+            for &id in &ids {
+                let ctx = styled();
+                for frame in 0..4 {
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+                    let mut took = 0.0;
+                    let from = std::time::Instant::now();
+                    let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                        server_windows::contents(root, &mut servers, id, 860.0);
+                        took = root.min_rect().width();
+                    });
+                    // The first frame lays out the fonts' letters.
+                    if frame > 0 {
+                        slowest = slowest.max(from.elapsed());
+                    }
+                    assert!(took <= width + 0.5, "the window takes {took} of {width}");
+                    assert!(!drawn_text(&output).contains("a secret key"));
+                    // Fields scroll what is too long for them, so only what stands beside them counts.
+                    problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().filter(|problem| !problem.starts_with("cut off")).map(|problem| format!("window {id} at {width}: {problem}")));
+                }
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        println!("the slowest frame of a server's window: {slowest:?}");
+        if !cfg!(debug_assertions) {
+            assert!(slowest < Duration::from_millis(50), "{slowest:?}");
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 

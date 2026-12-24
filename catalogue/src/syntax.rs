@@ -329,7 +329,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ],
             notes(&[
                 "An enum is a fixed list of words, defined once for the model in the file's `enums`, `{\"Colour\": [\"red\", \"blue\"]}`, with set_enums, and then a type by its name. Prefer one to a String wherever the words are known: a word it doesn't have is refused, and a line comparing with one is a problem. A library's is named with the library in front, `robots/Colour`.",
-                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it. A word a value still has can't go, and an enum that is an MU attribute's type can't be removed.",
+                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it, but not in code, which reads a word as text and has to be changed too. A word a value still has can't go, and an enum that is an MU attribute's type can't be removed.",
                 "To give an MU attribute another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
                 "The type says what comes out, however it is given. get_attributes' `given_by` names what else than a fixed value an attribute takes: `lines` (kinds `process_time_rules`, `distribution_rules`), a code module's `function`, or a `strategy` of crabsim's own.",
                 "A list is `List<…>` and a group of fields `{field: type, …}`. `Int or unlimited` takes the word `\"unlimited\"` too.",

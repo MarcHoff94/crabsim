@@ -2121,6 +2121,9 @@ impl Draft {
                 if let Some(other) = self.enums().keys().find(|other| **other != name && other.eq_ignore_ascii_case(&to)) {
                     return Err(format!("there is an enum `{other}` already"));
                 }
+                if let Some(problem) = crabsim_model::types::enum_name_problem(&to) {
+                    return Err(problem);
+                }
                 crabsim_model::rename_enum_in_file(&mut self.model, &name, &to);
             }
             Change::RenameEnum { name, word: Some(word), to } => {
@@ -2131,6 +2134,10 @@ impl Draft {
                 }
                 if word != to && words.contains(&to) {
                     return Err(format!("`{to}` is a word of the enum `{name}` already"));
+                }
+                // Refused before a line is given it, which nothing could rename back.
+                if let Some(problem) = crabsim_model::types::enum_word_problem(&to) {
+                    return Err(problem);
                 }
                 let missed = crabsim_model::rename_enum_word_in_file(&mut self.model, &name, &word, &to);
                 self.not_renamed.extend(missed);

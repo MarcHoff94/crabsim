@@ -515,6 +515,37 @@ fn an_enum_and_a_word_of_it_are_renamed_wherever_a_file_uses_them() {
 }
 
 #[test]
+fn an_enum_differing_from_another_in_its_capitals_alone_is_told_apart_as_reading_does() {
+    use crabsim_model::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file};
+    let part = |name: &str, kind: &str| json!({ "name": name, "parent": "MU", "attributes": { "mu_attributes": { name: { "type": kind, "default": "red" } } } });
+    let mut file = json!({
+        "enums": { "Colour": ["red"], "colour": ["red"] },
+        "classes": [part("a", "Colour"), part("b", "colour"), part("c", "COLOUR")]
+    });
+    let of = |file: &mut Value, name: &str| enum_attributes_in_file(file, name).into_iter().map(|(class, _)| class).collect::<Vec<_>>();
+    assert_eq!((of(&mut file, "Colour"), of(&mut file, "colour")), (vec!["a".to_string(), "c".to_string()], vec!["b".to_string()]), "exactly, else the first");
+    rename_enum_word_in_file(&mut file, "colour", "red", "matt");
+    rename_enum_in_file(&mut file, "colour", "Finish");
+    let declared = |place: usize, name: &str| file["classes"][place]["attributes"]["mu_attributes"][name].clone();
+    assert_eq!(declared(0, "a"), json!({ "type": "Colour", "default": "red" }));
+    assert_eq!(declared(1, "b"), json!({ "type": "Finish", "default": "matt" }));
+    assert_eq!(declared(2, "c"), json!({ "type": "COLOUR", "default": "red" }));
+}
+
+#[test]
+fn a_word_is_renamed_in_the_rules_a_distribution_falls_back_on() {
+    let mut file = json!({
+        "enums": { "Colour": ["red"] },
+        "classes": [{ "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": "Colour", "default": "red" } } } }],
+        "instances": [{ "name": "Fork", "class": "Station", "attributes": { "distribution": { "code": "sort.pick", "default": { "rules": ["when mu.colour = red then to A"], "default": { "by_destination": { "then": { "rules": ["when mu.colour = red then to B"] } } } } } } }]
+    });
+    crabsim_model::rename_enum_word_in_file(&mut file, "Colour", "red", "crimson");
+    let default = &file["instances"][0]["attributes"]["distribution"]["default"];
+    assert_eq!(default["rules"][0], "when mu.colour = crimson then to A");
+    assert_eq!(default["default"]["by_destination"]["then"]["rules"][0], "when mu.colour = crimson then to B");
+}
+
+#[test]
 fn a_value_that_may_be_given_in_several_ways_says_how_its_one_type_is_written() {
     let wrong = |attribute: Attribute, value: Value| Model::default().wrong_types(attribute, "Station", &value).remove(0).message;
     assert!(wrong(Attribute::ProcessTime, json!("soon")).starts_with("\"soon\" is not a Time: write it as text, such as \"300s\""));

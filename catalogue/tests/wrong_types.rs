@@ -272,6 +272,8 @@ fn enums_are_defined_given_other_words_renamed_and_removed() {
         (json!({ "name": "Colour", "to": "Hue" }), "there is no enum `Colour`: there is `Paint`"),
         (json!({ "name": "Paint", "word": "green", "to": "lime" }), "`green` is no word of the enum `Paint`, which has `red`, `navy`, `black`"),
         (json!({ "name": "Paint", "word": "red", "to": "navy" }), "`navy` is a word of the enum `Paint` already"),
+        (json!({ "name": "Paint", "word": "red", "to": "red and blue" }), "`red and blue` can't be an enum's word"),
+        (json!({ "name": "Paint", "to": "Int" }), "`Int` is one of crabsim's own types"),
         (json!({ "name": "robots/Paint", "to": "Hue" }), "is an enum of the library `robots`, which only its draft changes"),
     ] {
         let mut input = input;

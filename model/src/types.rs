@@ -137,10 +137,8 @@ pub(crate) fn enum_problems(enums: &[Enum], broken: &std::collections::HashSet<S
         let pointer = format!("/enums/{}", crate::escape(&found.name));
         let mut problem = |at: String, message: String| problems.push(Problem { pointer: format!("{pointer}{at}"), name: None, message });
         let name = &found.name;
-        if !crate::rules::is_name(name) {
-            problem(String::new(), format!("`{name}` can't be an enum's name: use letters, digits and _, starting with a letter"));
-        } else if Type::read(name, &|_| None).is_some() || OWN_ENUMS.iter().any(|own| own.eq_ignore_ascii_case(name)) {
-            problem(String::new(), format!("`{name}` is one of crabsim's own types: give the enum another name"));
+        if let Some(message) = enum_name_problem(name) {
+            problem(String::new(), message);
         } else if let Some(other) = own[..index].iter().find(|other| other.name.eq_ignore_ascii_case(name)) {
             problem(String::new(), format!("`{}` is this name already but for its capitals: give the enum another name", other.name));
         }
@@ -151,19 +149,35 @@ pub(crate) fn enum_problems(enums: &[Enum], broken: &std::collections::HashSet<S
             problem(String::new(), "an enum has at least one word, such as [\"red\", \"blue\"]".into());
         }
         for (place, word) in found.words.iter().enumerate() {
-            let message = if word.is_empty() || word.trim() != word {
-                "an enum's word can't be empty or start or end with spaces".to_string()
-            } else if found.words[..place].contains(word) {
-                format!("`{word}` is listed twice")
-            } else if !fits_a_line(word) {
-                format!("`{word}` can't be an enum's word: a line such as `when mu.colour = {word} then …` wouldn't read back, so leave out commas and words such as `and` and `then`")
-            } else {
-                continue;
-            };
-            problem(format!("/{place}"), message);
+            let twice = || found.words[..place].contains(word).then(|| format!("`{word}` is listed twice"));
+            if let Some(message) = enum_word_problem(word).or_else(twice) {
+                problem(format!("/{place}"), message);
+            }
         }
     }
     problems
+}
+
+/// Why `name` can't be the name of a user's enum, whatever other enums there are.
+pub fn enum_name_problem(name: &str) -> Option<String> {
+    if !crate::rules::is_name(name) {
+        Some(format!("`{name}` can't be an enum's name: use letters, digits and _, starting with a letter"))
+    } else if Type::read(name, &|_| None).is_some() || OWN_ENUMS.iter().any(|own| own.eq_ignore_ascii_case(name)) {
+        Some(format!("`{name}` is one of crabsim's own types: give the enum another name"))
+    } else {
+        None
+    }
+}
+
+/// Why `word` can't be a word of an enum, whatever its other words.
+pub fn enum_word_problem(word: &str) -> Option<String> {
+    if word.is_empty() || word.trim() != word {
+        Some("an enum's word can't be empty or start or end with spaces".to_string())
+    } else if !fits_a_line(word) {
+        Some(format!("`{word}` can't be an enum's word: a line such as `when mu.colour = {word} then …` wouldn't read back, so leave out commas and words such as `and` and `then`"))
+    } else {
+        None
+    }
 }
 
 /// Whether a when/then line comparing an attribute with `word` reads back with that word.

@@ -480,22 +480,20 @@ impl CarrierCapacity {
     }
 }
 
-pub use crabsim::AttributeType;
+pub use crabsim::Type;
 
-/// An MU attribute type's name in a file.
-pub fn attribute_type_name(kind: AttributeType) -> &'static str {
+/// An MU attribute type's name in a file, and a code parameter's as agents read it: in lower
+/// case, a `String` being `text`, until file format version 5 (spec issue 403, T2 and T3).
+pub fn attribute_type_name(kind: &Type) -> String {
     match kind {
-        AttributeType::Int => "int",
-        AttributeType::Float => "float",
-        AttributeType::Bool => "bool",
-        AttributeType::Time => "time",
-        AttributeType::Text => "text",
+        Type::String => "text".to_string(),
+        other => other.to_string().to_lowercase(),
     }
 }
 
 /// The MU attribute type a file names, if it names one.
-pub fn attribute_type_named(name: &str) -> Option<AttributeType> {
-    [AttributeType::Int, AttributeType::Float, AttributeType::Bool, AttributeType::Time, AttributeType::Text].into_iter().find(|&kind| attribute_type_name(kind) == name)
+pub fn attribute_type_named(name: &str) -> Option<Type> {
+    [Type::Int, Type::Float, Type::Bool, Type::Time, Type::String].into_iter().find(|kind| attribute_type_name(kind) == name)
 }
 
 /// A value of an MU attribute as a file writes it (ADR 0036).
@@ -510,21 +508,22 @@ pub enum MuValue {
 
 impl MuValue {
     /// Its type's default: 0, false, 0 s or no text.
-    pub fn default_of(kind: AttributeType) -> MuValue {
+    pub fn default_of(kind: &Type) -> MuValue {
         match kind {
-            AttributeType::Int | AttributeType::Float => MuValue::Number(0.0),
-            AttributeType::Bool => MuValue::Bool(false),
-            AttributeType::Time => MuValue::Time(SimTime::ZERO),
-            AttributeType::Text => MuValue::Text(String::new()),
+            Type::Int | Type::Float => MuValue::Number(0.0),
+            Type::Bool => MuValue::Bool(false),
+            Type::Time => MuValue::Time(SimTime::ZERO),
+            Type::String => MuValue::Text(String::new()),
+            other => unreachable!("no MU attribute is of type {other} yet: `attribute_type_named` reads none"),
         }
     }
 
     /// Whether it is a value of this type: an int a whole number.
-    pub fn fits(&self, kind: AttributeType) -> bool {
+    pub fn fits(&self, kind: &Type) -> bool {
         match (self, kind) {
-            (MuValue::Number(value), AttributeType::Int) => value.fract() == 0.0 && value.is_finite(),
-            (MuValue::Number(value), AttributeType::Float) => value.is_finite(),
-            (MuValue::Bool(_), AttributeType::Bool) | (MuValue::Time(_), AttributeType::Time) | (MuValue::Text(_), AttributeType::Text) => true,
+            (MuValue::Number(value), Type::Int) => value.fract() == 0.0 && value.is_finite(),
+            (MuValue::Number(value), Type::Float) => value.is_finite(),
+            (MuValue::Bool(_), Type::Bool) | (MuValue::Time(_), Type::Time) | (MuValue::Text(_), Type::String) => true,
             _ => false,
         }
     }
@@ -542,12 +541,13 @@ impl MuValue {
 
     /// The value the engine holds, read back for `kind`, for people: `None` for a text index not
     /// in `texts`.
-    pub fn from_engine(value: f64, kind: AttributeType, texts: &[String]) -> Option<MuValue> {
+    pub fn from_engine(value: f64, kind: &Type, texts: &[String]) -> Option<MuValue> {
         Some(match kind {
-            AttributeType::Int | AttributeType::Float => MuValue::Number(value),
-            AttributeType::Bool => MuValue::Bool(value != 0.0),
-            AttributeType::Time => MuValue::Time(SimTime::from_millis(value.max(0.0) as u64)),
-            AttributeType::Text => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
+            Type::Int | Type::Float => MuValue::Number(value),
+            Type::Bool => MuValue::Bool(value != 0.0),
+            Type::Time => MuValue::Time(SimTime::from_millis(value.max(0.0) as u64)),
+            Type::String => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
+            _ => return None,
         })
     }
 
@@ -564,10 +564,10 @@ impl MuValue {
 
 /// A value read from a file as a value of `kind`, if it is one: a time written as a text or a
 /// number of seconds, an int a whole number.
-pub fn coerce(value: &MuValue, kind: AttributeType) -> Option<MuValue> {
+pub fn coerce(value: &MuValue, kind: &Type) -> Option<MuValue> {
     let value = match (value, kind) {
-        (MuValue::Text(text), AttributeType::Time) => MuValue::Time(crabsim::time::parse_time(text)?),
-        (MuValue::Number(seconds), AttributeType::Time) if *seconds >= 0.0 && seconds.is_finite() => MuValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
+        (MuValue::Text(text), Type::Time) => MuValue::Time(crabsim::time::parse_time(text)?),
+        (MuValue::Number(seconds), Type::Time) if *seconds >= 0.0 && seconds.is_finite() => MuValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
         (value, _) => value.clone(),
     };
     value.fits(kind).then_some(value)
@@ -578,7 +578,7 @@ pub fn coerce(value: &MuValue, kind: AttributeType) -> Option<MuValue> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MuAttribute {
     pub name: String,
-    pub kind: AttributeType,
+    pub kind: Type,
     pub default: Option<MuValue>,
 }
 

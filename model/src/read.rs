@@ -1559,10 +1559,10 @@ impl Reader {
                 None => None,
                 Some(value) => {
                     let pointer = format!("{at}/default");
-                    match self.mu_value(value, &pointer, name).map(|read| crate::coerce(&read, kind)) {
+                    match self.mu_value(value, &pointer, name).map(|read| crate::coerce(&read, &kind)) {
                         Some(Some(read)) => Some(read),
                         Some(None) => {
-                            self.problem(pointer, name, format!("{value} is not a value of type {}", crate::attribute_type_name(kind)));
+                            self.problem(pointer, name, format!("{value} is not a value of type {}", crate::attribute_type_name(&kind)));
                             ok = false;
                             continue;
                         }

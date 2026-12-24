@@ -42,7 +42,7 @@ pub type Int = i64;
 pub type Float = f64;
 /// A true or false parameter.
 pub type Bool = bool;
-/// A text parameter.
+/// A text parameter's name before ADR 0044, still read: `String`.
 pub type Text = String;
 
 /// A length of simulation time, or a point in it, in whole milliseconds, as crabsim keeps time.
@@ -699,11 +699,11 @@ pub const fn __bytes<const N: usize>(text: &str) -> [u8; N] {
 }
 
 /// Writes hook functions. Each is `fn name(call: Call, param: Type, …) -> R`, its parameters of
-/// the types `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, written by those names, and `R`
+/// the types `Int`, `Float`, `Bool`, `Time`, `Object` or `String`, written by those names, and `R`
 /// an [`Answer`], `()` or a `Result` of either. A model's hook names it with values for its
 /// parameters by name, which crabsim checks before the run. An observer's function also takes
 /// one [`Change`] of the observed attribute's type, `Change<Bool>`, `Change<Int>`, `Change<Float>`,
-/// `Change<Time>`, `Change<Text>` or `Change<State>`, which the call gives rather than the model.
+/// `Change<Time>`, `Change<String>` or `Change<State>`, which the call gives rather than the model.
 ///
 /// Each function is exported for crabsim, declared with its parameters in the module, and also a
 /// module of the same name holding its `SIGNATURE`, to register it natively:

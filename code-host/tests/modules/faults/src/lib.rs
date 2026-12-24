@@ -61,7 +61,7 @@ hook! {
     }
 
     /// The same for `state`, with a parameter of its own after the change.
-    fn seen_state(call: Call, change: Change<State>, tag: Text) {
+    fn seen_state(call: Call, change: Change<State>, tag: String) {
         log!("{tag}");
         seen(call, change);
     }

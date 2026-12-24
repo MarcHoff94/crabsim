@@ -2,7 +2,7 @@
 //! saved canonical, checked and run.
 
 use crabsim::SimTime;
-use crabsim_model::{load, AttributeType, Choose, MuValue, PartsCount, SourceMuValue, UnloadChoose};
+use crabsim_model::{load, Choose, MuValue, PartsCount, SourceMuValue, Type, UnloadChoose};
 use serde_json::{json, Value};
 
 /// A loop of 3 pallets: the Assembly station loads 2 parts onto each, the Disassembly station
@@ -53,11 +53,11 @@ fn a_carrier_loop_is_read_saved_canonical_and_read_back_the_same() {
     let pallet = model.resolve_class("Pallet").unwrap();
     assert_eq!(pallet.attributes.carrier.map(|carrier| carrier.places()), Some(2));
     let part = model.mu_attributes_of("Part");
-    assert_eq!(part.iter().map(|attribute| (attribute.name.as_str(), attribute.kind)).collect::<Vec<_>>(), [
-        ("order", AttributeType::Int),
-        ("colour", AttributeType::Text),
-        ("checked", AttributeType::Bool),
-        ("baked", AttributeType::Time)
+    assert_eq!(part.iter().map(|attribute| (attribute.name.as_str(), attribute.kind.clone())).collect::<Vec<_>>(), [
+        ("order", Type::Int),
+        ("colour", Type::String),
+        ("checked", Type::Bool),
+        ("baked", Type::Time)
     ]);
     assert_eq!(part[3].default, Some(MuValue::Time(SimTime::from_secs(90))));
     let assembly = &model.instances[index(&model, "Assembly")].attributes;

@@ -1250,7 +1250,7 @@ impl Model {
                         crate::suggest::did_you_mean(name, reads)
                     ));
                 };
-                if kind == crate::AttributeType::Text
+                if *kind == crate::Type::String
                     && let Some(problem) = self.text_problem(name, value)
                 {
                     return Err(problem);

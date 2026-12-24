@@ -24,6 +24,7 @@ pub mod random_numbers;
 pub mod simulation_run;
 pub mod statistics;
 pub mod time;
+pub mod types;
 pub mod watch;
 
 pub use crate::materialflow_objects::flows; // keep single module re-export
@@ -42,10 +43,11 @@ pub use crate::model::{Dimensions, ModelDescription, MuKind, Position};
 pub use crate::picture::{ObjectPicture, Picture};
 pub use crate::report::{Capacity, ActiveInterruption, TableFigures, TableState, ObjectKind, ObjectState, Occurrence, OccurrenceKind, OccurrenceType, Recording, RunState, Interruption};
 pub use crate::mu_classes::{ClassCounts, MuClassFigures};
-pub use crate::attributes::{AttributeId, AttributeType, MuAttributes, SourceValue};
+pub use crate::attributes::{AttributeId, MuAttributes, SourceValue};
 pub use crate::report::{CarriedState, JoiningState, LoadState, SourceMade};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};
 pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, CallReport, HookPoint, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Observed, Observer, ObserverId, Refusal, Row, TriggerPoint, Triggers, Value};
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};
 pub use crate::time::SimTime;
+pub use crate::types::Type;
 pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

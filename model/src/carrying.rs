@@ -6,7 +6,7 @@
 //! order, and keeps one type in the whole model. Every value is a number in a run: a bool 0 or 1,
 //! a time in milliseconds and a text its place among the model's texts, sorted.
 
-use crate::{Attribute, AttributeType, Attributes, Choose, Model, MuAttribute, MuValue, Origin, PartsCount, Problem, Resolved, SourceMuValue, UnloadChoose, BUILT_IN_MU_CLASS};
+use crate::{Attribute, Attributes, Choose, Model, MuAttribute, MuValue, Origin, PartsCount, Problem, Resolved, SourceMuValue, Type, UnloadChoose, BUILT_IN_MU_CLASS};
 use crabsim::AttributeId;
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub struct AttributeTable {
     pub names: Vec<String>,
     /// Each attribute's type, by id: its first declaration's where two disagree, which `check`
     /// reports.
-    pub kinds: Vec<AttributeType>,
+    pub kinds: Vec<Type>,
     /// Every text value the model names, sorted: a text is its place here in a run.
     pub texts: Vec<String>,
 }
@@ -33,8 +33,8 @@ impl AttributeTable {
     }
 
     /// The type of the attribute `name`, if an MU class declares it.
-    pub fn kind(&self, name: &str) -> Option<AttributeType> {
-        self.id(name).map(|id| self.kinds[usize::from(id)])
+    pub fn kind(&self, name: &str) -> Option<&Type> {
+        self.id(name).map(|id| &self.kinds[usize::from(id)])
     }
 
     /// A value as a run holds it: a text not among the model's is -1, equal to none.
@@ -44,7 +44,7 @@ impl AttributeTable {
 
     /// A value a run holds of the attribute `id`, in words by its type: `true`, `0:01:30`, `red`.
     pub fn word(&self, id: AttributeId, value: f64) -> String {
-        let Some(&kind) = self.kinds.get(usize::from(id)) else { return value.to_string() };
+        let Some(kind) = self.kinds.get(usize::from(id)) else { return value.to_string() };
         match MuValue::from_engine(value, kind, &self.texts) {
             Some(MuValue::Time(time)) => crabsim::time::format_time_exact(time),
             Some(read) => read.written(),
@@ -86,7 +86,7 @@ impl Model {
     pub fn texts_of(&self, name: &str) -> Vec<String> {
         let mut texts = Vec::new();
         for class in self.classes.iter().filter(|class| self.is_mu_class(&class.name)) {
-            for attribute in class.attributes.mu_attributes.iter().flatten().filter(|attribute| attribute.name == name && attribute.kind == AttributeType::Text) {
+            for attribute in class.attributes.mu_attributes.iter().flatten().filter(|attribute| attribute.name == name && attribute.kind == Type::String) {
                 texts.push(match &attribute.default {
                     Some(MuValue::Text(text)) => text.clone(),
                     _ => String::new(),
@@ -108,15 +108,15 @@ impl Model {
 
     /// The ids a run gives the model's attributes and texts.
     pub fn mu_attribute_table(&self) -> AttributeTable {
-        let mut kinds: BTreeMap<String, AttributeType> = BTreeMap::new();
+        let mut kinds: BTreeMap<String, Type> = BTreeMap::new();
         let mut texts: Vec<String> = Vec::new();
         for class in self.classes.iter().filter(|class| self.is_mu_class(&class.name)) {
             for attribute in class.attributes.mu_attributes.iter().flatten() {
-                kinds.entry(attribute.name.clone()).or_insert(attribute.kind);
+                kinds.entry(attribute.name.clone()).or_insert_with(|| attribute.kind.clone());
             }
         }
-        let text_of = |kinds: &BTreeMap<String, AttributeType>, name: &str, value: &MuValue| match (kinds.get(name), value) {
-            (Some(AttributeType::Text), MuValue::Text(text)) => Some(text.clone()),
+        let text_of = |kinds: &BTreeMap<String, Type>, name: &str, value: &MuValue| match (kinds.get(name), value) {
+            (Some(Type::String), MuValue::Text(text)) => Some(text.clone()),
             _ => None,
         };
         for class in self.classes.iter().filter(|class| self.is_mu_class(&class.name)) {
@@ -169,7 +169,7 @@ impl Model {
 
     /// An attribute with a reserved name, such as `load`, and one name declared with two types.
     fn declaration_problems(&self, problems: &mut Vec<Problem>) {
-        let mut first: BTreeMap<&str, (AttributeType, &str)> = BTreeMap::new();
+        let mut first: BTreeMap<&str, (&Type, &str)> = BTreeMap::new();
         for (index, class) in self.classes.iter().enumerate().filter(|(_, class)| self.is_mu_class(&class.name)) {
             for attribute in class.attributes.mu_attributes.iter().flatten() {
                 let pointer = format!("/classes/{index}/attributes/mu_attributes/{}", crate::escape(&attribute.name));
@@ -188,7 +188,7 @@ impl Model {
                     continue;
                 }
                 match first.get(attribute.name.as_str()) {
-                    Some(&(kind, declared_by)) if kind != attribute.kind => problems.push(Problem {
+                    Some(&(kind, declared_by)) if *kind != attribute.kind => problems.push(Problem {
                         pointer,
                         name,
                         message: format!(
@@ -200,7 +200,7 @@ impl Model {
                     }),
                     Some(_) => {}
                     None => {
-                        first.insert(&attribute.name, (attribute.kind, &class.name));
+                        first.insert(&attribute.name, (&attribute.kind, &class.name));
                     }
                 }
             }
@@ -221,11 +221,11 @@ impl Model {
                     let guess = crate::suggest::did_you_mean(name, declared.iter().map(|attribute| attribute.name.as_str()).chain(own));
                     format!("MU class `{class}` has no attribute `{name}`{guess}")
                 }
-                (Some(attribute), SourceMuValue::Sequence) if attribute.kind != AttributeType::Int => {
-                    format!("only an int attribute counts {{\"from\": \"sequence\"}}, and `{name}` is {} {}", article(attribute.kind), crate::attribute_type_name(attribute.kind))
+                (Some(attribute), SourceMuValue::Sequence) if attribute.kind != Type::Int => {
+                    format!("only an int attribute counts {{\"from\": \"sequence\"}}, and `{name}` is {} {}", article(&attribute.kind), crate::attribute_type_name(&attribute.kind))
                 }
-                (Some(attribute), SourceMuValue::Value(value)) if crate::coerce(value, attribute.kind).is_none() => {
-                    format!("{} is not a value of `{name}`, which is {} {}", crate::write::mu_value(value), article(attribute.kind), crate::attribute_type_name(attribute.kind))
+                (Some(attribute), SourceMuValue::Value(value)) if crate::coerce(value, &attribute.kind).is_none() => {
+                    format!("{} is not a value of `{name}`, which is {} {}", crate::write::mu_value(value), article(&attribute.kind), crate::attribute_type_name(&attribute.kind))
                 }
                 _ => continue,
             };
@@ -285,8 +285,8 @@ impl Model {
                 PartsCount::Attribute(attribute) => {
                     let message = match table.kind(attribute) {
                         None => Some(format!("no MU class has an attribute `{attribute}`{}", crate::suggest::did_you_mean(attribute, table.names.iter().map(String::as_str)))),
-                        Some(AttributeType::Int) if !main_declares(attribute) => Some(format!("the main MU's class `{}` has no attribute `{attribute}`", main_class.as_deref().unwrap_or_default())),
-                        Some(AttributeType::Int) => None,
+                        Some(Type::Int) if !main_declares(attribute) => Some(format!("the main MU's class `{}` has no attribute `{attribute}`", main_class.as_deref().unwrap_or_default())),
+                        Some(Type::Int) => None,
                         Some(kind) => Some(format!("a count reads an int attribute, and `{attribute}` is {} {}", article(kind), crate::attribute_type_name(kind))),
                     };
                     if let Some(message) = message {
@@ -344,7 +344,7 @@ impl Model {
                     Some(kind) if crate::coerce(equals, kind).is_none() => {
                         Some(format!("{} is not a value of `{attribute}`, which is {} {}", crate::write::mu_value(equals), article(kind), crate::attribute_type_name(kind)))
                     }
-                    Some(AttributeType::Text) => match equals {
+                    Some(Type::String) => match equals {
                         MuValue::Text(text) => self.text_problem(attribute, text),
                         _ => None,
                     },
@@ -428,6 +428,6 @@ fn not_an_mu_class(model: &Model, class: &str) -> String {
     format!("`{class}` is not an MU class{}", crate::suggest::did_you_mean(class, model.mu_classes()))
 }
 
-fn article(kind: AttributeType) -> &'static str {
-    if kind == AttributeType::Int { "an" } else { "a" }
+fn article(kind: &Type) -> &'static str {
+    if *kind == Type::Int { "an" } else { "a" }
 }

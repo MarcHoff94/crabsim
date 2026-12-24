@@ -2,9 +2,10 @@
 //! MU of it carrying its own, kept in a side table of the run so an MU stays 16 bytes and a model
 //! without attributes carries nothing of them.
 //!
-//! Every value is an `f64`, whatever its type: an int or a bool (0 or 1) exactly, a time in
-//! milliseconds, a text as the index of its name in the model's names, which the model file keeps.
-//! Rules compare them as numbers, which is all they need.
+//! Every value is an `f64`, whatever its `Type`, which only the model file knows: an `Int` or a
+//! `Bool` (0 or 1) exactly, a `Float` as it is, a `Time` in milliseconds, a `String` as the index
+//! of its text in the model's texts, which the model file keeps. Rules compare them as numbers,
+//! which is all they need.
 
 use crate::flows::MuKindId;
 use std::collections::HashMap;
@@ -12,19 +13,6 @@ use std::sync::Arc;
 
 /// An attribute, by its place in the model's list of attribute names.
 pub type AttributeId = u16;
-
-/// What kind of value an attribute holds. The engine keeps every value as an `f64`; the type says
-/// how to read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttributeType {
-    Int,
-    Float,
-    Bool,
-    /// Milliseconds.
-    Time,
-    /// The index of a name in the model's names.
-    Text,
-}
 
 /// What a Source gives an attribute of each MU it makes, instead of its class's default.
 #[derive(Debug, Clone, Copy, PartialEq)]

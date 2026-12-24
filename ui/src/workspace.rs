@@ -1618,7 +1618,7 @@ impl Workspace {
             .model
             .observable_attributes(class)
             .into_iter()
-            .map(|(attribute, change)| crate::observer::Observable { attribute, change: crabsim_model::observe::change_type_written(change).to_string() })
+            .map(|(attribute, change)| crate::observer::Observable { attribute, change: crabsim_model::observe::change_type_written(&change) })
             .collect();
         let rows = self.observer_rows(target);
         table.set_rows(

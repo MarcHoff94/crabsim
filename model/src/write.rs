@@ -542,7 +542,7 @@ fn mu_attributes(declared: &[crate::MuAttribute]) -> Value {
             .iter()
             .map(|attribute| {
                 let mut fields = Map::new();
-                fields.insert("type".into(), json!(crate::attribute_type_name(attribute.kind)));
+                fields.insert("type".into(), json!(crate::attribute_type_name(&attribute.kind)));
                 if let Some(default) = &attribute.default {
                     fields.insert("default".into(), mu_value(default));
                 }

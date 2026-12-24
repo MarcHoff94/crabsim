@@ -287,13 +287,11 @@ fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
     described
 }
 
-/// A parameter's type as `get_code` gives it: `int`, `object` and the like, and a change as the
-/// function declares it, `Change<Bool>`.
-fn type_written(ty: crabsim_model::crabsim_code::ParamType) -> &'static str {
-    match ty {
-        crabsim_model::crabsim_code::ParamType::Change(change) => crabsim_model::observe::change_type_written(change),
-        other => other.name(),
-    }
+/// A parameter as `get_code` gives it: `n: int`, and a change as the function declares it,
+/// `change: Change<Bool>`.
+fn parameter_written(parameter: &crabsim_model::crabsim_code::Parameter) -> String {
+    let ty = if parameter.change { crabsim_model::observe::change_type_written(&parameter.ty) } else { crabsim_model::attribute_type_name(&parameter.ty) };
+    format!("{}: {ty}", parameter.name)
 }
 
 fn describe_module(folder: &Path, name: &str) -> CodeModule {
@@ -306,9 +304,9 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
                 .iter()
                 .map(|signature| CodeFunction {
                     function: format!("{name}.{}", signature.name),
-                    parameters: signature.parameters.iter().map(|parameter| format!("{}: {}", parameter.name, type_written(parameter.ty))).collect(),
+                    parameters: signature.parameters.iter().map(parameter_written).collect(),
                     // A module built before observers gave old and new values can't be one's.
-                    observes: signature.observes().filter(|_| module.addition() >= crabsim_model::crabsim_code::OBSERVERS_ADDITION).map(|change| crabsim_model::observe::change_type_written(change).to_string()),
+                    observes: signature.observes().filter(|_| module.addition() >= crabsim_model::crabsim_code::OBSERVERS_ADDITION).map(crabsim_model::observe::change_type_written),
                 })
                 .collect();
             (Some(module.hash().to_string()), functions, None)

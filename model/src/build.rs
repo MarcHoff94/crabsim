@@ -292,7 +292,7 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
                 let class = model.source_mu_class(index).unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
                 let declared = model.mu_attributes_of(&class);
                 let values = attributes.mu_values.iter().flat_map(|values| &values.attributes).filter_map(|(name, value)| {
-                    let kind = declared.iter().find(|attribute| &attribute.name == name)?.kind;
+                    let kind = declared.iter().find(|attribute| &attribute.name == name).map(|attribute| &attribute.kind)?;
                     let value = match value {
                         crate::SourceMuValue::Sequence => SourceValue::Sequence,
                         crate::SourceMuValue::Value(value) => SourceValue::Value(table.engine_value(&crate::coerce(value, kind)?)),

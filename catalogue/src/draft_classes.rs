@@ -89,7 +89,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
         crate::edit::refuse_never_right(Some(&start.read), &read, "these changes").map_err(put_back)?;
         if rule == Rule::SaveAny {
             use crate::wrong_types::{refuse, wrong_values};
-            refuse(&wrong_values(&start.json, &start.read), wrong_values(&model_json, &read), "these changes").map_err(put_back)?;
+            refuse(&wrong_values(&start.json(), &start.read), wrong_values(&model_json, &read), "these changes").map_err(put_back)?;
         }
     }
     if rule == Rule::NoNewProblems

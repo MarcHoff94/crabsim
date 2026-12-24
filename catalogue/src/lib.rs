@@ -46,6 +46,7 @@ mod libraries;
 mod model_files;
 mod process;
 mod profiles;
+mod reading;
 mod results;
 pub mod rust;
 mod scenarios;
@@ -72,6 +73,7 @@ pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,
 };
+pub use crate::reading::ReadText;
 pub use crate::profiles::{parse_header, profile, profiles, McpServer, Operations, Profile, ProfileOrigin, DEFAULT_PROFILE, PROFILES_FOLDER};
 pub use crate::model_files::{write_format_files, FORMAT_FOLDER, FORMAT_INDEX_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
@@ -430,6 +432,8 @@ pub struct Catalogue {
     given: Mutex<Vec<String>>,
     /// The change history, opened on first use.
     history: Mutex<Option<history::History>>,
+    /// The model texts last read, with their models.
+    last_read: reading::LastRead,
     /// How many changes and bytes of text a file's history keeps.
     history_limits: (usize, u64),
     /// While a group is open, the group its changes join: none yet until the first is kept.
@@ -465,6 +469,13 @@ impl Catalogue {
     /// model itself. Without a path, the copies and the installed ones.
     pub fn library_places(&self, path: Option<&str>) -> crabsim_model::LibraryPlaces {
         libraries::places_for(self, path)
+    }
+
+    /// The model file at `path`, whose text is `text`, as far as it can be read with the
+    /// libraries it uses, and every problem in it, for a front-end that draws the model. A text
+    /// read a moment ago isn't read again.
+    pub fn read_text(&self, path: &str, text: &str) -> std::sync::Arc<ReadText> {
+        libraries::read(self, Some(path), text)
     }
 
     /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
@@ -545,6 +556,7 @@ impl Catalogue {
             history: Mutex::new(None),
             history_limits: (settings.history_changes, settings.history_bytes),
             group: Mutex::new(None),
+            last_read: reading::LastRead::default(),
             _user_lock: user_lock,
             process: std::sync::OnceLock::new(),
             debug: Mutex::new(None),

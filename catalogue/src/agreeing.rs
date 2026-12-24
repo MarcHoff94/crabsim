@@ -690,7 +690,7 @@ impl Operation for AnswerRequest {
         let edited = if with_problems {
             // Only the requests, expectations and scenarios change, written into the file as it is.
             let saved: Value = serde_json::from_str(&model.save()).expect("a saved model is JSON");
-            let mut json = start.json;
+            let mut json = start.json();
             for part in ["requests", "expectations", "scenarios"] {
                 match saved.get(part) {
                     Some(value) => json[part] = value.clone(),

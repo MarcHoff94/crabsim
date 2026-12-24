@@ -2174,3 +2174,17 @@ fn an_indexing_table_loads_and_unloads_at_places_it_has() {
     let station = file(json!([{ "name": "S", "class": "Station", "attributes": { "places": three } }]));
     assert_found(&station, "/instances/0/attributes/places", "a Station has no attribute `places`");
 }
+
+#[test]
+fn a_save_takes_other_folders_without_being_written_again() {
+    // The description looks like the lines that are searched for, inside a text and further in.
+    let text = r#"{"format_version":4,"description":"\n  \"folders\": [\n  \"instances\":","classes":[{"name":"Mill","parent":"Station"}],"instances":[
+        {"name":"In","class":"Source"}],"connections":[]}"#;
+    let mut model = crabsim_model::load(text).unwrap();
+    let mut saved = model.save();
+    for folders in [vec!["Cells/\"Late\"".to_string(), "Spare".to_string()], vec!["Spare".to_string()], Vec::new()] {
+        saved = crabsim_model::saved_with_folders(&saved, &folders).unwrap();
+        model.folders = folders;
+        assert_eq!(saved, model.save());
+    }
+}

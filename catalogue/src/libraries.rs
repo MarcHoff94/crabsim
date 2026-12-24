@@ -9,11 +9,13 @@
 //! and an agent see only the libraries the model uses.
 
 use crate::error::OperationError;
+use crate::reading::ReadText;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{LibraryPlaces, Model, Problem, LIBRARIES_FOLDER, LIBRARY_FILE};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The default library's name: crabsim's built-in classes, which models name bare.
 pub const BUILT_IN_LIBRARY: &str = "crabsim";
@@ -52,12 +54,24 @@ fn with_drafts(mut places: LibraryPlaces, path: Option<&str>) -> LibraryPlaces {
 /// Reads the model file at `path`, whose text is `text`, with the libraries it uses linked in,
 /// its drafts of them in place of the versions they started from, or every problem.
 pub(crate) fn load(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Result<Model, Vec<Problem>> {
-    crabsim_model::load_with_libraries(text, &places_for(catalogue, path))
+    let read = read(catalogue, path, text);
+    if read.problems.is_empty() { Ok(read.model.clone()) } else { Err(read.problems.clone()) }
 }
 
 /// As `load`, keeping on past problems.
 pub(crate) fn load_what_can_be_read(catalogue: &Catalogue, path: Option<&str>, text: &str) -> (Model, Vec<Problem>) {
-    crabsim_model::load_with_libraries_what_can_be_read(text, &places_for(catalogue, path))
+    let read = read(catalogue, path, text);
+    (read.model.clone(), read.problems.clone())
+}
+
+/// As `load_what_can_be_read`, the texts last read being kept with their models.
+pub(crate) fn read(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Arc<ReadText> {
+    if let Some(read) = catalogue.last_read.find(text) {
+        return read;
+    }
+    let read = Arc::new(ReadText::new(text, crabsim_model::load_with_libraries_what_can_be_read(text, &places_for(catalogue, path))));
+    catalogue.last_read.keep(&read);
+    read
 }
 
 /// The places a stored run's model finds its libraries in: the copies in the models folder whose

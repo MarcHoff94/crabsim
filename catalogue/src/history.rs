@@ -369,7 +369,7 @@ impl History {
         loop {
             History::prune(transaction, path)?;
             let (count, size): (i64, i64) = transaction.query_row(
-                "SELECT (SELECT COUNT(*) FROM entries WHERE path = ?1), (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM versions WHERE path = ?1)",
+                "SELECT (SELECT COUNT(*) FROM entries WHERE path = ?1), (SELECT COALESCE(SUM(OCTET_LENGTH(text)), 0) FROM versions WHERE path = ?1)",
                 [path],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;

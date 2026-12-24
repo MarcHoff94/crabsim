@@ -26,7 +26,7 @@ pub mod expect;
 mod form;
 mod from_stages;
 pub use from_stages::InStage;
-pub use form::{fixed_form, fixed_library_form};
+pub use form::{fixed_form, fixed_library_form, saved_with_folders};
 pub use expect::Expectation;
 pub use crabsim_code;
 pub mod needed;

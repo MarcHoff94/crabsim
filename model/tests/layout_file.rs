@@ -25,7 +25,17 @@ fn hall() -> Value {
             { "file": "machines.dxf" },
             { "file": "Hall 3.DXF", "unit": "cm", "scale": "1:100", "base_point": { "x": 345678.5, "y": 5512345.0 },
               "position": { "x": -2.5, "y": 1.0 }, "rotation_degrees": 90.0, "strength": "40%", "layers_off": ["Dimensions", "0"] }
-        ]
+        ],
+        "hall": {
+            "outline": [[0.0, 0.0], [72.0, 0.0], [72.0, 48.0], [0.0, 48.0]],
+            "wall_height": 8.0,
+            "pillars": [
+                { "size": [0.5, 0.5], "every": [12.0, 12.0], "from": [12.0, 12.0], "to": [60.0, 36.0] },
+                { "size": [0.3, 0.4], "at": [30.0, 18.0], "height": 3.0 }
+            ],
+            "keep_clear": [{ "name": "Aisle", "area": [[0.0, 30.0], [72.0, 30.0], [72.0, 34.0], [0.0, 34.0]], "up_to": 4.0 }],
+            "clearance": 0.5
+        }
     })
 }
 
@@ -162,6 +172,74 @@ fn every_field_of_a_layout_is_checked() {
     has_problem(&with("/drawings/1/strength", json!(-0.5)), "/drawings/1/strength", "from 0% to 100%, not -50%");
     has_problem(&with("/drawings/1/layers_off", json!(["Walls", "walls", ""])), "/drawings/1/layers_off/1", "listed twice");
     has_problem(&with("/drawings/1/layers_off", json!(["Walls", "walls", ""])), "/drawings/1/layers_off/2", "can't be empty");
+}
+
+#[test]
+fn every_field_of_a_hall_is_checked() {
+    has_problem(&with("/hall", json!([])), "/hall", "should be an object");
+    has_problem(&with("/hall/pillar", json!([])), "/hall/pillar", "did you mean `pillars`?");
+    has_problem(&with("/hall/outline", json!({ "x": 72, "y": 48 })), "/hall/outline", "a list of its corners in order");
+    has_problem(&with("/hall/outline", json!([[0, 0], [72, 0]])), "/hall/outline", "has 2 corners");
+    has_problem(&with("/hall/outline", json!([[0, 0], [72, 0], [36, 0]])), "/hall/outline", "takes no floor");
+    has_problem(&with("/hall/outline", json!([[0, 0], [72, 48], [72, 0], [0, 48]])), "/hall/outline", "crosses itself: the side from (0, 0) m to (72, 48) m and the one from (72, 0) m to (0, 48) m");
+    has_problem(&with("/hall/outline/1", json!([72])), "/hall/outline/1", "two lengths, along x and along y, such as [72, 48]");
+    has_problem(&with("/hall/outline/1", json!({ "x": 72, "y": 0 })), "/hall/outline/1", "two lengths");
+    has_problem(&with("/hall/outline/1/0", json!("72 s")), "/hall/outline/1/0", "");
+    has_problem(&with("/hall/wall_height", json!(0)), "/hall/wall_height", "above 0");
+    has_problem(&with("/hall/clearance", json!(-0.5)), "/hall/clearance", "can't be below 0");
+    has_problem(&with("/hall/pillars", json!({ "size": [0.5, 0.5], "at": [1, 1] })), "/hall/pillars", "should be a list, such as [{\"size\"");
+    has_problem(&with("/hall/pillars/1", json!({ "at": [1, 1] })), "/hall/pillars/1", "`size` is missing: how thick a pillar is");
+    has_problem(&with("/hall/pillars/1", json!({ "size": [0.5, 0.5] })), "/hall/pillars/1", "one pillar has its place in `at`, and a grid has");
+    has_problem(&with("/hall/pillars/1/every", json!([12, 12])), "/hall/pillars/1", "one pillar has its place in `at`, and a grid has");
+    has_problem(&with("/hall/pillars/1/size", json!([0.5, 0])), "/hall/pillars/1/size", "above 0 both ways");
+    has_problem(&with("/hall/pillars/1/height", json!(-1)), "/hall/pillars/1/height", "above 0");
+    has_problem(&with("/hall/pillars/0/every", json!([12, 0])), "/hall/pillars/0/every", "above 0, such as [12, 12]");
+    has_problem(&with("/hall/pillars/0/every", json!([12, 0.001])), "/hall/pillars/0", "a hall can have 10000 at most");
+    has_problem(&with("/hall/pillars/0/to", json!([6, 36])), "/hall/pillars/0/to", "`to` lies beyond its `from`");
+    let area = json!({ "name": "Aisle", "area": [[0, 0], [1, 0], [1, 1]] });
+    has_problem(&with("/hall/keep_clear", json!([area, area])), "/hall/keep_clear/1/name", "another area is called `Aisle` already");
+    has_problem(&with("/hall/keep_clear/0/name", json!(" ")), "/hall/keep_clear/0/name", "needs a name");
+    has_problem(&with("/hall/keep_clear/0", json!({})), "/hall/keep_clear/0", "`area` is missing");
+    has_problem(&with("/hall/keep_clear/0/area", json!([])), "/hall/keep_clear/0/area", "has 0 corners");
+    has_problem(&with("/hall/keep_clear/0/up_to", json!("0 m")), "/hall/keep_clear/0/up_to", "above 0");
+}
+
+#[test]
+fn what_of_a_hall_cant_be_read_is_said_once() {
+    let hall = json!({ "outline": [1, [0, "x"]], "pillars": [3, { "size": 1, "at": [0, 0] }], "keep_clear": [{}, { "name": 3, "area": 4 }] });
+    let problems = load_layout(&with("/hall", hall).to_string()).unwrap_err();
+    let mut at: Vec<&str> = problems.iter().map(|problem| problem.pointer.as_str()).collect();
+    at.sort();
+    let area = "/hall/keep_clear";
+    let expected = [format!("{area}/0"), format!("{area}/0"), format!("{area}/1/area"), format!("{area}/1/name")];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).chain(["/hall/outline/0", "/hall/outline/1/1", "/hall/pillars/0", "/hall/pillars/1/size"]).collect();
+    assert_eq!(at, expected, "{problems:#?}");
+}
+
+#[test]
+fn a_halls_points_take_one_line_each() {
+    let saved = load_layout(&hall().to_string()).unwrap().save();
+    assert!(saved.contains("    \"outline\": [\n      [0.0, 0.0],\n      [72.0, 0.0],\n"), "{saved}");
+    assert!(saved.contains("        \"size\": [0.5, 0.5],\n        \"every\": [12.0, 12.0],\n"), "{saved}");
+    // A list of anything else stays as it is, whatever is in it.
+    let odd = json!({ "layout_version": 1, "hall": { "outline": [1, 2, "a [", [], [3, []], {}] } });
+    let fixed = fixed_layout_form(odd.clone());
+    assert_eq!(fixed, format!("{}\n", serde_json::to_string_pretty(&odd).unwrap()));
+}
+
+#[test]
+fn an_outline_that_ends_where_it_began_is_read_without_its_last_corner() {
+    let closed = with("/hall/outline", json!([[0, 0], ["7200 cm", 0], [72, 48], [0, 48], [0, 0]]));
+    assert_eq!(load_layout(&closed.to_string()).unwrap(), load_layout(&hall().to_string()).unwrap());
+}
+
+#[test]
+fn a_hall_of_which_nothing_is_known_isnt_saved() {
+    let empty = json!({ "layout_version": 1, "hall": { "outline": [], "pillars": [], "clearance": 0 } });
+    let layout = load_layout(&empty.to_string()).unwrap();
+    assert!(layout.hall.is_empty());
+    assert_eq!(layout, Layout::default());
+    assert_eq!(layout.save(), Layout::default().save());
 }
 
 #[test]
@@ -305,6 +383,9 @@ fn every_layout_the_reader_accepts_passes_the_schema() {
     files.extend(LengthUnit::ALL.map(|unit| with("/drawings/1/unit", json!(unit.name()))));
     files.extend(["1:1", " 2 : 1", "1:2.5", ".5:1"].map(|scale| with("/drawings/1/scale", json!(scale))));
     files.extend([json!("0%"), json!("100%"), json!(1), json!(0.25), json!("12.5 %")].map(|strength| with("/drawings/1/strength", strength)));
+    files.extend([json!({}), json!({ "outline": [] }), json!({ "outline": [[0, 0], [1, 0], ["100 cm", 1], [0, 0]], "clearance": 0 })].map(|hall| with("/hall", hall)));
+    files.push(with("/hall/pillars/0", json!({ "size": ["50 cm", 0.5], "every": [12, 0], "from": [12, 6], "to": [60, 6] })));
+    files.push(with("/hall/pillars/0", json!({ "size": [0.5, 0.5], "at": [-3, "-2 m"], "height": "3 m" })));
     files.extend(["a.dxf", "Süd.v2.Dxf"].map(|file| with("/drawings/1/file", json!(file))));
     for file in files {
         assert!(load_layout(&file.to_string()).is_ok(), "the reader accepts {file}");
@@ -330,6 +411,17 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a strength above 100%", with("/drawings/1/strength", json!("101%"))),
         ("a strength above 1", with("/drawings/1/strength", json!(40))),
         ("a layer of no name", with("/drawings/1/layers_off", json!([""]))),
+        ("a corner of one number", with("/hall/outline/0", json!([1]))),
+        ("a corner of three", with("/hall/outline/0", json!([1, 2, 3]))),
+        ("walls of no height", with("/hall/wall_height", json!(0))),
+        ("a pillar without its size", with("/hall/pillars/0", json!({ "at": [1, 1] }))),
+        ("a pillar without its place", with("/hall/pillars/0", json!({ "size": [1, 1] }))),
+        ("a pillar that is a grid too", with("/hall/pillars/1/every", json!([12, 12]))),
+        ("a pillar of no size", with("/hall/pillars/1/size", json!([0, 1]))),
+        ("a grid without its end", with("/hall/pillars/0", json!({ "size": [1, 1], "every": [12, 12], "from": [0, 0] }))),
+        ("an area without a name", with("/hall/keep_clear/0", json!({ "area": [[0, 0], [1, 0], [1, 1]] }))),
+        ("an area of two corners", with("/hall/keep_clear/0/area", json!([[0, 0], [1, 0]]))),
+        ("a clearance below 0", with("/hall/clearance", json!(-1))),
     ];
     for (what, file) in mistakes {
         assert!(load_layout(&file.to_string()).is_err(), "the reader refuses {what}");

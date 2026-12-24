@@ -27,6 +27,10 @@
       "items": {
         "$ref": "#/$defs/DrawingFile"
       }
+    },
+    "hall": {
+      "description": "What the models that stand in the layout are checked against: an object that doesn't fit gets a warning, and still runs.",
+      "$ref": "#/$defs/HallFile"
     }
   },
   "additionalProperties": false,
@@ -170,6 +174,189 @@
     "LayerName": {
       "type": "string",
       "minLength": 1
+    },
+    "HallFile": {
+      "description": "The hall: its outline, pillars, areas kept clear and the distance to keep, each left out when it isn't known. Lengths are in metres, points `[x, y]` in the layout's own coordinates.",
+      "type": "object",
+      "properties": {
+        "outline": {
+          "description": "The corners of the inside of its walls in order, either way round, such as `[[0, 0], [72, 0], [72, 48], [0, 48]]`.",
+          "$ref": "#/$defs/OutlineFile"
+        },
+        "wall_height": {
+          "description": "How high the walls are, for a view. Nothing is checked against it.",
+          "$ref": "#/$defs/Metres"
+        },
+        "pillars": {
+          "description": "Its pillars, a grid or one an entry.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PillarsFile"
+          }
+        },
+        "keep_clear": {
+          "description": "The areas where no object may stand, such as an aisle.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeepClearFile"
+          }
+        },
+        "clearance": {
+          "description": "The distance objects keep from the walls and the pillars. 0 if left out.",
+          "$ref": "#/$defs/MetresFromZero"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OutlineFile": {
+      "description": "The corners of the hall. An empty list says nothing of it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PairFile"
+      },
+      "maxItems": 1001
+    },
+    "PairFile": {
+      "description": "Two lengths, along x and along y, such as `[12, 24]`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AnyMetres"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "Metres": {
+      "description": "A length above 0: a number of metres, or text with its unit, m, cm, mm or km, such as \"600 mm\". Saved as a number of metres.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        {
+          "$ref": "#/$defs/LengthText"
+        }
+      ]
+    },
+    "LengthText": {
+      "type": "string",
+      "pattern": "^\\s*\\+?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
+    },
+    "PillarsFile": {
+      "description": "Pillars of one size: one, with its place in `at`, or a grid, with `every`, `from` and `to`.",
+      "type": "object",
+      "properties": {
+        "size": {
+          "description": "How thick a pillar is along x and y, such as `[0.5, 0.5]`. A specification often leaves it out: ask for it, or write in the layout's `description` what is assumed.",
+          "$ref": "#/$defs/SizeFile"
+        },
+        "at": {
+          "description": "Where the middle of a single pillar is.",
+          "$ref": "#/$defs/PairFile"
+        },
+        "every": {
+          "description": "How far apart the pillars of a grid are, from middle to middle, along x and along y.",
+          "$ref": "#/$defs/StepFile"
+        },
+        "from": {
+          "description": "The middle of a grid's first pillar, the one with the smallest x and y.",
+          "$ref": "#/$defs/PairFile"
+        },
+        "to": {
+          "description": "The middle of its last, the one with the largest x and y. Its x or y is that of `from` where there is a single row.",
+          "$ref": "#/$defs/PairFile"
+        },
+        "height": {
+          "description": "How high the pillars are. Up to the roof if left out.",
+          "$ref": "#/$defs/Metres"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "size"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "every": false,
+            "from": false,
+            "to": false
+          },
+          "required": [
+            "at"
+          ]
+        },
+        {
+          "properties": {
+            "at": false
+          },
+          "required": [
+            "every",
+            "from",
+            "to"
+          ]
+        }
+      ]
+    },
+    "SizeFile": {
+      "description": "Two lengths above 0, along x and along y, such as `[0.5, 0.5]`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Metres"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "StepFile": {
+      "description": "Two lengths, 0 or more, along x and along y.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MetresFromZero"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "MetresFromZero": {
+      "description": "A length, 0 or more, written as any length.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "minimum": 0
+        },
+        {
+          "$ref": "#/$defs/LengthText"
+        }
+      ]
+    },
+    "KeepClearFile": {
+      "description": "An area where no object may stand.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "What it is, such as `Aisle`. Each has its own.",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "area": {
+          "description": "Its corners in order, either way round.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PairFile"
+          },
+          "minItems": 3,
+          "maxItems": 1001
+        },
+        "up_to": {
+          "description": "How far up it is kept clear, so that a conveyor can cross above. All the way if left out.",
+          "$ref": "#/$defs/Metres"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "area"
+      ]
     }
   }
 }

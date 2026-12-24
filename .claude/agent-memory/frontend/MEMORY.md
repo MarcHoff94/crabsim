@@ -85,3 +85,6 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - What was saved is in the model before the status read behind the window has it: 0.3 s and more on a large model, in which fields that close at once leave a row that looks as if nothing was added. Keep them, greyed, until the read has it (`Setting::arrived`, #408 V4, 2026-12-24).
 - A verdict is kept by its line's id, so it outlives a change of that line's limit: compare the line's text with the one the run judged before saying "met" of it (#408 V4, 2026-12-24).
 - A `ComboBox` doesn't wrap in `horizontal_wrapped` either and widens its window: `end_row` when less than its width is left (2026-12-24).
+- A window that can be open more than once needs its egui ids and wished-for focus per window: with one key for all, the keyboard went to the field of whichever was drawn first (#417 M2, 2026-12-24).
+- What can take minutes goes through `Behind::ask_long` with its cancel flag, or closing crabsim leaves the program it started running (#417 M2, 2026-12-24).
+- Something refused in the chat is said with `chat_refused` in `main.rs`, which reaches the popped-out window too: the main window's strip may be behind it (#417 M2, 2026-12-24).

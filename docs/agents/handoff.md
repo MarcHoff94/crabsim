@@ -533,15 +533,29 @@ Built on 2026-12-24 on L1's files, for ADR 0046. What each operation does is in 
 
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
-Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, the frontend's.
+Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.
 - **The list** (`catalogue/src/mcp_servers.rs`) is `mcp-servers.json` in crabsim's home, written in one step under a lock and readable by the user alone on Unix. The user's operations: `list_mcp_servers`, `add_mcp_server`, `set_mcp_server`, `remove_mcp_server`, `try_mcp_server`. An agent is refused each.
-- **Environment values** are never given back. A variable given without a `value` keeps the saved one, so the page can send back what it shows. The chat's recording has `*` in their place, whichever side says them; elsewhere than in `mcpServers`, values under six characters stay, since they are ordinary words.
-- **Trying** starts the server in the models folder, as an agent's harness does, and waits at most 3 minutes, since `npx` first downloads one it hasn't got. The page has to call it away from the drawing thread, with `call_cancellable` for its Cancel.
+- **Environment values** are never given back. A variable given without a `value` keeps the saved one, so the page sends back what it shows. The chat's recording has `*` in their place, whichever side says them; elsewhere than in `mcpServers`, values under six characters stay, since they are ordinary words.
+- **Trying** starts the server in the models folder, as an agent's harness does, and waits at most 3 minutes, since `npx` first downloads one it hasn't got. The page calls it away from the drawing thread, with `call_cancellable` for its Cancel.
 - **Who gets it:** an agent on crabsim's own profile gets every server switched on. A profile of the user's names it, `- mcp: <name>` with no `command`, its `tools` narrowing those chosen in Settings further. A profile naming one that is off or gone can't be used, and says so. A user's own `crabsim.md` counts as the user's.
 - **The tools left out** are refused when the agent asks for one, and Claude's adapter is told of those the last try found, so its agent never sees them.
-- **New conversations** get the servers as they are then (`Workspace::new_conversation`, `open_earlier`), refused, with the open one going on, when the chat's profile can't be used any more. `Chat::set_other_servers` makes the open one say, once, that it keeps its tools: M2 calls it after each change.
+- **New conversations** get the servers as they are then (`Workspace::new_conversation`, `open_earlier`), refused, with the open one going on, when the chat's profile can't be used any more. `Chat::set_other_servers` makes the open one say, once, that it keeps its tools: the page calls it after each change.
 - **Performance:** none on runs; the list is read when a conversation starts.
 - **Tests:** `catalogue/tests/mcp_servers.rs`; `chat/tests/mcp_servers.rs` with `crabsim-fake-mcp`; `ui/tests/chat.rs`.
+
+### Settings page for MCP servers (spec issue 417, PR M2)
+
+Built on 2026-12-24 in the window alone, on M1's operations, which stayed as they were. With it #417 is built.
+- **The list** is a section of the Settings panel: each server with its tick (switched on or off), its name, which opens its window, and how many tools agents get or that it didn't start. "Add a server" there and "Add an MCP server" in the command palette open an empty window.
+- **A server's window** (a `BarWindow` like the others) has its name, its command as one line with double quotes around a part with spaces (`split_line`, `command_line`), its environment variables, Save, Try it with Cancel, Remove, and a tick per tool once it was tried. Ticks count at once; name, command and environment with Save. A saved variable's value is never shown, only that there is one.
+- **The profile:** while the chat is on a profile of the user's, the section says which servers that profile gets, or in red why it can't be used, and a server's window how to name it there.
+- **Away from the drawing thread:** every call goes through `Behind`, a trial through `ask_long`, which the window's closing cancels and waits for, so that no server outlives it. A tick shows at once and is put back when refused.
+- **After each change** the open conversation is told (`Workspace::tell_of_servers`). The list is read again every 10 s while it shows, since another crabsim may have changed it.
+- **The popped-out chat** now says itself why a new conversation, an earlier one or a profile was refused (`ChatPanel::refused`), beside the main window's strip.
+- **Performance:** none on runs. In the real window on the large model (a file of 3.6 MB, 197 objects) no frame of any action took over 25 ms, against 19 ms for moving the mouse over it; a server's window with 600 tools draws in 0.5 ms.
+- **Tests:** `ui/tests/mcp_servers.rs`, the unit tests in `ui/src/mcp_servers.rs`, and two of `main.rs`.
+- **Not tried:** Windows (`npx.cmd`, stopping a server there), and a real agent using such a server's tools: the chat's agent was a stand-in.
+- **Not done:** pasting the JSON that servers' READMEs give for a harness.
 
 ### The validated mark and quick runs (spec issue 353, PR E5)
 

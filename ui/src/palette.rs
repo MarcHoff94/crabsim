@@ -59,6 +59,8 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     Settings,
+    /// The window for a new MCP server, from Settings.
+    NewMcpServer,
     Paths,
     Performance,
 }
@@ -107,6 +109,7 @@ pub fn commands() -> Vec<Entry> {
         Entry::command("Log", "t8", Command::Tab(8)),
         Entry::command("Chat", "t9", Command::Tab(9)),
         Entry { kind: Kind::Command, title: "Settings and agents".to_string(), detail: "the gear at the rail's foot".to_string(), key: None, action: Action::Open(Opening::Settings) },
+        Entry { kind: Kind::Command, title: "Add an MCP server".to_string(), detail: "more tools for the chat's agents".to_string(), key: None, action: Action::Open(Opening::NewMcpServer) },
         Entry { kind: Kind::Command, title: "Paths settings".to_string(), detail: "routes, weights and strategies".to_string(), key: None, action: Action::Open(Opening::Paths) },
         Entry { kind: Kind::Command, title: "Performance".to_string(), detail: "what the model's code cost".to_string(), key: None, action: Action::Open(Opening::Performance) },
         Entry::command("Show or hide the chat", "C", Command::ToggleChat),

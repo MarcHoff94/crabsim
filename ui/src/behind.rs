@@ -8,12 +8,12 @@
 use crabsim_catalogue::Catalogue;
 use crabsim_chat::Waker;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// An answer that came, as the catalogue gave it.
-#[derive(Debug)]
 pub(crate) enum Answer {
     /// Where the model of question `asked` stands.
     Status { asked: u64, read: Result<Value, String> },
@@ -23,6 +23,8 @@ pub(crate) enum Answer {
     Validated { asked: u64, found: Result<Value, String> },
     /// What `Workspace::read_behind` read.
     Read(crate::saving::Answer),
+    /// What came of something asked about the MCP servers in Settings.
+    Servers(crate::mcp_servers::Answered),
     /// `get_status` of each file the chat's agent works on.
     Requests(Vec<(String, Value)>),
 }
@@ -43,6 +45,8 @@ pub(crate) struct Behind {
     inbox: Arc<Mutex<Vec<Answer>>>,
     /// The threads working, for tests to wait for.
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Those that can take minutes, trying an MCP server, each with what stops it.
+    trials: Mutex<Vec<(JoinHandle<()>, Arc<AtomicBool>)>>,
     /// Wakes the window for a frame, once it has one.
     pub(crate) waker: Option<Waker>,
     questions: u64,
@@ -56,6 +60,23 @@ pub(crate) struct Behind {
 impl Behind {
     /// Does `work` on a thread of its own, its answer going into the inbox.
     pub(crate) fn ask(&mut self, catalogue: &Arc<Catalogue>, work: impl FnOnce(&Catalogue) -> Answer + Send + 'static) {
+        let started = self.start(catalogue, work);
+        let threads = self.threads.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        threads.retain(|thread| !thread.is_finished());
+        // Without a thread there is no answer: `nothing_comes` says so.
+        threads.extend(started);
+    }
+
+    /// As `ask`, for work that can take minutes and ends once `cancel` is set, as it is when the
+    /// window closes.
+    pub(crate) fn ask_long(&mut self, catalogue: &Arc<Catalogue>, cancel: Arc<AtomicBool>, work: impl FnOnce(&Catalogue) -> Answer + Send + 'static) {
+        let started = self.start(catalogue, work);
+        let trials = self.trials.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        trials.retain(|(thread, _)| !thread.is_finished());
+        trials.extend(started.map(|thread| (thread, cancel)));
+    }
+
+    fn start(&self, catalogue: &Arc<Catalogue>, work: impl FnOnce(&Catalogue) -> Answer + Send + 'static) -> Option<JoinHandle<()>> {
         let (catalogue, inbox, waker) = (catalogue.clone(), self.inbox.clone(), self.waker.clone());
         let started = std::thread::Builder::new().name("asked behind the window".into()).spawn(move || {
             let answer = work(&catalogue);
@@ -66,10 +87,7 @@ impl Behind {
                 waker();
             }
         });
-        let threads = self.threads.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
-        threads.retain(|thread| !thread.is_finished());
-        // Without a thread there is no answer: `nothing_comes` says so.
-        threads.extend(started.ok());
+        started.ok()
     }
 
     /// Asks where the model at `path` stands by `work`, or once more after the answer that is on
@@ -123,7 +141,20 @@ impl Behind {
     /// Waits for every answer.
     pub(crate) fn wait(&self) {
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        for thread in threads {
+        let trials = std::mem::take(&mut *self.trials.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        for thread in threads.into_iter().chain(trials.into_iter().map(|(thread, _)| thread)) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Behind {
+    /// Ends every trial as the window closes, waiting the moment it takes, since a server being
+    /// tried would outlive crabsim otherwise.
+    fn drop(&mut self) {
+        let trials = std::mem::take(self.trials.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        trials.iter().for_each(|(_, cancel)| cancel.store(true, Ordering::Relaxed));
+        for (thread, _) in trials {
             let _ = thread.join();
         }
     }
@@ -152,7 +183,7 @@ mod tests {
         assert!(behind.reading_for("line.json").is_some() && behind.reading_for("other.json").is_none());
         behind.wait();
         let answers = behind.take();
-        let [Answer::Status { asked, read: Ok(read) }] = answers.as_slice() else { panic!("one answer: {answers:?}") };
+        let [Answer::Status { asked, read: Ok(read) }] = answers.as_slice() else { panic!("one answer, not {}", answers.len()) };
         assert_eq!(read, 0, "the later questions wait for this one's answer");
         assert_eq!(behind.answered(*asked), Some(true), "and are asked again as one");
         assert_eq!(behind.answered(*asked), None);

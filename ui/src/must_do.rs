@@ -978,11 +978,14 @@ fn line_form(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, status: &Status
     let why_not = written.ready.err().unwrap_or_else(|| "Tick at least one scenario it counts in".to_string());
     let mut done = None;
     ui.horizontal(|row| {
-        if row.add_enabled(ready, egui::Button::new(save)).on_disabled_hover_text(why_not).clicked() || (written.entered && ready) {
+        if row.add_enabled(ready, egui::Button::new(save)).on_disabled_hover_text(&why_not).clicked() || (written.entered && ready) {
             done = Some(FormDone::Save);
         }
         if row.button("Cancel").clicked() {
             done = Some(FormDone::Cancel);
+        }
+        if !ready && !written.said {
+            expectation_rows::says_why_not(row, &why_not);
         }
     });
     done
@@ -1186,11 +1189,14 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
         card.horizontal(|row| {
             let ready = written.ready.is_ok() && edit.text.trim() != edit.was;
             let why_not = written.ready.err().unwrap_or_else(|| "It says what the draft says already".to_string());
-            if row.add_enabled(ready, egui::Button::new("Save")).on_disabled_hover_text(why_not).clicked() || (written.entered && ready) {
+            if row.add_enabled(ready, egui::Button::new("Save")).on_disabled_hover_text(&why_not).clicked() || (written.entered && ready) {
                 acted = Some(StatusAction::ChangeDraft { request: request.id.clone(), id: draft.id.clone(), was: edit.was.clone(), text: edit.text.trim().to_string() });
             }
             if row.button("Cancel").clicked() {
                 close = true;
+            }
+            if !ready && !written.said {
+                expectation_rows::says_why_not(row, &why_not);
             }
         });
     }

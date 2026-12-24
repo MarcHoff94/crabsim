@@ -105,7 +105,13 @@ impl Fields {
         let Some(figure) = self.figure else { return Err(Unready::Missing("Choose a figure")) };
         let value = self.value.trim();
         if value.is_empty() {
-            return Err(Unready::Missing(if figure.unit() == Unit::State { "Choose a state" } else { "Type a value" }));
+            return Err(Unready::Missing(match figure.unit() {
+                Unit::State => "Choose a state",
+                Unit::Share => "Type a value, such as 80",
+                Unit::PerHour => "Type a value, such as 60",
+                Unit::Time => "Type a value, such as 5min",
+                Unit::Count | Unit::Mus | Unit::Name => "Type a value, such as 20",
+            }));
         }
         let over = match self.over {
             ScopeKind::SinceStart => "since start".to_string(),
@@ -147,16 +153,6 @@ impl Fields {
     pub fn tolerance_beside(&self) -> &'static str {
         let Some(figure) = self.figure else { return "" };
         beside(&self.tolerance, tolerance_unit_of(figure.unit()), counted(figure))
-    }
-
-    /// What the value's field shows while it is empty.
-    pub fn hint(&self) -> &'static str {
-        match self.figure.map(Figure::unit) {
-            Some(Unit::Share) => "80",
-            Some(Unit::PerHour) => "60",
-            Some(Unit::Time) => "300, 5min",
-            _ => "20",
-        }
     }
 
     /// Takes another subject, and lets go of a figure it doesn't have.
@@ -222,7 +218,7 @@ impl Fields {
 /// Why fields don't write a line yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unready {
-    /// Something isn't said yet: what Save says while it is greyed.
+    /// Something isn't said yet: what stands beside Save while it is greyed.
     Missing(&'static str),
     /// Something typed is wrong.
     Wrong(String),

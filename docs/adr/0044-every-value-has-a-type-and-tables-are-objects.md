@@ -2,7 +2,7 @@
 
 Every value in crabsim has a **type** from one shared list: built-in attributes, the user's own attributes, parameters of code, a scenario's changed values and the columns of tables. The types are the same in the window, for agents and in user code. A value of the wrong type is refused at once. **Tables** and **lists** are types too, and objects the user places on the canvas and opens.
 
-We decided it with the owner on 2026-12-23, in a grilling session of four rounds (20 questions), and specified it in [spec issue 403](https://github.com/MarcHoff94/crabsim/issues/403). It started as a round on tables and lists, to configure things such as a scenario's changed values (ADR 0043). After its first questions the owner widened it: "Every attribute would have a defined type and it can only be that. [...] internally in rust we have that anyway and i think having a type system for the user and agents would be helpful aswell".
+We decided it with the owner on 2026-12-23, in a grilling session of four rounds (20 questions), with two corrections of the owner's on 2026-12-24, and specified it in [spec issue 403](https://github.com/MarcHoff94/crabsim/issues/403). It started as a round on tables and lists, to configure things such as a scenario's changed values (ADR 0043). After its first questions the owner widened it: "Every attribute would have a defined type and it can only be that. [...] internally in rust we have that anyway and i think having a type system for the user and agents would be helpful aswell".
 
 What we knew before deciding:
 
@@ -26,9 +26,10 @@ What we knew before deciding:
 - **Objects have attributes of the user's own,** as MUs do, declared on a class with a type and a starting value. Lines, code and tables read them, and code changes them during a run.
 - **The window shows each type** as a small label, with a field that fits it. Agents get the type with the value.
 - **A table is an object.** `Table` and `List` are built-in classes. The user drags one onto the canvas, where it has an icon, and a double-click opens it. It inherits from its class, columns and rows separately and each as a whole. An attribute of the user's own may also hold a table.
-- **A cell is read by column, then row:** `Cycle times[this, mu.class]`. Columns and rows have an index, so a cell is found without searching.
+- **A cell is read by column, then row:** `Cycle times[this, mu.class]`. Columns and rows have an index, so a cell is found without searching. The owner calls this performance critical: it should be as fast as it can be made.
 - **A cell may hold a list or a table,** to any depth. A column has one type, so the tables in it all have the same columns.
-- **Code may change a table during a run.** Reset takes that back, unless the table's `reset_to_default`, true by default, is false. A change by hand is a change to the model and stays: it cuts inheritance, which can be restored by hand or by code.
+- **Code may change a table during a run.** Reset takes that back while the table's `reset_to_default` is true, its default. Set to false, every change is permanent: it is saved to the model and stays until the user puts the table back.
+- **A change by hand** is a change to the model and stays: it cuts inheritance. The user can put a table back to its class's rows at any time, by hand or by code, when their use case needs it.
 - **Data gets in** by typing, by pasting from Excel or by an operation. It is kept in the model file, or for a long table in a CSV file beside it.
 - **A Source may work off an order list,** a table of which product, how many and from when.
 - **A scenario's changed values look like a table,** a row for each object or class and a column for each attribute, with exceptions unfolding under their class. What a row means stays as ADR 0043 says. A scenario may give an object another table.
@@ -43,11 +44,14 @@ What we knew before deciding:
 - **A function named by its file's path.** Rejected: moving the function to another file would break every model naming it, and names are unique in a module.
 - **Row, then column,** as most programming languages have it. Excel and Plant Simulation put the column first, and the owner chose that.
 - **Reset always taking back what code wrote,** proposed so that the same seed gives the same result. The owner wants the choice per table, "because sometimes a user might want that". Taking it back is the default.
+- **Changes that stay only for the next run in the window,** Claude's first reading of that choice. The owner: "if the user sets reset_to_default = false every change made is permanent. We must give the user the fliexibility to reset when he needs it according to his use case."
 - **Inheriting single cells.** Rejected: nobody would see where a value comes from.
 
 ## Consequences
 
-- **An exception to "the same seed gives the same result",** which the user switches on per table. It reaches only the next run in the same window. Headless runs, experiments and scenarios always begin with the model's tables, so verdicts and comparisons stay reproducible, and Results says when a run began with changed ones.
+- **A run may change the model it ran,** which the user switches on per table. The same model and seed still give the same result, but after such a run the model is another one: its scenarios need checking again, and the next run begins with other data.
+- **Runs outside the window write nothing back.** Headless runs, experiments and scenarios begin with the tables the model has, the permanent changes included. Their observations run side by side, so none of them could be the one that counts.
+- **More functions for tables and lists,** such as finding a value in the cells, get a design round of their own once the first version is built.
 - **Not everything on the canvas handles MUs any more.** A table has no connections, no MUs and no statistics, so what walks over all objects has to leave it out.
 - **The model file becomes format version 5.** Older ones are read and converted.
 - **The code interface gains an addition:** a function declares what it gives back. Modules built before still run.

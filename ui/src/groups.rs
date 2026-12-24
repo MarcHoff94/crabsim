@@ -108,14 +108,14 @@ pub fn grouped<'a>(attributes: &'a [AttributeView], built_in: &str) -> Vec<(Grou
 /// The longest a folded header's summary gets, in characters, before it is cut with an ellipsis.
 pub const SUMMARY_LENGTH: usize = 48;
 
-/// What a folded group's header says after its title: each value it has, as `Label value`, or
+/// What a folded group's header says after its title: each value it has, as `name value`, or
 /// "not set" when none has one.
 pub fn summary(views: &[&AttributeView]) -> String {
     let parts: Vec<String> = views
         .iter()
         .filter_map(|view| {
             let value = view.value.as_ref()?;
-            Some(format!("{} {}", crate::attributes::label(&view.attribute), value_words(&view.attribute, value)))
+            Some(format!("{} {}", view.attribute, value_words(&view.attribute, value)))
         })
         .collect();
     if parts.is_empty() {
@@ -156,7 +156,19 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
         }),
         // An observer by its function and what it watches (ADR 0038).
         "on_change" => Some(crate::observer::summary(value)),
-        _ => None,
+        "mu_values" => Some(crate::attributes::mu_values_summary(value)),
+        "mu_attributes" => value.as_object().map(|declared| {
+            let words = |(name, declared): (&String, &Value)| match declared.get("default") {
+                Some(default) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::attributes::summary(default)),
+                None => format!("{name} {}", declared["type"].as_str().unwrap_or("?")),
+            };
+            declared.iter().map(words).collect::<Vec<_>>().join(", ")
+        }),
+        // A length or a speed in its unit.
+        _ => value.as_f64().and_then(|_| {
+            let unit = crate::value_types::unit_of(attribute)?;
+            Some(format!("{} {unit}", crate::attributes::summary(value)))
+        }),
     };
     words.unwrap_or_else(|| crate::attributes::summary(value))
 }

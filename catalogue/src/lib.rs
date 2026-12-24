@@ -56,6 +56,7 @@ mod crablib;
 mod draft_classes;
 mod switches;
 mod validated;
+mod wrong_types;
 
 pub use crate::edits::{change_operations, recorded_call, word_call};
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};

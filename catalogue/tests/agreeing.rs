@@ -392,7 +392,7 @@ fn a_file_of_the_older_version_is_answered_as_requests_and_saved_in_the_new_form
     older["requests"] = json!([{ "id": "r1", "words": "keep the press busy", "expectations": ["busy"], "state": "built" }]);
     user.call("write_model", json!({ "path": "line.json", "text": older.to_string() })).unwrap();
     let saved = folder.read("line.json");
-    assert!(saved.contains("\"format_version\": 4") && saved.contains("\"drafts\"") && !saved.contains("\"built\""), "{saved}");
+    assert!(saved.contains("\"format_version\": 5") && saved.contains("\"drafts\"") && !saved.contains("\"built\""), "{saved}");
     let status = user.call("get_status", json!({ "path": "line.json" })).unwrap();
     assert_eq!(request(&status, "r1")["drafts"][0]["id"], "busy", "{status:#}");
     user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" })).unwrap();

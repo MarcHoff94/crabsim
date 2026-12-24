@@ -118,9 +118,10 @@ fn the_names_a_destination_can_be_are_the_object_classes_then_the_instances() {
     let workspace = open(&folder);
     let destinations = workspace.names().destinations;
     // Housing and Cover are MU classes, which no MU goes to.
-    assert_eq!(destinations.first().map(String::as_str), Some("In A"));
-    assert!(destinations.contains(&"Mill".to_string()) && destinations.contains(&"Fork".to_string()));
-    assert!(!destinations.contains(&"Housing".to_string()));
+    let offered = |name: &str| destinations.iter().find(|entry| entry.name == name);
+    assert_eq!(destinations.first().map(|entry| entry.name.as_str()), Some("In A"));
+    assert!(offered("Mill").is_some_and(|mill| mill.says == "Station") && offered("Fork").is_some(), "each beside its class: {destinations:?}");
+    assert!(offered("Housing").is_none());
 }
 
 #[test]
@@ -142,7 +143,7 @@ fn a_work_plan_a_detour_and_exits_edited_in_their_forms_are_saved_as_given() {
     assert_eq!(form.choices, names.destinations);
     let rows = form.plan.as_mut().unwrap();
     rows.add("Paint");
-    rows.rows[3].time = "0:20".into();
+    rows.row_mut(3).time = "0:20".into();
     rows.swap_with_next(2);
     workspace.set_class_attribute("Housing", "work_plan", form.value().unwrap(), false).unwrap();
     picked_up(&mut workspace);
@@ -161,8 +162,7 @@ fn a_work_plan_a_detour_and_exits_edited_in_their_forms_are_saved_as_given() {
     let mut form = crabsim_ui::attributes::Form::for_attribute("exits", exits.as_ref(), &[], &names);
     let lists = form.exits.as_mut().unwrap();
     let front = Side::ALL.iter().position(|&side| side == Side::Front).unwrap();
-    lists.typed[front] = "Paint".into();
-    assert!(lists.add_typed(front));
+    assert!(lists.add(front, "Paint".into()));
     workspace.set_attribute("Fork", "exits", form.value().unwrap(), false).unwrap();
     picked_up(&mut workspace);
     let saved = value_of(&workspace, None, "Fork", "exits");

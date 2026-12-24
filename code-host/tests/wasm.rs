@@ -92,7 +92,7 @@ fn a_module_declares_its_functions_and_parameters() {
     let library = library_with("routing", common::routing());
     let module = library.module("routing").unwrap();
     let declared: Vec<String> = module.functions().iter().map(ToString::to_string).collect();
-    assert_eq!(declared, ["cycle()", "every_nth(n: int, left: object, right: object)", "pass()", "random_exit()", "report(drain: object, every: time)", "shortest_queue()", "watch(change: change<bool>)"]);
+    assert_eq!(declared, ["cycle()", "every_nth(n: Int, left: Object, right: Object)", "pass()", "random_exit()", "report(drain: Object, every: Time)", "shortest_queue()", "watch(change: Change<Bool>)"]);
     assert_eq!(module.hash().len(), 64, "a SHA-256 in hex");
 }
 
@@ -360,8 +360,8 @@ fn an_observers_call_reaches_the_module_with_the_old_and_new_value_as_its_change
 fn a_change_is_declared_with_its_type_and_given_by_the_call_not_the_model() {
     let library = library_with("faults", common::faults());
     let seen = library.module("faults").unwrap().function("seen_state").unwrap();
-    assert_eq!(seen.to_string(), "seen_state(change: change<state>, tag: text)");
-    assert_eq!(seen.observes(), Some(crabsim_code::ChangeType::State));
+    assert_eq!(seen.to_string(), "seen_state(change: Change<State>, tag: String)");
+    assert_eq!(seen.observes(), Some(&crabsim::Type::state()));
     assert_eq!(library.module("faults").unwrap().function("count").unwrap().observes(), None);
     let model = fork_model().model;
     let problems = library.bind("faults.seen_state", json!({"tag": "x", "change": 1}).as_object().unwrap(), &names(&model)).unwrap_err();
@@ -369,6 +369,24 @@ fn a_change_is_declared_with_its_type_and_given_by_the_call_not_the_model() {
     assert!(problems[0].message.contains("is the change it observes, which the call gives"), "{problems:?}");
     let message = Signature::parse("two(a:change<bool>,b:change<int>)").unwrap_err();
     assert!(message.contains("takes two changes"), "{message}");
+}
+
+#[test]
+fn a_parameter_declared_before_the_shared_types_is_read_as_its_type_now() {
+    // As modules built before ADR 0044 declare them: `Text` is `String` now, in any case.
+    let before = Signature::parse("sort(n:Int,every:time,to:Object,quality:Change<Text>,tag:Text,)").unwrap();
+    let now = Signature::parse("sort(n:Int,every:Time,to:Object,quality:Change<String>,tag:String,)").unwrap();
+    assert_eq!(before, now);
+    assert_eq!(before.to_string(), "sort(n: Int, every: Time, to: Object, quality: Change<String>, tag: String)");
+    assert_eq!(before.observes(), Some(&crabsim::Type::String));
+}
+
+#[test]
+fn a_type_a_parameter_cant_have_yet_is_refused_by_name() {
+    for ty in ["Length", "Speed", "Share", "Angle", "Class", "Function", "List<Int>", "Table", "State", "Object<Station>", "Colour", "Change<Object>", "Change<Length>", "Change<Colour>", "Change<Int"] {
+        let message = Signature::parse(&format!("f(x:{ty})")).unwrap_err();
+        assert_eq!(message, format!("parameter `x` of `f` has type `{ty}`, which isn't Int, Float, Bool, Time, Object, String or a Change of Int, Float, Bool, Time, String or State"));
+    }
 }
 
 #[test]
@@ -428,10 +446,10 @@ fn parameters_are_checked_against_the_function() {
     assert_eq!(
         messages,
         [
-            "`routing.every_nth` has no parameter `colour`; its parameters are every_nth(n: int, left: object, right: object)",
+            "`routing.every_nth` has no parameter `colour`; its parameters are every_nth(n: Int, left: Object, right: Object)",
             "parameter `n` of `routing.every_nth`: \"three\" isn't a whole number",
             "parameter `left` of `routing.every_nth`: there is no instance `Lfet`",
-            "`routing.every_nth` needs its parameter `right`, of type object",
+            "`routing.every_nth` needs its parameter `right`, of type Object",
         ]
     );
     assert!(library.bind("routing.every_second", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("has no function `every_second`; it has cycle, every_nth, pass, random_exit, report, shortest_queue"));

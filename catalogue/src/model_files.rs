@@ -54,7 +54,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
-        "description": "A crabsim model file's text: JSON with `format_version` 4, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
+        "description": "A crabsim model file's text: JSON with `format_version` 5, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
         "contentMediaType": "application/json",
     })
 }
@@ -157,7 +157,7 @@ pub struct ValidateModelOutput {
 
 impl Operation for ValidateModel {
     const NAME: &'static str = "validate_model";
-    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a weighted distribution's Drain list naming something that isn't a Drain, a weight that is nothing on every route onward, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it (a throughput above what its Sources and Stations can pass, a share above what the MUs reaching a Station allow, a lead time below the work on the shortest way, more than an object holds, a failure where none can happen) or that contradicts another, worked out in each scenario it counts in (ADR 0043), and a reference figure without a tolerance or a source. Warnings never stop a run. `scenario_problems` are what keeps its scenarios, and those waiting requests propose, from running, such as a changed value naming what isn't there: the model itself can still run.";
+    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it or that contradicts another, worked out in each scenario it counts in (ADR 0043), and a reference figure without a tolerance or a source. Warnings never stop a run. `scenario_problems` are what keeps its scenarios, and those waiting requests propose, from running, such as a changed value naming what isn't there: the model itself can still run.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ValidateModelInput;
     type Output = ValidateModelOutput;
@@ -356,8 +356,7 @@ pub struct WriteModelInput {
     /// it, such as one your script generated, so the text needn't pass through you. Removed once
     /// the model is written, kept if the write is refused.
     pub file: Option<String>,
-    /// Replace a file already at `path`. Without it, an existing file is refused: change it with
-    /// run_commands or a change operation instead.
+    /// Replace a file already at `path`, refused without it.
     #[serde(default)]
     pub overwrite: bool,
     /// With `overwrite`, the hash of the file as you read it: refused as a conflict if it has
@@ -396,7 +395,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`, a draft in your drafts folder (`.crabsim/drafts/<your name>/`) that your own tools wrote, such as a model your script generated, removed once written. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A valid model is saved in crabsim's canonical form. A model with problems is otherwise saved exactly as given, so work in progress isn't lost, and its problems come back to fix. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -424,9 +423,13 @@ impl Operation for WriteModel {
             Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
             Err(problems) => {
                 // Saved as given, but never with a new connection that can never be right
-                // (Marcus, 2026-12-22).
+                // (Marcus, 2026-12-22), nor a new value of the wrong type (ADR 0044).
                 let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-                crate::edit::refuse_never_right(before.as_deref().map(read).as_ref(), &read(&text), "this text")?;
+                let (had, now) = (before.as_deref().map(read), read(&text));
+                crate::edit::refuse_never_right(had.as_ref(), &now, "this text")?;
+                let wrong = |text: &str, read: &crabsim_model::Model| serde_json::from_str(text).map(|json| crate::wrong_types::wrong_values(&json, read)).unwrap_or_default();
+                let had = before.as_deref().zip(had.as_ref()).map(|(text, read)| wrong(text, read)).unwrap_or_default();
+                crate::wrong_types::refuse(&had, wrong(&text, &now), "this text")?;
                 (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
             }
         };
@@ -515,11 +518,11 @@ fn keep_agreed(catalogue: &Catalogue, path: &str, before: &str, text: &str) -> O
 }
 
 /// `text`, a new model, with the scenarios a new model starts with (ADR 0043) when it says nothing
-/// about scenarios. `None` when it does, or isn't a model of this format version, which is then
-/// written as given: an older one gets its scenarios as it is converted.
+/// about scenarios. `None` when it does, or is of a version before 4, which is then written as
+/// given: such a one gets its scenarios as it is converted.
 fn with_starting_scenarios(text: &str) -> Option<String> {
     let serde_json::Value::Object(mut model) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
-    if model.contains_key("scenarios") || model.get("format_version")?.as_u64() != Some(crabsim_model::FORMAT_VERSION) {
+    if model.contains_key("scenarios") || !matches!(model.get("format_version")?.as_u64(), Some(4 | crabsim_model::FORMAT_VERSION)) {
         return None;
     }
     let starting = crabsim_model::Model { scenarios: crabsim_model::Scenario::starting(), ..Default::default() }.save();
@@ -652,7 +655,7 @@ pub struct ModelFileFormat;
 /// A small model that uses every part of the format an agent starts with: a derived class with
 /// failures, instances that inherit from it or set their own values, positions and connections.
 const EXAMPLE: &str = r#"{
-  "format_version": 4,
+  "format_version": 5,
   "scenarios": [
     { "name": "Without breakdowns", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] },
     { "name": "With breakdowns" }
@@ -664,7 +667,7 @@ const EXAMPLE: &str = r#"{
       "parent": "Station",
       "attributes": {
         "process_time": "00:00:45",
-        "failures": { "availability": 0.95, "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } },
+        "failures": { "availability": "95%", "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } },
         "description": "5-axis mill"
       }
     }
@@ -809,8 +812,8 @@ mod plain_paths {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelFileFormatInput {
-    /// The part of the document to give: overview, objects, classes, mu_classes, carriers,
-    /// conveyors, rules, expectations, statistics, code or changes. Left out, the overview.
+    /// overview, as when left out, objects, classes, mu_classes, carriers, conveyors, rules,
+    /// expectations, statistics or code.
     pub topic: Option<String>,
 }
 

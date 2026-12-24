@@ -4,7 +4,7 @@
 //! rename classes this way. [`rename_in_file`] does it in a file's JSON, whatever its problems
 //! (ADR 0041).
 
-use crate::rules::{Line, TimeLine};
+use crate::rules::{Cond, Line, TimeLine};
 use crate::{Attributes, Choose, DistributionStrategy, Model, RequestState, UnloadChoose, WorkStep, PATH_SEPARATOR};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -265,6 +265,142 @@ pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> 
     renaming.not_renamed
 }
 
+/// Renames the enum `from` of a model file's own to `to` in the file's JSON (ADR 0044): in `enums`,
+/// at its place there, and as the type of every MU attribute of it. Whether there is such an enum,
+/// whether `to` is free and whether it can be a name ([`crate::types::enum_name_problem`]) is the
+/// caller's to look after.
+pub fn rename_enum_in_file(file: &mut Value, from: &str, to: &str) {
+    let enums = enum_names(file);
+    if let Some(enums) = file.get_mut("enums").and_then(Value::as_object_mut) {
+        *enums = std::mem::take(enums).into_iter().map(|(name, words)| (if name == from { to.to_owned() } else { name }, words)).collect();
+    }
+    for (_, class) in items(file, "classes") {
+        for (_, declared) in mu_attributes(class) {
+            if let Some(kind) = declared.get_mut("type").filter(|kind| names_enum(kind, from, &enums)) {
+                *kind = to.into();
+            }
+        }
+    }
+}
+
+/// Renames the word `from` of the enum `name`, a model file's own, to `to` in the file's JSON
+/// (ADR 0044): in `enums`, as the value of every MU attribute of the enum, and in every line
+/// comparing one with it. An answered request's drafts stay as they were, and a line crabsim can't
+/// read is given back when it holds the word, as by [`rename_in_file`]. Whether `to` is free and
+/// can stand in a line ([`crate::types::enum_word_problem`]) is the caller's to look after: a line
+/// given a word that can't no longer reads.
+pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &str) -> Vec<NotRenamed> {
+    let pairs = [(from.to_string(), to.to_string())];
+    let mut renaming = FileRenaming { pairs: &pairs, class: false, instances: HashSet::new(), folder: None, not_renamed: Vec::new() };
+    renaming.values(file.get_mut("enums").and_then(|enums| enums.get_mut(name)));
+    let enums = enum_names(file);
+    // The MU attributes of the enum: an attribute has one type in the whole model.
+    let mut its: HashSet<String> = HashSet::new();
+    for (_, class) in items(file, "classes") {
+        for (attribute, declared) in mu_attributes(class) {
+            if declared.get("type").is_some_and(|kind| names_enum(kind, name, &enums)) {
+                its.insert(attribute.clone());
+                renaming.value(declared.get_mut("default"));
+            }
+        }
+    }
+    for list in ["classes", "instances"] {
+        for (index, owner) in items(file, list) {
+            let Some(attributes) = owner.get_mut("attributes") else { continue };
+            for (_, value) in attributes.get_mut("mu_values").and_then(Value::as_object_mut).into_iter().flatten().filter(|(attribute, _)| its.contains(*attribute)) {
+                renaming.value(Some(value));
+            }
+            for (_, entry) in items(attributes, "unload") {
+                if let Some(condition) = entry.get_mut("where").filter(|condition| condition.get("attribute").and_then(Value::as_str).is_some_and(|attribute| its.contains(attribute))) {
+                    renaming.value(condition.get_mut("equals"));
+                }
+            }
+            let pointer = format!("/{list}/{index}/attributes");
+            for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
+                renaming.line(line, || format!("{pointer}/process_time/rules/{index}"), |text, from, to| {
+                    let mut line = TimeLine::parse(text).map_err(drop)?;
+                    Ok(rename_word(&mut line.when, &its, from, to).then(|| line.text()))
+                });
+            }
+            if let Some(distribution) = attributes.get_mut("distribution") {
+                each_strategy(distribution, &format!("{pointer}/distribution"), &mut |strategy, pointer| {
+                    for (index, line) in items(strategy, "rules") {
+                        renaming.line(line, || format!("{pointer}/rules/{index}"), |text, from, to| {
+                            let mut line = Line::parse(text).map_err(drop)?;
+                            Ok(rename_word(&mut line.when, &its, from, to).then(|| line.text()))
+                        });
+                    }
+                });
+            }
+        }
+    }
+    let mut in_line = |owner: &mut Value, pointer: String| {
+        let Some(text) = owner.get_mut("text") else { return };
+        renaming.line(text, || format!("{pointer}/text"), |text, from, to| {
+            let mut check = crate::expect::Check::parse(text).map_err(drop)?;
+            let of_it = check.figure == crabsim::figures::Figure::MuAttribute && check.read.as_ref().is_some_and(|attribute| its.contains(attribute));
+            Ok(match &mut check.target {
+                crate::expect::Target::Typed(word) if of_it && word == from => {
+                    *word = to.to_owned();
+                    Some(check.text())
+                }
+                _ => None,
+            })
+        });
+    };
+    for (index, request) in items(file, "requests") {
+        if matches!(request.get("state").and_then(Value::as_str), Some("accepted" | "declined")) {
+            continue;
+        }
+        items(request, "drafts").for_each(|(place, draft)| in_line(draft, format!("/requests/{index}/drafts/{place}")));
+    }
+    items(file, "expectations").for_each(|(index, expectation)| in_line(expectation, format!("/expectations/{index}")));
+    renaming.not_renamed
+}
+
+/// Renames the word `from` where a condition compares one of the MU attributes `its` with it.
+fn rename_word(when: &mut [Vec<Cond>], its: &HashSet<String>, from: &str, to: &str) -> bool {
+    let mut changed = false;
+    for condition in when.iter_mut().flatten() {
+        if let Cond::Attribute { name, value, .. } = condition
+            && value == from
+            && its.contains(name)
+        {
+            *value = to.to_owned();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The MU attributes a class of a file declares, each by its name.
+fn mu_attributes(class: &mut Value) -> impl Iterator<Item = (&String, &mut Value)> {
+    class.get_mut("attributes").and_then(|attributes| attributes.get_mut("mu_attributes")).and_then(Value::as_object_mut).into_iter().flatten()
+}
+
+/// The MU attributes of the enum `name` in a file's JSON, each by its class and its name.
+pub fn enum_attributes_in_file(file: &mut Value, name: &str) -> Vec<(String, String)> {
+    let enums = enum_names(file);
+    let mut found = Vec::new();
+    for (_, class) in items(file, "classes") {
+        let owner = class.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        found.extend(mu_attributes(class).filter(|(_, declared)| declared.get("type").is_some_and(|kind| names_enum(kind, name, &enums))).map(|(attribute, _)| (owner.clone(), attribute.clone())));
+    }
+    found
+}
+
+/// The names of a file's own enums, in its order.
+fn enum_names(file: &Value) -> Vec<String> {
+    file.get("enums").and_then(Value::as_object).into_iter().flat_map(|enums| enums.keys().cloned()).collect()
+}
+
+/// Whether an MU attribute's `type` names the enum `name` of `enums`, as reading takes it: the one
+/// of exactly that name, or else the first of it in other capitals.
+fn names_enum(kind: &Value, name: &str, enums: &[String]) -> bool {
+    let Some(kind) = kind.as_str().map(str::trim) else { return false };
+    enums.iter().find(|known| *known == kind).or_else(|| enums.iter().find(|known| known.eq_ignore_ascii_case(kind))).is_some_and(|known| known == name)
+}
+
 /// Renames a scenario, and wherever a line or a waiting request names it.
 fn rename_scenario_in_file(file: &mut Value, from: &str, to: &str) {
     let value = |value: Option<&mut Value>| {
@@ -290,6 +426,18 @@ fn rename_scenario_in_file(file: &mut Value, from: &str, to: &str) {
             value(scenario.get_mut("replaces"));
             value(scenario.get_mut("removes"));
         }
+    }
+}
+
+/// Every distribution in `strategy`, with a pointer to it: itself, then the one it falls back on
+/// and the one deciding between a destination's ways, each with those in it.
+fn each_strategy(strategy: &mut Value, pointer: &str, visit: &mut impl FnMut(&mut Value, &str)) {
+    visit(strategy, pointer);
+    if let Some(default) = strategy.get_mut("default") {
+        each_strategy(default, &format!("{pointer}/default"), visit);
+    }
+    if let Some(then) = strategy.get_mut("by_destination").and_then(|by| by.get_mut("then")) {
+        each_strategy(then, &format!("{pointer}/by_destination/then"), visit);
     }
 }
 
@@ -429,7 +577,7 @@ impl FileRenaming<'_> {
             }
         }
         if let Some(distribution) = attributes.get_mut("distribution") {
-            self.distribution(distribution, &format!("{pointer}/distribution"));
+            each_strategy(distribution, &format!("{pointer}/distribution"), &mut |strategy, pointer| self.distribution(strategy, pointer));
         }
         let class = self.class;
         for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
@@ -439,6 +587,7 @@ impl FileRenaming<'_> {
         }
     }
 
+    /// Renames in one distribution, not in those within it.
     fn distribution(&mut self, strategy: &mut Value, pointer: &str) {
         let class = self.class;
         for (index, line) in items(strategy, "rules") {
@@ -448,12 +597,6 @@ impl FileRenaming<'_> {
         }
         if !class {
             self.values(strategy.get_mut("weighted").and_then(|weighted| weighted.get_mut("drains")));
-        }
-        if let Some(default) = strategy.get_mut("default") {
-            self.distribution(default, &format!("{pointer}/default"));
-        }
-        if let Some(then) = strategy.get_mut("by_destination").and_then(|by| by.get_mut("then")) {
-            self.distribution(then, &format!("{pointer}/by_destination/then"));
         }
     }
 

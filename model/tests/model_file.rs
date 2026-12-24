@@ -111,7 +111,7 @@ fn a_hand_written_file_is_saved_in_canonical_form_and_then_stays_the_same() {
     ]));
     let saved = load(&text).unwrap().save();
     let expected = r#"{
-  "format_version": 4,
+  "format_version": 5,
   "instances": [
     {
       "name": "In",
@@ -381,7 +381,7 @@ fn a_name_one_or_two_edits_from_a_known_one_gets_a_did_you_mean() {
 fn a_file_that_isnt_json_or_has_the_wrong_version_is_refused() {
     assert_found("{ \"format_version\": 2, ", "", "this isn't JSON");
     assert_found(&json!({ "instances": [] }).to_string(), "", "`format_version` is missing");
-    assert_found(&json!({ "format_version": 5, "instances": [] }).to_string(), "/format_version", "format version 5 isn't supported");
+    assert_found(&json!({ "format_version": 6, "instances": [] }).to_string(), "/format_version", "format version 6 isn't supported");
     assert_found(&json!({ "format_version": 2 }).to_string(), "", "`instances` is missing");
     assert_found(&json!({ "format_version": 2, "instances": [], "seed": 3 }).to_string(), "/seed", "unknown field `seed`");
 }
@@ -412,8 +412,8 @@ fn names_must_be_present_unique_and_without_spaces_at_either_end() {
 fn values_out_of_range_are_refused() {
     let station = |attributes: Value| file(json!([{ "name": "S", "class": "Station", "attributes": attributes }]));
     let failures = |availability: f64, repair_time: Value| station(json!({ "failures": { "availability": availability, "repair_time": repair_time } }));
-    assert_found(&failures(1.0, json!({ "constant": "1:00" })), "/instances/0/attributes/failures/0/availability", "above 0 and below 1");
-    assert_found(&failures(0.0, json!({ "constant": "1:00" })), "/instances/0/attributes/failures/0/availability", "above 0 and below 1");
+    assert_found(&failures(1.0, json!({ "constant": "1:00" })), "/instances/0/attributes/failures/0/availability", "above 0% and below 100%");
+    assert_found(&failures(0.0, json!({ "constant": "1:00" })), "/instances/0/attributes/failures/0/availability", "above 0% and below 100%");
     assert_found(&failures(0.9, json!({ "constant": "0" })), "/instances/0/attributes/failures/0/repair_time/constant", "has to take some time");
     assert_found(&failures(0.9, json!({ "erlang": { "mean": "1:00", "k": 0 } })), "/instances/0/attributes/failures/0/repair_time/erlang/k", "at least 1");
     assert_found(&failures(0.9, json!({ "uniform": { "min": "2:00", "max": "1:00" } })), "/instances/0/attributes/failures/0/repair_time/uniform", "`min` can't be more than `max`");
@@ -724,7 +724,7 @@ fn class_problems_are_reported_with_the_class() {
             "/classes/3/parent: a class named `Station` is this model's own values for the built-in class, so it has no parent",
             "/classes/4/attributes/process_time: a Drain has no attribute `process_time`",
             "/classes/5/name: class 4 already has this name",
-            "/classes/6/attributes/failures/0/availability: an availability must be above 0 and below 1, not 1.5: leave out `failures` for one that never fails",
+            "/classes/6/attributes/failures/0/availability: an availability must be above 0% and below 100%, not 150%: leave out `failures` for one that never fails",
             "/classes/7/name: a name can't start or end with spaces",
             "/instances/1/class: unknown class `Machine`: its attributes weren't checked",
         ]
@@ -1176,7 +1176,7 @@ fn a_source_buffer_or_drain_can_have_failures_and_they_fail() {
         assert!(object.statistics.failures > 100, "object {} failed {} times", object.id, object.statistics.failures);
     }
     let bad = file(json!([{ "name": "Out", "class": "Drain", "attributes": { "failures": { "availability": 1.5, "repair_time": { "constant": "0:30" } } } }]));
-    assert_found(&bad, "/instances/0/attributes/failures/0/availability", "above 0 and below 1");
+    assert_found(&bad, "/instances/0/attributes/failures/0/availability", "above 0% and below 100%");
 }
 
 #[test]
@@ -1422,7 +1422,7 @@ fn a_single_profile_from_an_older_file_fails_exactly_as_the_same_profile_named_i
 #[test]
 fn profiles_are_named_uniquely_and_checked_one_by_one() {
     assert_found(&mill_with(json!([profile("Jam", 0.9, None), profile("Jam", 0.9, None)])), "/instances/1/attributes/failures/1/name", "already a failure profile named \"Jam\"");
-    assert_found(&mill_with(json!([profile("Jam", 0.9, None), profile("Wear", 1.0, None)])), "/instances/1/attributes/failures/1/availability", "above 0 and below 1");
+    assert_found(&mill_with(json!([profile("Jam", 0.9, None), profile("Wear", 1.0, None)])), "/instances/1/attributes/failures/1/availability", "above 0% and below 100%");
     assert_found(&mill_with(json!([profile("", 0.9, None)])), "/instances/1/attributes/failures/0/name", "can't be empty");
     assert_found(&mill_with(json!([{ "availability": 0.9, "repair_time": { "constant": "0:20" } }])), "/instances/1/attributes/failures/0", "needs a `name`");
     assert_found(&mill_with(json!([{ "name": "A", "stream": -1, "availability": 0.9, "repair_time": { "constant": "0:20" } }])), "/instances/1/attributes/failures/0/stream", "whole number");
@@ -1642,9 +1642,9 @@ fn an_mus_footprint_is_above_0_and_its_booking_point_on_it() {
     );
     assert_found(&text, "/classes/0/attributes/length", "a length must be above 0");
     assert_found(&text, "/classes/0/attributes/width", "a width must be above 0");
-    assert_found(&text, "/classes/0/attributes/booking_point", "from 0 (its front) to 1 (its rear)");
-    assert_found(&text, "/instances/0/attributes/mu_values/booking_point", "from 0 (its front) to 1 (its rear)");
-    assert_found(&text, "/instances/0/attributes/mu_values/length", "should be a number");
+    assert_found(&text, "/classes/0/attributes/booking_point", "from 0% (its front) to 100% (its rear)");
+    assert_found(&text, "/instances/0/attributes/mu_values/booking_point", "from 0% (its front) to 100% (its rear)");
+    assert_found(&text, "/instances/0/attributes/mu_values/length", "is not a Length");
     let unknown = file(line_making(json!({ "mu_values": { "height": 1.0 } })));
     assert_found(&unknown, "/instances/0/attributes/mu_values/height", "MU class `MU` has no attribute `height`");
 }
@@ -1783,7 +1783,7 @@ fn each_segments_own_values_are_checked_where_they_are() {
     assert_found(&segment(json!({ "arc": { "radius": 2, "angle": 400 } })), "/instances/1/attributes/path/1/arc/angle", "a helix");
     assert_found(&segment(json!({ "arc": { "radius": 2 } })), "/instances/1/attributes/path/1/arc", "`angle` is missing");
     assert_found(&segment(json!({ "arc": { "radious": 2, "angle": 90 } })), "/instances/1/attributes/path/1/arc/radious", "did you mean `radius`?");
-    assert_found(&segment(json!({ "straight": { "length": 2, "rise": "up" } })), "/instances/1/attributes/path/1/straight/rise", "should be a number");
+    assert_found(&segment(json!({ "straight": { "length": 2, "rise": "up" } })), "/instances/1/attributes/path/1/straight/rise", "is not a Length");
     assert_found(&segment(json!({ "straight": { "length": -2, "rise": 1 } })), "/instances/1/attributes/path/1/straight/length", "above 0");
     assert_found(&segment(json!({ "transition": { "length": 1 } })), "/instances/1/attributes/path/1/transition", "`to_radius` is missing");
     assert_found(&segment(json!({ "transition": { "length": 1, "to_radius": "round" } })), "/instances/1/attributes/path/1/transition/to_radius", "or \"straight\"");

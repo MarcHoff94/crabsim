@@ -9,7 +9,7 @@ use crabsim_model::expect::{Check, Target};
 use crabsim_model::rules::{Line, TimeLine};
 use serde_json::{json, Value};
 
-const KINDS: [&str; 8] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change"];
+const KINDS: [&str; 10] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types"];
 
 fn examples(setup: &Setup, kind: &str) -> Vec<(String, String)> {
     let syntax = setup.ok("syntax", json!({ "kind": kind }));
@@ -64,7 +64,7 @@ fn every_line_it_gives_as_an_example_reads_as_written() {
 /// class made by Frames, its `work_plan` `plan` and Mill's `failures` `failures`.
 fn model_with(plan: Value, failures: Value) -> String {
     json!({
-        "format_version": 3,
+        "format_version": 5,
         "classes": [
             { "name": "Frame", "parent": "MU", "attributes": { "work_plan": plan } },
             { "name": "Welding", "parent": "Station", "attributes": { "process_time": "30" } }
@@ -104,6 +104,29 @@ fn every_failures_list_and_work_plan_it_gives_as_an_example_is_valid_in_a_model(
 }
 
 #[test]
+fn every_value_it_gives_as_an_example_of_a_type_is_of_its_attributes_type() {
+    use crabsim_model::{Attribute, Enum, Model, BUILT_IN_CLASSES};
+    let setup = Setup::new("syntax-types");
+    let mut model = Model { enums: vec![Enum::new("Colour", &["red", "blue"])], ..Model::default() };
+    let mut names = Vec::new();
+    for (text, means) in examples(&setup, "types") {
+        let given: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        for (name, value) in given.as_object().unwrap() {
+            let attribute = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).unwrap_or_else(|| panic!("{text}: no attribute `{name}`"));
+            let built_in = BUILT_IN_CLASSES.into_iter().find(|built_in| attribute.applies_to(built_in)).unwrap();
+            assert_eq!(model.wrong_types(attribute, built_in, value), [], "{text} ({means})");
+            names.push(name.clone());
+            // The next one gives values of what this one declares.
+            if attribute == Attribute::MuAttributes {
+                let file = json!({ "format_version": 5, "enums": { "Colour": ["red", "blue"] }, "classes": [{ "name": "Part", "parent": "MU", "attributes": given }], "instances": [], "connections": [] });
+                model = crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{text}: {problems:?}"));
+            }
+        }
+    }
+    assert!(names.len() > 8 && names.contains(&"mu_values".to_string()), "{names:?}");
+}
+
+#[test]
 fn every_observer_it_gives_as_an_example_is_valid_on_an_object_an_instance_or_an_mu_class() {
     let setup = Setup::new("syntax-observers");
     for (text, means) in examples(&setup, "on_change") {
@@ -112,7 +135,7 @@ fn every_observer_it_gives_as_an_example_is_valid_on_an_object_an_instance_or_an
         // others about a Station's own.
         let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
         if means.starts_with("on an MU class") {
-            model["classes"][0]["attributes"]["mu_attributes"] = json!({ "quality": { "type": "text", "default": "good" } });
+            model["classes"][0]["attributes"]["mu_attributes"] = json!({ "quality": { "type": "String", "default": "good" } });
             model["classes"][0]["attributes"]["on_change"] = rows;
             model["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
         } else if means.starts_with("on an instance") {
@@ -147,7 +170,6 @@ fn every_time_it_gives_as_an_example_is_read_the_same_in_a_model_file_and_a_line
     let notes = syntax["notes"].to_string();
     assert!(notes.contains("`\\\"00:05:00\\\"`") && notes.contains("`1h 30min` is refused"), "{notes}");
     let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw", "process_time": "300s" }]), json!([]))).unwrap();
-    model["format_version"] = json!(4);
     model["scenarios"] = json!([{ "name": "Late", "warm_up": "1.5h" }]);
     setup.ok("write_model", json!({ "path": "times.json", "text": model.to_string() }));
     let saved: Value = serde_json::from_str(setup.ok("read_model", json!({ "path": "times.json" }))["text"].as_str().unwrap()).unwrap();

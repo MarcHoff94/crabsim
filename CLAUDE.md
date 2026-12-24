@@ -27,7 +27,7 @@ cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
 cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
 
-# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change or scenario
+# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario or types
 cargo run --release --bin crabsim -- syntax --models my-models entering_mu
 
 # Why MU 4711 went where it went in run-3: the decision record, read by running its observation again

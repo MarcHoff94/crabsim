@@ -547,7 +547,7 @@ pub(crate) fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path:
                 .functions()
                 .iter()
                 .map(|signature| {
-                    let parameters: Vec<String> = signature.parameters.iter().map(|parameter| format!("{}: {}", parameter.name, parameter.ty.name())).collect();
+                    let parameters: Vec<String> = signature.parameters.iter().map(crate::code::parameter_written).collect();
                     format!("{module}.{}({})", signature.name, parameters.join(", "))
                 })
                 .collect()

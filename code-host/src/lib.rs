@@ -16,7 +16,7 @@ pub mod native;
 mod wasm;
 
 use crabsim::hooks::{CallKind, Decision, HookCall, HookError, Hooks, Lifecycle, Observed};
-use crabsim::{HookRun, ModelDescription, ObjectKind, SimTime, TriggerPoint};
+use crabsim::{HookRun, ModelDescription, ObjectKind, SimTime, TriggerPoint, Type};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -47,107 +47,37 @@ pub const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
 /// The memory a module's instance may take by default: 64 MiB.
 pub const DEFAULT_MEMORY_LIMIT: usize = 64 << 20;
 
-/// A parameter's type, as a module declares it and a model file gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParamType {
-    /// A whole number.
-    Int,
-    /// A number.
-    Float,
-    /// True or false, passed as 1 or 0.
-    Bool,
-    /// A length of simulation time, written as anywhere in crabsim, such as `300s` or `1:30`,
-    /// passed as milliseconds.
-    Time,
-    /// An instance's name, resolved to its object when the model is built, so a misspelled name
-    /// is a problem before the run.
-    Object,
-    /// Text.
-    Text,
-    /// The old and new value of the attribute an observer's row observes, given by the call, not
-    /// by the model (`Change<T>`): at most one per function.
-    Change(ChangeType),
-}
-
-/// The type of an observed attribute's value, as a function's `Change<T>` takes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeType {
-    Int,
-    Float,
-    Bool,
-    Time,
-    Text,
-    /// An object's state, as the guest's `State` numbers it.
-    State,
-}
-
-impl ChangeType {
-    fn read(word: &str) -> Option<ChangeType> {
-        Some(match word {
-            "int" => ChangeType::Int,
-            "float" => ChangeType::Float,
-            "bool" => ChangeType::Bool,
-            "time" => ChangeType::Time,
-            "text" => ChangeType::Text,
-            "state" => ChangeType::State,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ChangeType::Int => "int",
-            ChangeType::Float => "float",
-            ChangeType::Bool => "bool",
-            ChangeType::Time => "time",
-            ChangeType::Text => "text",
-            ChangeType::State => "state",
-        }
-    }
-}
-
-impl ParamType {
-    /// Reads a type's name, as `int` or as the guest crate's type, `Int`.
-    fn read(word: &str) -> Option<ParamType> {
-        let word = word.rsplit("::").next().unwrap_or(word).trim().to_ascii_lowercase();
-        if let Some(inner) = word.strip_prefix("change<").and_then(|rest| rest.strip_suffix('>')) {
-            let inner = inner.rsplit("::").next().unwrap_or(inner).trim();
-            return ChangeType::read(inner).map(ParamType::Change);
-        }
-        Some(match word.as_str() {
-            "int" => ParamType::Int,
-            "float" => ParamType::Float,
-            "bool" => ParamType::Bool,
-            "time" => ParamType::Time,
-            "object" => ParamType::Object,
-            "text" => ParamType::Text,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ParamType::Int => "int",
-            ParamType::Float => "float",
-            ParamType::Bool => "bool",
-            ParamType::Time => "time",
-            ParamType::Object => "object",
-            ParamType::Text => "text",
-            ParamType::Change(ChangeType::Int) => "change<int>",
-            ParamType::Change(ChangeType::Float) => "change<float>",
-            ParamType::Change(ChangeType::Bool) => "change<bool>",
-            ParamType::Change(ChangeType::Time) => "change<time>",
-            ParamType::Change(ChangeType::Text) => "change<text>",
-            ParamType::Change(ChangeType::State) => "change<state>",
-        }
-    }
-}
-
 /// A parameter a function declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
-    pub ty: ParamType,
+    /// The type of its value, or of the old and the new one for a change.
+    pub ty: Type,
+    /// Whether it is the old and new value of the attribute an observer's row observes
+    /// (`Change<T>`), given by the call, not by the model: at most one per function.
+    pub change: bool,
+}
+
+impl Parameter {
+    /// Reads a parameter's type as a module declares it, `Int` or `Change<Bool>`: the type, and
+    /// whether it is a change of it. None for a type a parameter can't have.
+    fn read(text: &str) -> Option<(Type, bool)> {
+        let no_enum = |_: &str| None;
+        let changes = text.split_once('<').filter(|(name, _)| name.trim().eq_ignore_ascii_case("change"));
+        if let Some((_, rest)) = changes {
+            let ty = Type::read(rest.strip_suffix('>')?, &no_enum)?;
+            let observed = matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Time | Type::String) || ty == Type::state();
+            return observed.then_some((ty, true));
+        }
+        let ty = Type::read(text, &no_enum)?;
+        matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Time | Type::Object(None) | Type::String).then_some((ty, false))
+    }
+}
+
+impl std::fmt::Display for Parameter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.change { write!(f, "{}: Change<{}>", self.name, self.ty) } else { write!(f, "{}: {}", self.name, self.ty) }
+    }
 }
 
 /// A function a module declares, with its parameters in order.
@@ -158,7 +88,7 @@ pub struct Signature {
 }
 
 impl Signature {
-    /// Reads a signature as a module declares it: `every_nth(n:int,left:object)`.
+    /// Reads a signature as a module declares it: `every_nth(n:Int,left:Object)`.
     pub fn parse(text: &str) -> Result<Signature, String> {
         let text = text.trim();
         let (name, rest) = text.split_once('(').ok_or_else(|| format!("`{text}` has no parameter list"))?;
@@ -170,32 +100,29 @@ impl Signature {
         let mut parameters: Vec<Parameter> = Vec::new();
         for part in list.split(',').map(str::trim).filter(|part| !part.is_empty()) {
             let (param, ty) = part.split_once(':').ok_or_else(|| format!("parameter `{part}` of `{name}` has no type"))?;
-            let ty = ParamType::read(ty.trim())
-                .ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't int, float, bool, time, object, text or a change of int, float, bool, time, text or state", ty.trim()))?;
+            let (ty, change) = Parameter::read(ty.trim())
+                .ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't Int, Float, Bool, Time, Object, String or a Change of Int, Float, Bool, Time, String or State", ty.trim()))?;
             let param = param.trim().to_string();
             if parameters.iter().any(|other| other.name == param) {
                 return Err(format!("`{name}` has two parameters named `{param}`"));
             }
-            if matches!(ty, ParamType::Change(_)) && parameters.iter().any(|other| matches!(other.ty, ParamType::Change(_))) {
+            if change && parameters.iter().any(|other| other.change) {
                 return Err(format!("`{name}` takes two changes: an observer's function observes one attribute"));
             }
-            parameters.push(Parameter { name: param, ty });
+            parameters.push(Parameter { name: param, ty, change });
         }
         Ok(Signature { name: name.to_string(), parameters })
     }
 
     /// The type of the change it takes, if it can be an observer's function: its `Change<T>`.
-    pub fn observes(&self) -> Option<ChangeType> {
-        self.parameters.iter().find_map(|parameter| match parameter.ty {
-            ParamType::Change(ty) => Some(ty),
-            _ => None,
-        })
+    pub fn observes(&self) -> Option<&Type> {
+        self.parameters.iter().find(|parameter| parameter.change).map(|parameter| &parameter.ty)
     }
 }
 
 impl std::fmt::Display for Signature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let parameters: Vec<String> = self.parameters.iter().map(|p| format!("{}: {}", p.name, p.ty.name())).collect();
+        let parameters: Vec<String> = self.parameters.iter().map(Parameter::to_string).collect();
         write!(f, "{}({})", self.name, parameters.join(", "))
     }
 }
@@ -379,7 +306,7 @@ impl Library {
         let mut values = Vec::new();
         for parameter in &signature.parameters {
             let name = parameter.name.as_str();
-            if matches!(parameter.ty, ParamType::Change(_)) {
+            if parameter.change {
                 if with.contains_key(name) {
                     problems.push(problem(Some(name), format!("`{function}`'s parameter `{name}` is the change it observes, which the call gives: leave it out of `with`")));
                 }
@@ -387,10 +314,10 @@ impl Library {
                 continue;
             }
             let Some(value) = with.get(name) else {
-                problems.push(problem(Some(name), format!("`{function}` needs its parameter `{name}`, of type {}", parameter.ty.name())));
+                problems.push(problem(Some(name), format!("`{function}` needs its parameter `{name}`, of type {}", parameter.ty)));
                 continue;
             };
-            match value_of(parameter.ty, value, object) {
+            match value_of(&parameter.ty, value, object) {
                 Ok(value) => values.push(value),
                 Err(message) => problems.push(problem(Some(name), format!("parameter `{name}` of `{function}`: {message}"))),
             }
@@ -412,23 +339,23 @@ pub struct BindProblem {
     pub message: String,
 }
 
-fn value_of(ty: ParamType, value: &serde_json::Value, object: &dyn Fn(&str) -> Option<u32>) -> Result<Value, String> {
+fn value_of(ty: &Type, value: &serde_json::Value, object: &dyn Fn(&str) -> Option<u32>) -> Result<Value, String> {
     use serde_json::Value as Json;
     match (ty, value) {
-        (ParamType::Int, Json::Number(number)) => number.as_i64().map(Value::Int).ok_or_else(|| format!("{number} isn't a whole number")),
-        (ParamType::Float, Json::Number(number)) => number.as_f64().filter(|f| f.is_finite()).map(Value::Float).ok_or_else(|| format!("{number} isn't a number")),
-        (ParamType::Bool, Json::Bool(b)) => Ok(Value::Int(*b as i64)),
-        (ParamType::Time, Json::String(text)) => crabsim::time::parse_time(text).map(|time| Value::Int(time.as_millis() as i64)).ok_or_else(|| format!("`{text}` isn't a time, such as `300s`, `5min`, `1:30` or `2d 06:00:00`")),
-        (ParamType::Object, Json::String(name)) => object(name).map(|id| Value::Int(id as i64)).ok_or_else(|| format!("there is no instance `{name}`")),
-        (ParamType::Text, Json::String(text)) => Ok(Value::Text(text.clone())),
+        (Type::Int, Json::Number(number)) => number.as_i64().map(Value::Int).ok_or_else(|| format!("{number} isn't a whole number")),
+        (Type::Float, Json::Number(number)) => number.as_f64().filter(|f| f.is_finite()).map(Value::Float).ok_or_else(|| format!("{number} isn't a number")),
+        (Type::Bool, Json::Bool(b)) => Ok(Value::Int(*b as i64)),
+        (Type::Time, Json::String(text)) => crabsim::time::parse_time(text).map(|time| Value::Int(time.as_millis() as i64)).ok_or_else(|| format!("`{text}` isn't a time, such as `300s`, `5min`, `1:30` or `2d 06:00:00`")),
+        (Type::Object(_), Json::String(name)) => object(name).map(|id| Value::Int(id as i64)).ok_or_else(|| format!("there is no instance `{name}`")),
+        (Type::String, Json::String(text)) => Ok(Value::Text(text.clone())),
         (ty, other) => Err(format!("{other} isn't {}", match ty {
-            ParamType::Int => "a whole number",
-            ParamType::Float => "a number",
-            ParamType::Bool => "true or false",
-            ParamType::Time => "a time as text, such as \"300s\" or \"1:30\"",
-            ParamType::Object => "an instance's name",
-            ParamType::Text => "text",
-            ParamType::Change(_) => "a change, which the call gives",
+            Type::Int => "a whole number",
+            Type::Float => "a number",
+            Type::Bool => "true or false",
+            Type::Time => "a time as text, such as \"300s\" or \"1:30\"",
+            Type::Object(_) => "an instance's name",
+            Type::String => "text",
+            _ => "a value a parameter can have",
         })),
     }
 }
@@ -488,8 +415,8 @@ pub struct Options {
     pub mu_classes: Vec<String>,
     /// The name of each MU attribute, by its `AttributeId` (ADR 0036), for code naming one.
     pub attributes: Vec<String>,
-    /// The texts a text attribute's value is the place of (ADR 0036), for an observer's
-    /// `Change<Text>`.
+    /// The texts a `String` attribute's value is the place of (ADR 0036), for an observer's
+    /// `Change<String>`.
     pub texts: Vec<String>,
     /// How many log lines each run keeps for `Code::take_log`, counting those beyond. None by
     /// default.

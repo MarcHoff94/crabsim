@@ -73,7 +73,7 @@ fn a_folded_header_says_what_is_set_in_it_and_whether_the_instance_sets_its_own(
     let attributes = station();
     let groups = grouped(&attributes, "Station");
     let (_, work) = &groups[0];
-    assert_eq!(summary(work), "Process time 00:01:00, Capacity 1");
+    assert_eq!(summary(work), "process_time 00:01:00, capacity 1");
     assert!(set_here(work));
     let (_, failures) = &groups[2];
     assert_eq!(summary(failures), "not set");

@@ -94,23 +94,26 @@ fn objects_and_classes_are_typed_as_one_text() {
 #[test]
 fn names_are_suggested_for_the_one_being_typed() {
     let facts = facts();
-    let offered = |text: &str| typed(text).suggestions(&facts, 10).into_iter().map(|offered| offered.name).collect::<Vec<_>>();
+    let shown = |text: &str| {
+        let list = typed(text).suggestions(&facts);
+        (0..list.len()).map(|row| list.row(row).unwrap().clone()).collect::<Vec<_>>()
+    };
+    let offered = |text: &str| shown(text).into_iter().map(|entry| entry.name).collect::<Vec<_>>();
     assert_eq!(offered("Prod"), ["Production station"]);
+    assert_eq!(offered("production_st"), ["Production station"], "whatever the case, a space as `_` too");
     assert_eq!(offered("M04, M0"), ["M04", "M05"]);
-    assert_eq!(offered("Production station except M"), ["M04", "M05"]);
-    assert!(offered("").contains(&"all objects".to_string()));
+    assert_eq!(offered("Production station except M0"), ["M04", "M05"]);
+    assert_eq!(offered("").first().map(String::as_str), Some("all objects"));
+    assert!(!offered("M04, ").contains(&"all objects".to_string()), "it stands alone");
     assert!(offered("M04").is_empty(), "a whole name needs none");
-    let drains = typed("Drain").suggestions(&facts, 10);
-    assert_eq!(drains.iter().map(|offered| (offered.kind, offered.says.as_str())).collect::<Vec<_>>(), [(Kind::Class, "class, 1 object"), (Kind::Object, "object")], "which of the two is meant");
+    let drains = shown("Drain");
+    assert_eq!(drains[..2].iter().map(|entry| entry.says.as_str()).collect::<Vec<_>>(), ["class, 1 object", "Drain"], "which of the two is meant");
     let mut edit = typed("M04, Prod");
     assert!(edit.completes(&facts));
-    let first = edit.suggestions(&facts, 1).remove(0);
+    let first = edit.suggestions(&facts).row(0).unwrap().clone();
     edit.complete(&first, &facts);
     assert_eq!(edit.objects, "M04, Production station");
     assert!(!edit.completes(&facts));
-    edit.objects += " except ";
-    let object = typed("M05").suggestions(&facts, 10);
-    assert!(object.is_empty());
 }
 
 #[test]
@@ -136,7 +139,7 @@ fn only_what_the_objects_have_can_be_changed() {
     let facts = facts();
     let labels = |text: &str| facts.whats(&typed(text)).iter().map(What::label).collect::<Vec<_>>();
     let belt = labels("Belt");
-    assert!(belt.contains(&"speed".to_string()) && !belt.contains(&"process time".to_string()) && !belt.contains(&"breakdowns".to_string()), "{belt:?}");
+    assert!(belt.contains(&"speed".to_string()) && !belt.contains(&"process_time".to_string()) && !belt.contains(&"breakdowns".to_string()), "{belt:?}");
     let oven = labels("Oven");
     assert!(oven.contains(&"availability of Motor".to_string()) && oven.contains(&"availability".to_string()), "{oven:?}");
     assert!(!labels("M04").iter().any(|label| label.contains(" of Fault")), "one profile needs no name");
@@ -144,7 +147,7 @@ fn only_what_the_objects_have_can_be_changed() {
     let mut edit = typed("M04");
     edit.choose(what(&facts, &edit, "breakdowns"));
     assert_eq!(edit.value, "off");
-    edit.choose(what(&facts, &edit, "process time"));
+    edit.choose(what(&facts, &edit, "process_time"));
     assert_eq!(edit.value, "");
 }
 
@@ -155,9 +158,9 @@ fn a_value_is_typed_as_a_person_writes_it() {
     assert_eq!(value("availability", "M04", "94").unwrap(), json!("94%"), "the sign left out");
     assert_eq!(value("speed", "Belt", "-10%").unwrap(), json!("-10%"));
     assert_eq!(value("speed", "Belt", "0.4").unwrap(), json!(0.4));
-    assert!(value("process time", "M04", "45s").is_ok() && value("process time", "M04", "45").is_ok());
-    assert!(value("process time", "M04", "quick").is_err());
-    assert!(row("M04", "process time", "  ").unwrap_err().starts_with("Give the value"));
+    assert!(value("process_time", "M04", "45s").is_ok() && value("process_time", "M04", "45").is_ok());
+    assert!(value("process_time", "M04", "quick").is_err());
+    assert!(row("M04", "process_time", "  ").unwrap_err().starts_with("Give the value"));
 }
 
 #[test]
@@ -171,10 +174,10 @@ fn beside_a_row_stands_what_it_reaches_and_what_that_has_in_the_model() {
     };
     assert_eq!(look(row("Production station except M05", "availability", "94%").unwrap()).unwrap(), "2 stations, 97% in the model");
     assert_eq!(look(row("M04, Oven", "breakdowns", "off").unwrap()).unwrap(), "2 stations");
-    assert_eq!(look(row("Production station", "process time", "+10%").unwrap()).unwrap(), "3 stations, each from its own process time");
+    assert_eq!(look(row("Production station", "process_time", "+10%").unwrap()).unwrap(), "3 stations, each from its own process_time");
     assert_eq!(look(row("Belt", "speed", "-10%").unwrap()).unwrap(), "1 conveyor, 0.5 in the model, 0.405 here", "from what the row above left");
     assert_eq!(look(row("Belt", "speed", "0.3").unwrap()).unwrap(), "1 conveyor, 0.5 in the model");
-    let wrong = look(ChangedValue { objects: vec!["M99".to_string()], classes: Vec::new(), ..row("M04", "process time", "45s").unwrap() }).unwrap_err();
+    let wrong = look(ChangedValue { objects: vec!["M99".to_string()], classes: Vec::new(), ..row("M04", "process_time", "45s").unwrap() }).unwrap_err();
     assert!(wrong.contains("M99"), "{wrong}");
 }
 
@@ -214,7 +217,7 @@ fn a_row_is_saved_through_the_catalogue_and_undone() {
     workspace.check();
     assert_eq!(workspace.latest().scenarios[0].changes, model().scenarios[0].changes);
     // One naming nothing keeps the scenario from running, and Validate lists it.
-    let nothing = ChangedValue { objects: vec!["M99".to_string()], ..row("M04", "process time", "45s").unwrap() };
+    let nothing = ChangedValue { objects: vec!["M99".to_string()], ..row("M04", "process_time", "45s").unwrap() };
     workspace.set_scenario_rows("A bad month", &[nothing], false).unwrap();
     workspace.check();
     let status = workspace.status().unwrap();

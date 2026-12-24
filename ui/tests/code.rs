@@ -88,11 +88,11 @@ mod fields {
     }
 
     fn every_nth() -> CodeFunction {
-        CodeFunction::from_listed("routing.every_nth", &["n: int".into(), "left: object".into(), "right: object".into()])
+        CodeFunction::from_listed("routing.every_nth", &["n: Int".into(), "left: Object".into(), "right: Object".into()])
     }
 
     fn names() -> Names {
-        Names { functions: vec![every_nth(), CodeFunction::from_listed("routing.pass", &[])], instances: vec!["Left".into(), "Right".into()], ..Names::default() }
+        Names { functions: vec![every_nth(), CodeFunction::from_listed("routing.pass", &[])], instances: vec!["Left".into(), "Right".into()].into(), ..Names::default() }
     }
 
     #[test]
@@ -103,7 +103,7 @@ mod fields {
         let names = workspace.names();
         let found = names.functions.iter().find(|function| function.function == "routing.every_nth").expect("every_nth is offered");
         assert_eq!(found, &every_nth());
-        assert!(names.instances.contains(&"Left".to_string()));
+        assert!(names.instances.iter().any(|entry| entry.name == "Left"));
     }
 
     #[test]
@@ -113,7 +113,7 @@ mod fields {
         assert!(form.matches(Some(&given)), "as read, nothing waits to be applied");
         let hook = form.hook.as_mut().unwrap();
         let typed: Vec<(&str, &str, &str)> = hook.parameters.iter().map(|parameter| (parameter.name.as_str(), parameter.ty.as_str(), parameter.text.as_str())).collect();
-        assert_eq!(typed, [("n", "int", "3"), ("left", "object", "Left"), ("right", "object", "Right")], "a field per declared parameter, in its order");
+        assert_eq!(typed, [("n", "Int", "3"), ("left", "Object", "Left"), ("right", "Object", "Right")], "a field per declared parameter, in its order");
         assert_eq!(hook.at, Some([true, false, true]));
         hook.parameters[2].text.clear();
         assert_eq!(form.value().unwrap_err(), "give `right` a value");

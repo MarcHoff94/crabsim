@@ -4,8 +4,8 @@
 
 use crate::{CodeCall, DistributionStrategy, Model, Problem, escape};
 use crabsim::hooks::{Hook, ObjectHooks, Triggers};
-use crabsim::{ModelDescription, TriggerPoint};
-use crabsim_code::{Binding, ChangeType, Code, Library, Options};
+use crabsim::{ModelDescription, TriggerPoint, Type};
+use crabsim_code::{Binding, Code, Library, Options};
 use crate::observe::{self, Observes};
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,7 +49,7 @@ struct Named<'m> {
     name: Option<String>,
     /// An observer's row's (ADR 0038): its module must have been built with observers' calls,
     /// and the function must take the `Change<T>` its attribute gives, if the attribute fits.
-    observes: Option<Option<ChangeType>>,
+    observes: Option<Option<Type>>,
 }
 
 impl Model {
@@ -178,7 +178,7 @@ impl Model {
         for named in self.code_calls() {
             let module = named.call.function.split_once('.').and_then(|(module, function)| Some((library.module(module)?, function)));
             let at_function = |message: String| Problem { pointer: format!("{}/function", named.pointer), name: named.name.clone(), message };
-            match (named.observes, module) {
+            match (&named.observes, module) {
                 // A module built before observers' rows would misread an observer's call (ADR 0038).
                 (Some(_), Some((module, _))) if module.addition() < crabsim_code::OBSERVERS_ADDITION => {
                     problems.push(at_function(format!("code module `{}` was built before crabsim's observers gave old and new values, so its functions can't be an observer's: build it again against this crabsim's crabsim-guest (build_code)", module.name())));

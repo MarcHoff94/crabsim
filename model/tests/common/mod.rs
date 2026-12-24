@@ -154,5 +154,20 @@ pub fn valid_files() -> Vec<Value> {
             { "from": "Return", "to": "Assembly", "exit": 1, "entrance": 3 }
         ]
     });
-    vec![demo, everything, cross, code, older, folders, joining]
+    // Version 5's own forms: enums, shares as percentages and measures with a unit (ADR 0044).
+    let typed = json!({
+        "format_version": 5,
+        "enums": { "Size": ["small", "big"], "Colour": ["red", "light blue"] },
+        "classes": [{ "name": "Tote", "parent": "MU", "attributes": { "length": "60 cm", "width": 0.4, "booking_point": "25%",
+            "mu_attributes": { "size": { "type": "Size" }, "colour": { "type": "Colour", "default": "light blue" }, "layers": { "type": "Int" }, "note": { "type": "String" } } } }],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Tote", "mu_values": { "length": "600 mm", "booking_point": "0%", "size": "big" } } },
+            { "name": "Belt", "class": "Conveyor", "attributes": { "path": [{ "straight": "600 mm" }, { "arc": { "radius": "2 m", "angle": "90°", "rise": "0.1 m" } }], "speed": "30 m/min", "gap": "5 cm", "max_incline": "10 deg",
+                "failures": [{ "name": "Jam", "availability": "97.3%", "repair_time": { "constant": "60" } }] } },
+            { "name": "Mill", "class": "Station", "attributes": { "process_time": { "rules": ["when mu.colour = light blue then 5s"], "default": "3" }, "dimensions": { "length": "2 m", "width": "80 cm", "height": 1, "rotation_degrees": "90°" } } },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [{ "from": "In", "to": "Belt", "exit": 1, "entrance": 1 }, { "from": "Belt", "to": "Mill", "exit": 1, "entrance": 1 }, { "from": "Mill", "to": "Out", "exit": 1, "entrance": 1 }]
+    });
+    vec![demo, everything, cross, code, older, folders, joining, typed]
 }

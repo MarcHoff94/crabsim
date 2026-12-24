@@ -18,9 +18,6 @@ pub enum Weigh {
     Figure(&'static str),
 }
 
-/// The attributes routes can be weighed by, with their labels.
-pub const ATTRIBUTES: [(&str, &str); 4] = crate::attributes::WEIGHABLE;
-
 /// The live run's figures routes can be weighed by, with their labels.
 pub const FIGURES: [(&str, &str); 6] = [
     ("working_share", "Busy share"),
@@ -36,7 +33,7 @@ impl Weigh {
     pub fn label(&self) -> &'static str {
         match self {
             Weigh::Connections => "Connections",
-            Weigh::Attribute(name) => ATTRIBUTES.iter().find(|(n, _)| n == name).map_or("?", |(_, label)| label),
+            Weigh::Attribute(name) => name,
             Weigh::Figure(name) => FIGURES.iter().find(|(n, _)| n == name).map_or("?", |(_, label)| label),
         }
     }

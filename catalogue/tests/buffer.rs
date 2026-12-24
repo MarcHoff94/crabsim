@@ -37,14 +37,14 @@ fn a_buffer_has_its_attributes_with_defaults_and_takes_minus_1_for_no_limit() {
     let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Store" }, "all": true }));
     let names: Vec<&str> = got["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
     assert_eq!(names, ["failures", "starting_mus", "capacity", "dwelling_time", "exit_strategy", "histogram_bar_width", "stop_freezes_dwelling", "dimensions", "description", "state_notes", "distribution", "on_entry", "on_exit", "on_change"], "every attribute a Buffer has");
-    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "value": "unlimited", "from": "built_in" }));
-    assert_eq!(attribute(&setup, "dwelling_time"), json!({ "attribute": "dwelling_time", "value": "00:00:00", "from": "built_in" }));
-    assert_eq!(attribute(&setup, "exit_strategy"), json!({ "attribute": "exit_strategy", "value": "first_in_first_out", "from": "built_in" }));
+    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "type": "Int or unlimited", "value": "unlimited", "from": "built_in" }));
+    assert_eq!(attribute(&setup, "dwelling_time"), json!({ "attribute": "dwelling_time", "type": "Time", "value": "00:00:00", "from": "built_in" }));
+    assert_eq!(attribute(&setup, "exit_strategy"), json!({ "attribute": "exit_strategy", "type": "ExitStrategy", "words": ["first_in_first_out", "last_in_first_out"], "value": "first_in_first_out", "from": "built_in" }));
 
     set(&setup, "capacity", json!(4));
-    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "value": 4, "from": "instance" }));
+    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "type": "Int or unlimited", "value": 4, "from": "instance" }));
     set(&setup, "capacity", json!(-1));
-    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "value": "unlimited", "from": "instance" }));
+    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "type": "Int or unlimited", "value": "unlimited", "from": "instance" }));
     assert!(setup.folder.read("line.json").contains(r#""capacity": "unlimited""#), "saved as \"unlimited\"");
     set(&setup, "dwelling_time", json!("0:30"));
     set(&setup, "exit_strategy", json!("last_in_first_out"));
@@ -155,7 +155,7 @@ fn a_run_keeps_a_buffers_fill_and_run_results_gives_its_histogram_when_named() {
 #[test]
 fn a_buffers_histogram_bar_width_is_an_attribute() {
     let setup = setup("buffer-bar-width");
-    assert_eq!(attribute(&setup, "histogram_bar_width"), json!({ "attribute": "histogram_bar_width", "from": "not_set" }), "automatic");
+    assert_eq!(attribute(&setup, "histogram_bar_width"), json!({ "attribute": "histogram_bar_width", "type": "Int", "from": "not_set" }), "automatic");
     set(&setup, "histogram_bar_width", json!(4));
     assert_eq!(attribute(&setup, "histogram_bar_width")["value"], 4);
 }

@@ -3,13 +3,16 @@
 //! and the expectations that count in it, and the requests that stand or were set aside. What each
 //! says is worked out in `crabsim_ui::status` and `crabsim_ui::scenarios`.
 
+use crate::pick_field::{self, OpenList, PickField};
 use crate::{c32, line_code, pal, prose, prose_in, request_choices, spinner};
 use bevy_egui::egui;
 use crabsim_model::{ChangedValue, Model, Scenario};
 use crabsim_ui::flaws::fix_first;
+use crabsim_ui::pick::Entry;
 use crabsim_ui::scenarios::{Facts, Kind, RowEdit, ScenarioEdit, Unclear, What, ALL_OBJECTS};
 use crabsim_ui::shared_libraries::AcceptedWith;
 use crabsim_ui::status::{line_key, ExpectationLine, InScenario, LineChecks, LineEdit, NextButton, RequestLine, Row, RowPlace, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
+use std::sync::Arc;
 
 /// What the tab asks of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -722,85 +725,73 @@ fn row_field(text: &mut dyn egui::TextBuffer, width: f32) -> egui::TextEdit<'_> 
     egui::TextEdit::singleline(text).desired_width(width - 16.0).min_size(egui::vec2(0.0, 26.0)).vertical_align(egui::Align::Center)
 }
 
-/// How many names a row's field offers at once.
-const SUGGESTIONS: usize = 10;
-
 /// The field for which objects a row is for, with the names that complete the one being typed in a
-/// list under it. Gives whether Enter was pressed on a finished text: on an unfinished name, Enter
-/// takes the first one offered.
+/// list under it, every name while nothing is typed. Gives whether Enter was pressed on a finished
+/// text: on an unfinished name, Enter takes the one marked.
 fn objects_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts, wanted: bool) -> bool {
     let id = ui.make_persistent_id((salt, "objects"));
     let open_id = id.with("open");
+    let mut open: Option<OpenList> = ui.data_mut(|data| data.remove_temp(open_id));
+    if let Some(list) = &mut open {
+        pick_field::step(ui, id, list);
+    }
     let field = ui.add(row_field(&mut edit.objects, width).id(id).hint_text("Conveyor, or M04, M05"));
     let hover = format!("Objects and classes, with commas between them, or `{ALL_OBJECTS}`. `except` leaves some out, such as Production station except M05");
-    let field = field.on_hover_text(hover.replace('`', ""));
     if wanted {
         field.request_focus();
         field.scroll_to_me(Some(egui::Align::Center));
     }
-    let mut open = ui.data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
     if field.changed() || (field.gained_focus() && edit.objects.is_empty()) {
-        open = true;
+        open = Some(OpenList::new(edit.suggestions(facts))).filter(|list| !list.picking.is_empty());
     }
     let mut chosen = None;
     let mut over_list = false;
-    let offered = if open { edit.suggestions(facts, SUGGESTIONS) } else { Vec::new() };
-    if !offered.is_empty() {
-        // Above the field where there is no room under it.
-        let high = 26.0 * offered.len() as f32 + 16.0;
-        let above = field.rect.bottom() + high > ui.ctx().content_rect().bottom();
-        let (at, pivot) = if above { (field.rect.left_top(), egui::Align2::LEFT_BOTTOM) } else { (field.rect.left_bottom(), egui::Align2::LEFT_TOP) };
-        let shown = egui::Area::new(id.with("suggestions")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).show(ui.ctx(), |area| {
-            egui::Frame::popup(area.style()).show(area, |list| {
-                list.set_min_width(field.rect.width());
-                for suggestion in &offered {
-                    let words = if suggestion.says.is_empty() { suggestion.name.clone() } else { format!("{}  ({})", suggestion.name, suggestion.says) };
-                    if list.selectable_label(false, words).clicked() {
-                        chosen = Some(suggestion.clone());
-                    }
-                }
-            });
-        });
-        over_list = shown.response.contains_pointer();
+    if let Some(list) = &mut open {
+        let (clicked, over) = pick_field::list(ui, id, field.rect, list);
+        chosen = clicked;
+        over_list = over;
+    } else {
+        field.clone().on_hover_text(hover.replace('`', ""));
     }
     let mut entered = false;
     if field.lost_focus() && !over_list {
-        if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            if edit.completes(facts) {
-                chosen = edit.suggestions(facts, 1).into_iter().next();
-            } else {
-                entered = true;
-            }
+        let (enter, tab) = ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Tab)));
+        let marked = open.as_ref().filter(|list| list.picking.moved() || edit.completes(facts)).and_then(|list| list.picking.place(list.picking.marked()));
+        match marked {
+            Some(place) if enter || tab => chosen = Some(place),
+            _ => entered = enter,
         }
-        open = false;
+        if chosen.is_none() {
+            open = None;
+        }
     }
-    if let Some(suggestion) = chosen {
-        edit.complete(&suggestion, facts);
+    let picked = chosen.and_then(|place| open.take()?.picking.entry(place).cloned());
+    if let Some(entry) = picked {
+        edit.complete(&entry, facts);
         // The keyboard stays in the field, after the name, for a comma and the next one.
         let mut typing = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
         let end = egui::text::CCursor::new(edit.objects.chars().count());
         typing.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
         typing.store(ui.ctx(), id);
         ui.memory_mut(|memory| memory.request_focus(id));
-        open = false;
     }
     if !field.has_focus() && !over_list && ui.input(|input| input.pointer.any_pressed()) {
-        open = false;
+        open = None;
     }
-    ui.data_mut(|data| data.insert_temp(open_id, open));
+    if let Some(list) = open {
+        ui.data_mut(|data| data.insert_temp(open_id, list));
+    }
     entered
 }
 
 /// The list of what a row can change of the objects it names.
 fn what_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts) {
-    let selected = edit.what.as_ref().map(What::label).unwrap_or_else(|| "Choose".to_string());
-    egui::ComboBox::from_id_salt((salt, "what")).width(width - 8.0).truncate().height(400.0).selected_text(selected).show_ui(ui, |menu| {
-        for what in facts.whats(edit) {
-            if menu.selectable_label(edit.what.as_ref() == Some(&what), what.label()).clicked() {
-                edit.choose(what);
-            }
-        }
-    });
+    let shown = edit.what.as_ref().map(What::label).unwrap_or_default();
+    let field = PickField { value: &shown, shown: &shown, hint: "Choose", hover: "What it changes of them. Type to narrow the list", width: width - 8.0, height: 26.0, focus: None };
+    let picked = pick_field::pick_field(ui, (salt, "what"), &field, || Arc::new(facts.whats(edit).iter().map(|what| Entry::new(what.label(), "")).collect()));
+    if let Some(what) = picked.and_then(|picked| facts.whats(edit).into_iter().find(|what| what.label() == picked)) {
+        edit.choose(what);
+    }
 }
 
 // ---------- Expectations ----------

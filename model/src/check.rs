@@ -13,7 +13,7 @@ use crabsim::{Dimensions, SimTime};
 use std::collections::{HashMap, VecDeque};
 
 pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
-    let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new(), in_library: false };
+    let mut checker = Checker { model, broken, problems: crate::types::enum_problems(&model.enums, &broken.enums), by_name: HashMap::new(), in_library: false };
     checker.class_names();
     checker.folders();
     for index in 0..model.classes.len() {
@@ -562,7 +562,7 @@ impl<'m> Checker<'m> {
             self.problem(
                 owner,
                 &format!("{at}/availability"),
-                format!("an availability must be above 0 and below 1, not {availability}: leave out `failures` for one that never fails"),
+                format!("an availability must be above 0% and below 100%, not {}: leave out `failures` for one that never fails", crate::types::share_written(availability)),
             );
         }
         self.time_distribution(owner, &format!("{at}/repair_time"), &failures.repair_time, "a repair has to take some time");
@@ -617,7 +617,7 @@ impl<'m> Checker<'m> {
             }
         }
         if booking_point.is_some_and(|share| !(0.0..=1.0).contains(&share)) {
-            self.problem(owner, &format!("{at}/booking_point"), "a booking point is a share of the MU's length, from 0 (its front) to 1 (its rear)");
+            self.problem(owner, &format!("{at}/booking_point"), "a booking point is a share of the MU's length, from 0% (its front) to 100% (its rear)");
         }
     }
 

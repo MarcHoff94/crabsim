@@ -9,11 +9,12 @@
       "type": "string"
     },
     "format_version": {
-      "description": "The format's version, 3. Version 2, whose expectations each had a `state` and whose requests listed them, is still read and saved as version 3 on its next change. Version 1, with each instance's `successors` instead of a list of connections, isn't read any more.",
+      "description": "The format's version, 5. Versions 2 to 4 are still read, and saved as version 5 on their next change: version 4 wrote shares as numbers and types in lower case, version 3 had stages rather than scenarios, and in version 2 expectations each had a `state` and requests listed them. Version 1, with each instance's `successors` instead of a list of connections, isn't read any more.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0,
       "enum": [
+        5,
         4,
         3,
         2
@@ -22,6 +23,16 @@
     "description": {
       "description": "What the model is, as a whole.",
       "type": "string"
+    },
+    "enums": {
+      "description": "The user's own enums (ADR 0044), each with its words: `{\"Colour\": [\"red\", \"blue\"]}`. Its name is then a type, as an MU attribute's `type`. A library's enum is named `conveyors/Colour`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/EnumFile"
+      },
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      }
     },
     "classes": {
       "description": "The model's own classes, in any order. Each derives from a built-in class (Source, Station, Buffer, Drain, Conveyor, or MU for an MU class) or from another class here.",
@@ -95,6 +106,19 @@
     "instances"
   ],
   "$defs": {
+    "EnumFile": {
+      "description": "An enum's words, at least one, each once, with no spaces at either end.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EnumWord"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "EnumWord": {
+      "type": "string",
+      "pattern": "^[^\\s,]([^,]*[^\\s,])?$"
+    },
     "ClassFile": {
       "description": "A class of the model's own, or, named like a built-in class and with no parent, this model's own values for that built-in class, which every class and instance built on it inherits.",
       "type": "object",
@@ -159,7 +183,7 @@
           "minimum": 0
         },
         "mu_attributes": {
-          "description": "MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a default, such as `{\"order\": {\"type\": \"int\"}, \"colour\": {\"type\": \"text\", \"default\": \"red\"}}`. A derived class has its parent's and its own. Left out, its MUs have none.",
+          "description": "MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a default, such as `{\"order\": {\"type\": \"Int\"}, \"colour\": {\"type\": \"String\", \"default\": \"red\"}}`. A derived class has its parent's and its own. Left out, its MUs have none.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/MuAttributeFile"
@@ -268,22 +292,15 @@
         },
         "length": {
           "description": "MU class: its footprint's length along the way it travels, in metres. 0.6 by default. CrossConveyor: its length along its own x axis, from its back to its front, 0.6 by default.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "width": {
           "description": "MU class: its footprint's width across the way it travels, in metres, 0.4 by default. Conveyor: how wide it is, in metres, 0.6 by default: an MU wider than this doesn't fit. CrossConveyor: its width from its right side to its left, 0.6 by default.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "booking_point": {
-          "description": "MU class: where its booking point is, as a share of its length from its front, 0 at the front and 1 at the rear. Where it is decides when it passes from one object to the next. 0.5 by default, its centre.",
-          "type": "number",
-          "format": "double",
-          "minimum": 0,
-          "maximum": 1
+          "description": "MU class: where its booking point is, as a share of its length from its front, 0% at the front and 100% at the rear. Where it is decides when it passes from one object to the next. 50% by default, its centre.",
+          "$ref": "#/$defs/BookingPointFile"
         },
         "path": {
           "description": "Conveyor: the line its MUs follow (ADR 0024), as segments from its position, heading along its rotation, each starting where the one before ends. Lengths are in plan, and the conveyor's length counts each in 3D, rise included. One straight of 5 m by default.",
@@ -295,15 +312,11 @@
         },
         "speed": {
           "description": "Conveyor, CrossConveyor: how fast it moves its MUs, in metres per second, above 0. 0.5 by default.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/MetresASecond"
         },
         "gap": {
           "description": "Conveyor: the least space between two MUs on it, in metres, 0 or more. 0 by default.",
-          "type": "number",
-          "format": "double",
-          "minimum": 0
+          "$ref": "#/$defs/MetresFromZero"
         },
         "accumulating": {
           "description": "Conveyor: whether MUs behind a stopped one close up and stop while the rest still move, true by default, or every MU stops as a whole when the first can't leave and they all start again together.",
@@ -315,16 +328,11 @@
         },
         "min_radius": {
           "description": "Conveyor: the tightest bend its path may have, as a radius in metres. Unset by default: then only half its width, inside which its inner edge would fold.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "max_incline": {
           "description": "Conveyor: the steepest its path may climb or fall, in degrees. 30 by default.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0,
-          "exclusiveMaximum": 90
+          "$ref": "#/$defs/InclineFile"
         },
         "work_plan": {
           "description": "MU class: the steps its MUs follow (ADR 0026), each a destination and an optional process time. An MU entering a Station its next step names is worked on for the step's time, or the Station's own without one, and moves on to its next step. None by default. Inherited as a whole.",
@@ -453,11 +461,8 @@
           "$ref": "#/$defs/TimeBasisFile"
         },
         "availability": {
-          "description": "The share of time available, above 0 and below 1. Left out when `time_between_failures` is given whole, with its mean, which sets it.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0,
-          "exclusiveMaximum": 1
+          "description": "The share of time available, above 0% and below 100%. Left out when `time_between_failures` is given whole, with its mean, which sets it.",
+          "$ref": "#/$defs/AvailabilityFile"
         },
         "repair_time": {
           "$ref": "#/$defs/TimeDistributionFile"
@@ -490,6 +495,21 @@
           "description": "Only time busy, once however many MUs are in work: a Station or Source only.",
           "type": "string",
           "const": "processing"
+        }
+      ]
+    },
+    "AvailabilityFile": {
+      "description": "A share of time above 0% and below 100%, such as \"95%\". A number, 0.95, as versions before 5 wrote it, is read too.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*\\+?0*(\\d{1,2}(\\.\\d*)?|\\.\\d+)\\s*%\\s*$"
+        },
+        {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
         }
       ]
     },
@@ -678,11 +698,8 @@
       "type": "object",
       "properties": {
         "availability": {
-          "description": "The share of time available, above 0 and below 1.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0,
-          "exclusiveMaximum": 1
+          "description": "The share of time available, above 0% and below 100%.",
+          "$ref": "#/$defs/AvailabilityFile"
         },
         "repair_time": {
           "$ref": "#/$defs/TimeDistributionFile"
@@ -781,7 +798,7 @@
           "$ref": "#/$defs/MuAttributeTypeFile"
         },
         "default": {
-          "description": "Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s or no text by default.",
+          "description": "Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s, no text or an enum's first word by default.",
           "$ref": "#/$defs/MuValueFile"
         }
       },
@@ -791,29 +808,12 @@
       ]
     },
     "MuAttributeTypeFile": {
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "float",
-            "bool",
-            "time"
-          ]
-        },
-        {
-          "description": "A whole number.",
-          "type": "string",
-          "const": "int"
-        },
-        {
-          "description": "A text, one of those the model names.",
-          "type": "string",
-          "const": "text"
-        }
-      ]
+      "description": "An MU attribute's type (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `String`, or the name of an enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`. Read in any case, and `text`, its name before version 5, as `String`.",
+      "type": "string",
+      "pattern": "^\\s*([a-z][a-z0-9_]*(@\\d+)?/)?[A-Za-z][A-Za-z0-9_]*\\s*$"
     },
     "MuValueFile": {
-      "description": "An MU attribute's value: a number for an int or a float, true or false for a bool, a time for a time, as text or a number of seconds, and text for a text.",
+      "description": "An MU attribute's value: a number for an Int or a Float, true or false for a Bool, a time for a Time, as text or a number of seconds, text for a String, and one of its words for an enum.",
       "anyOf": [
         {
           "type": "number",
@@ -992,24 +992,17 @@
       "type": "object",
       "properties": {
         "length": {
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "width": {
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "height": {
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "rotation_degrees": {
           "description": "Around the vertical axis, 0 if left out.",
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/Degrees"
         }
       },
       "additionalProperties": false,
@@ -1017,6 +1010,36 @@
         "length",
         "width",
         "height"
+      ]
+    },
+    "Metres": {
+      "description": "A length above 0: a number of metres, or text with its unit, m, cm, mm or km, such as \"600 mm\". Saved as a number of metres.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        {
+          "$ref": "#/$defs/LengthText"
+        }
+      ]
+    },
+    "LengthText": {
+      "type": "string",
+      "pattern": "^\\s*\\+?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
+    },
+    "Degrees": {
+      "description": "An angle: a number of degrees, or text with its unit, ° or deg, such as \"90°\". Saved as a number of degrees.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(°|deg)?\\s*$"
+        }
       ]
     },
     "StateNotesFile": {
@@ -1290,27 +1313,20 @@
       ]
     },
     "MuValuesFile": {
-      "description": "A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key is one of the MU class's own attributes (ADR 0036), with a value of its type or `{\"from\": \"sequence\"}` for an int counting 1, 2, 3 and on.",
+      "description": "A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key is one of the MU class's own attributes (ADR 0036), with a value of its type or `{\"from\": \"sequence\"}` for an Int counting 1, 2, 3 and on.",
       "type": "object",
       "properties": {
         "length": {
           "description": "In metres, above 0.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "width": {
           "description": "In metres, above 0.",
-          "type": "number",
-          "format": "double",
-          "exclusiveMinimum": 0
+          "$ref": "#/$defs/Metres"
         },
         "booking_point": {
-          "description": "A share of its length from its front, from 0 to 1.",
-          "type": "number",
-          "format": "double",
-          "minimum": 0,
-          "maximum": 1
+          "description": "A share of its length from its front, from 0% to 100%.",
+          "$ref": "#/$defs/BookingPointFile"
         },
         "work_plan": {
           "description": "Its own work plan for the MUs it makes, in place of its MU class's (ADR 0026).",
@@ -1323,6 +1339,21 @@
       "additionalProperties": {
         "$ref": "#/$defs/SourceMuValueFile"
       }
+    },
+    "BookingPointFile": {
+      "description": "A share of an MU's length from 0% to 100%, such as \"50%\". A number, 0.5, as versions before 5 wrote it, is read too.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*\\+?0*(100(\\.0*)?|\\d{1,2}(\\.\\d*)?|\\.\\d+)\\s*%\\s*$"
+        },
+        {
+          "type": "number",
+          "format": "double",
+          "minimum": 0,
+          "maximum": 1
+        }
+      ]
     },
     "WorkStepFile": {
       "description": "One step of a work plan.",
@@ -1354,7 +1385,7 @@
       ]
     },
     "SequenceFile": {
-      "description": "1 for the Source's first MU, 2 for its second and on: only for an int attribute.",
+      "description": "1 for the Source's first MU, 2 for its second and on: only for an Int attribute.",
       "type": "object",
       "properties": {
         "from": {
@@ -1412,12 +1443,6 @@
         }
       ]
     },
-    "Metres": {
-      "description": "Metres, above 0.",
-      "type": "number",
-      "format": "double",
-      "exclusiveMinimum": 0
-    },
     "RisingStraightFile": {
       "type": "object",
       "properties": {
@@ -1426,13 +1451,25 @@
           "$ref": "#/$defs/Metres"
         },
         "rise": {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         }
       },
       "additionalProperties": false,
       "required": [
         "length"
+      ]
+    },
+    "AnyMetres": {
+      "description": "A distance, which may be below 0, written as any length.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
+        }
       ]
     },
     "ArcSegmentFile": {
@@ -1456,12 +1493,10 @@
         },
         "angle": {
           "description": "How far it turns, in degrees, not 0: positive to the left.",
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/Degrees"
         },
         "rise": {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         }
       },
       "additionalProperties": false,
@@ -1495,8 +1530,7 @@
           "$ref": "#/$defs/ToRadiusFile"
         },
         "rise": {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         }
       },
       "additionalProperties": false,
@@ -1508,8 +1542,7 @@
     "ToRadiusFile": {
       "anyOf": [
         {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         },
         {
           "$ref": "#/$defs/StraightWordFile"
@@ -1548,8 +1581,7 @@
         },
         "rise": {
           "description": "How far it climbs over its turns, in metres, not 0: negative falling. A flat turn is an arc.",
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         }
       },
       "additionalProperties": false,
@@ -1557,6 +1589,33 @@
         "radius",
         "turns",
         "rise"
+      ]
+    },
+    "MetresASecond": {
+      "description": "A speed above 0: a number of metres a second, or text with its unit, m/s, cm/s, mm/s, m/min or km/h, such as \"30 m/min\". Saved as a number of metres a second.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*\\+?(\\d+\\.?\\d*|\\.\\d+)\\s*(m/s|cm/s|mm/s|m/min|km/h)?\\s*$"
+        }
+      ]
+    },
+    "MetresFromZero": {
+      "description": "A length, 0 or more, written as any length.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "minimum": 0
+        },
+        {
+          "$ref": "#/$defs/LengthText"
+        }
       ]
     },
     "DirectionFile": {
@@ -1570,6 +1629,21 @@
           "description": "From the path's last segment to its first.",
           "type": "string",
           "const": "backward"
+        }
+      ]
+    },
+    "InclineFile": {
+      "description": "An angle above 0 and below 90 degrees, written as any angle.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 90
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*\\+?0*(\\d{1,2}(\\.\\d*)?|\\.\\d+)\\s*(°|deg)?\\s*$"
         }
       ]
     },
@@ -1696,17 +1770,14 @@
       "type": "object",
       "properties": {
         "x": {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         },
         "y": {
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         },
         "z": {
           "description": "Height above the floor, 0 if left out.",
-          "type": "number",
-          "format": "double"
+          "$ref": "#/$defs/AnyMetres"
         }
       },
       "additionalProperties": false,

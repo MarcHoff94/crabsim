@@ -801,7 +801,7 @@ impl Operation for UndoModel {
 
 impl Operation for RedoModel {
     const NAME: &'static str = "redo_model";
-    const DESCRIPTION: &'static str = "Brings back the change to a model file that undo_model last undid: the file is again exactly as it was after it. `steps` redoes several, each one change or everything one command made. You can redo only your own changes, while you hold your claim on the file. Any new change to the file drops what could be redone, and with nothing to redo it is refused with nothing_to_undo.";
+    const DESCRIPTION: &'static str = "Brings back the change to a model file that undo_model last undid: the file is again exactly as it was after it. `steps` redoes several, each one change or everything one command made. You can redo only your own changes, while you hold your claim on the file.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = StepInput;

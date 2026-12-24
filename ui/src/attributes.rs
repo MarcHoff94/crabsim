@@ -3,67 +3,18 @@
 //! the field lets through, the model file's own rules check when a change operation saves it. Plain
 //! Rust with no egui types, so it is tested without a window. See spec issue 63.
 
+use crate::entry_rows::{EntryRows, MuField, Of};
+use crate::pick::Entries;
+use crate::rule_rows::{Gives, RuleRows};
+use crate::value_types::{self, number, type_label, Part, TypeLabel};
 use crabsim::time::parse_time;
 use crabsim::Side;
-use crabsim_model::{Bend, Segment, State};
+use crabsim_model::types::read_number;
+use crabsim_model::{Attribute, Bend, Segment, State, Type, BUILT_IN_MU_CLASS};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
-/// An attribute's name as people read it.
-pub fn label(attribute: &str) -> &str {
-    match attribute {
-        "interval" => "Interval",
-        "process_time" => "Process time",
-        "failures" => "Failures",
-        "starting_mus" => "Starting MUs",
-        "capacity" => "Capacity",
-        "dwelling_time" => "Dwelling time",
-        "exit_strategy" => "Exit strategy",
-        "histogram_bar_width" => "Histogram bar width",
-        "stop_freezes_dwelling" => "Dwelling in a stop",
-        "start" => "Start",
-        "load_time" => "Load time",
-        "unload_time" => "Unload time",
-        "places" => "Places",
-        "load_place" => "Load place",
-        "unload_place" => "Unload place",
-        "index_time" => "Index time",
-        "dimensions" => "Dimensions",
-        "description" => "Description",
-        "state_notes" => "State notes",
-        "distribution" => "Distribution",
-        "mu_class" => "MU class",
-        "mu_values" => "Own MU values",
-        "length" => "Length m",
-        "width" => "Width m",
-        "booking_point" => "Booking point",
-        "path" => "Path",
-        "speed" => "Speed m/s",
-        "gap" => "Gap m",
-        "accumulating" => "Accumulation",
-        "direction" => "Direction",
-        "min_radius" => "Min. radius m",
-        "max_incline" => "Max. incline °",
-        "work_plan" => "Work plan",
-        "detour" => "Detour",
-        "switch_time" => "Switch time",
-        "release_time" => "Release time",
-        "turns" => "Turns at",
-        "turn_time" => "Turn time",
-        "exits" => "Exits",
-        "limit" => "Limit",
-        "main" => "Main MU",
-        "parts" => "Parts",
-        "parts_time" => "Parts time",
-        "unload" => "Takes off",
-        "mu_attributes" => "MU attributes",
-        "on_entry" => "On entry",
-        "on_exit" => "On exit",
-        "on_change" => "On change",
-        other => other,
-    }
-}
-
-/// A model file's value as one short line, such as "2 × 1.5 × 1.5 m" or "95 % available, repair
+/// A model file's value as one short line, such as "2 × 1.5 × 1.5 m" or "availability 95%, repair_time
 /// 00:01:00", for showing a class's values without fields.
 pub fn summary(value: &Value) -> String {
     let number = |value: &Value| value.as_f64().map_or_else(|| value.to_string(), |n| format!("{n}"));
@@ -76,11 +27,10 @@ pub fn summary(value: &Value) -> String {
     if let Some(code) = value.get("code") {
         let mut line = format!("code: {}", summary(code));
         if let Some(points) = value.get("at").and_then(Value::as_array) {
-            let points: Vec<&str> = points.iter().filter_map(Value::as_str).map(|point| TRIGGER_POINTS.iter().find(|(name, _)| *name == point).map_or(point, |(_, label)| label)).collect();
-            line += &format!(", at {}", points.join(", ").to_lowercase());
+            line += &format!(", at {}", points.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
         }
         if let Some(point) = value.get("asked_on_entry").and_then(Value::as_str) {
-            line += &format!(", asked on entry at {}", point.replace('_', " "));
+            line += &format!(", asked on entry at {point}");
         }
         if let Some(then) = value.get("default") {
             line += &format!("; else {}", summary(then));
@@ -104,19 +54,13 @@ pub fn summary(value: &Value) -> String {
         return format!("rules: {first}{more}; else {then}");
     }
     if let Some(weighted) = value.get("weighted") {
-        let by = WEIGHABLE.iter().find(|(name, _)| weighted["by"] == *name).map_or("?", |(_, label)| label).to_lowercase();
+        let by = weighted["by"].as_str().unwrap_or("?");
         let order = if weighted["order"] == "largest" { "largest" } else { "smallest" };
         let what = if weighted["rank"] == "successor" { "successor" } else { "route" };
         let drains = weighted["drains"].as_array().map_or(String::new(), |names| {
             format!(", to {}", names.iter().map(&text).collect::<Vec<_>>().join(", "))
         });
         return format!("weighted: {what} by {by}, {order} first{drains}");
-    }
-    if let Some((_, label)) = EXIT_STRATEGIES.iter().chain(&STARTS).chain(&DIRECTIONS).find(|(name, _)| value == *name) {
-        return label.to_lowercase();
-    }
-    if let Value::Bool(freezes) = value {
-        return if *freezes { "freezes" } else { "runs on" }.to_string();
     }
     // A conveyor's path, in its short form, such as "4, arc 1.5 90".
     if let Some(path) = crabsim_model::path::from_json(value).filter(|path| !path.is_empty()) {
@@ -187,32 +131,23 @@ pub fn summary(value: &Value) -> String {
                 value.to_string()
             }
         };
-        let repair = spread("repair", repair);
+        let repair = spread("repair_time", repair);
         let between = fields.get("time_between_failures");
-        if let Some(availability) = fields.get("availability").and_then(Value::as_f64) {
+        if let Some(availability) = fields.get("availability").and_then(share) {
             let shape = match between {
-                Some(Value::String(shape)) if shape == "constant" => ", a constant time between failures".to_string(),
-                Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", an Erlang time between failures, k {}", number(&shape["erlang"]["k"])),
+                Some(Value::String(shape)) if shape == "constant" => ", time_between_failures constant".to_string(),
+                Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", time_between_failures erlang, k {}", number(&shape["erlang"]["k"])),
                 _ => String::new(),
             };
-            return format!("{} % available, {repair}{shape}", (availability * 1000.0).round() / 10.0);
+            return format!("availability {}%, {repair}{shape}", (availability * 1000.0).round() / 10.0);
         }
         if let Some(given) = between {
-            return format!("{}, {repair}", spread("between failures", given));
+            return format!("{}, {repair}", spread("time_between_failures", given));
         }
     }
-    // A Source's own MU values.
-    if !fields.is_empty() && fields.keys().all(|key| ["length", "width", "booking_point", "work_plan"].contains(&key.as_str())) {
-        let mut parts = Vec::new();
-        for (key, label, unit) in [("length", "length", " m"), ("width", "width", " m"), ("booking_point", "booking point", "")] {
-            if let Some(value) = fields.get(key) {
-                parts.push(format!("{label} {}{unit}", number(value)));
-            }
-        }
-        if let Some(steps) = fields.get("work_plan").and_then(Value::as_array) {
-            parts.push(if steps.is_empty() { "no work plan".to_string() } else { format!("work plan {}", work_plan_summary(steps)) });
-        }
-        return parts.join(", ");
+    // How many MUs an MU carries, along its length, across it and up.
+    if let (Some(x), Some(y), Some(z)) = (fields.get("x"), fields.get("y"), fields.get("z")) {
+        return format!("{x} × {y} × {z}");
     }
     // A cross conveyor's exits, by side, such as "left: Mill; right: Rework, Out".
     if fields.keys().all(|key| Side::from_name(key).is_some()) {
@@ -229,6 +164,29 @@ pub fn summary(value: &Value) -> String {
     format!("notes on {}", fields.keys().cloned().collect::<Vec<_>>().join(", "))
 }
 
+/// A Source's own MU values on one line, each as the model file names it.
+pub fn mu_values_summary(value: &Value) -> String {
+    let Some(fields) = value.as_object() else { return summary(value) };
+    let said = |(name, value): (&String, &Value)| match (name.as_str(), value) {
+        ("length" | "width", value) => format!("{name} {} m", value_types::shown(&Type::Length, value)),
+        ("work_plan", Value::Array(steps)) => format!("{name} {}", if steps.is_empty() { "none".to_string() } else { work_plan_summary(steps) }),
+        (_, value) if *value == from_sequence() => format!("{name} {FROM_SEQUENCE}"),
+        (_, value) => format!("{name} {}", summary(value)),
+    };
+    // The lengths, the booking point and the plan as the file has them, then the class's own.
+    let known = ["length", "width", "booking_point", "work_plan"];
+    let order = known.iter().filter_map(|name| fields.get_key_value(*name)).chain(fields.iter().filter(|(name, _)| !known.contains(&name.as_str())));
+    order.map(said).collect::<Vec<_>>().join(", ")
+}
+
+/// What a Source counts, each MU one more than the one before, as a field says it.
+pub const FROM_SEQUENCE: &str = "from sequence";
+
+/// The same as a model file writes it.
+fn from_sequence() -> Value {
+    json!({ "from": "sequence" })
+}
+
 /// A time as short as it reads back the same, so a step's time fits its narrow field: under an
 /// hour as minutes and seconds, such as "0:20" for a file's "00:00:20". Anything else, or a
 /// fraction of a second, stays as written.
@@ -241,8 +199,11 @@ fn short_time(text: &str) -> String {
 
 /// A work plan's steps on one line, each with its time where it has one.
 fn work_plan_summary(steps: &[Value]) -> String {
-    steps
+    /// The most steps said: a plan of thousands is a line's length and a frame's time.
+    const STEPS_SAID: usize = 20;
+    let mut line = steps
         .iter()
+        .take(STEPS_SAID)
         .map(|step| {
             let at = step["at"].as_str().unwrap_or("?");
             match step.get("process_time").and_then(Value::as_str) {
@@ -251,7 +212,11 @@ fn work_plan_summary(steps: &[Value]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    if steps.len() > STEPS_SAID {
+        line += &format!(" and {} more", steps.len() - STEPS_SAID);
+    }
+    line
 }
 
 /// How a repair time is spread, as a model file names it.
@@ -278,25 +243,14 @@ impl RepairKind {
         }
     }
 
-    /// The labels of its fields after the availability.
-    fn labels(self) -> [&'static str; 2] {
+    /// Its fields, each with its name in a model file and its type, an empty name for none.
+    fn fields(self) -> [(&'static str, Type); 2] {
         match self {
-            RepairKind::Constant => ["repair time", ""],
-            RepairKind::Uniform => ["repair min", "repair max"],
-            RepairKind::Normal => ["repair mean", "repair std"],
-            RepairKind::Erlang => ["repair mean", "k"],
-            RepairKind::Exponential => ["repair mean", ""],
-        }
-    }
-
-    /// The labels of its fields as the time between failures given whole.
-    fn between_labels(self) -> [&'static str; 2] {
-        match self {
-            RepairKind::Constant => ["between time", ""],
-            RepairKind::Uniform => ["between min", "between max"],
-            RepairKind::Normal => ["between mean", "between std"],
-            RepairKind::Erlang => ["between mean", "between k"],
-            RepairKind::Exponential => ["between mean", ""],
+            RepairKind::Constant => [("time", Type::Time), ("", Type::Time)],
+            RepairKind::Uniform => [("min", Type::Time), ("max", Type::Time)],
+            RepairKind::Normal => [("mean", Type::Time), ("std", Type::Time)],
+            RepairKind::Erlang => [("mean", Type::Time), ("k", Type::Int)],
+            RepairKind::Exponential => [("mean", Type::Time), ("", Type::Time)],
         }
     }
 
@@ -349,27 +303,22 @@ impl BetweenKind {
         }
     }
 
-    /// The labels of its two fields after the repair time's.
-    fn labels(self) -> [&'static str; 2] {
+    /// Its two fields after the repair time's.
+    fn fields(self) -> [(&'static str, Type); 2] {
         match self {
-            BetweenKind::Exponential | BetweenKind::Constant => ["", ""],
-            BetweenKind::Erlang => ["between k", ""],
-            BetweenKind::Given(kind) => kind.between_labels(),
+            BetweenKind::Exponential | BetweenKind::Constant => [("", Type::Time), ("", Type::Time)],
+            BetweenKind::Erlang => [("k", Type::Int), ("", Type::Time)],
+            BetweenKind::Given(kind) => kind.fields(),
         }
     }
 }
 
-/// One text field of a form.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Part {
-    pub label: &'static str,
-    pub text: String,
-}
-
 /// The fields for one attribute, as the inspector shows them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Form {
     pub attribute: String,
+    /// Its type, shown beside its name.
+    pub label: TypeLabel,
     pub parts: Vec<Part>,
     /// For failures: how the repair time is spread.
     pub repair: Option<RepairKind>,
@@ -377,47 +326,64 @@ pub struct Form {
     pub between: Option<BetweenKind>,
     /// For a distribution strategy: its choices, which aren't text.
     pub distribution: Option<DistributionChoice>,
-    /// For a value that is one of a few: each as a model file writes it, with its label. The
-    /// one chosen is the first part's text.
-    pub options: &'static [(&'static str, &'static str)],
     /// For failures: each named profile, in the object's order.
     pub profiles: Option<Vec<ProfileForm>>,
-    /// For a value that is one of the model's names, such as a Source's MU class: each name. The
-    /// one chosen is the first part's text.
-    pub choices: Vec<String>,
-    /// How each of `choices` shows where that isn't the name itself: a class by its own name, or
-    /// as much of its path as tells it apart (ADR 0040).
-    pub choice_labels: Vec<String>,
+    /// For a work plan and exits: the names a destination can be.
+    pub choices: Entries,
     /// For a conveyor's path: its segments as rows of fields.
     pub path: Option<PathRows>,
     /// For a work plan, or a Source's own MU values: its steps as rows of fields.
     pub plan: Option<PlanRows>,
     /// For a cross conveyor's exits: each side's destinations.
     pub exits: Option<ExitLists>,
-    /// For a Station's process time by MU (ADR 0030): its when/then lines, one a line, the first
-    /// part being its own time. `None` for one time for every MU.
-    pub time_rules: Option<String>,
+    /// For a list of entries, such as an Assembly station's parts: each with its fields.
+    pub entries: Option<EntryRows>,
+    /// For a Station's process time by MU (ADR 0030): its when/then lines, the first part being
+    /// its own time. `None` for one time for every MU.
+    pub time_rules: Option<RuleRows>,
     /// For a hook on entry or exit (ADR 0029): its function, parameters and trigger points.
     pub hook: Option<HookForm>,
     /// For an observer (ADR 0038 amended): its table, each row changed on its own.
     pub observer: Option<crate::observer::ObserverTable>,
+    /// The MU classes a when/then line of a process time or distribution is for.
+    pub mu_classes: Entries,
+    /// The texts as read, which wait for nothing.
+    read: Texts,
 }
 
-/// The names of the open model that forms offer to choose from.
+/// Everything typed into a form's plain fields.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Texts {
+    parts: Vec<String>,
+    entries: Vec<Vec<String>>,
+    time_rules: Option<RuleRows>,
+}
+
+/// The names of the open model that forms offer to choose from, and what an object's or class's
+/// fields depend on.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Names {
+    /// The built-in class of the object or class the forms are for, which some types go by.
+    pub built_in: String,
     /// Its Drains, which a weighted distribution counts.
     pub drains: Vec<String>,
-    /// Its MU classes, which a Source makes.
-    pub mu_classes: Vec<String>,
-    /// How each of `mu_classes` shows in a menu of them (`libraries::names_apart`).
-    pub mu_class_labels: Vec<String>,
+    /// Its MU classes, which a Source makes, each shown by its own name or as much of its path as
+    /// tells it apart (`libraries::names_apart`).
+    pub mu_classes: Entries,
     /// Every name a destination can be (ADR 0025): its object classes, then its instances.
-    pub destinations: Vec<String>,
+    pub destinations: Entries,
     /// The hook functions the models folder's code modules declare (spec issue 156, PR 4b).
     pub functions: Vec<CodeFunction>,
-    /// Its instances, which a code parameter of type object names.
-    pub instances: Vec<String>,
+    /// Its instances, which a code parameter of type Object names.
+    pub instances: Entries,
+    /// What the object the forms are for passes MUs to; for a class, every instance.
+    pub successors: Entries,
+    /// The attributes of the MUs the Source the forms are for makes.
+    pub mu_attributes: Vec<MuField>,
+    /// Every attribute an MU of the model has.
+    pub known_attributes: Arc<Vec<MuField>>,
+    /// The model's own enums, each with its words.
+    pub enums: Arc<Vec<(String, Vec<String>)>>,
 }
 
 /// One step of a work plan: where, and its process time as typed, empty for the Station's own.
@@ -427,54 +393,127 @@ pub struct PlanRow {
     pub time: String,
 }
 
-/// A work plan as rows of fields, one per step (spec issue 148).
-#[derive(Debug, Clone, PartialEq, Default)]
+impl PlanRow {
+    /// A step as a model file writes it.
+    fn read(step: &Value) -> PlanRow {
+        PlanRow { at: text_of(step.get("at")), time: short_time(&text_of(step.get("process_time"))) }
+    }
+}
+
+/// A work plan as rows of fields, one per step (spec issue 148). A plan may have thousands of
+/// steps, so whether anything waits in it and what is wrong with it are worked out once after a
+/// change (`look`), not every frame.
+#[derive(Debug, Clone, Default)]
 pub struct PlanRows {
-    pub rows: Vec<PlanRow>,
+    rows: Vec<PlanRow>,
+    /// Counts the changes made to the rows since they were read, 0 for none.
+    changes: u64,
+    looked: Option<Looked>,
+}
+
+/// What `PlanRows::look` found after a number of changes.
+#[derive(Debug, Clone)]
+struct Looked {
+    changes: u64,
+    same: bool,
+    problem: Option<String>,
+}
+
+impl PartialEq for PlanRows {
+    fn eq(&self, other: &PlanRows) -> bool {
+        self.rows == other.rows
+    }
 }
 
 impl PlanRows {
     /// The rows of a work plan as a model file writes it: none without one.
     pub fn from_value(value: Option<&Value>) -> PlanRows {
-        let rows = value
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|step| PlanRow { at: text_of(step.get("at")), time: short_time(&text_of(step.get("process_time"))) })
-            .collect();
-        PlanRows { rows }
+        let rows = value.and_then(Value::as_array).into_iter().flatten().map(PlanRow::read).collect();
+        PlanRows { rows, changes: 0, looked: None }
+    }
+
+    pub fn rows(&self) -> &[PlanRow] {
+        &self.rows
+    }
+
+    /// The step at `index`, to change it.
+    pub fn row_mut(&mut self, index: usize) -> &mut PlanRow {
+        self.changes += 1;
+        &mut self.rows[index]
+    }
+
+    /// Sets the step at `index`, counting as a change only when it is one.
+    pub fn set(&mut self, index: usize, row: PlanRow) {
+        if self.rows[index] != row {
+            *self.row_mut(index) = row;
+        }
+    }
+
+    /// Whether the rows are those of `value`, which they were read from. Rows nothing was changed
+    /// in are.
+    fn is(&self, value: Option<&Value>) -> bool {
+        match &self.looked {
+            _ if self.changes == 0 => true,
+            Some(looked) if looked.changes == self.changes => looked.same,
+            _ => {
+                let steps = value.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                steps.len() == self.rows.len() && steps.iter().zip(&self.rows).all(|(step, row)| PlanRow::read(step) == *row)
+            }
+        }
+    }
+
+    /// Works out whether the rows are still those of `value`, which they were read from, and what
+    /// is wrong with them, once after each change.
+    pub fn look(&mut self, value: Option<&Value>) {
+        if self.changes > 0 && self.looked.as_ref().is_none_or(|looked| looked.changes != self.changes) {
+            self.looked = None;
+            self.looked = Some(Looked { changes: self.changes, same: self.is(value), problem: self.first_problem() });
+        }
+    }
+
+    /// What is wrong with the first step that can't be read.
+    fn problem(&self) -> Option<String> {
+        match &self.looked {
+            Some(looked) if looked.changes == self.changes => looked.problem.clone(),
+            _ => self.first_problem(),
+        }
+    }
+
+    fn first_problem(&self) -> Option<String> {
+        self.rows.iter().enumerate().find_map(|(index, row)| {
+            let time = row.time.trim();
+            if row.at.trim().is_empty() {
+                Some(format!("step {} needs a place: choose one", index + 1))
+            } else if !time.is_empty() && parse_time(time).is_none() {
+                Some(format!("step {}: `{time}` isn't a time: type one such as 45s, 2min or 1:30, or leave it empty for the Station's own", index + 1))
+            } else {
+                None
+            }
+        })
     }
 
     /// The steps as a model file writes them, or what is wrong with the first that can't be read.
     /// Whether each place can be a destination is the model file's check.
     pub fn value(&self) -> Result<Value, String> {
-        let mut steps = Vec::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            let at = row.at.trim();
-            if at.is_empty() {
-                return Err(format!("step {} needs a place: choose one", index + 1));
-            }
-            let mut step = Map::new();
-            step.insert("at".into(), json!(at));
-            let time = row.time.trim();
-            if !time.is_empty() {
-                if parse_time(time).is_none() {
-                    return Err(format!("step {}: `{time}` isn't a time: type one such as 45s, 2min or 1:30, or leave it empty for the Station's own", index + 1));
-                }
-                step.insert("process_time".into(), json!(time));
-            }
-            steps.push(Value::Object(step));
+        if let Some(problem) = self.problem() {
+            return Err(problem);
         }
-        Ok(Value::Array(steps))
+        let step = |row: &PlanRow| match row.time.trim() {
+            "" => json!({ "at": row.at.trim() }),
+            time => json!({ "at": row.at.trim(), "process_time": time }),
+        };
+        Ok(Value::Array(self.rows.iter().map(step).collect()))
     }
 
     /// Adds a step at `at`, with the Station's own time, after the last.
     pub fn add(&mut self, at: &str) {
+        self.changes += 1;
         self.rows.push(PlanRow { at: at.to_string(), time: String::new() });
     }
 
     pub fn remove(&mut self, index: usize) {
         if index < self.rows.len() {
+            self.changes += 1;
             self.rows.remove(index);
         }
     }
@@ -482,19 +521,18 @@ impl PlanRows {
     /// Swaps the step at `index` with the one after it.
     pub fn swap_with_next(&mut self, index: usize) {
         if index + 1 < self.rows.len() {
+            self.changes += 1;
             self.rows.swap(index, index + 1);
         }
     }
 }
 
-/// A cross conveyor's exits (spec issue 148): for each side, the destinations it lists, in order,
-/// and a name being typed to add to it.
+/// A cross conveyor's exits (spec issue 148): for each side, the destinations it lists, in
+/// order.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExitLists {
     /// In `Side::ALL`'s order.
     pub sides: Vec<(Side, Vec<String>)>,
-    /// For each side, in the same order, what has been typed to add.
-    pub typed: Vec<String>,
 }
 
 impl ExitLists {
@@ -511,7 +549,7 @@ impl ExitLists {
                 (side, listed)
             })
             .collect();
-        ExitLists { typed: vec![String::new(); sides.len()], sides }
+        ExitLists { sides }
     }
 
     /// Each side listing anything, with its names in order.
@@ -525,10 +563,9 @@ impl ExitLists {
         Value::Object(exits)
     }
 
-    /// Adds what was typed for the side at `place` to its list, unless it is empty or already
-    /// there. Returns whether the list changed.
-    pub fn add_typed(&mut self, place: usize) -> bool {
-        let name = std::mem::take(&mut self.typed[place]).trim().to_string();
+    /// Adds a destination to the side at `place`, unless it is already there. Returns whether the
+    /// list changed.
+    pub fn add(&mut self, place: usize, name: String) -> bool {
         let names = &mut self.sides[place].1;
         if name.is_empty() || names.contains(&name) {
             return false;
@@ -549,17 +586,6 @@ impl ExitLists {
         let names: Vec<&str> = self.sides.iter().filter(|(listed, _)| *listed == side).flat_map(|(_, names)| names.iter().map(String::as_str)).collect();
         if names.is_empty() { "none".to_string() } else { names.join(", ") }
     }
-}
-
-/// The names that complete what was typed, at most `limit`, for a field that takes one of the
-/// model's names: those beginning with it first, then those containing it, each in the order
-/// given, ignoring case. Nothing typed offers the first names.
-pub fn completions<'a>(names: &'a [String], typed: &str, limit: usize) -> Vec<&'a str> {
-    let typed = typed.trim().to_lowercase();
-    let lower: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
-    let starting = names.iter().zip(&lower).filter(|(_, low)| low.starts_with(&typed));
-    let containing = names.iter().zip(&lower).filter(|(_, low)| !low.starts_with(&typed) && low.contains(&typed));
-    starting.chain(containing).map(|(name, _)| name.as_str()).take(limit).collect()
 }
 
 /// The kinds of segment, as the path editor's menu offers them.
@@ -820,12 +846,9 @@ pub struct ProfileForm {
     /// without one, and new for one added in the window.
     pub stream: Option<u64>,
     /// What counts down to its next failure, as a model file names it.
-    pub time_basis: String,
+    pub time_basis: Part,
     pub form: Form,
 }
-
-/// The time bases, as a model file names them, with their labels in the window.
-pub const TIME_BASES: [(&str, &str); 3] = [("simulation", "Simulation time"), ("working", "Working time"), ("processing", "Processing time")];
 
 impl Form {
     /// Adds a failure profile, 95 % available with a constant repair of a minute, named so no
@@ -840,7 +863,7 @@ impl Form {
         };
         let stream = profiles.iter().enumerate().map(|(place, profile)| profile.stream.unwrap_or(place as u64) + 1).max().unwrap_or(0);
         let form = Form::new("failure", Some(&json!({ "availability": 0.95, "repair_time": { "constant": "00:01:00" } })));
-        profiles.push(ProfileForm { name, stream: Some(stream), time_basis: "simulation".into(), form });
+        profiles.push(ProfileForm { name, stream: Some(stream), time_basis: time_basis(None), form });
     }
 
     /// Takes the failure profile at `place` out.
@@ -863,11 +886,11 @@ impl Form {
             .map(|(place, profile)| ProfileForm {
                 name: profile["name"].as_str().unwrap_or("Failures").to_string(),
                 stream: Some(profile["stream"].as_u64().unwrap_or(place as u64)),
-                time_basis: profile["time_basis"].as_str().unwrap_or("simulation").to_string(),
+                time_basis: time_basis(profile.get("time_basis")),
                 form: Form::new("failure", Some(profile)),
             })
             .collect();
-        Form { attribute: "failures".into(), parts: Vec::new(), repair: None, between: None, distribution: None, options: &[], profiles: Some(profiles), choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        Form { attribute: "failures".into(), profiles: Some(profiles), ..Form::default() }
     }
 
     /// The profiles as a model file writes them, each with its stream. An empty list is none at
@@ -889,8 +912,8 @@ impl Form {
             let mut fields = Map::new();
             fields.insert("name".into(), json!(name));
             fields.insert("stream".into(), json!(profile.stream.unwrap_or(place as u64)));
-            if profile.time_basis != "simulation" {
-                fields.insert("time_basis".into(), json!(profile.time_basis));
+            if profile.time_basis.text != "simulation" {
+                fields.insert("time_basis".into(), json!(profile.time_basis.text));
             }
             for (key, field) in value.as_object_mut().into_iter().flat_map(std::mem::take) {
                 fields.insert(key, field);
@@ -901,13 +924,9 @@ impl Form {
     }
 }
 
-/// A booking point typed as a share of an MU's length from its front, or what is wrong with it.
-fn booking_point(typed: &str) -> Result<f64, String> {
-    typed
-        .parse::<f64>()
-        .ok()
-        .filter(|share| (0.0..=1.0).contains(share))
-        .ok_or_else(|| format!("`{typed}` isn't a booking point: type a share of the MU's length from its front, 0 at the front to 1 at the rear"))
+/// The field for what counts down to a profile's next failure: simulation time unless given.
+fn time_basis(value: Option<&Value>) -> Part {
+    Part::new("time_basis", Type::Enum("TimeBasis".into()), value).or_shown("simulation")
 }
 
 /// "1st", "2nd", "3rd", "4th" and so on.
@@ -922,38 +941,21 @@ pub fn ordinal(place: usize) -> String {
     format!("{place}{suffix}")
 }
 
-/// A Buffer's exit strategies, by name in a model file, with their labels in the window.
-pub const EXIT_STRATEGIES: [(&str, &str); 2] = [("first_in_first_out", "First in, first out"), ("last_in_first_out", "Last in, first out")];
-
-/// When a Station with capacity begins work, by name in a model file, with its label in the window.
-pub const STARTS: [(&str, &str); 2] = [("individual", "Each MU on entry"), ("batch", "Batch, when full")];
-
-/// What an interruption does to a Buffer's dwelling time, as a model file writes it, with its
-/// label in the window.
-pub const DWELLING_IN_A_STOP: [(&str, &str); 2] = [("false", "Runs on"), ("true", "Freezes")];
-
-/// What a Conveyor does with the MUs behind one that stops: close up and stop while the rest move
-/// on, or stop as a whole.
-pub const ACCUMULATION: [(&str, &str); 2] = [("true", "Accumulating"), ("false", "Stops as a whole")];
-
-/// Which way a Conveyor's MUs travel along its path, by name in a model file, with its label in
-/// the window.
-pub const DIRECTIONS: [(&str, &str); 2] = [("forward", "Forward"), ("backward", "Backward")];
-
-/// What can be weighed, by name in a model file, with its label in the window.
-pub const WEIGHABLE: [(&str, &str); 4] = [("process_time", "Process time"), ("interval", "Interval"), ("starting_mus", "Starting MUs"), ("capacity", "Capacity")];
+/// What can be weighed, by name in a model file.
+pub fn weighable() -> [&'static str; 4] {
+    crabsim_model::WEIGHABLE.map(Attribute::name)
+}
 
 /// A distribution strategy's choices (ADR 0016).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DistributionChoice {
-    /// When/then rules (ADR 0030), one a line, read first, the rest being their default. `None`
-    /// for no rules.
-    pub rules: Option<String>,
+    /// When/then rules (ADR 0030), read first, the rest being their default. `None` for no rules.
+    pub rules: Option<RuleRows>,
     /// Only the successors that reach the MU's destination (ADR 0025), chosen among by the rest.
     pub by_destination: bool,
     /// Weighted rather than round robin.
     pub weighted: bool,
-    /// One of `WEIGHABLE`'s names.
+    /// One of `weighable`'s names.
     pub by: String,
     pub largest: bool,
     /// Ranked by the successor's own weight rather than its route onward.
@@ -966,17 +968,16 @@ pub struct DistributionChoice {
     pub code: Option<HookForm>,
     /// The functions and instances code is chosen from, given by `Form::for_attribute`.
     pub functions: Vec<CodeFunction>,
-    pub objects: Vec<String>,
+    pub objects: Entries,
+    /// What a rule sends an MU class to: the object's successors.
+    pub successors: Entries,
+    /// The MU classes a rule is for.
+    pub mu_classes: Entries,
 }
 
-fn part(label: &'static str, text: impl Into<String>) -> Part {
-    Part { label, text: text.into() }
-}
-
-/// A number as a person types it, without a trailing `.0`.
-fn number(x: f64) -> String {
-    let rounded = (x * 1e6).round() / 1e6;
-    format!("{rounded}")
+/// A share as a file gives it, `"97%"` or, before format version 5, 0.97.
+fn share(value: &Value) -> Option<f64> {
+    read_number(&crabsim_model::Type::Share, value)
 }
 
 /// An Indexing table's places as one line, each place's time from place 1, or `None` for a value
@@ -996,145 +997,151 @@ fn text_of(value: Option<&Value>) -> String {
 }
 
 impl Form {
-    /// The fields for `attribute`, filled from its value as a model file writes it, if it has one.
-    /// Failures without a value start at 100 % available with a constant repair time: one that
-    /// never fails, until the availability is lowered.
+    /// The fields for `attribute`, filled from its value as a model file writes it, if it has one,
+    /// with nothing to choose from. Failures without a value start at 100 % available with a
+    /// constant repair time: one that never fails, until the availability is lowered.
     pub fn new(attribute: &str, value: Option<&Value>) -> Form {
-        if attribute == "failures" {
-            return Form::failures(value);
-        }
-        let mut between = None;
-        let (parts, repair) = match attribute {
-            "failure" => {
-                let failures = value.cloned().unwrap_or_else(|| json!({ "availability": 1.0, "repair_time": { "constant": "00:01:00" } }));
-                let availability = failures["availability"].as_f64().map_or(String::new(), |a| number(a * 100.0));
-                let (kind, first, second) = RepairKind::read(&failures["repair_time"]).unwrap_or((RepairKind::Constant, String::new(), String::new()));
-                let [first_label, second_label] = kind.labels();
-                // Its time between failures: a shape, exponential when left out, or given whole.
-                let (shape, third, fourth) = match &failures["time_between_failures"] {
-                    Value::String(shape) if shape == "constant" => (BetweenKind::Constant, String::new(), String::new()),
-                    Value::Object(fields) if fields.get("erlang").is_some_and(|erlang| erlang.get("mean").is_none()) => {
-                        (BetweenKind::Erlang, text_of(fields["erlang"].get("k")), String::new())
-                    }
-                    given @ Value::Object(_) => match RepairKind::read(given) {
-                        Some((kind, third, fourth)) => (BetweenKind::Given(kind), third, fourth),
-                        None => (BetweenKind::Exponential, String::new(), String::new()),
-                    },
-                    _ => (BetweenKind::Exponential, String::new(), String::new()),
-                };
-                between = Some(shape);
-                let [third_label, fourth_label] = shape.labels();
-                let available = if matches!(shape, BetweenKind::Given(_)) { "" } else { "available %" };
-                (
-                    vec![part(available, availability), part(first_label, first), part(second_label, second), part(third_label, third), part(fourth_label, fourth)],
-                    Some(kind),
-                )
-            }
-            "dimensions" => {
-                let size = value.cloned().unwrap_or(Value::Null);
-                let field = |key: &str| size.get(key).and_then(Value::as_f64).map_or(String::new(), number);
-                let rotation = size.get("rotation_degrees").and_then(Value::as_f64).map_or_else(|| "0".to_string(), number);
-                (vec![part("length", field("length")), part("width", field("width")), part("height", field("height")), part("rotation °", rotation)], None)
-            }
-            "exit_strategy" => (vec![part("", value.and_then(Value::as_str).unwrap_or(EXIT_STRATEGIES[0].0))], None),
-            "start" => (vec![part("", value.and_then(Value::as_str).unwrap_or(STARTS[0].0))], None),
-            "stop_freezes_dwelling" => (vec![part("", if value.and_then(Value::as_bool) == Some(true) { "true" } else { "false" })], None),
-            "accumulating" => (vec![part("", if value.and_then(Value::as_bool) == Some(false) { "false" } else { "true" })], None),
-            // Each may be left empty, taking the MU class's, and its own work plan has rows.
-            "mu_values" => {
-                let field = |key: &str| value.and_then(|values| values.get(key)).and_then(Value::as_f64).map_or(String::new(), number);
-                (vec![part("length m", field("length")), part("width m", field("width")), part("booking point", field("booking_point"))], None)
-            }
-            // Rows of steps, or ticks per side, instead of parts.
-            "work_plan" | "exits" => (Vec::new(), None),
-            "direction" => (vec![part("", value.and_then(Value::as_str).unwrap_or(DIRECTIONS[0].0))], None),
-            "length" | "width" | "booking_point" | "speed" | "gap" | "min_radius" | "max_incline" => {
-                (vec![part("", value.and_then(Value::as_f64).map_or(String::new(), number))], None)
-            }
-            // Rows of its segments instead of parts.
-            "path" => (Vec::new(), None),
-            // Each place's time from place 1, separated by commas.
-            "places" => (vec![part("times from place 1", value.and_then(place_times).unwrap_or_default())], None),
-            "load_place" | "unload_place" => (vec![part("", value.and_then(Value::as_u64).map_or(String::new(), |place| place.to_string()))], None),
-            // The exit sides that turn MUs, separated by commas.
-            "turns" => {
-                let sides = value.and_then(Value::as_array).map(|sides| sides.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                (vec![part("exit sides", sides)], None)
-            }
-            _ => (vec![part("", text_of(value))], None),
-        };
-        let options: &[(&str, &str)] = match attribute {
-            "exit_strategy" => &EXIT_STRATEGIES,
-            "start" => &STARTS,
-            "stop_freezes_dwelling" => &DWELLING_IN_A_STOP,
-            "accumulating" => &ACCUMULATION,
-            "direction" => &DIRECTIONS,
-            _ => &[],
-        };
-        let path = (attribute == "path").then(|| PathRows::from_value(value));
-        let plan = match attribute {
-            "work_plan" => Some(PlanRows::from_value(value)),
-            "mu_values" => Some(PlanRows::from_value(value.and_then(|values| values.get("work_plan")))),
-            _ => None,
-        };
-        let exits = (attribute == "exits").then(|| ExitLists::from_value(value));
-        // A process time by MU: its lines, and its own time as the field.
-        let time_rules = (attribute == "process_time")
-            .then(|| value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")))
-            .flatten();
-        let parts = if time_rules.is_some() { vec![part("", text_of(value.and_then(|value| value.get("default"))))] } else { parts };
-        // A hook on entry or exit: its function and parameters instead of parts.
-        let hook = matches!(attribute, "on_entry" | "on_exit").then(|| HookForm::hook(value));
-        // An observer: its table of rows instead of parts, given by `Workspace::observe`.
-        let observer = (attribute == "on_change").then(crate::observer::ObserverTable::default);
-        let parts = if hook.is_some() || observer.is_some() { Vec::new() } else { parts };
-        Form { attribute: attribute.to_string(), parts, repair, between, distribution: None, options, profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path, plan, exits, time_rules, hook, observer }
+        Form::for_attribute(attribute, value, &[], &Names::default())
     }
 
-    /// The fields for `attribute`, whatever it is: state notes need the `states` the object can be
-    /// in, and the rest the model's `names`: a distribution its Drains, an MU class its MU classes,
-    /// a detour, a work plan's steps and exits the names a destination can be, to complete what is
-    /// typed.
+    /// The fields for `attribute`, whatever it is, with its type: state notes need the `states`
+    /// the object can be in, and the rest the model's `names`: a distribution its Drains and what
+    /// the object passes MUs to, an MU class its MU classes, a detour, a work plan's steps and
+    /// exits the names a destination can be.
     pub fn for_attribute(attribute: &str, value: Option<&Value>, states: &[State], names: &Names) -> Form {
-        match attribute {
+        let value = value.filter(|value| !value.is_null());
+        let mut form = match attribute {
+            "failures" => Form::failures(value),
+            "failure" => Form::failure(value),
             "state_notes" => Form::state_notes(states, value),
             "distribution" => {
                 let mut form = Form::distribution(value, &names.drains);
                 if let Some(choice) = form.distribution.as_mut() {
                     choice.functions = hook_functions(&names.functions);
                     choice.objects = names.instances.clone();
+                    choice.successors = names.successors.clone();
+                    choice.mu_classes = names.mu_classes.clone();
                     if let Some(code) = choice.code.as_mut() {
-                        code.declare(&hook_functions(&names.functions), &names.instances);
+                        code.declare(&choice.functions, &names.instances);
                     }
                 }
                 form
             }
             "on_entry" | "on_exit" => {
-                let mut form = Form::new(attribute, value);
-                if let Some(hook) = form.hook.as_mut() {
-                    hook.declare(&hook_functions(&names.functions), &names.instances);
-                }
-                form
+                let mut hook = HookForm::hook(value);
+                hook.declare(&hook_functions(&names.functions), &names.instances);
+                Form { hook: Some(hook), ..Form::default() }
             }
+            // Its table of rows, given by `Workspace::observe`.
             "on_change" => {
-                let mut form = Form::new(attribute, value);
-                if let Some(observer) = form.observer.as_mut() {
-                    observer.declare(&names.functions, &names.instances);
-                }
-                form
+                let mut observer = crate::observer::ObserverTable::default();
+                observer.declare(&names.functions, &names.instances);
+                Form { observer: Some(observer), ..Form::default() }
             }
-            "mu_class" => Form { choices: names.mu_classes.to_vec(), choice_labels: names.mu_class_labels.to_vec(), ..Form::new(attribute, value) },
-            // Each step's place is chosen from them.
-            "work_plan" | "mu_values" => Form { choices: names.destinations.to_vec(), ..Form::new(attribute, value) },
-            // Typed, completed from the names a destination can be.
-            "detour" | "exits" => Form { choices: names.destinations.to_vec(), ..Form::new(attribute, value) },
-            attribute => Form::new(attribute, value),
+            "path" => Form { path: Some(PathRows::from_value(value)), ..Form::default() },
+            "work_plan" => Form { plan: Some(PlanRows::from_value(value)), choices: names.destinations.clone(), ..Form::default() },
+            "exits" => Form { exits: Some(ExitLists::from_value(value)), choices: names.destinations.clone(), ..Form::default() },
+            _ if let Some(of) = Of::attribute(attribute) => Form { entries: Some(EntryRows::from_value(of, value, names)), ..Form::default() },
+            _ => Form::fields(attribute, value, names),
+        };
+        form.attribute = attribute.to_string();
+        form.label = type_label(attribute, &names.built_in);
+        form.read = form.texts();
+        form
+    }
+
+    /// The fields of an attribute that is one value or a few, each of its own type.
+    fn fields(attribute: &str, value: Option<&Value>, names: &Names) -> Form {
+        let field = |label: &'static str, kind: Type| Part::new(label, kind, value.and_then(|value| value.get(label)));
+        let mut form = Form::default();
+        form.parts = match attribute {
+            "dimensions" => vec![field("length", Type::Length), field("width", Type::Length), field("height", Type::Length), field("rotation_degrees", Type::Angle).or_shown("0")],
+            "capacity" if names.built_in == BUILT_IN_MU_CLASS => vec![field("x", Type::Int), field("y", Type::Int), field("z", Type::Int)],
+            "main" => vec![
+                field("entrance", Type::Int).or_empty("by class"),
+                field("class", Type::Class(Some(BUILT_IN_MU_CLASS.into()))).offering(&names.mu_classes).or_empty("by entrance"),
+            ],
+            // Each may be left empty, taking the MU class's, and its own work plan has rows.
+            "mu_values" => {
+                form.plan = Some(PlanRows::from_value(value.and_then(|values| values.get("work_plan"))));
+                form.choices = names.destinations.clone();
+                let mut fields = vec![field("length", Type::Length), field("width", Type::Length), field("booking_point", Type::Share)];
+                fields.iter_mut().for_each(|field| field.empty = Some("its class's".to_string()));
+                let own = |name: &str| value.and_then(|values| values.get(name));
+                for declared in &names.mu_attributes {
+                    fields.push(own_value(declared.part(declared.name.clone(), own(&declared.name)), own(&declared.name)).or_empty(declared.default.clone()));
+                }
+                // Those its MU class doesn't declare stay, for Validate to name.
+                for (name, value) in value.and_then(Value::as_object).into_iter().flatten() {
+                    if name != "work_plan" && !fields.iter().any(|field| field.label == *name) {
+                        fields.push(own_value(Part::new(name.clone(), Type::String, Some(value)), Some(value)).or_empty(""));
+                    }
+                }
+                fields
+            }
+            // Each side with a turn at it.
+            "turns" => Side::ALL
+                .into_iter()
+                .map(|side| {
+                    let turns = value.and_then(Value::as_array).is_some_and(|sides| sides.iter().any(|listed| listed == side.name()));
+                    Part::new(side.name(), Type::Bool, Some(&json!(turns)))
+                })
+                .collect(),
+            // A Station's own time, which its lines hand back to.
+            "process_time" if value.is_some_and(|value| value.get("rules").is_some()) => {
+                let lines = value.and_then(|value| value["rules"].as_array()).into_iter().flatten().filter_map(Value::as_str);
+                form.time_rules = Some(RuleRows::from_lines(Gives::Time, lines));
+                vec![Part::new("", Type::Time, value.and_then(|value| value.get("default")))]
+            }
+            _ => vec![Form::single(attribute, value, names)],
+        };
+        if attribute == "process_time" {
+            form.mu_classes = names.mu_classes.clone();
+        }
+        form
+    }
+
+    /// The field of an attribute that is one value of one type.
+    fn single(attribute: &str, value: Option<&Value>, names: &Names) -> Part {
+        let kind = Attribute::ALL.iter().find(|known| known.name() == attribute).and_then(|known| known.value_type(&names.built_in).gives.single().cloned());
+        let part = Part::new("", kind.unwrap_or(Type::String), value);
+        match attribute {
+            "mu_class" => part.offering(&names.mu_classes),
+            "detour" => part.offering(&names.destinations).or_empty("none"),
+            "histogram_bar_width" => part.or_empty("automatic"),
+            "limit" => part.or_empty("no limit"),
+            "min_radius" => part.or_empty("no limit"),
+            "stop_freezes_dwelling" => part.or_shown("false"),
+            "accumulating" => part.or_shown("true"),
+            // An enum's first word is what it is unless another is chosen.
+            _ => match part.offers.first().map(|first| first.value.clone()) {
+                Some(first) if matches!(part.kind, Type::Enum(_)) => part.or_shown(&first),
+                _ => part,
+            },
         }
     }
 
-    /// How the choice `name` shows: its label, or the name itself without one.
-    pub fn choice_label<'a>(&'a self, name: &'a str) -> &'a str {
-        self.choices.iter().position(|choice| choice == name).and_then(|at| self.choice_labels.get(at)).map_or(name, String::as_str)
+    /// One failure profile's fields: its availability, its repair time and its time between
+    /// failures, each spread as `repair` and `between` say.
+    fn failure(value: Option<&Value>) -> Form {
+        let failure = value.cloned().unwrap_or_else(|| json!({ "availability": "100%", "repair_time": { "constant": "00:01:00" } }));
+        let (kind, first, second) = RepairKind::read(&failure["repair_time"]).unwrap_or((RepairKind::Constant, String::new(), String::new()));
+        // Its time between failures: a shape, exponential when left out, or given whole.
+        let (shape, third, fourth) = match &failure["time_between_failures"] {
+            Value::String(shape) if shape == "constant" => (BetweenKind::Constant, String::new(), String::new()),
+            Value::Object(fields) if fields.get("erlang").is_some_and(|erlang| erlang.get("mean").is_none()) => (BetweenKind::Erlang, text_of(fields["erlang"].get("k")), String::new()),
+            given @ Value::Object(_) => match RepairKind::read(given) {
+                Some((kind, third, fourth)) => (BetweenKind::Given(kind), third, fourth),
+                None => (BetweenKind::Exponential, String::new(), String::new()),
+            },
+            _ => (BetweenKind::Exponential, String::new(), String::new()),
+        };
+        let typed = |text: String| Part { text, ..Part::new("", Type::Time, None) };
+        let availability = Part::new("availability", Type::Share, failure.get("availability"));
+        let mut form = Form { parts: vec![availability, typed(first), typed(second), typed(third), typed(fourth)], ..Form::default() };
+        form.set_repair(kind);
+        form.set_between(shape);
+        form
     }
 
     /// The choices of a distribution strategy, from its value as a model file writes it: round
@@ -1145,7 +1152,7 @@ impl Form {
         let code = value.filter(|value| value.get("code").is_some()).map(HookForm::distribution);
         let value = if code.is_some() { value.and_then(|value| value.get("default")) } else { value };
         // Rules come first, and what follows is their default.
-        let rules = value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+        let rules = value.and_then(|value| value.get("rules")).and_then(Value::as_array).map(|lines| RuleRows::from_lines(Gives::Object, lines.iter().filter_map(Value::as_str)));
         let value = if rules.is_some() { value.and_then(|value| value.get("default")) } else { value };
         let by_destination = value.and_then(|value| value.get("by_destination"));
         // By destination, what then chooses is read as a strategy of its own.
@@ -1169,19 +1176,20 @@ impl Form {
             drains: ticks,
             code,
             functions: Vec::new(),
-            objects: Vec::new(),
+            objects: Entries::default(),
+            successors: Entries::default(),
+            mu_classes: Entries::default(),
         };
-        Form { attribute: "distribution".into(), parts: Vec::new(), repair: None, between: None, distribution: Some(choice), options: &[], profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        Form { attribute: "distribution".into(), distribution: Some(choice), ..Form::default() }
     }
 
     /// The fields for state notes: one per state the object can be in, labelled with the state and
     /// filled from `value`, the notes as a model file writes them.
     pub fn state_notes(states: &[State], value: Option<&Value>) -> Form {
-        let parts = states
-            .iter()
-            .map(|state| part(state.label(), value.and_then(|notes| notes.get(state.name())).and_then(Value::as_str).unwrap_or_default()))
-            .collect();
-        Form { attribute: "state_notes".into(), parts, repair: None, between: None, distribution: None, options: &[], profiles: None, choices: Vec::new(), choice_labels: Vec::new(), path: None, plan: None, exits: None, time_rules: None, hook: None, observer: None }
+        let parts = states.iter().map(|state| Part::new(state.label(), Type::String, value.and_then(|notes| notes.get(state.name()))).or_empty("")).collect();
+        let mut form = Form { attribute: "state_notes".into(), parts, ..Form::default() };
+        form.read = form.texts();
+        form
     }
 
     /// The states a state notes form has a field for.
@@ -1189,273 +1197,311 @@ impl Form {
         self.parts.iter().filter_map(|part| State::ALL.into_iter().find(|state| state.label() == part.label)).collect()
     }
 
+    /// The same fields for several objects whose values differ: no tick and no word chosen until
+    /// one is.
+    pub fn differing(mut self) -> Form {
+        for part in self.parts.iter_mut().filter(|part| matches!(part.kind, Type::Bool | Type::Enum(_))) {
+            part.text.clear();
+        }
+        self.read = self.texts();
+        self
+    }
+
+    fn texts(&self) -> Texts {
+        Texts {
+            parts: self.parts.iter().map(|part| part.text.clone()).collect(),
+            entries: self.entries.as_ref().map(EntryRows::texts).unwrap_or_default(),
+            time_rules: self.time_rules.clone(),
+        }
+    }
+
     /// Chooses how the time between failures is drawn, keeping what was typed. Given whole, it
     /// takes the place of the availability, whose field goes until a shape is chosen again.
     pub fn set_between(&mut self, kind: BetweenKind) {
         self.between = Some(kind);
-        let [third, fourth] = kind.labels();
-        self.parts[0].label = if matches!(kind, BetweenKind::Given(_)) { "" } else { "available %" };
-        self.parts[3].label = third;
-        self.parts[4].label = fourth;
+        self.parts[0].label = if matches!(kind, BetweenKind::Given(_)) { String::new() } else { "availability".to_string() };
+        self.name_fields(3, kind.fields());
     }
 
     /// Chooses how the repair time is spread, keeping what was typed.
     pub fn set_repair(&mut self, kind: RepairKind) {
         self.repair = Some(kind);
-        let [first, second] = kind.labels();
-        self.parts[1].label = first;
-        self.parts[2].label = second;
+        self.name_fields(1, kind.fields());
+    }
+
+    fn name_fields(&mut self, first: usize, fields: [(&'static str, Type); 2]) {
+        for (part, (label, kind)) in self.parts[first..].iter_mut().zip(fields) {
+            part.label = label.to_string();
+            part.kind = kind;
+        }
+    }
+
+    /// Ticks or unticks lines for a process time by MU, the field staying the Station's own time.
+    pub fn set_time_rules(&mut self, ruled: bool) {
+        self.time_rules = ruled.then(|| {
+            let mut rules = RuleRows::from_lines(Gives::Time, []);
+            rules.add_class();
+            rules
+        });
     }
 
     /// The value as a model file writes it, or what is wrong with what was typed. `null` for
     /// failures at 100 % available: none at all.
     pub fn value(&self) -> Result<Value, String> {
-        let text = |index: usize| self.parts[index].text.trim();
-        let time = |index: usize| -> Result<Value, String> {
-            parse_time(text(index))
-                .map(|_| json!(text(index)))
-                .ok_or_else(|| format!("`{}` isn't a time: type one such as 45s, 2min, 0:45 or 1:30:00", text(index)))
-        };
-        let float = |index: usize| -> Result<f64, String> {
-            text(index).parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("`{}` isn't a number", text(index)))
-        };
-        let whole = |index: usize| -> Result<u64, String> { text(index).parse::<u64>().map_err(|_| format!("`{}` isn't a whole number of 0 or more", text(index))) };
         match self.attribute.as_str() {
+            _ if let Some(entries) = &self.entries => entries.value(),
             "process_time" if self.time_rules.is_some() => {
-                let lines: Vec<String> = self.time_rules.as_deref().unwrap_or_default().lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+                let lines = self.time_rules.as_ref().map_or(Ok(Vec::new()), RuleRows::lines)?;
                 if lines.is_empty() {
-                    return Err("write a line a row, such as `when class = Frame then 30s`, or untick Rules".to_string());
+                    return Err("add a rule, or untick Rules".to_string());
                 }
-                Ok(json!({ "rules": lines, "default": time(0)? }))
+                Ok(json!({ "rules": lines, "default": self.field(0)? }))
             }
-            "interval" | "process_time" | "dwelling_time" | "switch_time" | "release_time" | "turn_time" | "load_time" | "unload_time" | "index_time" => time(0),
-            "turns" => {
-                let mut sides: Vec<&str> = Vec::new();
-                for side in text(0).split(',').map(str::trim).filter(|side| !side.is_empty()) {
-                    let Some(side) = ["front", "back", "left", "right"].into_iter().find(|name| name.eq_ignore_ascii_case(side)) else {
-                        return Err(format!("`{side}` isn't a side: type front, back, left or right, separated by commas"));
-                    };
-                    if sides.contains(&side) {
-                        return Err(format!("the {side} side is listed twice"));
-                    }
-                    sides.push(side);
-                }
-                Ok(json!(sides))
-            }
-            "places" => {
-                let times: Vec<&str> = text(0).split(',').map(str::trim).collect();
-                if times.iter().all(|time| time.is_empty()) {
-                    return Err("type each place's time from place 1, separated by commas, such as 0, 40s, 0".to_string());
-                }
-                times
-                    .iter()
-                    .map(|time| parse_time(time).map(|_| json!({ "process_time": time })).ok_or_else(|| format!("`{time}` isn't a time: type each place's time, separated by commas, such as 0, 40s, 0")))
-                    .collect::<Result<Vec<Value>, String>>()
-                    .map(Value::Array)
-            }
-            "load_place" | "unload_place" => match text(0).parse::<u64>() {
-                Ok(place) if place >= 1 => Ok(json!(place)),
-                _ => Err(format!("`{}` isn't a place: type its number, from 1", text(0))),
-            },
-            "starting_mus" => whole(0).map(|n| json!(n)),
-            // Automatic is no value at all, which a model file says by leaving it out.
-            "histogram_bar_width" if text(0).is_empty() || text(0).eq_ignore_ascii_case("automatic") => Ok(Value::Null),
-            "histogram_bar_width" => match text(0).parse::<u64>() {
-                Ok(width) if width >= 1 => Ok(json!(width)),
-                _ => Err(format!("`{}` isn't a bar width: type a whole number of MUs from 1, or leave it empty for automatic", text(0))),
-            },
-            // No limit is -1 or the word, and a model file writes the word.
-            "capacity" if text(0) == "-1" || text(0).eq_ignore_ascii_case("unlimited") => Ok(json!("unlimited")),
-            "capacity" => match text(0).parse::<u64>() {
-                Ok(limit) if limit >= 1 => Ok(json!(limit)),
-                _ => Err(format!("`{}` isn't a capacity: type a whole number from 1, or -1 for no limit", text(0))),
-            },
+            "turns" => Ok(json!(self.parts.iter().filter(|part| part.text == "true").map(|part| part.label.clone()).collect::<Vec<_>>())),
             "failures" => Form::failures_value(self.profiles.as_deref().unwrap_or_default()),
-            "failure" => {
-                // A distribution of times from two fields, the first at `at`.
-                let spread = |kind: RepairKind, at: usize| -> Result<Value, String> {
-                    let spread = match kind {
-                        RepairKind::Constant => time(at)?,
-                        RepairKind::Uniform => json!({ "min": time(at)?, "max": time(at + 1)? }),
-                        RepairKind::Normal => json!({ "mean": time(at)?, "std": time(at + 1)? }),
-                        RepairKind::Erlang => json!({ "mean": time(at)?, "k": whole(at + 1)? }),
-                        RepairKind::Exponential => json!({ "mean": time(at)? }),
-                    };
-                    let mut value = Map::new();
-                    value.insert(kind.name().into(), spread);
-                    Ok(Value::Object(value))
-                };
-                let repair = spread(self.repair.unwrap_or(RepairKind::Constant), 1)?;
-                let between = match self.between.unwrap_or(BetweenKind::Exponential) {
-                    // Given whole, it takes the place of the availability.
-                    BetweenKind::Given(kind) => return Ok(json!({ "repair_time": repair, "time_between_failures": spread(kind, 3)? })),
-                    BetweenKind::Exponential => None,
-                    BetweenKind::Constant => Some(json!("constant")),
-                    BetweenKind::Erlang => Some(json!({ "erlang": { "k": whole(3)? } })),
-                };
-                let percent = float(0)?;
-                // 100 % available never fails, which a model file says by leaving failures out.
-                if percent == 100.0 {
-                    return Ok(Value::Null);
-                }
-                if percent <= 0.0 || percent > 100.0 {
-                    return Err("available % has to be above 0, and 100 for one that never fails".into());
-                }
-                let mut value = json!({ "availability": percent / 100.0, "repair_time": repair });
-                if let Some(between) = between {
-                    value["time_between_failures"] = between;
-                }
-                Ok(value)
-            }
-            "distribution" => {
-                let by_destination = self.distribution.as_ref().is_some_and(|choice| choice.by_destination);
-                let lines: Option<Vec<String>> = self.distribution.as_ref().and_then(|choice| choice.rules.as_ref()).map(|text| text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect());
-                if lines.as_ref().is_some_and(Vec::is_empty) {
-                    return Err("write a rule a line, such as `when class = Frame then to Line A`, or untick Rules".to_string());
-                }
-                let code = match self.distribution.as_ref().and_then(|choice| choice.code.as_ref()) {
-                    Some(code) if !code.is_set() => return Err("choose the function that decides, or untick Code".to_string()),
-                    Some(code) => Some((code.call()?, code.asked_on_entry.clone())),
-                    None => None,
-                };
-                let wrap = |then: Value| {
-                    let then = if by_destination { json!({ "by_destination": { "then": then } }) } else { then };
-                    let then = match &lines {
-                        Some(lines) if then == json!("round_robin") => json!({ "rules": lines }),
-                        Some(lines) => json!({ "rules": lines, "default": then }),
-                        None => then,
-                    };
-                    match &code {
-                        Some((call, asked)) => {
-                            let mut fields = Map::new();
-                            fields.insert("code".into(), call.clone());
-                            if then != json!("round_robin") {
-                                fields.insert("default".into(), then);
-                            }
-                            if let Some(point) = asked {
-                                fields.insert("asked_on_entry".into(), json!(point));
-                            }
-                            Value::Object(fields)
-                        }
-                        None => then,
-                    }
-                };
-                let Some(choice) = self.distribution.as_ref().filter(|choice| choice.weighted) else {
-                    return Ok(wrap(json!("round_robin")));
-                };
-                let mut weighted = Map::new();
-                weighted.insert("by".into(), json!(choice.by));
-                weighted.insert("order".into(), json!(if choice.largest { "largest" } else { "smallest" }));
-                weighted.insert("rank".into(), json!(if choice.successor { "successor" } else { "route" }));
-                let counted: Vec<&String> = choice.drains.iter().filter(|(_, ticked)| *ticked).map(|(name, _)| name).collect();
-                if !counted.is_empty() {
-                    weighted.insert("drains".into(), json!(counted));
-                }
-                Ok(wrap(json!({ "weighted": weighted })))
-            }
+            "failure" => self.failure_value(),
+            "distribution" => self.distribution_value(),
             "state_notes" => {
                 let mut notes = Map::new();
                 for (state, part) in self.states().into_iter().zip(&self.parts) {
-                    if !part.text.trim().is_empty() {
+                    if !part.is_empty() {
                         notes.insert(state.name().into(), json!(part.text.trim()));
                     }
                 }
                 Ok(Value::Object(notes))
             }
             "dimensions" => {
-                let mut size = Map::new();
-                for (index, key) in ["length", "width", "height"].into_iter().enumerate() {
-                    size.insert(key.into(), json!(float(index)?));
-                }
-                let rotation = float(3)?;
-                if rotation != 0.0 {
-                    size.insert("rotation_degrees".into(), json!(rotation));
+                let mut size = self.named_values()?;
+                if size.get("rotation_degrees").and_then(Value::as_f64) == Some(0.0) {
+                    size.remove("rotation_degrees");
                 }
                 Ok(Value::Object(size))
             }
-            "stop_freezes_dwelling" => Ok(json!(text(0) == "true")),
-            "accumulating" => Ok(json!(text(0) != "false")),
-            "length" | "width" => match float(0)? {
-                metres if metres > 0.0 => Ok(json!(metres)),
-                _ => Err(format!("`{}` isn't a {}: type metres above 0", text(0), self.attribute)),
-            },
-            "booking_point" => booking_point(text(0)).map(|share| json!(share)),
-            "speed" => match float(0)? {
-                speed if speed > 0.0 => Ok(json!(speed)),
-                _ => Err(format!("`{}` isn't a speed: type metres per second above 0", text(0))),
-            },
-            "gap" => match float(0)? {
-                gap if gap >= 0.0 => Ok(json!(gap)),
-                _ => Err(format!("`{}` isn't a gap: type metres, 0 or more", text(0))),
-            },
             // Whether the segments make a sound path is the model file's rules to say.
             "path" => match &self.path {
                 Some(path) => path.segments().map(|path| crabsim_model::path::to_json(&path)),
                 None => Err("a path has rows of segments".to_string()),
             },
-            "direction" => Ok(json!(text(0))),
-            // Unset is only the geometric limit, which a model file says by leaving it out.
-            "min_radius" if text(0).is_empty() => Ok(Value::Null),
-            "min_radius" => match float(0)? {
-                metres if metres > 0.0 => Ok(json!(metres)),
-                _ => Err(format!("`{}` isn't a radius: type metres above 0, or leave it empty for no limit but half the width", text(0))),
-            },
-            "max_incline" => match float(0)? {
-                degrees if degrees > 0.0 && degrees < 90.0 => Ok(json!(degrees)),
-                _ => Err(format!("`{}` isn't an incline: type degrees above 0 and below 90", text(0))),
-            },
             // None of them is no values of its own at all, which a model file says by leaving it out.
             "mu_values" => {
-                let mut values = Map::new();
-                for (index, key) in ["length", "width"].into_iter().enumerate() {
-                    if !text(index).is_empty() {
-                        match float(index)? {
-                            metres if metres > 0.0 => values.insert(key.into(), json!(metres)),
-                            _ => return Err(format!("`{}` isn't a {key}: type metres above 0, or leave it empty for the MU class's", text(index))),
-                        };
-                    }
-                }
-                if !text(2).is_empty() {
-                    values.insert("booking_point".into(), json!(booking_point(text(2))?));
-                }
+                let mut values = self.named_values()?;
                 // No steps of its own takes the MU class's plan.
                 if let Some(plan) = self.plan.as_ref().filter(|plan| !plan.rows.is_empty()) {
                     values.insert("work_plan".into(), plan.value()?);
                 }
                 Ok(if values.is_empty() { Value::Null } else { Value::Object(values) })
             }
+            "main" => {
+                let chosen = self.named_values()?;
+                match chosen.len() {
+                    0 => Ok(Value::Null),
+                    1 => Ok(Value::Object(chosen)),
+                    _ => Err("give its entrance or its class, one of them".to_string()),
+                }
+            }
+            // None carried is no capacity, which a model file says by leaving it out.
+            "capacity" if self.parts.len() == 3 => {
+                if self.parts.iter().all(Part::is_empty) { Ok(Value::Null) } else { self.named_values().map(Value::Object) }
+            }
             "work_plan" => self.plan.as_ref().map_or(Ok(json!([])), PlanRows::value),
             "on_entry" | "on_exit" => self.hook.as_ref().map_or(Ok(Value::Null), HookForm::hook_value),
             // Its rows apply one at a time, never as a whole (`observer::TableRow::apply`).
-            "on_change" => Err("Each row of On change is applied on its own.".into()),
+            "on_change" => Err("Each row of on_change is applied on its own.".into()),
             "exits" => Ok(self.exits.as_ref().map_or(json!({}), ExitLists::value)),
-            // None is no detour, which a model file says by leaving it out.
-            "detour" if text(0).is_empty() => Ok(Value::Null),
-            _ => Ok(json!(text(0))),
+            // An empty text is one, unlike an empty name.
+            "description" => Ok(json!(self.parts[0].text.trim())),
+            _ => self.field(0),
         }
+    }
+
+    /// Whether the value is none at all, `null` in a change, or what is wrong with what was typed.
+    /// The same as asking `value`, without writing out a plan of thousands of steps.
+    pub fn is_none(&self) -> Result<bool, String> {
+        match (&self.plan, self.attribute.as_str()) {
+            (Some(plan), "work_plan") => plan.problem().map_or(Ok(false), Err),
+            (Some(plan), _) if !plan.rows.is_empty() => {
+                self.named_values()?;
+                plan.problem().map_or(Ok(false), Err)
+            }
+            _ => self.value().map(|value| value.is_null()),
+        }
+    }
+
+    /// Each named field that holds anything, by name.
+    fn named_values(&self) -> Result<Map<String, Value>, String> {
+        let mut values = Map::new();
+        for (place, part) in self.parts.iter().enumerate() {
+            let value = self.field(place)?;
+            if !value.is_null() {
+                values.insert(part.label.clone(), value);
+            }
+        }
+        Ok(values)
+    }
+
+    /// The value of the field at `place`, `null` for one left empty that may be, or what is wrong
+    /// with it, by what its attribute allows of its type.
+    fn field(&self, place: usize) -> Result<Value, String> {
+        let part = &self.parts[place];
+        let text = part.text.trim();
+        // A field of a group goes by its own name.
+        let name = if part.label.is_empty() { self.attribute.as_str() } else { part.label.as_str() };
+        if self.attribute == "mu_values" && text == FROM_SEQUENCE {
+            return Ok(from_sequence());
+        }
+        // No limit is -1 or the word, and a model file writes the word.
+        if name == "capacity" && (text == "-1" || text.eq_ignore_ascii_case("unlimited")) {
+            return Ok(json!("unlimited"));
+        }
+        if name == "histogram_bar_width" && text.eq_ignore_ascii_case("automatic") {
+            return Ok(Value::Null);
+        }
+        let read = match part.read() {
+            Ok(None) => return Ok(Value::Null),
+            Ok(Some(value)) => Ok(value),
+            Err(problem) => Err(problem),
+        };
+        let from = |least: f64| move |x: f64| x >= least;
+        let (fits, says): (Box<dyn Fn(f64) -> bool>, &str) = match name {
+            "capacity" => (Box::new(from(1.0)), "isn't a capacity: type a whole number from 1, or -1 for no limit"),
+            "histogram_bar_width" => (Box::new(from(1.0)), "isn't a bar width: type a whole number of MUs from 1, or leave it empty for automatic"),
+            "load_place" | "unload_place" => (Box::new(from(1.0)), "isn't a place: type its number, from 1"),
+            "starting_mus" | "limit" => (Box::new(from(0.0)), "isn't a whole number of 0 or more"),
+            "length" | "width" | "height" => (Box::new(|metres| metres > 0.0), "isn't a length: type metres above 0, or a length with its unit, such as 600 mm"),
+            "speed" => (Box::new(|speed| speed > 0.0), "isn't a speed: type metres a second above 0, or a speed with its unit, such as 30 m/min"),
+            "gap" => (Box::new(from(0.0)), "isn't a gap: type metres, 0 or more"),
+            "min_radius" => (Box::new(|metres| metres > 0.0), "isn't a radius: type metres above 0, or leave it empty for no limit but half the width"),
+            "max_incline" => (Box::new(|degrees| degrees > 0.0 && degrees < 90.0), "isn't an incline: type degrees above 0 and below 90"),
+            "booking_point" => (Box::new(|share| (0.0..=1.0).contains(&share)), "isn't a booking_point: type a percentage of the MU's length from its front, 0 at the front to 100 at the rear"),
+            _ => return read,
+        };
+        let number = |value: &Value| read_number(&part.kind, value).or_else(|| value.as_f64());
+        match read {
+            Ok(value) if number(&value).is_some_and(fits) => Ok(value),
+            _ => Err(format!("`{text}` {says}")),
+        }
+    }
+
+    /// A failure profile as a model file writes it, but for its name and stream.
+    fn failure_value(&self) -> Result<Value, String> {
+        // A distribution of times from two fields, the first at `at`.
+        let spread = |kind: RepairKind, at: usize| -> Result<Value, String> {
+            let mut fields = Map::new();
+            for place in [at, at + 1] {
+                if !self.parts[place].label.is_empty() {
+                    fields.insert(self.parts[place].label.clone(), self.field(place)?);
+                }
+            }
+            let spread = if kind == RepairKind::Constant { fields["time"].clone() } else { Value::Object(fields) };
+            Ok(json!({ kind.name(): spread }))
+        };
+        let repair = spread(self.repair.unwrap_or(RepairKind::Constant), 1)?;
+        let between = match self.between.unwrap_or(BetweenKind::Exponential) {
+            // Given whole, it takes the place of the availability.
+            BetweenKind::Given(kind) => return Ok(json!({ "repair_time": repair, "time_between_failures": spread(kind, 3)? })),
+            BetweenKind::Exponential => None,
+            BetweenKind::Constant => Some(json!("constant")),
+            BetweenKind::Erlang => Some(json!({ "erlang": { "k": self.field(3)? } })),
+        };
+        let availability = self.field(0)?;
+        match share(&availability) {
+            // 100 % available never fails, which a model file says by leaving failures out.
+            Some(1.0) => return Ok(Value::Null),
+            Some(share) if share > 0.0 && share < 1.0 => {}
+            _ => return Err("availability has to be above 0 %, and 100 for one that never fails".into()),
+        }
+        let mut value = json!({ "availability": availability, "repair_time": repair });
+        if let Some(between) = between {
+            value["time_between_failures"] = between;
+        }
+        Ok(value)
+    }
+
+    fn distribution_value(&self) -> Result<Value, String> {
+        let Some(choice) = &self.distribution else { return Ok(json!("round_robin")) };
+        let lines = choice.rules.as_ref().map(RuleRows::lines).transpose()?;
+        if lines.as_ref().is_some_and(Vec::is_empty) {
+            return Err("add a rule, or untick Rules".to_string());
+        }
+        let code = match &choice.code {
+            Some(code) if !code.is_set() => return Err("choose the function that decides, or untick Code".to_string()),
+            Some(code) => Some((code.call()?, code.asked_on_entry.clone())),
+            None => None,
+        };
+        let mut then = json!("round_robin");
+        if choice.weighted {
+            let mut weighted = Map::new();
+            weighted.insert("by".into(), json!(choice.by));
+            weighted.insert("order".into(), json!(if choice.largest { "largest" } else { "smallest" }));
+            weighted.insert("rank".into(), json!(if choice.successor { "successor" } else { "route" }));
+            let counted: Vec<&String> = choice.drains.iter().filter(|(_, ticked)| *ticked).map(|(name, _)| name).collect();
+            if !counted.is_empty() {
+                weighted.insert("drains".into(), json!(counted));
+            }
+            then = json!({ "weighted": weighted });
+        }
+        if choice.by_destination {
+            then = json!({ "by_destination": { "then": then } });
+        }
+        if let Some(lines) = lines {
+            then = if then == json!("round_robin") { json!({ "rules": lines }) } else { json!({ "rules": lines, "default": then }) };
+        }
+        if let Some((call, asked)) = code {
+            let mut fields = Map::new();
+            fields.insert("code".into(), call);
+            if then != json!("round_robin") {
+                fields.insert("default".into(), then);
+            }
+            if let Some(point) = asked {
+                fields.insert("asked_on_entry".into(), json!(point));
+            }
+            then = Value::Object(fields);
+        }
+        Ok(then)
+    }
+
+    /// Whether what waits is only unfinished, such as a rule added without its MU class yet, or a part without its entrance, so
+    /// nothing is wrong with it.
+    pub fn unfinished(&self) -> bool {
+        let mut rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref()));
+        rules.any(RuleRows::unfinished) || self.entries.as_ref().is_some_and(EntryRows::unfinished)
     }
 
     /// Takes over what was `typed` into this attribute's fields and waits to be applied, its value
     /// in the model file having stayed `value`, keeping what these fields offer to choose from.
     pub fn keep_typed(&mut self, typed: Form, value: Option<&Value>) {
         if typed.matches(value) {
-            // A path's short form that can't be read, and a name typed to add to an exit's list,
-            // are in their fields still, though nothing waits to be applied.
+            // A path's short form that can't be read is in its field still, though nothing waits to
+            // be applied.
             if let (Some(path), Some(typed)) = (self.path.as_mut(), typed.path) {
                 (path.text, path.text_problem) = (typed.text, typed.text_problem);
             }
-            if let (Some(exits), Some(typed)) = (self.exits.as_mut(), typed.exits) {
-                exits.typed = typed.typed;
+            return;
+        }
+        // An object given a class of another kind has other states to note, and a Source given
+        // another MU class other attributes to give its MUs: what they share stays.
+        if !self.parts.iter().map(|part| &part.label).eq(typed.parts.iter().map(|part| &part.label)) && self.profiles.is_none() {
+            if self.attribute == "mu_values" {
+                for old in typed.parts {
+                    if let Some(part) = self.parts.iter_mut().find(|part| part.label == old.label && part.kind == old.kind) {
+                        part.text = old.text;
+                    }
+                }
+                self.plan = typed.plan;
             }
             return;
         }
-        // An object given a class of another kind has other states to note.
-        if self.attribute == "state_notes" && !self.parts.iter().map(|part| part.label).eq(typed.parts.iter().map(|part| part.label)) {
-            return;
-        }
         let fresh = std::mem::replace(self, typed);
+        self.read = fresh.read;
+        self.label = fresh.label;
         self.choices = fresh.choices;
-        self.choice_labels = fresh.choice_labels;
+        self.mu_classes = fresh.mu_classes;
+        for (part, fresh) in self.parts.iter_mut().zip(fresh.parts) {
+            (part.offers, part.empty) = (fresh.offers, fresh.empty);
+        }
+        if let (Some(entries), Some(fresh)) = (self.entries.as_mut(), fresh.entries) {
+            entries.offer(fresh);
+        }
         if let (Some(hook), Some(fresh)) = (self.hook.as_mut(), &fresh.hook) {
             hook.declare(&fresh.functions, &fresh.objects);
         }
@@ -1465,6 +1511,8 @@ impl Form {
             }
             choice.functions = fresh.functions;
             choice.objects = fresh.objects;
+            choice.successors = fresh.successors;
+            choice.mu_classes = fresh.mu_classes;
             // The Drains to tick are the model's now, each ticked as it was.
             let ticked = std::mem::take(&mut choice.drains);
             choice.drains = fresh.drains;
@@ -1482,23 +1530,40 @@ impl Form {
     /// be read.
     pub fn typed_words(&self) -> String {
         match self.value() {
-            Ok(value) => summary(&value),
+            Ok(value) => crate::groups::value_words(&self.attribute, &value),
             Err(_) => {
-                let rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref()));
-                let parts = self.parts.iter().map(|part| &part.text);
-                rules.chain(parts).flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", ")
+                let rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref())).filter_map(|rules| {
+                    let mut rules = rules.clone();
+                    if rules.text.is_none() {
+                        rules.as_text();
+                    }
+                    rules.text
+                });
+                let entries = self.entries.iter().flat_map(EntryRows::texts).flatten();
+                let typed: Vec<String> = rules.chain(self.parts.iter().map(|part| part.text.clone())).chain(entries).collect();
+                typed.iter().flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", ")
             }
+        }
+    }
+
+    /// Works out once what `matches` and `is_none` ask of a plan of thousands of steps, so asking
+    /// every frame costs nothing. `value` is the one the fields were read from.
+    pub fn look(&mut self, value: Option<&Value>) {
+        let plan = match self.attribute.as_str() {
+            "work_plan" => value,
+            _ => value.and_then(|values| values.get("work_plan")),
+        };
+        if let Some(rows) = self.plan.as_mut() {
+            rows.look(plan);
         }
     }
 
     /// Whether the fields hold what `value` would give, so nothing waits to be applied.
     pub fn matches(&self, value: Option<&Value>) -> bool {
+        let value = value.filter(|value| !value.is_null());
         // A path matches by its rows: the short form typed and not read yet changes nothing.
         if let Some(path) = &self.path {
-            return Some(&path.rows) == Form::new(&self.attribute, value).path.as_ref().map(|path| &path.rows);
-        }
-        if self.attribute == "state_notes" {
-            return *self == Form::state_notes(&self.states(), value);
+            return path.rows == PathRows::from_value(value).rows;
         }
         if self.attribute == "distribution" {
             // Round robin set nowhere is round robin all the same.
@@ -1542,14 +1607,34 @@ impl Form {
             let given = Form::new("failures", value);
             return self.value().ok() == given.value().ok() && self.value().is_ok();
         }
-        // The names offered aren't part of the value.
-        *self == Form { choices: self.choices.clone(), choice_labels: self.choice_labels.clone(), ..Form::new(&self.attribute, value) }
+        if self.attribute == "work_plan" {
+            return self.plan.as_ref().is_none_or(|plan| plan.is(value));
+        }
+        let plan = |value: Option<&Value>| self.plan.as_ref().is_none_or(|rows| rows.is(value.and_then(|values| values.get("work_plan"))));
+        if self.texts() == self.read {
+            return plan(value);
+        }
+        // Typed another way, such as `600 mm` for the 0.6 a field showed, it is the same value.
+        let same = |typed: Option<Value>, value: Option<&Value>| typed.map(loosely) == Some(value.cloned().map_or(Value::Null, loosely));
+        if self.plan.is_some() {
+            let values = value.and_then(Value::as_object).cloned().map(|mut values| {
+                values.remove("work_plan");
+                Value::Object(values)
+            });
+            return plan(value) && same(self.named_values().ok().map(Value::Object), Some(&values.unwrap_or_else(|| json!({}))));
+        }
+        same(self.value().ok(), value)
     }
 }
 
+/// A Source's own value of an MU attribute, which it may count instead of giving one.
+fn own_value(part: Part, value: Option<&Value>) -> Part {
+    if value == Some(&from_sequence()) { Part { text: FROM_SEQUENCE.to_string(), ..part } } else { part }
+}
+
 /// A hook function a code module in the models folder declares (spec issue 156, PR 4b), as
-/// `get_code` gives it: `<module>.<function>`, and its parameters, each a name and a type (`int`,
-/// `float`, `bool`, `time`, `object` or `text`).
+/// `get_code` gives it: `<module>.<function>`, and its parameters, each a name and a type (`Int`,
+/// `Float`, `Bool`, `Time`, `Object` or `String`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CodeFunction {
     pub function: String,
@@ -1598,6 +1683,13 @@ pub struct HookParameter {
     pub given: Option<Value>,
 }
 
+impl HookParameter {
+    /// Its type, if the function declares it.
+    pub fn kind(&self) -> Option<Type> {
+        Type::read(&self.ty, &|_| None)
+    }
+}
+
 /// The fields of a call of code (ADR 0029): the function, chosen from the modules' functions, a
 /// field per parameter it declares, and for a hook on entry or exit its trigger points, for a
 /// distribution the moment it is asked.
@@ -1614,15 +1706,15 @@ pub struct HookForm {
     pub asked_on_entry: Option<String>,
     /// The functions the models folder's modules declare, which the function is chosen from.
     pub functions: Vec<CodeFunction>,
-    /// The model's instances, which a parameter of type object names.
-    pub objects: Vec<String>,
+    /// The model's instances, which a parameter of type Object names.
+    pub objects: Entries,
     /// Whether none can be chosen, taking the code off: a hook's or an observer's, never a
     /// distribution's, whose Code tick does that.
     pub optional: bool,
 }
 
-/// Trigger points as a model file names them, with their labels.
-pub const TRIGGER_POINTS: [(&str, &str); 3] = [("front", "Front"), ("booking_point", "Booking point"), ("rear", "Rear")];
+/// Trigger points as a model file names them.
+pub const TRIGGER_POINTS: [&str; 3] = ["front", "booking_point", "rear"];
 
 /// A parameter's value from a file as its field shows it.
 fn parameter_text(value: &Value) -> String {
@@ -1653,14 +1745,14 @@ impl HookForm {
             .flatten()
             .map(|(name, value)| HookParameter { name: name.clone(), ty: String::new(), text: parameter_text(value), given: Some(value.clone()) })
             .collect();
-        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Vec::new(), optional: at.is_some() }
+        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Entries::default(), optional: at.is_some() }
     }
 
     /// The fields of a hook on entry or exit, `{"code": {…}, "at": [...]}`, or of none.
     pub fn hook(value: Option<&Value>) -> HookForm {
         let points: Option<Vec<&str>> = value.and_then(|value| value.get("at")).and_then(Value::as_array).map(|points| points.iter().filter_map(Value::as_str).collect());
         let at = match points {
-            Some(points) => TRIGGER_POINTS.map(|(name, _)| points.contains(&name)),
+            Some(points) => TRIGGER_POINTS.map(|name| points.contains(&name)),
             None => [false, true, false],
         };
         HookForm::of_call(value.and_then(|value| value.get("code")), Some(at))
@@ -1682,9 +1774,9 @@ impl HookForm {
     /// Gives the functions to choose from, typing the parameters the chosen one declares: a field
     /// for each, in its order, filled from what the file gave, and after them any the file gives
     /// that it doesn't declare, kept so nothing is dropped silently.
-    pub fn declare(&mut self, functions: &[CodeFunction], objects: &[String]) {
+    pub fn declare(&mut self, functions: &[CodeFunction], objects: &Entries) {
         self.functions = functions.to_vec();
-        self.objects = objects.to_vec();
+        self.objects = objects.clone();
         let function = self.function.clone();
         self.choose(&function);
     }
@@ -1723,22 +1815,21 @@ impl HookForm {
         for parameter in &self.parameters {
             let text = parameter.text.trim();
             let name = &parameter.name;
-            let value = match parameter.ty.as_str() {
-                _ if text.is_empty() => return Err(format!("give `{name}` a value")),
-                "int" => text.parse::<i64>().map(|n| json!(n)).map_err(|_| format!("`{name}` takes a whole number, not `{text}`"))?,
-                "float" => text.parse::<f64>().ok().filter(|x| x.is_finite()).map(|x| json!(x)).ok_or_else(|| format!("`{name}` takes a number, not `{text}`"))?,
-                "bool" => match text {
-                    "true" | "yes" => json!(true),
-                    "false" | "no" => json!(false),
-                    _ => return Err(format!("`{name}` takes true or false, not `{text}`")),
-                },
-                "time" => parse_time(text).map(|_| json!(text)).ok_or_else(|| format!("`{name}` takes a time, such as 45s, 2min or 1:30, not `{text}`"))?,
-                "object" | "text" => json!(text),
+            if text.is_empty() {
+                return Err(format!("give `{name}` a value"));
+            }
+            let takes = match parameter.kind() {
+                Some(Type::Int) => "a whole number",
+                Some(Type::Float) => "a number",
+                Some(Type::Bool) => "true or false",
+                Some(Type::Time) => "a time, such as 45s, 2min or 1:30",
+                _ => "text",
+            };
+            let value = match (parameter.kind(), &parameter.given) {
+                (Some(kind), _) => value_types::read(&kind, text).map_err(|_| format!("`{name}` takes {takes}, not `{text}`"))?,
                 // Not declared: as the file gave it while left as shown, else read as it looks.
-                _ => match &parameter.given {
-                    Some(given) if parameter_text(given) == parameter.text => given.clone(),
-                    _ => serde_json::from_str::<Value>(text).ok().filter(|value| !value.is_object() && !value.is_array()).unwrap_or_else(|| json!(text)),
-                },
+                (None, Some(given)) if parameter_text(given) == parameter.text => given.clone(),
+                (None, _) => serde_json::from_str::<Value>(text).ok().filter(|value| !value.is_object() && !value.is_array()).unwrap_or_else(|| json!(text)),
             };
             with.insert(name.clone(), value);
         }
@@ -1763,7 +1854,7 @@ impl HookForm {
             return Err("tick at least one trigger point".to_string());
         }
         if at != [false, true, false] {
-            let points: Vec<&str> = TRIGGER_POINTS.iter().zip(at).filter(|(_, ticked)| *ticked).map(|((name, _), _)| *name).collect();
+            let points: Vec<&str> = TRIGGER_POINTS.iter().zip(at).filter(|(_, ticked)| *ticked).map(|(name, _)| *name).collect();
             hook.insert("at".into(), json!(points));
         }
         Ok(Value::Object(hook))

@@ -220,8 +220,7 @@ fn classes_of_one_name_show_as_much_as_tells_them_apart() {
     assert_eq!(names_apart(model, &["Welding/Robot", "robots/Cells/Robot"]), vec!["Robot (this model)", "Robot (robots)"]);
     // The Source's menu of MU classes says them the same way.
     let names = workspace.names();
-    let pallet = names.mu_classes.iter().position(|class| class == "conveyors/Pallet").unwrap();
-    assert_eq!(names.mu_class_labels[pallet], "Pallet");
+    assert_eq!(crabsim_ui::pick::shown_as(&names.mu_classes, "conveyors/Pallet"), "Pallet");
 }
 
 #[test]

@@ -358,9 +358,15 @@ impl Chat {
 
     /// Writes `line` into the log, after the local time as a comment, to the millisecond with its
     /// offset, when a second or more has passed since the last time noted (spec issue 174, PR 6):
-    /// a recording replays as it did, and a trial's log says when each thing happened.
+    /// a recording replays as it did, and a trial's log says when each thing happened. The
+    /// environment values of MCP servers never go into it (`Conversation::without_values`).
     fn log(&mut self, line: String) {
         let Some(log) = self.log.as_mut() else { return };
+        // `-> `, `<- ` or `stderr: ` before what was said.
+        let line = match line.split_once(' ') {
+            Some((from, said)) => format!("{from} {}", self.conversation.without_values(said)),
+            None => line,
+        };
         if self.stamped.is_none_or(|stamped| stamped.elapsed() >= STAMP_EVERY) {
             self.stamped = Some(Instant::now());
             let _ = writeln!(log, "# {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"));
@@ -491,6 +497,12 @@ impl Chat {
         let opened = self.conversation.new_conversation();
         self.flush();
         opened
+    }
+
+    /// The MCP servers beside crabsim's as they are now, for the next conversation
+    /// (`Conversation::set_other_servers`).
+    pub fn set_other_servers(&mut self, servers: Vec<crabsim_catalogue::McpServer>) {
+        self.conversation.set_other_servers(servers);
     }
 
     /// Asks the agent for its own breakdown of its context (`Conversation::ask_breakdown`).

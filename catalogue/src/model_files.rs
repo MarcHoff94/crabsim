@@ -31,6 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::code_files::entries());
     entries.extend(crate::libraries::entries());
     entries.extend(crate::switches::entries());
+    entries.extend(crate::mcp_servers::entries());
     entries.extend(crate::crablib::entries());
     entries.extend(crate::bottleneck::entries());
     entries.extend(crate::results::entries());

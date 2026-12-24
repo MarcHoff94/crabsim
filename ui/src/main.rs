@@ -13,6 +13,7 @@
 //! Drag with any mouse button to pan, and use the wheel to zoom. Before Init or after Reset, a
 //! left drag on an object moves it, saved to the model file when let go.
 
+mod expectation_rows;
 mod must_do;
 mod pick_field;
 
@@ -11620,18 +11621,22 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::FoldContext => ui.chat.fold_context(),
         ChatAsk::Fold => ui.chat.fold(),
         ChatAsk::OpenEarlier(id) => {
-            // Refused only while the agent works, which the list shows.
-            if ui.workspace.chat_mut().is_some_and(|chat| chat.open_earlier(&id).is_ok()) {
+            // While the agent works the list offers none, so what is refused here has a reason to say.
+            match ui.workspace.open_earlier(&id) {
+                Ok(()) => {
+                    ui.chat.chose_conversation();
+                    ui.chat.want_keyboard();
+                }
+                Err(why) => ui.build_error = Some(why),
+            }
+        }
+        ChatAsk::NewConversation => match ui.workspace.new_conversation() {
+            Ok(()) => {
                 ui.chat.chose_conversation();
                 ui.chat.want_keyboard();
             }
-        }
-        ChatAsk::NewConversation => {
-            if ui.workspace.chat_mut().is_some_and(|chat| chat.new_conversation().is_ok()) {
-                ui.chat.chose_conversation();
-                ui.chat.want_keyboard();
-            }
-        }
+            Err(why) => ui.build_error = Some(why),
+        },
         ChatAsk::MoreConversations => {
             let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
             ui.chat.listed = shown + crabsim_ui::chat::LISTED;
@@ -15243,7 +15248,7 @@ pub(crate) mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
         workspace.chat_mut().unwrap().list_more();
         until(&mut workspace, &|conversation| conversation.earlier().len() == 3);
-        workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+        workspace.open_earlier("sess-2").unwrap();
         panel.chose_conversation();
         until(&mut workspace, &|conversation| !conversation.loading());
         let drawn = frame(&workspace, &mut panel);
@@ -15480,12 +15485,18 @@ pub(crate) mod tests {
         let mut text = String::new();
         // The last one tall enough to draw all of it.
         for size in [egui::vec2(420.0, 600.0), egui::vec2(640.0, 900.0), egui::vec2(1200.0, 1000.0), egui::vec2(420.0, 4000.0), egui::vec2(1200.0, 3000.0)] {
-            for _ in 0..3 {
+            for settling in [true, true, true, false, false] {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                // Without the keyboard in it a field's list closes, which lies over what is under it.
+                if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                    ctx.memory_mut(|memory| memory.surrender_focus(id));
+                }
                 let output = ctx.run_ui(input, |root| {
                     status_frame(root, &status, &model, &mut state);
                 });
-                problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
+                if !settling {
+                    problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
+                }
                 text = drawn_text(&output);
             }
         }
@@ -15496,6 +15507,10 @@ pub(crate) mod tests {
         assert!(text.contains("Run it 40 times") && text.contains("Use the selected object"), "{text}");
         assert!(text.contains("1 station, 8s in the model"), "beside its row: {text}");
         assert!(text.contains("New scenario \"A bad month\"") && text.contains("judged once you accept the scenario"), "{text}");
+        for words in ["Object or class", "Figure", "Expected", "Found", "at least 70%", "working_share", "at most 5%", "at least 300/h", "Edit as text"] {
+            assert!(text.contains(words), "a table of expectations and the fields of one ({words}): {text}");
+        }
+        assert!(!text.contains("since start"), "no line that has fields is shown as its text: {text}");
         assert!(!text.contains('`'), "backticks are drawn as code: {text}");
         assert!(text.contains("Nothing more to say until its scenario has run"), "a line unfolded: {text}");
         let missing: Vec<char> = ['\u{1f58a}', '\u{d7}', '\u{2026}', '\u{b7}', '\u{b1}']
@@ -15503,6 +15518,38 @@ pub(crate) mod tests {
             .filter(|&glyph| !ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), glyph)))
             .collect();
         assert!(missing.is_empty(), "the font lacks {missing:?}");
+    }
+
+    /// The pencil turns a row into its fields, which write its line; Edit as text shows the line
+    /// itself, and one without fields can't go back to them.
+    #[test]
+    fn a_row_turns_into_its_fields_and_into_its_text() {
+        let ctx = styled();
+        let status = Ok(waiting_status());
+        let model = waiting_model();
+        let mut state = StatusTab::new();
+        let frame = |state: &mut StatusTab| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 3000.0))), ..Default::default() };
+            drawn_text(&ctx.run_ui(input, |root| drop(status_frame(root, &status, &model, state))))
+        };
+        let line = status.as_ref().unwrap().expectations.iter().find(|line| line.id == "mine").unwrap().clone();
+        state.edit_line(&line, "With breakdowns");
+        frame(&mut state);
+        let edit = state.lines.get_mut("mine").unwrap();
+        let fields = edit.fields.as_mut().expect("the line in fields");
+        assert_eq!((fields.subject.as_str(), fields.value.as_str()), ("Press", "5"));
+        fields.value = "7".to_string();
+        let text = frame(&mut state);
+        assert!(text.contains("at most") && text.contains("over the whole run"), "{text}");
+        assert_eq!(state.lines["mine"].text, "Press.blocked_share since start <= 7%", "the fields write the line");
+        // A value of the wrong type is said under them.
+        state.lines.get_mut("mine").unwrap().fields.as_mut().unwrap().value = "seven".to_string();
+        assert!(frame(&mut state).contains("A share is written as a percentage"));
+        let edit = state.lines.get_mut("mine").unwrap();
+        (edit.fields, edit.text) = (None, "Press.entering_mu.class = MU".to_string());
+        let text = frame(&mut state);
+        assert!(text.contains("Edit in fields") && text.contains("Press.entering_mu.class = MU"), "{text}");
+        assert_eq!(state.lines["mine"].text, "Press.entering_mu.class = MU", "and it stays as typed");
     }
 
     /// Measures what an object window and an MU class's window cost: made when it opens, and drawn

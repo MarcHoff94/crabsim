@@ -1,0 +1,16 @@
+# A turn with an MCP server the user switched on in Settings (spec issue 417): one of its tools the
+# user allows, whose answer says the server's key, and one agents don't get, refused by crabsim.
+-> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.113.0"},"authMethods":[]}}
+-> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*","_meta":{"claudeCode":{"options":{"disallowedTools":["mcp__layout-reader__measure_layout","mcp__layout-reader__write_layout"]}}}}}
+<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}
+-> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"*"},{"type":"text","text":"Read hall.dxf"}]}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"mcp__layout-reader__read_layout","kind":"other","status":"pending","rawInput":{"file":"hall.dxf"},"_meta":{"claudeCode":{"toolName":"mcp__layout-reader__read_layout"}}}}}
+<- {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"mcp__layout-reader__read_layout","rawInput":{"file":"hall.dxf"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"read hall.dxf with the key LAYOUT-KEY-HERE"}}]}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t2","title":"mcp__layout-reader__write_layout","kind":"other","status":"pending","rawInput":{"file":"hall.dxf"},"_meta":{"claudeCode":{"toolName":"mcp__layout-reader__write_layout"}}}}}
+<- {"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2","title":"mcp__layout-reader__write_layout","rawInput":{"file":"hall.dxf"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+-> {"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"reject"}}}
+<- {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The hall is 40 m long."}}}}
+<- {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

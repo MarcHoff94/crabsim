@@ -18,5 +18,6 @@ through `authenticate`. `copilot-login.acp` has GitHub Copilot 1.0.117's answer 
 refused session written by hand, since it was logged in. `earlier.acp` and `resumed.acp`, for PR 5, were written by hand from
 `@agentclientprotocol/claude-agent-acp` 0.115.0's source in npm: its sessions listed, loaded with
 their history replayed, or resumed. `skipped.acp`, `run-progress.acp` and `breakdown.acp`, for PR 6, were written by
-hand; `breakdown.acp`'s answer to `/context` is a guess at its form. Since PR 6, `--chat-log` notes the
+hand; `breakdown.acp`'s answer to `/context` is a guess at its form. `mcp-server.acp`, for spec issue 417,
+was written by hand too: its test puts a server's key where it says `LAYOUT-KEY-HERE`. Since PR 6, `--chat-log` notes the
 local time as a `#` line, which replaying skips.

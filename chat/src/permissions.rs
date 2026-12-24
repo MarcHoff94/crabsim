@@ -5,6 +5,7 @@
 //! for them into the models folder. The agent's own tools are the agent's: their prompts come
 //! through as it words them, with all their options.
 
+use crabsim_catalogue::McpServer;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -72,18 +73,31 @@ pub fn whose(call: &Value, operations: &Operations) -> Whose {
     Whose::Agent
 }
 
-/// Why `call` is refused when it is a tool of one of the profile's other MCP servers `servers` that
-/// the profile doesn't list for it; none for every other call. A server without a list of tools
-/// gives all of them.
-pub fn outside_profile(call: &Value, servers: &[crabsim_catalogue::McpServer]) -> Option<String> {
+/// `name` of a server or tool as Claude Code writes it in a tool's name: every character but
+/// letters, digits, `-` and `_` as `_`.
+fn as_called(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// The tools `server` is known to have that agents don't get, as Claude Code names them.
+pub fn left_out(server: &McpServer) -> Vec<String> {
+    let Some(tools) = &server.tools else { return Vec::new() };
+    server.known.iter().filter(|known| !tools.contains(known)).map(|known| format!("mcp__{}__{}", as_called(&server.name), as_called(known))).collect()
+}
+
+/// Why `call` is refused when it is a tool of one of the other MCP servers `servers` that agents
+/// don't get, by the agent's profile or in Settings; none for every other call. A server without a
+/// list of tools gives all of them.
+pub fn outside_profile(call: &Value, servers: &[McpServer]) -> Option<String> {
     for server in servers {
         let Some(tools) = &server.tools else { continue };
         for name in names(call) {
-            for prefix in [format!("mcp__{}__", server.name), format!("{}: ", server.name), format!("{} - ", server.name)] {
+            for prefix in [format!("mcp__{}__", as_called(&server.name)), format!("{}: ", server.name), format!("{} - ", server.name)] {
                 let Some(rest) = name.strip_prefix(&prefix) else { continue };
                 let tool = rest.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or_default();
-                if !tools.iter().any(|listed| listed == tool) {
-                    return Some(format!("crabsim refused {tool}: the agent's profile gives it only {} of the MCP server {}", tools.join(", "), server.name));
+                if !tools.iter().any(|listed| as_called(listed) == as_called(tool)) {
+                    let given = if tools.is_empty() { "none of its tools".to_string() } else { format!("only {}", tools.join(", ")) };
+                    return Some(format!("crabsim refused {tool}: of the MCP server {}, the agent gets {given}", server.name));
                 }
             }
         }

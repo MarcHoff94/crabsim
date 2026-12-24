@@ -34,6 +34,10 @@ pub enum Ask {
 const LAYERS_HEIGHT: f32 = 260.0;
 const MANY_LAYERS: usize = 14;
 
+/// The room beside the strength's slider for its value, with the gap between them. With less, the
+/// row is wider than the panel, which then grows a little every frame.
+const STRENGTH_WIDTH: f32 = 78.0;
+
 /// How tall the list of layouts gets before it scrolls.
 const LIST_HEIGHT: f32 = 160.0;
 
@@ -306,7 +310,7 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
     egui::CollapsingHeader::new("Where it lies under the model").id_salt("in the model").show(panel, |section| {
         let mut save = false;
         let (mut x, mut y, mut turn) = (use_.position.x, use_.position.y, use_.rotation_degrees);
-        section.horizontal(|row| {
+        section.horizontal_wrapped(|row| {
             row.label("Its zero at");
             save |= metres(row, &mut x, "x ");
             save |= metres(row, &mut y, "y ");
@@ -400,7 +404,7 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
     section.horizontal(|row| {
         row.label("Strength");
         let mut strength = drawing.strength * 100.0;
-        row.spacing_mut().slider_width = (row.available_width() - 60.0).clamp(60.0, 180.0);
+        row.spacing_mut().slider_width = (row.available_width() - STRENGTH_WIDTH).clamp(40.0, 180.0);
         let slider = egui::Slider::new(&mut strength, 5.0..=100.0).step_by(5.0).custom_formatter(|value, _| format!("{}", (value * 10.0).round() / 10.0)).suffix("%").update_while_editing(false);
         let response = row.add(slider).on_hover_text("How strongly it shows: less lets the model stand out.");
         if response.changed() {
@@ -514,6 +518,8 @@ fn drawing_place(place: &mut egui::Ui, layouts: &mut Layouts, drawing: &Drawing,
                 save |= menu.selectable_value(&mut set.unit, Some(unit), unit.name()).changed();
             }
         });
+    });
+    place.horizontal(|row| {
         row.label("Scale");
         let mut typed = match &layouts.scale_typed {
             Some((file, typed)) if *file == drawing.file => typed.clone(),
@@ -537,7 +543,7 @@ fn drawing_place(place: &mut egui::Ui, layouts: &mut Layouts, drawing: &Drawing,
     {
         prose_in(place, "Write the scale such as 1:100.", c32(pal().problem));
     }
-    place.horizontal(|row| {
+    place.horizontal_wrapped(|row| {
         row.label("At");
         save |= metres(row, &mut set.position.x, "x ");
         save |= metres(row, &mut set.position.y, "y ");
@@ -792,4 +798,61 @@ fn ask_unit(modal: &mut egui::Ui, layouts: &mut Layouts) -> bool {
         close = row.button("Cancel").clicked();
     });
     close
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crabsim_catalogue::{Catalogue, Settings, Source};
+
+    /// A row wider than the left panel makes it grow every frame: it went from 316 to 386 points
+    /// on its own while the strength's value was wider than the room kept for it.
+    #[test]
+    fn a_drawings_section_stays_within_the_left_panel() {
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-layout-width-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("layouts/drawings")).unwrap();
+        let there = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files");
+        let files = ["hall_r2018.dxf", "site_plan_without_unit.dxf"];
+        for file in files {
+            std::fs::copy(there.join(file), folder.join("layouts/drawings").join(file)).unwrap();
+        }
+        let layout = r#"{ "layout_version": 1, "drawings": [
+            { "file": "hall_r2018.dxf", "position": { "x": -119.819, "y": 115.855 } },
+            { "file": "site_plan_without_unit.dxf", "base_point": { "x": 3456789012.5, "y": 5512345678.25 } }
+        ] }"#;
+        std::fs::write(folder.join("layouts/hall.json"), layout).unwrap();
+        let mut settings = Settings::new(folder.clone(), Source::Cli);
+        settings.home = Some(folder.join("home"));
+        let catalogue = Catalogue::open(settings).unwrap();
+        let mut layouts = Layouts::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while files.iter().any(|file| !matches!(layouts.standing(file), Some(Standing::Ready(_)))) {
+            assert!(std::time::Instant::now() < deadline, "the drawings are read");
+            layouts.stand(Some(&folder), Some(&LayoutUse::new("hall".to_string())));
+            while let Some(next) = layouts.next(true) {
+                layouts.came(crabsim_ui::layouts::read(&catalogue, &next));
+            }
+            layouts.read_drawings(None);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let ctx = egui::Context::default();
+        crate::style_context(&ctx, crabsim_ui::theme::Theme::Dark);
+        // The panel at its least, less its margins, and as it opens.
+        for width in [176.0, 260.0] {
+            for file in files {
+                let mut took = 0.0;
+                for _ in 0..3 {
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1200.0));
+                    drop(ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                        root.set_max_width(width);
+                        root.push_id((file, width as i32), |section| drawing_section(section, &mut layouts, file));
+                        took = root.min_rect().width();
+                    }));
+                }
+                assert!(took <= width + 0.5, "{file} takes {took} of {width}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

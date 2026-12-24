@@ -30,7 +30,7 @@ We decided it with the owner on 2026-12-09, in the design round on crabsim's pro
 
 ## Amended on 2026-12-24, in the design round on layouts (ADR 0046)
 
-The user adds other MCP servers for agents on a page in Settings, rather than only by writing a profile by hand: a server's name and command, which of its tools agents get, and a switch. It started from servers that read layout files, and works for any.
+The user adds other MCP servers for agents on a page in Settings, rather than only by writing a profile by hand: a server's name and command, which of its tools agents get, and a switch. It started from servers that read layout files, and works for any. Specified in [spec issue 417](https://github.com/MarcHoff94/crabsim/issues/417).
 
 - **Only the user adds, changes or switches on a server,** never an agent, since it is a program running on the user's PC.
 - **Kept in crabsim's home,** for every models folder, so a password or key in its settings never lies in a folder that is shared.

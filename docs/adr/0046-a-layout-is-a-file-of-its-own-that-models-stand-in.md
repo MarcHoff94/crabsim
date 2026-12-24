@@ -2,7 +2,7 @@
 
 A **layout** is a file in the models folder that says where a line has to fit: CAD drawings to look at, and the **hall** crabsim checks against, which is an outline, pillars and areas kept clear. A model names the layout it stands in, and several models can share one. An object on a pillar gets a warning, a user can agree **layout rules** with an agent, such as "no curves", and an agent can look at a picture of what it built. A simulation run never reads any of it.
 
-We decided it with the owner on 2026-12-24, in a grilling session of four rounds (23 questions). It takes up issues 241, 243 and 238.
+We decided it with the owner on 2026-12-24, in a grilling session of four rounds (23 questions), and specified it in [spec issue 416](https://github.com/MarcHoff94/crabsim/issues/416). It takes up issues 241, 243 and 238.
 
 What we knew before deciding:
 

@@ -1,4 +1,4 @@
-shortest way: 39
+shortest way: 43
 
 # About 35.6 parts an hour, and the polisher works 40% of the time
 
@@ -23,12 +23,13 @@ Worked out with the command line on 2026-12-23 over 30 days: 35.6 an hour, polis
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-23: open the model (1), Libraries (1), a Station dragged onto the canvas (1), its two connections dragged (2), the Mill's window made large (2), its two routing rules (7), its failure profile with 90% and 10 minutes (9), close it (1), the new Station's window with 2 minutes (8), Go to 30d behind the clock (5), the Results tab and down to the shares of time (2).
+Counted by doing it, on 2026-12-24: open the model (1), Libraries (1), a Station dragged onto the canvas (1), its two connections dragged (2), the Mill's window made large (2), its failure profile with 90% and 10 minutes (9), its routing by part, Cover to Packing and Housing to the new Station, each picked from a list (11), close it (1), the new Station's window with 2 minutes (8), Go to 30d behind the clock (5), the Results tab and down to the shares of time (2). It shows a `throughput_per_hour` of 35.6 ± 0.4 and a `working_share` of 40.0%.
 
 ## Seen in earlier rounds
 
-Fixed on 2026-12-23, so a user who meets one of these again has found something new:
+Fixed since, so a user who meets one of these again has found something new:
 
 - Apply went away when a field was left, and a click aimed at it could save a second failure profile (issue 389, PR 393). Done again on master 93dd961: Apply stays, greyed out, and one profile is saved.
 - A failure profile not yet applied was lost when the routing was applied (issue 390, PR 393).
 - Why a rule was refused stood out of sight below Apply (issue 394, PR 396).
+- Which part goes where had to be typed as a rule, where the user of 2026-12-23 gave up. Rules under `distribution` offers a list of parts and one of objects now (PR 414). Typing the two rules instead, under Edit as text, is still possible.

@@ -43,6 +43,8 @@ pub(crate) struct Broken {
     /// drawing and place, that weren't text.
     pub drawing_files: HashSet<usize>,
     pub layers: HashSet<(usize, usize)>,
+    /// What of a layout's hall couldn't be read, by its pointer.
+    pub hall: HashSet<String>,
     /// Enums, by name, whose words couldn't all be read.
     pub enums: HashSet<String>,
     /// How the stages of a file older than scenarios (ADR 0043) are checked, until they become
@@ -183,6 +185,10 @@ struct Reader {
 
 /// Why a file with scenarios has no `stages`, `stage` or check settings on a line.
 const NO_STAGE: &str = "since format version 4: a line names in `scenarios` those it counts in, and a scenario holds the length, warm-up and number of runs";
+
+/// How pillars and an area kept clear are written.
+const PILLARS_SAY: &str = "{\"size\": [0.5, 0.5], \"every\": [12, 12], \"from\": [12, 12], \"to\": [60, 36]} or {\"size\": [0.5, 0.5], \"at\": [30, 18]}";
+const KEEP_CLEAR_SAY: &str = "{\"name\": \"Aisle\", \"area\": [[0, 30], [72, 30], [72, 34], [0, 34]]}";
 
 impl Reader {
     fn problem(&mut self, pointer: String, name: Option<&str>, message: impl Into<String>) {
@@ -386,7 +392,132 @@ impl Reader {
                 Vec::new()
             }
         };
-        crate::Layout { schema, description, drawings }
+        let hall = fields.get("hall").map(|value| self.hall(value)).unwrap_or_default();
+        crate::Layout { schema, description, drawings, hall }
+    }
+
+    /// A layout's hall. What of it can't be read goes into `broken.hall`, and a list keeps a place
+    /// for each of its entries.
+    fn hall(&mut self, value: &Value) -> crate::Hall {
+        let mut hall = crate::Hall::default();
+        let Some(fields) = self.object(value, "/hall", None, "a layout's hall", &HALL) else { return hall };
+        if let Some(value) = fields.get("outline") {
+            hall.outline = self.corners(value, "/hall/outline", None, "`outline`");
+        }
+        hall.wall_height = self.hall_length(fields, "wall_height", "/hall", None);
+        hall.clearance = self.hall_length(fields, "clearance", "/hall", None).unwrap_or(0.0);
+        match fields.get("pillars") {
+            None => {}
+            Some(Value::Array(pillars)) => hall.pillars = pillars.iter().enumerate().map(|(index, value)| self.pillars(value, &format!("/hall/pillars/{index}"))).collect(),
+            Some(_) => self.problem("/hall/pillars".into(), None, format!("`pillars` should be a list, such as [{PILLARS_SAY}]")),
+        }
+        match fields.get("keep_clear") {
+            None => {}
+            Some(Value::Array(areas)) => hall.keep_clear = areas.iter().enumerate().map(|(index, value)| self.keep_clear(value, &format!("/hall/keep_clear/{index}"))).collect(),
+            Some(_) => self.problem("/hall/keep_clear".into(), None, format!("`keep_clear` should be a list, such as [{KEEP_CLEAR_SAY}]")),
+        }
+        hall
+    }
+
+    /// Pillars of one size: one of them, or a grid.
+    fn pillars(&mut self, value: &Value, pointer: &str) -> crate::hall::Pillars {
+        use crate::hall::{PillarPlace, Pillars};
+        let read = (|| {
+            let fields = self.object(value, pointer, None, "pillars", &PILLARS)?;
+            let size = match fields.get("size") {
+                None => {
+                    self.problem(pointer.to_owned(), None, "`size` is missing: how thick a pillar is along x and y in metres, such as [0.5, 0.5]. Ask for it, or write in the layout's `description` what is assumed");
+                    None
+                }
+                Some(value) => self.pair(value, &format!("{pointer}/size"), None, "a pillar's size", "[0.5, 0.5]"),
+            };
+            let grid: Vec<&str> = ["every", "from", "to"].into_iter().filter(|key| fields.contains_key(*key)).collect();
+            let place = match (fields.get("at"), grid.len()) {
+                (Some(value), 0) => self.pair(value, &format!("{pointer}/at"), None, "a pillar's place", "[12, 24]").map(PillarPlace::At),
+                (None, 3) => {
+                    let mut read = |key: &str, what: &str| self.pair(&fields[key], &format!("{pointer}/{key}"), None, what, "[12, 12]");
+                    let (every, from, to) = (read("every", "the distance between pillars"), read("from", "the first pillar's place"), read("to", "the last pillar's place"));
+                    every.zip(from).zip(to).map(|((every, from), to)| PillarPlace::Grid { every, from, to })
+                }
+                _ => {
+                    self.problem(pointer.to_owned(), None, format!("one pillar has its place in `at`, and a grid has `every`, `from` and `to`, such as {PILLARS_SAY}"));
+                    None
+                }
+            };
+            let height = self.hall_length(fields, "height", pointer, None);
+            Some(Pillars { size: size?, place: place?, height })
+        })();
+        read.unwrap_or_else(|| {
+            self.broken.hall.insert(pointer.to_owned());
+            Pillars { size: Default::default(), place: PillarPlace::At(Default::default()), height: None }
+        })
+    }
+
+    fn keep_clear(&mut self, value: &Value, pointer: &str) -> crate::hall::KeepClear {
+        let mut area = crate::hall::KeepClear { name: String::new(), area: Vec::new(), up_to: None };
+        let name = value.get("name").and_then(Value::as_str);
+        let Some(fields) = self.object(value, pointer, name, "an area kept clear", &KEEP_CLEAR) else {
+            self.broken.hall.extend(["name", "area"].map(|key| format!("{pointer}/{key}")));
+            return area;
+        };
+        for (key, missing) in [("name", "such as \"Aisle\""), ("area", "its corners in order, such as [[0, 30], [72, 30], [72, 34], [0, 34]]")] {
+            if !fields.contains_key(key) {
+                self.problem(pointer.to_owned(), name, format!("`{key}` is missing: {missing}"));
+                self.broken.hall.insert(format!("{pointer}/{key}"));
+            }
+        }
+        if let Some(value) = fields.get("name") {
+            match self.text(value, &format!("{pointer}/name"), None) {
+                Some(name) => area.name = name,
+                None => drop(self.broken.hall.insert(format!("{pointer}/name"))),
+            }
+        }
+        if let Some(value) = fields.get("area") {
+            area.area = self.corners(value, &format!("{pointer}/area"), name, "`area`");
+        }
+        area.up_to = self.hall_length(fields, "up_to", pointer, name);
+        area
+    }
+
+    /// A length of the hall that may be left out.
+    fn hall_length(&mut self, fields: &Map<String, Value>, key: &str, pointer: &str, name: Option<&str>) -> Option<f64> {
+        self.measure(&Type::Length, fields.get(key)?, &format!("{pointer}/{key}"), name)
+    }
+
+    /// A polygon's corners, `[[0, 0], [72, 0], [72, 48], [0, 48]]`. One that ends where it began,
+    /// as many programs write them, is read without its last corner. Empty and in `broken.hall`
+    /// if a corner can't be read.
+    fn corners(&mut self, value: &Value, pointer: &str, name: Option<&str>, what: &str) -> Vec<crate::layout::Point> {
+        let read = match value {
+            Value::Array(corners) => {
+                // Every one is read, for every problem.
+                let read: Vec<_> = corners.iter().enumerate().map(|(index, corner)| self.pair(corner, &format!("{pointer}/{index}"), name, "a corner", "[72, 48]")).collect();
+                read.into_iter().collect::<Option<Vec<_>>>()
+            }
+            _ => {
+                self.problem(pointer.to_owned(), name, format!("{what} should be a list of its corners in order, such as [[0, 0], [72, 0], [72, 48], [0, 48]]"));
+                None
+            }
+        };
+        let Some(mut corners) = read else {
+            self.broken.hall.insert(pointer.to_owned());
+            return Vec::new();
+        };
+        if corners.len() > 3 && corners.first() == corners.last() {
+            corners.pop();
+        }
+        corners
+    }
+
+    /// Two lengths along x and y, `[12, 24]`.
+    fn pair(&mut self, value: &Value, pointer: &str, name: Option<&str>, what: &str, example: &str) -> Option<crate::layout::Point> {
+        let Some([x, y]) = value.as_array().map(Vec::as_slice) else {
+            self.problem(pointer.to_owned(), name, format!("{what} is two lengths, along x and along y, such as {example}"));
+            return None;
+        };
+        let x = self.measure(&Type::Length, x, &format!("{pointer}/0"), name);
+        let y = self.measure(&Type::Length, y, &format!("{pointer}/1"), name);
+        Some(crate::layout::Point { x: x?, y: y? })
     }
 
     fn drawing(&mut self, index: usize, value: &Value) -> crate::Drawing {

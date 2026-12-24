@@ -489,6 +489,82 @@ pub struct LayoutFile {
     pub description: Option<String>,
     /// The CAD files shown under the models that stand in the layout, the first drawn lowest.
     pub drawings: Option<Vec<DrawingFile>>,
+    /// What the models that stand in the layout are checked against: an object that doesn't fit
+    /// gets a warning, and still runs.
+    pub hall: Option<HallFile>,
+}
+
+/// The hall: its outline, pillars, areas kept clear and the distance to keep, each left out when
+/// it isn't known. Lengths are in metres, points `[x, y]` in the layout's own coordinates.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HallFile {
+    /// The corners of the inside of its walls in order, either way round, such as
+    /// `[[0, 0], [72, 0], [72, 48], [0, 48]]`.
+    pub outline: Option<OutlineFile>,
+    /// How high the walls are, for a view. Nothing is checked against it.
+    pub wall_height: Option<Metres>,
+    /// Its pillars, a grid or one an entry.
+    pub pillars: Option<Vec<PillarsFile>>,
+    /// The areas where no object may stand, such as an aisle.
+    pub keep_clear: Option<Vec<KeepClearFile>>,
+    /// The distance objects keep from the walls and the pillars. 0 if left out.
+    pub clearance: Option<MetresFromZero>,
+}
+
+/// The corners of the hall. An empty list says nothing of it.
+#[derive(JsonSchema)]
+#[schemars(extend("maxItems" = 1001))]
+pub struct OutlineFile(pub Vec<PairFile>);
+
+/// Two lengths, along x and along y, such as `[12, 24]`.
+#[derive(JsonSchema)]
+pub struct PairFile(pub [AnyMetres; 2]);
+
+/// Two lengths above 0, along x and along y, such as `[0.5, 0.5]`.
+#[derive(JsonSchema)]
+pub struct SizeFile(pub [Metres; 2]);
+
+/// Two lengths, 0 or more, along x and along y.
+#[derive(JsonSchema)]
+pub struct StepFile(pub [MetresFromZero; 2]);
+
+/// Pillars of one size: one, with its place in `at`, or a grid, with `every`, `from` and `to`.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    { "required": ["at"], "properties": { "every": false, "from": false, "to": false } },
+    { "required": ["every", "from", "to"], "properties": { "at": false } }
+]))]
+pub struct PillarsFile {
+    /// How thick a pillar is along x and y, such as `[0.5, 0.5]`. A specification often leaves it
+    /// out: ask for it, or write in the layout's `description` what is assumed.
+    pub size: SizeFile,
+    /// Where the middle of a single pillar is.
+    pub at: Option<PairFile>,
+    /// How far apart the pillars of a grid are, from middle to middle, along x and along y.
+    pub every: Option<StepFile>,
+    /// The middle of a grid's first pillar, the one with the smallest x and y.
+    pub from: Option<PairFile>,
+    /// The middle of its last, the one with the largest x and y. Its x or y is that of `from`
+    /// where there is a single row.
+    pub to: Option<PairFile>,
+    /// How high the pillars are. Up to the roof if left out.
+    pub height: Option<Metres>,
+}
+
+/// An area where no object may stand.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeepClearFile {
+    /// What it is, such as `Aisle`. Each has its own.
+    #[schemars(extend("pattern" = r"\S"))]
+    pub name: String,
+    /// Its corners in order, either way round.
+    #[schemars(extend("minItems" = 3, "maxItems" = 1001))]
+    pub area: Vec<PairFile>,
+    /// How far up it is kept clear, so that a conveyor can cross above. All the way if left out.
+    pub up_to: Option<Metres>,
 }
 
 /// A drawing, a CAD file shown at its real size. crabsim checks nothing against it.

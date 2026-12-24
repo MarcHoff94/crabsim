@@ -1,6 +1,6 @@
 # The layout file
 
-A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a file of its own that models name, so variants of a line can stand in the same one, and a run never reads it. This page describes the file, version 1, and a model's `layout`. For now a layout holds its drawings; the hall comes with PR L4. Which operations change layouts, and the claims and history around them, belong to the catalogue (PR L2).
+A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a file of its own that models name, so variants of a line can stand in the same one, and a run never reads it. This page describes the file, version 1, and a model's `layout`. It holds drawings to look at and the hall crabsim checks models against. Which operations change layouts, and the claims and history around them, belong to the catalogue (PR L2).
 
 ## Where layouts are
 
@@ -27,13 +27,31 @@ A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a fi
       "strength": "40%",
       "layers_off": ["Dimensions"]
     }
-  ]
+  ],
+  "hall": {
+    "outline": [
+      [0, 0],
+      [72, 0],
+      [72, 48],
+      [0, 48]
+    ],
+    "wall_height": 8,
+    "pillars": [
+      { "size": [0.5, 0.5], "every": [12, 12], "from": [12, 12], "to": [60, 36] },
+      { "size": [0.3, 0.4], "at": [30, 18], "height": 3 }
+    ],
+    "keep_clear": [
+      { "name": "Aisle", "area": [[0, 30], [72, 30], [72, 34], [0, 34]], "up_to": 4 }
+    ],
+    "clearance": 0.5
+  }
 }
 ```
 
 - `layout_version` is required, and is 1.
 - `$schema` and `description` are optional, as in a model file.
 - `drawings` is optional, the first drawn lowest.
+- `hall` is optional, and so is everything in it.
 
 Of a drawing, only `file` is required:
 
@@ -47,7 +65,34 @@ Of a drawing, only `file` is required:
 
 `Drawing::in_layout` works out where a point of a drawing lies in the layout, for whoever draws or measures it.
 
-Saving writes one canonical form, as for a model: keys in the order above, and what is at its default left out.
+Saving writes one canonical form, as for a model: keys in the order above, what is at its default left out, and each point of the hall on one line.
+
+## The hall
+
+The hall is data rather than a picture, since a DXF doesn't say that a square is a pillar. Its lengths are in metres, or text with a unit (`"600 mm"`), in the layout's own coordinates, and its points and sizes are `[x, y]`. A hall of which only the pillars are known has only those.
+
+- `outline` is the inside of the walls, corner by corner, either way round. It may have any shape that doesn't cross itself. A list that ends where it began, as many programs write it, is read without its last corner.
+- `wall_height` is for a view. Nothing is checked against it.
+- `pillars` lists pillars of one size each, their sides along the layout's axes: a single one with its middle in `at`, or a grid with one `every` so far, `from` its first to `to` its last. `size` is required, since specifications leave it out: who writes the hall asks for it, or says in the `description` what is assumed. A round pillar is written as the square around it. Without a `height` they reach the roof.
+- `keep_clear` lists named areas where no object may stand, each of any shape, `up_to` a height or all the way.
+- `clearance` is the distance objects keep from the walls and the pillars, 0 when left out. It doesn't count for areas, which are drawn as large as they have to be, nor between objects.
+
+A hall has at most 10,000 pillars, and an outline or area at most 1,000 corners.
+
+### What doesn't fit
+
+`Model::misfits` compares every object that has a position with the hall, its shape being the one the overlap warnings use: a conveyor's band along its path, anything else the rectangle of its dimensions. A `Misfit` says which object, with what of the hall, how far and where. There is at most one for the walls, one for the pillars, naming the worst and counting the others, and one for each area. `Model::misfits_of` does the same for one object, for a change that moved only that one.
+
+- **Walls:** how far the object reaches out of the hall, or how close it is where the hall has a clearance.
+- **Pillars:** how far the object has to move to be out of the pillar, or how close it is.
+- **Areas:** how far it reaches in, or, where it crosses the area from one side to the other, how many square metres it takes.
+- **Heights:** an object stands from its `z` to its height above that. One that is over a low pillar or over an area's `up_to` is out of its way, and a climbing conveyor only from where it is high enough. What lies wholly under the floor is out of an area's way but not of a pillar's.
+
+It is a warning on the object, never a problem, and the model runs all the same.
+
+### The layout figures
+
+`Model::layout_figures` works out what describes a model's layout without a run: `floor_space_m2`, `floor_length_m` (along x) and `floor_width_m` (along y) of the rectangle around all objects along the model's axes; `cross_conveyors`; `curves`, the segments of conveyors' paths that bend; `overlaps`, the pairs of objects taking the same floor, also where one passes under the other; and `out_of_place`, the objects that don't fit in the hall, or none when no hall is known. Objects without a position count for no figure about places.
 
 ## A model's `layout`
 
@@ -63,7 +108,9 @@ Saving writes one canonical form, as for a model: keys in the order above, and w
 
 What depends on the folder is a warning, never a problem, since neither stops a run:
 
-- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the models folder, which `Model::warnings` doesn't know.
+- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the models folder, which `Model::warnings` doesn't know. `Model::layout_in` gives the layout itself, or this warning.
+- **An object that doesn't fit in the hall:** `Model::layout_warnings` too, at the object.
+- **Pillars outside the hall's outline:** `Layout::warnings`, at the entry in `pillars`.
 - **A drawing whose DXF isn't there:** `Layout::warnings`, at the drawing's `file`.
 
 ## The JSON Schema

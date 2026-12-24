@@ -10,8 +10,12 @@ pub(crate) const TOP_LEVEL: [&str; 15] = ["$schema", "format_version", "descript
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
 pub(crate) const LIBRARY_TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
 /// A layout file's fields (ADR 0046).
-pub(crate) const LAYOUT_TOP_LEVEL: [&str; 4] = ["$schema", "layout_version", "description", "drawings"];
+pub(crate) const LAYOUT_TOP_LEVEL: [&str; 5] = ["$schema", "layout_version", "description", "drawings", "hall"];
 pub(crate) const DRAWING: [&str; 8] = ["file", "unit", "scale", "base_point", "position", "rotation_degrees", "strength", "layers_off"];
+/// A layout's hall, its pillars and the areas kept clear in it.
+pub(crate) const HALL: [&str; 5] = ["outline", "wall_height", "pillars", "keep_clear", "clearance"];
+pub(crate) const PILLARS: [&str; 6] = ["size", "at", "every", "from", "to", "height"];
+pub(crate) const KEEP_CLEAR: [&str; 3] = ["name", "area", "up_to"];
 /// The layout a model stands in.
 pub(crate) const LAYOUT_USE: [&str; 3] = ["name", "position", "rotation_degrees"];
 /// A point seen from above.
@@ -139,10 +143,41 @@ pub fn fixed_library_form(mut file: Value) -> String {
     text(&file)
 }
 
-/// The same for a layout file.
+/// The same for a layout file, each of its points on one line.
 pub fn fixed_layout_form(mut file: Value) -> String {
     layout(&mut file);
-    text(&file)
+    points_on_one_line(&text(&file))
+}
+
+/// A file's text with every list that holds nothing but numbers on one line, as `[72.0, 48.0]`: a
+/// hall's points would otherwise take four lines each. No text in a file holds a line break, so a
+/// line ending in `[` opens a list.
+fn points_on_one_line(text: &str) -> String {
+    let mut lines = text.lines().peekable();
+    let mut joined = String::with_capacity(text.len());
+    while let Some(line) = lines.next() {
+        joined.push_str(line);
+        if line.ends_with('[') {
+            let mut numbers: Vec<&str> = Vec::new();
+            while let Some(number) = lines.next_if(|line| line.trim_start().starts_with(|c: char| c == '-' || c.is_ascii_digit())) {
+                numbers.push(number);
+            }
+            match lines.next_if(|line| !numbers.is_empty() && line.trim_start().starts_with(']')) {
+                Some(end) => {
+                    let numbers: Vec<&str> = numbers.iter().map(|number| number.trim_start()).collect();
+                    joined.push_str(&numbers.join(" "));
+                    joined.push_str(end.trim_start());
+                }
+                // Something else is in it too.
+                None => numbers.iter().for_each(|number| {
+                    joined.push('\n');
+                    joined.push_str(number);
+                }),
+            }
+        }
+        joined.push('\n');
+    }
+    joined
 }
 
 /// What saving a model gives when only its folders changed: `saved`, the text of its last save,
@@ -233,8 +268,14 @@ fn library(file: &mut Value) {
 
 fn layout(file: &mut Value) {
     within(file, &LAYOUT_TOP_LEVEL, |key, value| {
-        if key == "drawings" {
-            each(value, |drawing| placed(drawing, &DRAWING));
+        match key {
+            "drawings" => each(value, |drawing| placed(drawing, &DRAWING)),
+            "hall" => within(value, &HALL, |key, value| match key {
+                "pillars" => each(value, |pillars| leaf(pillars, &PILLARS)),
+                "keep_clear" => each(value, |area| leaf(area, &KEEP_CLEAR)),
+                _ => {}
+            }),
+            _ => {}
         }
     });
 }

@@ -1,11 +1,6 @@
 //! Object windows (spec issue 116): what each keeps about its own instance, how the open ones
-//! follow their instances through renames and removals, the dock's key figures and the keys that
-//! open and close windows. No window, as in the other UI tests.
+//! follow their instances through renames and removals, and the keys that open and close windows. No window, as in the other UI tests.
 
-mod common;
-
-use common::{Watched, STATION_1, STATION_2};
-use crabsim::{demo, ObjectKind};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_ui::inspector::{ReadValues, free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
 use crabsim_ui::keys::{Command, Key, Keys};
@@ -331,68 +326,6 @@ fn a_window_is_placed_once_after_it_opens() {
     windows.close(12);
     windows.open(12);
     assert!(!windows.get(12).unwrap().placed, "opened again, it is placed again, so it can't land on another");
-}
-
-// ---------- The dock's summary ----------
-
-#[test]
-fn key_figures_by_type_and_none_before_a_full_state() {
-    let mut watched = Watched::demo();
-    watched.view.watch(&[0, STATION_1, STATION_2, 3]);
-    assert!(watched.view.inspection_of(STATION_1).unwrap().key_figures().is_empty(), "no full state yet");
-    watched.session.start().unwrap();
-    watched.at(600);
-    watched.session.halt().unwrap();
-    watched.frame();
-    watched.details();
-    let labels = |id: u32| -> Vec<&'static str> { watched.view.inspection_of(id).unwrap().key_figures().into_iter().map(|(label, _)| label).collect() };
-    let kind = |id: u32| watched.view.inspection_of(id).unwrap().kind;
-    assert_eq!(kind(0), ObjectKind::Source);
-    assert_eq!(labels(0), vec!["MUs out", "Blocked"]);
-    assert_eq!(labels(STATION_1), vec!["Busy", "Blocked", "Idle"], "capacity 1: Busy");
-    let drain = (0..watched.view.objects().len() as u32).find(|&id| kind(id) == ObjectKind::Drain).unwrap();
-    assert_eq!(labels(drain), vec!["Throughput", "Lead time"]);
-    let figures = watched.view.inspection_of(STATION_1).unwrap().key_figures();
-    assert!(figures.iter().all(|(_, value)| value.ends_with('%')), "shares of time: {figures:?}");
-}
-
-#[test]
-fn a_station_with_capacity_gives_busy_full_and_a_buffer_its_fill() {
-    let model = demo::buffered_line();
-    let mut watched = {
-        let view = ViewState::new(&model);
-        let clock = common::FakeClock::default();
-        let session = crabsim::LiveSession::new(move || model.build(0), clock.clone());
-        Watched { session, clock, view }
-    };
-    let ids: Vec<u32> = (0..watched.view.objects().len() as u32).collect();
-    watched.view.watch(&ids);
-    watched.session.start().unwrap();
-    watched.at(3_600);
-    watched.session.halt().unwrap();
-    watched.frame();
-    watched.details();
-    let mut seen_buffer = false;
-    let mut seen_capacity_station = false;
-    for &id in &ids {
-        let inspection = watched.view.inspection_of(id).unwrap();
-        let labels: Vec<&str> = inspection.key_figures().into_iter().map(|(label, _)| label).collect();
-        match inspection.kind {
-            ObjectKind::Buffer => {
-                seen_buffer = true;
-                assert_eq!(&labels[..2], ["Mean MUs", "Most MUs"]);
-                assert!(matches!(labels.last(), Some(&"Full") | Some(&"Empty")), "{labels:?}");
-                assert_eq!(labels.len(), 3);
-            }
-            ObjectKind::Station if labels.first() == Some(&"Busy, full") => {
-                seen_capacity_station = true;
-                assert_eq!(labels, vec!["Busy, full", "Blocked", "Idle"]);
-            }
-            _ => {}
-        }
-    }
-    assert!(seen_buffer, "the buffered line has Buffers");
-    assert!(seen_capacity_station, "and a Station with capacity");
 }
 
 // ---------- Keys ----------

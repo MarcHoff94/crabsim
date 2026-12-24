@@ -81,17 +81,17 @@ fn the_inspector_shows_how_full_a_buffer_was_instead_of_work_and_stops() {
     let labels = |capacity: Capacity| -> Vec<(&'static str, String)> {
         let mut watched = halted_at(12, capacity);
         watched.details();
-        watched.view.inspection().unwrap().statistics_rows()
+        watched.view.inspection().unwrap().statistics_rows().into_iter().map(|row| (row.name(), row.value)).collect()
     };
     let limited = labels(Capacity::Limited(3));
     let names: Vec<&str> = limited.iter().map(|(label, _)| *label).collect();
-    assert_eq!(names, ["MUs in", "MUs out", "Holding", "Blocked", "Empty", "Most MUs", "Fewest MUs", "Mean MUs", "Median MUs", "Full"]);
+    assert_eq!(names, ["mus_in", "mus_out", "working_share", "blocked_share", "idle_share", "max_mus", "min_mus", "mean_mus", "median_mus", "full_share"]);
     let value = |label: &str| limited.iter().find(|(name, _)| *name == label).unwrap().1.clone();
-    assert_eq!((value("MUs in"), value("MUs out"), value("Most MUs")), ("4".to_string(), "1".to_string(), "3".to_string()));
+    assert_eq!((value("mus_in"), value("mus_out"), value("max_mus")), ("4".to_string(), "1".to_string(), "3".to_string()));
     // Empty until 2, blocked from 9, and full from 6 to 7 and from 8: of 12 s.
-    assert_eq!((value("Empty"), value("Blocked"), value("Full")), ("16.7 %".to_string(), "25.0 %".to_string(), "41.7 %".to_string()));
+    assert_eq!((value("idle_share"), value("blocked_share"), value("full_share")), ("16.7 %".to_string(), "25.0 %".to_string(), "41.7 %".to_string()));
     let unlimited: Vec<&str> = labels(Capacity::Unlimited).iter().map(|(label, _)| *label).collect();
-    assert_eq!(unlimited, ["MUs in", "MUs out", "Holding", "Blocked", "Empty", "Most MUs", "Fewest MUs", "Mean MUs", "Median MUs"], "one with no limit is never full");
+    assert_eq!(unlimited, ["mus_in", "mus_out", "working_share", "blocked_share", "idle_share", "max_mus", "min_mus", "mean_mus", "median_mus"], "one with no limit is never full");
 }
 
 #[test]
@@ -100,8 +100,8 @@ fn the_inspector_and_results_say_how_full_a_buffer_was_with_its_histogram() {
     let mut watched = halted_at(12, Capacity::Limited(3));
     watched.details();
     let rows = watched.view.inspection().unwrap().statistics_rows();
-    let value = |label: &str| rows.iter().find(|(name, _)| *name == label).unwrap().1.clone();
-    assert_eq!((value("Fewest MUs"), value("Median MUs")), ("0".to_string(), "2".to_string()));
+    let value = |label: &str| rows.iter().find(|row| row.name() == label).unwrap().value.clone();
+    assert_eq!((value("min_mus"), value("median_mus")), ("0".to_string(), "2".to_string()));
     let details = watched.view.inspection().unwrap().details.clone().unwrap();
     let bars = crabsim_ui::view::fill_bars(details.fill.as_ref().unwrap());
     let shown: Vec<(&str, String)> = bars.iter().map(|bar| (bar.mus.as_str(), format!("{:.3}", bar.share))).collect();

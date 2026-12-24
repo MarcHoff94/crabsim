@@ -395,6 +395,21 @@ fn a_library_file_keeps_its_enums_and_one_of_format_version_1_still_reads() {
     assert_eq!(load_library(&wrong.to_string()).unwrap_err()[0].pointer, "/enums/Colour/1");
 }
 
+#[test]
+fn a_librarys_mu_attributes_name_its_own_enums_or_those_of_a_library_it_builds_on() {
+    let declaring = |kind: &str, default: &str| {
+        let file = json!({ "format_version": 2, "name": "paint", "version": 1, "libraries": { "basics": 3 }, "enums": { "Colour": ["red"] },
+            "classes": [{ "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": kind, "default": default } } } }] });
+        load_library(&file.to_string()).map(|_| ()).map_err(|problems| problems.iter().map(|problem| format!("{}: {}", problem.pointer.trim_start_matches("/classes/0/attributes/mu_attributes"), problem.message)).collect::<Vec<_>>().join("; "))
+    };
+    assert_eq!(declaring("Colour", "red"), Ok(()));
+    assert_eq!(declaring("basics/Shade", "dark"), Ok(()), "a model using both checks it");
+    assert_eq!(declaring("Colour", "blue").unwrap_err(), "/colour/default: \"blue\" is not a Colour (red)");
+    assert_eq!(declaring("Color", "red").unwrap_err(), "/colour/type: there is no type `Color`: did you mean `Colour`?");
+    assert!(declaring("paint/Colour", "red").unwrap_err().contains("without its name in front: `Colour`"), "the name a model using it shows");
+    assert!(declaring("other/Colour", "red").unwrap_err().contains("doesn't build on a library `other`"));
+}
+
 // ---------- Versions 2 to 4 ----------
 
 /// What version 5 writes in its own way, back as version 4 wrote it: shares as numbers and the

@@ -1310,7 +1310,9 @@ impl Form {
                 if percent <= 0.0 || percent > 100.0 {
                     return Err("available % has to be above 0, and 100 for one that never fails".into());
                 }
-                let mut value = json!({ "availability": share_written(percent / 100.0), "repair_time": repair });
+                // Read as a share is, since dividing by 100 would make 99.9 a 99.90000000000001%.
+                let availability = share(&json!(format!("{percent}%"))).ok_or("available % has to be a number")?;
+                let mut value = json!({ "availability": share_written(availability), "repair_time": repair });
                 if let Some(between) = between {
                     value["time_between_failures"] = between;
                 }
@@ -1550,6 +1552,13 @@ impl Form {
             // Compared as the file would have them, each with its stream.
             let given = Form::new("failures", value);
             return self.value().ok() == given.value().ok() && self.value().is_ok();
+        }
+        // A booking point typed as `50%` is the 0.5 the field shows.
+        if ["booking_point", "mu_values"].contains(&self.attribute.as_str())
+            && let Ok(typed) = self.value()
+            && Form::new(&self.attribute, value).value().map(loosely) == Ok(loosely(typed))
+        {
+            return true;
         }
         // The names offered aren't part of the value.
         *self == Form { choices: self.choices.clone(), choice_labels: self.choice_labels.clone(), ..Form::new(&self.attribute, value) }

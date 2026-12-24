@@ -891,7 +891,8 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                 (None, Some(json!({ "exponential": { "mean": crabsim::time::format_time_exact(mean) } })))
             } else {
                 let share = match first.strip_suffix('%') {
-                    Some(percent) => percent.trim().parse::<f64>().ok().map(|percent| percent / 100.0),
+                    // Not divided by 100, which would make 99.9% 0.9990000000000001.
+                    Some(percent) => crabsim_model::types::read_number(&crabsim_model::Type::Share, &json!(format!("{}%", percent.trim()))),
                     None => first.parse::<f64>().ok(),
                 }
                 .filter(|share| *share > 0.0 && *share < 1.0)

@@ -307,6 +307,7 @@ fn a_failure_profiles_fields_go_round_from_a_value_and_back() {
     for value in [
         json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } }),
         json!({ "availability": "75%", "repair_time": { "constant": "00:02:00" } }),
+        json!({ "availability": "99.9%", "repair_time": { "constant": "00:02:00" } }),
         json!({ "availability": "99%", "repair_time": { "uniform": { "min": "00:00:30", "max": "00:01:30" } } }),
         json!({ "availability": "80%", "repair_time": { "normal": { "mean": "00:01:00", "std": "00:00:10" } } }),
     ] {
@@ -604,7 +605,10 @@ fn an_mus_footprint_is_metres_above_0_and_its_booking_point_a_share_of_its_lengt
     assert!(length.value().unwrap_err().contains("metres above 0"));
 
     let mut point = Form::new("booking_point", Some(&json!("50%")));
+    point.parts[0].text = "50%".into();
+    assert!(point.matches(Some(&json!("50%"))), "nothing waits to be applied");
     point.parts[0].text = "1".into();
+    assert!(!point.matches(Some(&json!("50%"))));
     assert_eq!(point.value(), Ok(json!("100%")));
     point.parts[0].text = "1.5".into();
     assert!(point.value().unwrap_err().contains("0 at the front to 1 at the rear"));
@@ -618,6 +622,8 @@ fn a_sources_own_mu_values_are_those_typed_and_none_typed_is_none() {
     assert!(form.matches(Some(&json!({ "width": 0.45 }))));
     form.parts[2].text = "0".into();
     assert_eq!(form.value(), Ok(json!({ "width": 0.45, "booking_point": "0%" })));
+    form.parts[2].text = "50%".into();
+    assert!(form.matches(Some(&json!({ "width": 0.45, "booking_point": "50%" }))) && !form.matches(Some(&json!({ "width": 0.45 }))));
     for part in &mut form.parts {
         part.text.clear();
     }

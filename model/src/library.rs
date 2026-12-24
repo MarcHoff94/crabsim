@@ -138,6 +138,29 @@ impl Library {
                 );
             }
         }
+        // The enums its MU attributes are of are its own or named with a library it builds on in
+        // front, whose words a model using both checks.
+        let model = self.as_model();
+        for (index, class) in self.classes.iter().enumerate() {
+            for attribute in class.attributes.mu_attributes.iter().flatten() {
+                let pointer = format!("/classes/{index}/attributes/mu_attributes/{}", crate::escape(&attribute.name));
+                let library = match &attribute.kind {
+                    crate::Type::Enum(name) => name.split_once(crate::PATH_SEPARATOR),
+                    _ => None,
+                };
+                if let Some((library, name)) = library {
+                    if library == self.name {
+                        problem(format!("{pointer}/type"), Some(&class.name), format!("a library names its own enums without its name in front: `{name}`"));
+                    } else if !self.libraries.iter().any(|(known, _)| known == library) {
+                        problem(format!("{pointer}/type"), Some(&class.name), format!("this library doesn't build on a library `{library}`, whose enum `{name}` this names: add it to `libraries`"));
+                    }
+                } else if let Some(message) = model.unknown_enum(&attribute.kind) {
+                    problem(format!("{pointer}/type"), Some(&class.name), message);
+                } else if let Some(message) = attribute.default.as_ref().and_then(|value| model.mu_value_problem(value, &attribute.kind)) {
+                    problem(format!("{pointer}/default"), Some(&class.name), message);
+                }
+            }
+        }
         // One module per library for now, named like it and called `<library>.<function>`, as
         // phase 4's code libraries were (spec issue 156): the code host knows a module by one name.
         for (index, module) in self.code.iter().enumerate() {

@@ -371,7 +371,7 @@ fn failures_of(setup: &Setup, instance: &str) -> Value {
 fn add_failure_gives_each_instance_named_its_own_profile_and_stream() {
     let setup = Setup::new("add-failure");
     setup.ok("write_model", json!({ "path": "line.json", "text": LINE }));
-    setup.ok("run_commands", json!({ "path": "line.json", "commands": "add failure \"Tool wear\" to Mill 1, Mill 2 availability 95% repair 2:00" }));
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": "add failure \"Tool wear\" to Mill 1, Mill 2 availability 99.9% repair 2:00" }));
     let done = setup.ok("run_commands", json!({ "path": "line.json", "commands": "add failure Jam to Mill 1 availability 0.9 repair 0:30" }));
     assert_eq!(done["notes"], json!([]));
     let mill_1 = failures_of(&setup, "Mill 1");
@@ -379,7 +379,7 @@ fn add_failure_gives_each_instance_named_its_own_profile_and_stream() {
     assert_eq!(
         mill_1["value"],
         json!([
-            { "name": "Tool wear", "stream": 0, "availability": "95%", "repair_time": { "constant": "00:02:00" } },
+            { "name": "Tool wear", "stream": 0, "availability": "99.9%", "repair_time": { "constant": "00:02:00" } },
             { "name": "Jam", "stream": 1, "availability": "90%", "repair_time": { "constant": "00:00:30" } },
         ])
     );

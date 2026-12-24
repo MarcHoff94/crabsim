@@ -13,8 +13,10 @@
 //! Drag with any mouse button to pan, and use the wheel to zoom. Before Init or after Reset, a
 //! left drag on an object moves it, saved to the model file when let go.
 
+mod drawing_scene;
 mod expectation_rows;
 mod expected_section;
+mod layout_windows;
 mod must_do;
 mod pick_field;
 mod server_windows;
@@ -459,6 +461,11 @@ fn main() {
             validation: None,
             validate_again: false,
             servers: crabsim_ui::mcp_servers::McpServers::default(),
+            layouts: crabsim_ui::layouts::Layouts::default(),
+            layouts_drawn: 0,
+            alone_shown: None,
+            model_camera: None,
+            placing_from: None,
             window_bar: WindowBar::default(),
             code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
             paths: Paths::default(),
@@ -505,6 +512,7 @@ fn main() {
             remembered_file,
         })
         .insert_resource(Session(Mutex::new(session)))
+        .init_resource::<drawing_scene::DrawingScene>()
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
         .init_resource::<PerformanceWindowOwn>()
@@ -517,6 +525,7 @@ fn main() {
             (
                 pick_up_changes,
                 rebuild_scene,
+                drawing_scene::draw_drawings,
                 drain_session,
                 request_details,
                 apply_shades,
@@ -527,7 +536,7 @@ fn main() {
             )
                 .chain(),
         )
-        .add_systems(Update, chat_window)
+        .add_systems(Update, (chat_window, drop_a_drawing))
         // After what reads that a window is closing, in the same frame.
         .add_systems(Last, close_windows.before(ExitSystems))
         .add_systems(Update, give_windows_the_icon)
@@ -1174,6 +1183,16 @@ fn selected_names(view: &ViewState) -> Vec<String> {
 #[derive(Resource)]
 struct Ui {
     view: ViewState,
+    /// The folder's layouts and the drawings the canvas shows (`layout_windows`).
+    layouts: crabsim_ui::layouts::Layouts,
+    /// `Layouts::revision` as the last frame left it.
+    layouts_drawn: u64,
+    /// The layout shown alone when the camera was last set for it, and the camera and whether it
+    /// was moved as the model had them before.
+    alone_shown: Option<String>,
+    model_camera: Option<(Option<ViewCamera>, bool)>,
+    /// Where the pointer was last while what is being placed in a layout is dragged.
+    placing_from: Option<Point>,
     /// Set once the canvas's size is known, fitting the whole model.
     camera: Option<ViewCamera>,
     /// Whether the user has panned or zoomed. Until then the whole model stays fitted into the
@@ -1590,6 +1609,10 @@ enum Building {
     /// A line of commands from the `:` line, read with the selection and where to place with
     /// nothing selected.
     Line { text: String, selected: Option<String>, at: (f64, f64) },
+    /// The layout the model stands in, and where, or none.
+    UseLayout { layout: Option<crabsim_model::LayoutUse> },
+    /// A change to a layout itself, whatever model is open.
+    Layout(crabsim_ui::layouts::LayoutChange),
 }
 
 impl Building {
@@ -1597,6 +1620,9 @@ impl Building {
     fn what(&self) -> String {
         match self {
             Building::AddInstance { class, .. } => format!("Placing a {}", own_name(class)),
+            Building::UseLayout { layout: Some(layout) } => format!("Putting the model in the layout {}", layout.name),
+            Building::UseLayout { layout: None } => "Taking the model out of its layout".to_string(),
+            Building::Layout(change) => change.what.clone(),
             Building::RenameInstance { name, to } => format!("Renaming {name} to {to}"),
             Building::SetClass { name, class } => format!("Making {name} a {}", own_name(class)),
             Building::SetParent { name, parent } => format!("Deriving {} from {}", own_name(name), own_name(parent)),
@@ -1639,6 +1665,8 @@ impl Building {
             Building::Connect { from, to, from_side, to_side } => workspace.connect_at(from, *from_side, to, *to_side, take_over).map(|()| None),
             Building::ConnectionSide { from, to, at_from, side } => workspace.set_connection_side(from, to, *at_from, *side, take_over).map(|()| None),
             Building::Disconnect { from, to } => workspace.disconnect(from, to, take_over).map(|()| None),
+            Building::UseLayout { layout } => workspace.use_layout(layout.as_ref(), take_over).map(|()| None),
+            Building::Layout(change) => workspace.change_layout(change, take_over).map(|()| None),
             Building::MoveConnection { from, to, end, place } => workspace.move_connection(from, to, *end, *place, take_over).map(|()| None),
             Building::DescribeConnection { from, to, description } => {
                 workspace.describe_connection(from, to, description, take_over).map(|()| None)
@@ -1826,6 +1854,28 @@ fn read_behind<T: Send + 'static>(ui: &mut Ui, work: impl FnOnce(&Workspace) -> 
     });
 }
 
+/// Reads something of the folder's layouts away from the drawing thread.
+fn read_layouts_behind(ui: &mut Ui, next: crabsim_ui::layouts::Next) {
+    ui.workspace.read_results_behind(move |catalogue| {
+        let read = crabsim_ui::layouts::read(catalogue, &next);
+        Box::new(Then(Box::new(move |ui: &mut Ui| ui.layouts.came(read))))
+    });
+}
+
+/// A DXF dropped on the window is added to the layout shown, or to a new one.
+fn drop_a_drawing(mut dropped: MessageReader<bevy::window::FileDragAndDrop>, mut ui: ResMut<Ui>) {
+    for drop in dropped.read() {
+        let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = drop else { continue };
+        let ending = path_buf.extension().map(|ending| ending.to_string_lossy().to_lowercase());
+        if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_folder() {
+            continue;
+        }
+        show_place(&mut ui, Place::Layout);
+        ui.layouts.begin_adding();
+        ui.layouts.choose_path(&path_buf.display().to_string());
+    }
+}
+
 /// Does `then` once every change asked for until now is saved or refused.
 fn after_saving(ui: &mut Ui, then: impl FnOnce(&mut Ui) + Send + 'static) {
     ui.workspace.after_saving(Box::new(Then(Box::new(then))));
@@ -1988,7 +2038,7 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         // The open code windows' files too, so one changed by an agent shows at once (spec issue
         // 339, F2).
         let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).collect();
+        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).collect();
         let mut watching = watched.0.lock().expect("the watched paths' lock is never poisoned");
         if *watching != files {
             *watching = files;
@@ -2037,8 +2087,9 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     if !asked_about_a_change(ui) {
         ui.workspace.save_next();
     }
-    // The Validate window follows the file while it is open.
-    if changed && ui.validation.is_some() {
+    // The Validate window follows the file while it is open, and the layout the model stands in.
+    let layout_changed = ui.layouts.take_read_anew();
+    if (changed || layout_changed) && ui.validation.is_some() {
         ui.validate_again = true;
     }
     if ui.validate_again && !ui.workspace.saving() {
@@ -2240,6 +2291,27 @@ fn canvas_input(
     // A handle or a line is as easy to hit however close the view is.
     let within = |pixels: f64| pixels / camera.pixels_per_metre;
     ui.pointer_floor = window.cursor_position().filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(floor);
+    // With a layout alone on it, or something being placed under the model, the canvas is theirs:
+    // a press reaches no object.
+    if ui.layouts.alone().is_some() || ui.layouts.moving().is_some() {
+        if buttons.just_pressed(MouseButton::Left) && ui.layouts.moving().is_some() {
+            ui.placing_from = ui.pointer_floor;
+        }
+        if let (Some(from), Some(to)) = (ui.placing_from, window.cursor_position().map(floor))
+            && motion.delta != Vec2::ZERO
+        {
+            ui.layouts.move_by(Point { x: to.x - from.x, y: to.y - from.y });
+            ui.placing_from = Some(to);
+        }
+        // Let go over a panel too, as a drag of an object.
+        if !buttons.pressed(MouseButton::Left) && ui.placing_from.take().is_some() {
+            layout_windows::placed(ui);
+        }
+        ui.press = None;
+        ui.pointer_floor = None;
+        pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
+        return;
+    }
     // Ctrl held, or pressed or let go this frame, as a quick Ctrl+click can be.
     let control = [KeyCode::ControlLeft, KeyCode::ControlRight];
     let ctrl = keys.any_pressed(control) || keys.any_just_pressed(control) || keys.any_just_released(control);
@@ -2369,6 +2441,12 @@ fn canvas_input(
             }
         }
     }
+    pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
+}
+
+/// Pans the canvas by dragging with the right or middle button, and zooms it with the wheel.
+fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, motion: &AccumulatedMouseMotion, scroll: &AccumulatedMouseScroll, buttons: &ButtonInput<MouseButton>, window: &Window) {
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
     let Some(camera) = ui.camera.as_mut() else { return };
     // The left button selects with a rectangle on empty canvas, so panning is on the others.
     let dragging = [MouseButton::Right, MouseButton::Middle].iter().any(|&b| buttons.pressed(b));
@@ -2480,7 +2558,9 @@ fn place_camera(
         return;
     }
     if !ui.camera_moved {
-        let fitted = ViewCamera::fitting(ui.view.bounds(), size);
+        // Drawings are fitted only where there is no model: under one they may be far larger.
+        let drawings = if ui.layouts.alone().is_some() || ui.view.objects().is_empty() { ui.layouts.extent(None) } else { None };
+        let fitted = ViewCamera::fitting(drawings.unwrap_or_else(|| ui.view.bounds()), size);
         if ui.camera != Some(fitted) {
             ui.camera = Some(fitted);
         }
@@ -2751,6 +2831,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let ui = &mut *ui;
     let wall = ui.clock.elapsed();
     status_came(ui, wall);
+    layout_windows::follow(ui);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
     // dialog is open. Keys are taken before anything is drawn, so egui's own handling of Tab,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
@@ -2765,7 +2846,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         || ui.new_model.is_some()
         || ui.duplicating.is_some()
         || ui.confirm_line.is_some()
-        || ui.confirm_undo.is_some();
+        || ui.confirm_undo.is_some()
+        || ui.layouts.adding.is_some()
+        || ui.layouts.naming.is_some()
+        || ui.layouts.deleting.is_some();
     // Esc in a field only gives the keyboard back to the canvas: egui has already taken it from
     // the field, so the canvas mustn't read that Esc as unselecting too.
     let left_a_field = ui.field_had_keyboard && ctx.input(|input| input.key_pressed(egui::Key::Escape));
@@ -3097,6 +3181,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut macros_asked = None;
     let mut theme_asked = None;
     let mut servers_asked = None;
+    let mut layout_asked = None;
     let mut status_asked = false;
     let building = ui.view.allows_building();
     let rail_clicked = egui::Panel::left("rail")
@@ -3135,6 +3220,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         library_asked = panel.scope(|tree| libraries_tree(tree, ui, building)).inner;
                         macros_asked = macros_panel(panel, &ui.macros);
                     }
+                    Place::Layout => {
+                        // The scroll bar lies beside its fields rather than over them.
+                        let beside = egui::Frame::new().inner_margin(egui::Margin { right: 8, ..Default::default() });
+                        layout_asked = beside.show(panel, |panel| layout_windows::panel(panel, ui)).inner;
+                    }
                     Place::History if ui.workspace.opened().is_some() => {
                         history_clicked = history_section(panel, ui.history.as_ref(), &mut ui.history_open, building);
                     }
@@ -3163,6 +3253,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if let Some(theme) = theme_asked {
         set_theme(ui, theme);
+    }
+    if let Some(asked) = layout_asked {
+        layout_windows::does(&ctx, ui, asked);
     }
     if let Some(asked) = servers_asked {
         server_windows::does(&ctx, &mut ui.servers, asked);
@@ -3300,7 +3393,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
     if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
@@ -3339,7 +3432,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(CANVAS_RIGHT), canvas_right));
     // A maximized dock covers the canvas, and its bar with it.
     if !ui.bottom.maximized() {
-        paths_bar(&ctx, ui, canvas);
+        if ui.layouts.alone().is_none() {
+            paths_bar(&ctx, ui, canvas);
+        }
+        if let Some(asked) = layout_windows::strip(&ctx, ui, canvas) {
+            layout_windows::does(&ctx, ui, asked);
+        }
+    }
+    if let Some(asked) = layout_windows::dialogs(&ctx, ui) {
+        layout_windows::does(&ctx, ui, asked);
     }
     place_dragged_class(&ctx, ui, canvas);
     if let Some(building) = library_dialog(&ctx, ui) {
@@ -3379,11 +3480,20 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.confirm_building = None;
         if anyway {
             make_building(ui, building, How::anyway(&refusal));
+        } else if let Building::Layout(change) = &building {
+            ui.layouts.not_made(change, None);
+        } else if let Building::UseLayout { .. } = &building {
+            ui.layouts.model_put();
         }
         ui.view.commanded(wall);
     }
-    placed_and_unsaved(&ctx, ui, canvas);
-    hover_tooltip(&ctx, ui, canvas);
+    let on_its_own = ui.layouts.alone().is_some();
+    if !on_its_own {
+        placed_and_unsaved(&ctx, ui, canvas);
+        if ui.layouts.moving().is_none() {
+            hover_tooltip(&ctx, ui, canvas);
+        }
+    }
     // The window bar along the canvas's foot, while two or more windows are open (issue 336): a
     // window maximized to the canvas stops at its top, so it never hides the bar that reaches the
     // windows under it.
@@ -3596,7 +3706,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
 
     // crabsim's wordmark over the hint until a model is open, where the canvas has room for both.
-    if ui.workspace.opened().is_none() && canvas.height() > 2.0 * logo::CANVAS_HEIGHT + 120.0 {
+    if ui.workspace.opened().is_none() && !on_its_own && canvas.height() > 2.0 * logo::CANVAS_HEIGHT + 120.0 {
         let (wordmark, aspect) = logo_texture(&ctx, Theme::Dark, Logo::Canvas);
         let size = egui::vec2(logo::CANVAS_HEIGHT * aspect, logo::CANVAS_HEIGHT);
         let place = egui::Rect::from_center_size(canvas.center() - egui::vec2(0.0, logo::CANVAS_HEIGHT * 0.5 + 28.0), size);
@@ -3605,7 +3715,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // A file that isn't JSON has nothing to draw: its problem stands where the model would.
     let not_json = ui.workspace.flaws().filter(|flaws| flaws.not_json).and_then(|flaws| flaws.issues.first());
-    if let Some(issue) = not_json
+    if on_its_own {
+        // The layout is all there is to see.
+    } else if let Some(issue) = not_json
         && canvas.height() > 60.0
     {
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("no model")));
@@ -3626,7 +3738,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             egui::Color32::from_gray(150),
         );
     }
-    if let Some((camera, size)) = ui.camera.and_then(|camera| Some((camera, label_size(&camera)?))) {
+    if let Some((camera, size)) = ui.camera.filter(|_| !on_its_own).and_then(|camera| Some((camera, label_size(&camera)?))) {
         labels(&ctx, &ui.view, &camera, canvas, size as f32, ui.labels);
         paths_labels(&ctx, ui, &camera, canvas, size as f32);
         // A maximized dock covers the canvas, and its marks and badges with it.
@@ -3658,6 +3770,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.view.show_error(error);
     }
     ui.field_had_keyboard = ctx.memory(|memory| memory.focused().is_some());
+    // The canvas shows what changed in a layout with the next frame, which nothing else may ask for.
+    if ui.layouts_drawn != ui.layouts.revision() {
+        ui.layouts_drawn = ui.layouts.revision();
+        ctx.request_repaint();
+    }
     Ok(())
 }
 
@@ -3811,6 +3928,10 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.seed_text = ui.workspace.seed().to_string();
     ui.period_text = format_time(ui.workspace.measuring_period());
     if new_model {
+        ui.layouts.another_model();
+        ui.alone_shown = None;
+        ui.model_camera = None;
+        ui.placing_from = None;
         ui.camera_moved = false;
         ui.camera = None;
         ui.class_selected = None;
@@ -5695,7 +5816,8 @@ fn make_building(ui: &mut Ui, building: Building, how: How) {
     let made = building.clone();
     let work = move |workspace: &mut Workspace| {
         if how.adopt {
-            workspace.adopt().map_err(Refusal::Invalid)?;
+            let adopted = if let Building::Layout(change) = &made { workspace.adopt_layout(&change.layout) } else { workspace.adopt() };
+            adopted.map_err(Refusal::Invalid)?;
         }
         made.apply(workspace, how.take_over)
     };
@@ -5707,6 +5829,17 @@ fn make_building(ui: &mut Ui, building: Building, how: How) {
 
 /// What follows a building change saved or refused.
 fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>) {
+    let asks = matches!(done, Err(Refusal::NotEditor(_) | Refusal::ChangedOutside(_)));
+    match &building {
+        Building::Layout(change) if !asks => {
+            if let Some(why) = layout_windows::settled(ui, change, done.err().map(|refusal| refusal.to_string())) {
+                ui.build_error = Some(format!("{} didn't happen: {why}", building.what()));
+            }
+            return;
+        }
+        Building::UseLayout { .. } if !asks => ui.layouts.model_put(),
+        _ => {}
+    }
     match done {
         // The window has the saved file, and draws the model again this frame.
         Ok(select) => {
@@ -5783,6 +5916,8 @@ fn confirm_building(ctx: &egui::Context, building: &Building, refused: &Refusal)
 fn place_dragged_class(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     let Some(dragged) = ui.dragging.clone() else { return };
     let pointer = ctx.input(|input| input.pointer.latest_pos());
+    let on_its_own = ui.layouts.alone().is_some();
+    let dragged = Dragged { places: dragged.places && !on_its_own, ..dragged };
     let over_canvas = pointer.is_some_and(|at| canvas.contains(at));
     if let Some(at) = pointer {
         ctx.set_cursor_icon(if over_canvas && !dragged.places { egui::CursorIcon::NoDrop } else { egui::CursorIcon::Grabbing });
@@ -9392,6 +9527,21 @@ fn answer_edit(ctx: &egui::Context, ui: &mut Ui, text: &str) {
 /// Carries out one key's command, giving a request for the run when it asks for one.
 fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command, wall: Duration) -> Option<Request> {
     ui.view.commanded(wall);
+    // Esc ends placing something in a layout, then brings the model back from behind a layout
+    // shown alone, as does any key about the model.
+    if command == Command::Unselect && ui.layouts.moving().is_some() {
+        ui.layouts.move_on_canvas(None);
+        return None;
+    }
+    let looks = matches!(command, Command::Pan(_) | Command::Zoom { .. } | Command::Fit | Command::ToggleChat | Command::Tab(_) | Command::Help | Command::Prefill(_))
+        || matches!(command, Command::Prompted(..) | Command::Complete(..) | Command::PromptClosed(_));
+    if ui.layouts.alone().is_some() && !looks {
+        ui.layouts.show_alone(None);
+        layout_windows::follow(ui);
+        if command == Command::Unselect {
+            return None;
+        }
+    }
     // In visual mode moves go from the cursor, the object last landed on, whatever the
     // selection holds (issue 101). Otherwise from the selection.
     let from = if ui.keys.visual() {
@@ -10684,6 +10834,7 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
         PaletteEnter::Act(PaletteAction::Open(opening)) => {
             match opening {
                 Opening::Settings => show_place(ui, Place::Settings),
+                Opening::Layout => show_place(ui, Place::Layout),
                 Opening::NewMcpServer => {
                     show_place(ui, Place::Settings);
                     server_windows::does(ctx, &mut ui.servers, server_windows::Ask::Open(None));
@@ -13980,6 +14131,14 @@ fn paint_place(painter: &egui::Painter, centre: egui::Pos2, place: Place, colour
                 painter.rect_stroke(book, 1.0, stroke, egui::StrokeKind::Middle);
             }
             painter.line_segment([egui::pos2(x + 6.5, y - 4.0), egui::pos2(x + 10.0, y + 9.0)], stroke);
+        }
+        // A floor plan: walls, one of them inside, with a door.
+        Place::Layout => {
+            let walls = egui::Rect::from_center_size(centre, egui::vec2(19.0, 16.0));
+            painter.rect_stroke(walls, 1.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(x - 1.0, y - 8.0), egui::pos2(x - 1.0, y - 1.0)], stroke);
+            painter.line_segment([egui::pos2(x - 1.0, y + 4.0), egui::pos2(x - 1.0, y + 8.0)], stroke);
+            painter.line_segment([egui::pos2(x - 1.0, y - 1.0), egui::pos2(x + 4.0, y - 1.0)], stroke);
         }
         // A clock.
         Place::History => {

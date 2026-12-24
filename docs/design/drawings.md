@@ -12,7 +12,7 @@ How the window reads the DXF drawings of a layout and draws them under a model (
 | `dxf` 0.6.2 | 0.39 s, 183 MB | 3.0 s, 1.8 GB | can't read them |
 | `dxf-tools-rs` 0.1.3 | 0.67 s, 185 MB | 6.2 s, 2.9 GB | yes |
 
-The other readers on crates.io were weeks old with next to no users. A DXF is a list of numbered values, so the reader is small (about 2,500 lines with its tests), and the time that matters goes into what no library does: turning blocks, hatches, texts and curves into lines and triangles.
+The other readers on crates.io were weeks old with next to no users. A DXF is a list of numbered values, so the reader is small (about 2,800 lines with its tests), and the time that matters goes into what no library does: turning blocks, hatches, texts and curves into lines and triangles.
 
 It reads in one pass, text and binary files from R12 to today's, and keeps only blocks and what is drawn:
 - **Blocks** are worked out once, when first inserted, then placed. One that holds itself is left out, and blocks that multiply stop at what can be drawn.

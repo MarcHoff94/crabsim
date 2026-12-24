@@ -19,6 +19,10 @@ pub(crate) enum Answer {
     Status { asked: u64, read: Result<Value, String> },
     /// What `run_scenarios` gave for the model at `path`.
     Ran { path: String, ran: Result<Value, String> },
+    /// What `validate_model` found in question `asked`.
+    Validated { asked: u64, found: Result<Value, String> },
+    /// What `Workspace::read_behind` read.
+    Read(crate::saving::Answer),
     /// `get_status` of each file the chat's agent works on.
     Requests(Vec<(String, Value)>),
 }
@@ -43,6 +47,8 @@ pub(crate) struct Behind {
     pub(crate) waker: Option<Waker>,
     questions: u64,
     reading: Option<Reading>,
+    /// The last question what is wrong with the model, whose answer alone counts.
+    pub(crate) validating: Option<u64>,
     /// The chat's requests are being read.
     pub(crate) requests: bool,
 }
@@ -80,6 +86,14 @@ impl Behind {
         let asked = self.questions;
         self.reading = Some(Reading { asked, path: path.to_string(), since: Instant::now(), again: false });
         self.ask(catalogue, move |catalogue| Answer::Status { asked, read: work(catalogue) });
+    }
+
+    /// Asks what is wrong with a model by `work`, in place of any question asked before.
+    pub(crate) fn ask_validation(&mut self, catalogue: &Arc<Catalogue>, work: impl FnOnce(&Catalogue) -> Result<Value, String> + Send + 'static) {
+        self.questions += 1;
+        let asked = self.questions;
+        self.validating = Some(asked);
+        self.ask(catalogue, move |catalogue| Answer::Validated { asked, found: work(catalogue) });
     }
 
     /// Whether no thread is working and no answer waits, so a question still open lost its answer

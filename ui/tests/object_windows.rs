@@ -7,7 +7,7 @@ mod common;
 use common::{Watched, STATION_1, STATION_2};
 use crabsim::{demo, ObjectKind};
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::inspector::{free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
+use crabsim_ui::inspector::{ReadValues, free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
 use crabsim_ui::keys::{Command, Key, Keys};
 use crabsim_ui::rule_rows::{Gives, RuleRows};
 use crabsim_ui::view::ViewState;
@@ -153,6 +153,31 @@ fn a_window_reads_its_own_instances_values_once_until_told_to_forget_them() {
     assert!(mill.attributes.is_none());
     mill.read(&workspace, "Mill", "Station");
     assert!(mill.forms.contains_key("process_time"));
+}
+
+/// Read again away from the drawing thread, a window shows what it had until then, and what was
+/// typed meanwhile stays.
+#[test]
+fn an_outdated_window_shows_its_values_until_they_are_read_again() {
+    let folder = Folder::new();
+    let mut workspace = open(&folder);
+    let mut windows = Inspectors::default();
+    windows.open(12);
+    assert!(windows.take_outdated().is_empty());
+    windows.outdate();
+    assert!(windows.take_outdated().is_empty(), "one that has read nothing reads as it is drawn");
+    windows.get_mut(12).unwrap().read(&workspace, "Mill", "Station");
+    workspace.set_attribute("Mill", "process_time", json!("0:50"), false).unwrap();
+    windows.outdate();
+    assert_eq!(windows.take_outdated(), [12]);
+    assert!(windows.take_outdated().is_empty(), "asked for once");
+    let mill = windows.get_mut(12).unwrap();
+    mill.read(&workspace, "Mill", "Station");
+    assert_eq!(mill.forms["process_time"].parts[0].text, "00:00:45", "nothing is read as it is drawn");
+    mill.forms.get_mut("failures").unwrap().add_profile();
+    mill.take(ReadValues::of(&workspace, "Mill", "Station"));
+    assert_eq!(mill.forms["process_time"].parts[0].text, "00:00:50");
+    assert_eq!(mill.forms["failures"].profiles.as_ref().unwrap().len(), 1, "typed while it was read");
 }
 
 /// A failure profile added and not applied stays when another attribute of the same object is

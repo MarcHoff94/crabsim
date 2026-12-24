@@ -2,7 +2,7 @@
 
 In the window an expectation is chosen rather than typed: an object or class, a figure, at least or at most, and a number. It is written in two places that show the same expectation: as a row of a table in What the model must do, and beside its figure in the window of the object it is about. Every long list in the window can be typed in, which narrows it. A figure or an attribute has one name everywhere, the one the model file uses.
 
-We designed it with the owner on 2026-12-24, in a grilling session of two rounds (9 questions), and specified it in [spec issue 408](https://github.com/MarcHoff94/crabsim/issues/408). Building it waits for the owner's yes. It started from the sixth user test (ADR 0042), whose simulated planner had to write "at least 60 finished doors an hour" as `Finished doors.throughput_per_hour since start >= 60/h` and asked for a pick list. The owner: "i would want a drop down list i can just [pick] from but i can also type and the dropdown list gets narrowed down based on the typed text".
+We designed it with the owner on 2026-12-24, in a grilling session of two rounds (9 questions), and specified it in [spec issue 408](https://github.com/MarcHoff94/crabsim/issues/408). The owner approved building it the same day, the one name for attributes included. It started from the sixth user test (ADR 0042), whose simulated planner had to write "at least 60 finished doors an hour" as `Finished doors.throughput_per_hour since start >= 60/h` and asked for a pick list. The owner: "i would want a drop down list i can just [pick] from but i can also type and the dropdown list gets narrowed down based on the typed text".
 
 What we knew before deciding:
 

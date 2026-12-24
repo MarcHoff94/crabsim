@@ -24,12 +24,12 @@ pub(crate) fn entries() -> Vec<Entry> {
 /// The SHA-256 of a file's text, in hex. For a file crabsim saved, which is canonical, it equals
 /// the `model_hash` the results store keeps for runs of it.
 pub(crate) fn hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::reading::hash_once(text, |text| Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The SHA-256 of a valid model in canonical form, as runs record it, or none for an invalid one.
 pub(crate) fn model_hash(catalogue: &crate::Catalogue, path: Option<&str>, text: &str) -> Option<String> {
-    crate::libraries::load(catalogue, path, text).ok().map(|model| hash(&model.save()))
+    crate::libraries::read(catalogue, path, text).model_hash().map(str::to_string)
 }
 
 /// A position in metres, the centre of the object's footprint.
@@ -2149,7 +2149,11 @@ pub(crate) fn quoted(names: &[String]) -> String {
 /// file in canonical form, as before, or the JSON of a file with problems as it is, with those
 /// problems and what can be read of it.
 pub(crate) struct Start {
-    pub json: Value,
+    /// Of a file with problems. A valid one's is worked out when asked for, since that takes
+    /// longer on a large model than some changes to it.
+    json: Option<Value>,
+    /// What a valid file was read as.
+    from: Option<std::sync::Arc<crate::reading::ReadText>>,
     pub read: crabsim_model::Model,
     /// The file's own problems: none for a valid file.
     pub problems: Vec<crabsim_model::Problem>,
@@ -2158,7 +2162,17 @@ pub(crate) struct Start {
 impl Start {
     /// A valid model, in canonical form.
     pub(crate) fn valid(model: &crabsim_model::Model) -> Start {
-        Start { json: serde_json::from_str(&model.save()).expect("a saved model is JSON"), read: model.clone(), problems: Vec::new() }
+        Start { json: None, from: None, read: model.clone(), problems: Vec::new() }
+    }
+
+    /// The file as JSON for changes to work on: of a valid model in canonical form, and otherwise
+    /// as it is.
+    pub(crate) fn json(&self) -> Value {
+        match (&self.json, &self.from) {
+            (Some(json), _) => json.clone(),
+            (None, Some(from)) => from.canonical(),
+            (None, None) => serde_json::from_str(&self.read.save()).expect("a saved model is JSON"),
+        }
     }
 }
 
@@ -2167,17 +2181,17 @@ impl Start {
 /// JSON, it is in an older format version (which only a valid file is converted from), or a part
 /// changes work on hasn't the shape of a model's (`misshapen`).
 pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation: &str) -> Result<Start, OperationError> {
-    let problems = match crate::libraries::load(catalogue, Some(path), text) {
-        Ok(model) => return Ok(Start::valid(&model)),
-        Err(problems) => problems,
-    };
+    let from = crate::libraries::read(catalogue, Some(path), text);
+    if from.problems.is_empty() {
+        return Ok(Start { from: Some(from.clone()), ..Start::valid(&from.model) });
+    }
+    let (read, problems) = (from.model.clone(), from.problems.clone());
     let refuse = |why: String| {
         let mut error = OperationError::invalid_model(&format!("`{path}`"), &problems);
         error.message = format!("{}, and {why}, so {operation} can't change it: fix it with write_model", error.message);
         error
     };
     let mut json: Value = serde_json::from_str(text).map_err(|_| refuse("it isn't JSON".to_string()))?;
-    let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), text);
     scenarios_for_stages(&mut json, &read, &problems);
     if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
         return Err(refuse(format!("it isn't in format version {}, which only a valid file is converted to", crabsim_model::FORMAT_VERSION)));
@@ -2185,7 +2199,7 @@ pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation:
     if let Some(part) = misshapen(&json) {
         return Err(refuse(format!("`{part}` hasn't the shape a model's has")));
     }
-    Ok(Start { json, read, problems })
+    Ok(Start { json: Some(json), from: None, read, problems })
 }
 
 /// The model `text` as JSON in the current format version, read as the file at `path`: converted
@@ -2318,7 +2332,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
     let kept = changes.clone();
     let with_problems = !start.problems.is_empty();
-    let replay = |count: usize| Replay { start: &start.json, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), with_problems, changes: &kept[..count], labels: &labels[..count] };
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), with_problems, changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems);
@@ -2330,7 +2344,8 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // A connection that can never be right is never saved, whatever made it: a class changed to
     // a Drain's as much as a connection added (Marcus, 2026-12-22).
     if applied.model.is_err() {
-        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places);
+        let json = applied.json.as_ref().expect("changes that leave problems give the file's JSON");
+        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places);
         refuse_never_right(Some(&start.read), &after, "these changes")?;
     }
     if rule == Rule::NoNewProblems
@@ -2353,16 +2368,30 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     let at = crate::editing::iso(editing.now());
     let about_scenarios = kept.iter().any(Change::about_scenarios);
     let mut scenario_problems = Vec::new();
+    let mut saved = None;
     let (edited, next, problems) = match applied.model {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
             if about_scenarios {
                 scenario_problems = model.scenario_problems();
             }
-            (model.save(), crate::agreeing::next_step(catalogue, &model), Vec::new())
+            let next = crate::agreeing::next_step(catalogue, &model);
+            let spliced = start.from.as_ref().filter(|_| applied.json.is_none()).and_then(|from| from.saved_with_folders(&model.folders));
+            debug_assert!(spliced.as_ref().is_none_or(|spliced| *spliced == model.save()), "a save with other folders is the save of the model with them");
+            let edited = match spliced {
+                // The model read from the last save, with the folders this one has, is what
+                // reading this one gives. After any other change it needn't be: a save leaves out
+                // values that equal their default and sorts some lists.
+                Some(edited) => {
+                    saved = Some(model);
+                    edited
+                }
+                None => model.save(),
+            };
+            (edited, next, Vec::new())
         }
         Err(problems) => {
-            let mut json = applied.json;
+            let mut json = applied.json.expect("changes that leave problems give the file's JSON");
             assign_streams(&mut json);
             // What changed in a waiting request is noted in its thread as on a valid file, while
             // the requests read.
@@ -2390,7 +2419,11 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     }
     let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
     crate::history::keep(catalogue, &editing, path, change);
-    Ok(Changed { file_hash: hash(&edited), also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems })
+    let file_hash = hash(&edited);
+    if let Some(model) = saved {
+        catalogue.last_read.keep_saved(&edited, model, &file_hash);
+    }
+    Ok(Changed { file_hash, also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems })
 }
 
 impl Catalogue {
@@ -2440,7 +2473,7 @@ impl Catalogue {
                     start.read.clone()
                 } else {
                     let applied = apply_labelled(&start, labelled.clone(), true, None, (&places, path.to_string()))?;
-                    applied.model.unwrap_or_else(|_| crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places).0)
+                    applied.model.unwrap_or_else(|_| crabsim_model::load_with_libraries_what_can_be_read(&applied.json.expect("changes that leave problems give the file's JSON").to_string(), &places).0)
                 };
                 let more = crate::commands::changes_of(&commands, &now).map_err(named)?;
                 words.push(commands);
@@ -2465,7 +2498,8 @@ impl Catalogue {
 
 /// What changes made of a file: its JSON, and the model read from it, or its problems.
 pub(crate) struct Applied {
-    pub json: Value,
+    /// Always there with problems. Changes to a valid model's folders alone don't write it.
+    pub json: Option<Value>,
     pub model: Result<crabsim_model::Model, Vec<crabsim_model::Problem>>,
     pub also: AlsoRemoved,
     pub also_added: Vec<String>,
@@ -2483,7 +2517,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
+    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2510,10 +2544,44 @@ pub(crate) fn apply_to(start: &Start, changes: Vec<Change>, user: bool, agent: O
     apply_labelled(start, labelled, user, agent, (places, path))
 }
 
+/// The folders `changes` leave a valid model with, when they apply and touch nothing but its
+/// folders: made to its classes' names alone, so a large model isn't written and read again for
+/// an empty folder. `None` leaves the changes, and any refusal of them, to be made to the whole.
+fn folders_alone(start: &Start, changes: &[(String, Change)], user: bool, agent: &Option<String>, (places, path): (&LibraryPlaces, &str)) -> Option<Vec<String>> {
+    let about_folders = |change: &Change| matches!(change, Change::AddFolder { .. } | Change::RemoveFolder { .. } | Change::RemovePath { .. });
+    if !start.problems.is_empty() || !changes.iter().all(|(_, change)| about_folders(change)) {
+        return None;
+    }
+    let read = &start.read;
+    let names = crabsim_model::Model {
+        classes: read.own_classes().map(|class| crabsim_model::Class::new(&class.name, &class.parent)).collect(),
+        folders: read.folders.clone(),
+        libraries: read.libraries.clone(),
+        version_choices: read.version_choices.clone(),
+        ..Default::default()
+    };
+    let mut draft = draft_of(&Start::valid(&names), user, agent.clone(), (places, path.to_string()));
+    draft.library_classes = library_classes(read);
+    let classes = draft.classes().clone();
+    for (_, change) in changes {
+        draft.apply(change.clone()).ok()?;
+    }
+    if *draft.classes() != classes {
+        return None;
+    }
+    // Read back from a save, so they are the folders a save keeps.
+    let names = crabsim_model::load_with_libraries(&draft.model.to_string(), places).ok()?;
+    crabsim_model::load_with_libraries(&names.save(), places).ok().map(|names| names.folders)
+}
+
 /// `apply_to`, each change with how a refusal names it.
 pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<Applied, OperationError> {
     for (_, change) in &changes {
         revised_since(&start.read, change)?;
+    }
+    if let Some(folders) = folders_alone(start, &changes, user, &agent, (places, &path)) {
+        let model = crabsim_model::Model { folders, ..start.read.clone() };
+        return Ok(Applied { json: None, model: Ok(model), also: AlsoRemoved::default(), also_added: Vec::new(), not_renamed: Vec::new() });
     }
     let plain: Vec<Change> = changes.iter().map(|(_, change)| change.clone()).collect();
     let had = had_problems(start, &plain, user, &agent, (places, &path));
@@ -2539,7 +2607,7 @@ pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user
         }
         return Err(error);
     }
-    Ok(Applied { json: draft.model, model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
+    Ok(Applied { json: Some(draft.model), model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
 }
 
 /// What class changes made of the model's draft of a library (spec issue 353, PR E6).
@@ -2652,7 +2720,7 @@ const REPLAYED_MOST: usize = 300;
 /// A batch replayed change by change, to name the change behind a refusal (spec issue 258, PR 2).
 /// Only a refusal replays it, so a batch that applies costs nothing more.
 struct Replay<'a> {
-    start: &'a Value,
+    start: &'a Start,
     user: bool,
     agent: &'a Option<String>,
     places: &'a LibraryPlaces,
@@ -2671,7 +2739,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.clone(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
+        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();
@@ -2976,11 +3044,11 @@ impl Operation for GetAttributes {
         let (_, text) = read_file(catalogue, &input.path)?;
         crate::editing::note_read(catalogue, &input.path, &text);
         // Of a model with problems, what has a sound chain of classes (spec issue 353).
-        let model = match crate::libraries::load(catalogue, Some(&input.path), &text) {
-            Ok(model) => model,
-            Err(_) if serde_json::from_str::<Value>(&text).is_ok() => crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), &text).0,
-            Err(problems) => return Err(OperationError::invalid_model(&format!("`{}`", input.path), &problems)),
-        };
+        let read = crate::libraries::read(catalogue, Some(&input.path), &text);
+        if !read.problems.is_empty() && serde_json::from_str::<Value>(&text).is_err() {
+            return Err(OperationError::invalid_model(&format!("`{}`", input.path), &read.problems));
+        }
+        let model = &read.model;
         let (resolved, class, instance) = match &input.target {
             Target::Instance(name) => {
                 let index = model
@@ -2992,7 +3060,7 @@ impl Operation for GetAttributes {
             }
             Target::Class(name) => (model.resolve_class(name), name.clone(), None),
         };
-        let unsound = || match missing_in_chain(&model, &class) {
+        let unsound = || match missing_in_chain(model, &class) {
             Some(missing) if missing != class || matches!(input.target, Target::Instance(_)) => OperationError::new(
                 ErrorKind::InvalidModel,
                 format!("`{}` has no class called `{missing}`, on the chain of classes of `{class}`, so its values can't be worked out: validate_model gives its problems", input.path),
@@ -3029,7 +3097,7 @@ impl Operation for GetAttributes {
             .filter(|value: &AttributeValue| input.all || value.attribute != Attribute::OnChange.name())
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
-        let (file_hash, model_hash) = (hash(&text), hash(&model.save()));
+        let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
         Ok(GetAttributesOutput {
             path: input.path,
             model_hash: (input.all || model_hash != file_hash).then_some(model_hash),

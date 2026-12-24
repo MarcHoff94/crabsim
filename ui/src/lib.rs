@@ -26,6 +26,7 @@ pub mod libraries;
 pub mod logo;
 pub mod markdown;
 pub mod marks;
+pub mod mcp_servers;
 pub mod observer;
 pub mod pace;
 pub mod palette;

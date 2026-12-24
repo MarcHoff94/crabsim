@@ -22,6 +22,8 @@ pub enum BarWindow {
     Validation,
     /// A code window, by the number `CodeWindows` gave it (spec issue 339, F2).
     Code(u64),
+    /// The window of an MCP server for agents, by the number `McpServers` gave it (spec issue 417).
+    McpServer(u64),
 }
 
 /// An open window as the bar shows it.

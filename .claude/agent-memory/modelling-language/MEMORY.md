@@ -19,6 +19,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - A Station's process time is given by lines or by a function, never both: the function always answers, so no line would be read. Both need the `default` (spec issue 403 T6).
 - An own attribute is declared on a class alone, has one type for its name in the whole model, and keeps out of the names crabsim's own attributes, figures and states have, so `<object>.<name>` reads one way (spec issue 403 T6).
 - A layout is a file of its own that models name in `layout` (ADR 0046, spec issue 416 L1). A drawing says which point of it lies where (`base_point`, chosen while building, and `position`), so its place stays readable and holds when a newer version of the DXF replaces it. A scale is text, `"1:100"`, since a plain number reads either way round.
+- The hall (spec issue 416 L4) is all optional, with points as `[x, y]`. The clearance counts for walls and pillars, not for areas or between objects; a pillar goes down through the floor, an area starts at it; `curves` counts the segments that bend (chosen while building, Marcus may overrule).
 
 ## Lessons
 
@@ -54,3 +55,4 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - A key that opens from one kind of class to all (`mu_attributes` to `own_attributes`) turns up in every list of a kind's attributes, and in the window's fields of an instance, where it isn't allowed: hide it there rather than let someone fill it in. The older key is searched for in raw JSON too, so every search takes both names (spec issue 403 T6, 2026-12-24).
 - A function's answer is checked where it is named, but a module built before functions said what they give back must keep running: take "unknown" everywhere it ran before, and refuse it only in a place that is new (spec issue 403 T6, 2026-12-24).
 - A name the user gives becomes a slot in `<object>.<name>`, where a misspelt figure used to get a pointed message: say both what the object's figures are and that no class declares the name, and test every misspelling the older message covered (spec issue 403 T6, 2026-12-24).
+- Measuring how far a shape reaches into a polygon by its corners says nothing where it passes right through, a conveyor over an aisle or a notch in a wall: no corner is inside. Such a check needs the shared area too, and a test with the shape crossing (spec issue 416 L4, 2026-12-24).

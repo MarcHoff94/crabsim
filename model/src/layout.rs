@@ -1,6 +1,7 @@
-//! A layout file, `layouts/<name>.json` (ADR 0046, spec issue 416): where a line has to fit, for
-//! now its drawings, the CAD files shown under a model. Models name the layout they stand in
-//! ([`LayoutUse`]), and several can share one. Read by hand, every problem reported with a JSON
+//! A layout file, `layouts/<name>.json` (ADR 0046, spec issue 416): where a line has to fit. It
+//! holds drawings, the CAD files shown under a model, and the hall, what crabsim checks a model
+//! against (`hall.rs`). Models name the layout they stand in ([`LayoutUse`]), and several can
+//! share one. Read by hand, every problem reported with a JSON
 //! Pointer, as model files are, and saved in one canonical form. A run never reads any of it.
 //!
 //! Three sets of coordinates meet here. A drawing has its own, in its own unit. The layout's are
@@ -8,7 +9,7 @@
 //! are metres too, and its [`LayoutUse`] says where the layout lies in them
 //! ([`LayoutUse::in_model`]). Every turn is counter-clockwise, as an object's rotation is.
 
-use crate::{Model, Problem};
+use crate::{Hall, Model, Problem};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,8 @@ pub struct Layout {
     pub description: Option<String>,
     /// Its drawings, the first drawn lowest.
     pub drawings: Vec<Drawing>,
+    /// What models that stand in it are checked against, empty when nothing is known of it.
+    pub hall: Hall,
 }
 
 /// A CAD file shown under the models that stand in the layout.
@@ -204,6 +207,11 @@ impl LayoutUse {
     pub fn in_model(&self, point: Point) -> Point {
         point.placed(self.position, self.rotation_degrees)
     }
+
+    /// Where a point of the model lies in the layout.
+    pub fn in_layout(&self, point: Point) -> Point {
+        Point { x: point.x - self.position.x, y: point.y - self.position.y }.placed(Point::default(), -self.rotation_degrees)
+    }
 }
 
 /// Where the layout `name` is in a models folder.
@@ -314,11 +322,12 @@ impl Layout {
                 }
             }
         }
+        self.hall.problems(broken, &mut problem);
         problems
     }
 
     /// What is probably a mistake in the layout's place in the models folder `models`: a drawing
-    /// whose file isn't there.
+    /// whose file isn't there, or pillars outside the hall.
     pub fn warnings(&self, models: &Path) -> Vec<Problem> {
         let missing = |drawing: &&Drawing| !drawing_path(models, &drawing.file).is_file();
         let there = |drawing: &Drawing| {
@@ -332,6 +341,7 @@ impl Layout {
                 name: Some(drawing.file.clone()),
                 message: format!("there is no `{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{}`, so the drawing doesn't show{}", drawing.file, there(drawing)),
             })
+            .chain(self.hall.warnings())
             .collect()
     }
 }
@@ -355,27 +365,41 @@ impl Model {
         message.map(|message| Problem { pointer: "/layout/name".into(), name: None, message }).into_iter().collect()
     }
 
-    /// What is probably a mistake in the layout the model stands in, looked up in the models
-    /// folder `models`: there is none by its name, or it can't be shown. The model runs without
-    /// it, since a run never reads a layout. These aren't among [`Model::warnings`], which knows
-    /// no folder.
-    pub fn layout_warnings(&self, models: &Path) -> Vec<Problem> {
-        let Some(LayoutUse { name, .. }) = &self.layout else { return Vec::new() };
+    /// The layout the model stands in, read from the models folder `models`: `None` when it names
+    /// none, and a warning when there is none by its name or it can't be used. The model runs
+    /// without it, since a run never reads a layout.
+    pub fn layout_in(&self, models: &Path) -> Result<Option<Layout>, Problem> {
+        let Some(LayoutUse { name, .. }) = &self.layout else { return Ok(None) };
         let file = format!("{LAYOUTS_FOLDER}/{name}.json");
         let path = layout_path(models, name);
-        let message = if !path.is_file() {
+        let layout = if !path.is_file() {
             let names = files_ending(&models.join(LAYOUTS_FOLDER), "json");
             let guess = crate::suggest::did_you_mean(name, names.iter().filter_map(|file| Path::new(file).file_stem()?.to_str()));
-            Some(format!("there is no layout `{name}`, a file `{file}` in the models folder, so the model stands in none{guess}"))
+            Err(format!("there is no layout `{name}`, a file `{file}` in the models folder, so the model stands in none{guess}"))
         } else {
             match std::fs::read_to_string(&path) {
-                Err(error) => Some(format!("`{file}` can't be read, so the model stands in no layout: {error}")),
-                Ok(text) => load_layout(&text).err().map(|problems| {
+                Err(error) => Err(format!("`{file}` can't be read, so the model stands in no layout: {error}")),
+                Ok(text) => load_layout(&text).map_err(|problems| {
                     let more = if problems.len() > 1 { format!(", and {} more", problems.len() - 1) } else { String::new() };
                     format!("the layout `{name}` has problems, so the model stands in none until they are mended: {}{more}", problems[0])
                 }),
             }
         };
-        message.map(|message| Problem { pointer: "/layout/name".into(), name: None, message }).into_iter().collect()
+        layout.map(Some).map_err(|message| Problem { pointer: "/layout/name".into(), name: None, message })
+    }
+
+    /// What is probably a mistake in how the model stands in its layout, looked up in the models
+    /// folder `models`: the layout can't be used ([`Model::layout_in`]), or objects don't fit in
+    /// its hall ([`Model::misfits`]). For a model without problems. These aren't among
+    /// [`Model::warnings`], which knows no folder.
+    pub fn layout_warnings(&self, models: &Path) -> Vec<Problem> {
+        let Some(stands) = &self.layout else { return Vec::new() };
+        match self.layout_in(models) {
+            Err(warning) => vec![warning],
+            Ok(layout) => {
+                let hall = layout.unwrap_or_default().hall;
+                self.misfits(stands, &hall).iter().map(|misfit| self.misfit_warning(misfit, stands, &hall)).collect()
+            }
+        }
     }
 }

@@ -128,7 +128,65 @@ pub(crate) fn write_layout(layout: &crate::Layout) -> String {
     if !layout.drawings.is_empty() {
         file.insert("drawings".into(), Value::Array(layout.drawings.iter().map(drawing).collect()));
     }
+    if !layout.hall.is_empty() {
+        file.insert("hall".into(), hall(&layout.hall));
+    }
     crate::form::fixed_layout_form(Value::Object(file))
+}
+
+fn hall(hall: &crate::Hall) -> Value {
+    let corners = |polygon: &[Point]| Value::Array(polygon.iter().map(|&corner| pair(corner)).collect());
+    let mut fields = Map::new();
+    if !hall.outline.is_empty() {
+        fields.insert("outline".into(), corners(&hall.outline));
+    }
+    if let Some(height) = hall.wall_height {
+        fields.insert("wall_height".into(), json!(height));
+    }
+    if !hall.pillars.is_empty() {
+        fields.insert("pillars".into(), Value::Array(hall.pillars.iter().map(pillars).collect()));
+    }
+    if !hall.keep_clear.is_empty() {
+        let area = |area: &crate::hall::KeepClear| {
+            let mut fields = Map::new();
+            fields.insert("name".into(), json!(area.name));
+            fields.insert("area".into(), corners(&area.area));
+            if let Some(up_to) = area.up_to {
+                fields.insert("up_to".into(), json!(up_to));
+            }
+            Value::Object(fields)
+        };
+        fields.insert("keep_clear".into(), Value::Array(hall.keep_clear.iter().map(area).collect()));
+    }
+    if hall.clearance != 0.0 {
+        fields.insert("clearance".into(), json!(hall.clearance));
+    }
+    Value::Object(fields)
+}
+
+fn pillars(pillars: &crate::hall::Pillars) -> Value {
+    use crate::hall::PillarPlace;
+    let mut fields = Map::new();
+    fields.insert("size".into(), pair(pillars.size));
+    match pillars.place {
+        PillarPlace::At(at) => {
+            fields.insert("at".into(), pair(at));
+        }
+        PillarPlace::Grid { every, from, to } => {
+            for (key, value) in [("every", every), ("from", from), ("to", to)] {
+                fields.insert(key.into(), pair(value));
+            }
+        }
+    }
+    if let Some(height) = pillars.height {
+        fields.insert("height".into(), json!(height));
+    }
+    Value::Object(fields)
+}
+
+/// A point or a size of the hall, `[x, y]`.
+fn pair(point: Point) -> Value {
+    json!([point.x, point.y])
 }
 
 fn drawing(drawing: &crate::Drawing) -> Value {

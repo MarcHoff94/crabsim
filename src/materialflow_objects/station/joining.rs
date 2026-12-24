@@ -376,6 +376,19 @@ impl SingleStation {
             }
     }
 
+    /// Whether it holds its main MU and waits for parts before working on it, or is loading one.
+    pub(super) fn waits_for_parts(&self) -> bool {
+        self.assembling().is_some_and(|assembling| assembling.main_in && !assembling.parts_phase && assembling.config.start == Start::AllParts && self.finish == Finish::Unknown)
+    }
+
+    /// Gives the main MU's own work, which with `AllParts` begins once the parts are on it, giving
+    /// the parts' own times so far, which add to it.
+    pub(super) fn give_main_work(&mut self, time: SimTime) -> SimTime {
+        let Some(assembling) = self.assembling_mut() else { return SimTime::ZERO };
+        assembling.main_work = time;
+        assembling.parts_time
+    }
+
     pub(super) fn arriving_from(&mut self, from: u32) {
         if let Some(assembling) = self.assembling_mut() {
             assembling.from = from;

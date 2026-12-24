@@ -482,6 +482,12 @@ pub struct RunState {
     /// Every MU in the run with attributes and their values, by id (ADR 0036). Empty for a model
     /// that declares none.
     pub attributes: Vec<crate::attributes::MuAttributes>,
+    /// Every object with attributes of its own and their values, by id (ADR 0044). Empty for a
+    /// model that declares none.
+    pub object_attributes: Vec<crate::attributes::ObjectAttributes>,
+    /// The texts the run added to its model's, as code or a user set a text attribute to one the
+    /// model doesn't have: a value past the model's texts is the place of one of these.
+    pub added_texts: Vec<String>,
     /// Each MU class's figures since statistics began (ADR 0036), in the order the run was given
     /// them. Empty for a run that counts none. See `SimulationRun::count_mu_classes`.
     pub mu_classes: Vec<crate::mu_classes::MuClassFigures>,

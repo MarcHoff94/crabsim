@@ -682,6 +682,7 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
         crabsim::CallKind::Entry { object, mu, .. } => (format!(" on entry to {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Exit { object, mu, .. } => (format!(" on exit from {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::ProcessTime { object, mu } => (format!(", giving the process time at {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
         crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
         // The row's attribute and its old and new value, as the decision record words them.

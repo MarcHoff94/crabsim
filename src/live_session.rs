@@ -11,6 +11,7 @@
 //! following the run and a full state now and then instead of occurrences. Halted, it records
 //! again, so stepping and going back work as ever.
 
+use crate::attributes::{AttributeId, SetTo};
 use crate::error::RunError;
 use crate::event::EventType;
 use crate::report::{Occurrence, Recording, RunState};
@@ -232,12 +233,15 @@ impl fmt::Display for SessionError {
 impl std::error::Error for SessionError {}
 
 /// Something done to a run from outside, at shown time, which replay has to do again.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Action {
     Pause(u32),
     Resume(u32),
     ClearStatistics,
     SetProcessTime(u32, SimTime),
+    /// An object's own attribute (ADR 0044): a text by itself, whose number a replay works out
+    /// again.
+    SetObjectValue(u32, AttributeId, SetTo),
     Stop(u32),
     EndStop(u32),
 }
@@ -467,6 +471,12 @@ impl LiveSession {
         self.send(Command::Intervene(Action::SetProcessTime(object_id, process_time)))
     }
 
+    /// Sets an object's own attribute (ADR 0044) at shown time, on the same terms as
+    /// `set_process_time`: a number as the run holds it, or a text.
+    pub fn set_object_value(&self, object_id: u32, attribute: AttributeId, to: SetTo) -> Result<(), SessionError> {
+        self.send(Command::Intervene(Action::SetObjectValue(object_id, attribute, to)))
+    }
+
     /// Starts statistics afresh at shown time, such as at the end of a warm-up. Going back behind
     /// it undoes it.
     pub fn clear_statistics(&self) -> Result<(), SessionError> {
@@ -664,15 +674,16 @@ enum AfterReplay {
     Carry,
 }
 
-fn apply_action(run: &mut SimulationRun, action: Action) {
+fn apply_action(run: &mut SimulationRun, action: &Action) {
     let at = run.time();
     match action {
-        Action::Pause(id) => run.schedule_event(at, EventType::PauseOn, id).expect("the run has been initialised"),
-        Action::Resume(id) => run.schedule_event(at, EventType::PauseOff, id).expect("the run has been initialised"),
+        &Action::Pause(id) => run.schedule_event(at, EventType::PauseOn, id).expect("the run has been initialised"),
+        &Action::Resume(id) => run.schedule_event(at, EventType::PauseOff, id).expect("the run has been initialised"),
         Action::ClearStatistics => run.clear_statistics(),
-        Action::SetProcessTime(id, time) => run.set_process_time(id, time).expect("checked to be a Station"),
-        Action::Stop(id) => run.schedule_event(at, EventType::StopOn, id).expect("the run has been initialised"),
-        Action::EndStop(id) => run.schedule_event(at, EventType::StopOff, id).expect("the run has been initialised"),
+        &Action::SetProcessTime(id, time) => run.set_process_time(id, time).expect("checked to be a Station"),
+        Action::SetObjectValue(id, attribute, to) => run.set_object_value(*id, *attribute, to.clone()).expect("checked to be a value it can have"),
+        &Action::Stop(id) => run.schedule_event(at, EventType::StopOn, id).expect("the run has been initialised"),
+        &Action::EndStop(id) => run.schedule_event(at, EventType::StopOff, id).expect("the run has been initialised"),
     }
 }
 
@@ -1016,12 +1027,17 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     fn reset(&mut self) {
         // What to keep comes from the log, which holds what is true at shown time, rather than
         // from the run, which may be ahead or on its way back.
-        let mut kept: Vec<(u32, SimTime)> = Vec::new();
+        let mut kept: Vec<Action> = Vec::new();
         if self.settings.reset_keeps_changes {
-            for &(_, action) in &self.log {
-                if let Action::SetProcessTime(id, time) = action {
-                    kept.retain(|&(other, _)| other != id);
-                    kept.push((id, time));
+            for (_, action) in &self.log {
+                let same = |other: &Action| match (other, action) {
+                    (Action::SetProcessTime(a, _), Action::SetProcessTime(b, _)) => a == b,
+                    (Action::SetObjectValue(a, one, _), Action::SetObjectValue(b, two, _)) => (a, one) == (b, two),
+                    _ => false,
+                };
+                if matches!(action, Action::SetProcessTime(..) | Action::SetObjectValue(..)) {
+                    kept.retain(|other| !same(other));
+                    kept.push(action.clone());
                 }
             }
         }
@@ -1030,8 +1046,8 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         self.apply_breakpoints();
         self.goal = None;
         if self.settings.reset_keeps_changes {
-            for (id, time) in kept {
-                self.run.set_process_time(id, time).expect("only logged for a Station");
+            for action in &kept {
+                apply_action(&mut self.run, action);
             }
             self.run.keep_changes_as_default();
         }
@@ -1302,9 +1318,9 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                     }
                 }
                 match actions.next() {
-                    Some(&(at, action)) => {
+                    Some((at, action)) => {
                         // Logged at a time the run has reached, with every event before it done.
-                        let _ = run.advance_to(at);
+                        let _ = run.advance_to(*at);
                         apply_action(&mut run, action);
                     }
                     None => break,
@@ -1340,6 +1356,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if let Action::Pause(id)
         | Action::Resume(id)
         | Action::SetProcessTime(id, _)
+        | Action::SetObjectValue(id, ..)
         | Action::Stop(id)
         | Action::EndStop(id) = action
         {
@@ -1358,13 +1375,25 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 }
             }
         }
+        if let Action::SetObjectValue(object, attribute, to) = &action {
+            let (object, attribute) = (*object, *attribute);
+            let refused = if self.run.object_value(object, attribute).is_none() {
+                Some(RunError::NoAttribute { object, attribute })
+            } else {
+                (!self.run.can_be(to)).then_some(RunError::BadValue { object, attribute })
+            };
+            if let Some(error) = refused {
+                self.observe(SessionOutput::Error(SessionError::Run(error)));
+                return;
+            }
+        }
         // Switching on what is already on, or off what is off, changes nothing.
         let already = match action {
             Action::Pause(id) => self.is_on_in_log(id, Switch::Pause),
             Action::Resume(id) => !self.is_on_in_log(id, Switch::Pause),
             Action::Stop(id) => self.is_on_in_log(id, Switch::Stopped),
             Action::EndStop(id) => !self.is_on_in_log(id, Switch::Stopped),
-            Action::ClearStatistics | Action::SetProcessTime(..) => false,
+            Action::ClearStatistics | Action::SetProcessTime(..) | Action::SetObjectValue(..) => false,
         };
         if already {
             return;
@@ -1375,9 +1404,9 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Whether an interruption the user switches is on for an object. The log holds nothing after
     /// shown time, so its last word on an object is the current one.
     fn is_on_in_log(&self, id: u32, switch: Switch) -> bool {
-        self.log.iter().rev().find_map(|&(_, action)| match (switch, action) {
-            (Switch::Pause, Action::Pause(on)) | (Switch::Stopped, Action::Stop(on)) if on == id => Some(true),
-            (Switch::Pause, Action::Resume(off)) | (Switch::Stopped, Action::EndStop(off)) if off == id => {
+        self.log.iter().rev().find_map(|(_, action)| match (switch, action) {
+            (Switch::Pause, Action::Pause(on)) | (Switch::Stopped, Action::Stop(on)) if *on == id => Some(true),
+            (Switch::Pause, Action::Resume(off)) | (Switch::Stopped, Action::EndStop(off)) if *off == id => {
                 Some(false)
             }
             _ => None,
@@ -1424,13 +1453,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     fn replay_some(&mut self) {
         let mut replay = self.replay.take().expect("only called during a replay");
-        let next_action = self.log.get(replay.log_index).copied();
-        let stop = next_action.map_or(replay.target, |(at, _)| at.min(replay.target));
+        let next_action = self.log.get(replay.log_index).cloned();
+        let stop = next_action.as_ref().map_or(replay.target, |&(at, _)| at.min(replay.target));
         match replay.run.advance_bounded(stop, EVENTS_PER_REPLAY_SLICE) {
             Ok(advance) if !advance.reached => self.replay = Some(replay),
             Ok(_) => match next_action {
                 Some((at, action)) if at <= replay.target => {
-                    apply_action(&mut replay.run, action);
+                    apply_action(&mut replay.run, &action);
                     replay.log_index += 1;
                     self.replay = Some(replay);
                 }
@@ -1466,7 +1495,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 }
             }
             AfterReplay::Intervene(action) => {
-                apply_action(&mut self.run, action);
+                apply_action(&mut self.run, &action);
                 self.log.push((target, action));
                 if self.pace.is_some() {
                     self.pace = Some(Pace { wall: self.clock.elapsed(), simulation: target });

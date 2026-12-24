@@ -171,7 +171,7 @@ impl DecisionNames {
         let lines = match decision.by {
             DecidedBy::Rules => self.rules.get(decision.object as usize),
             DecidedBy::ProcessTime => self.times.get(decision.object as usize),
-            DecidedBy::Code | DecidedBy::Builtin => None,
+            DecidedBy::Code | DecidedBy::ProcessTimeCode | DecidedBy::Builtin => None,
         };
         let line = decision.line.map(|at| (at + 1, lines.and_then(|lines| lines.get(at)).cloned().unwrap_or_default()));
         let mut read: Vec<String> = decision
@@ -199,6 +199,7 @@ impl DecisionNames {
                 DecidedBy::Rules => "rules",
                 DecidedBy::ProcessTime => "process_time",
                 DecidedBy::Code => "code",
+                DecidedBy::ProcessTimeCode => "process_time_code",
                 DecidedBy::Builtin => "strategy",
             },
             line,
@@ -223,6 +224,9 @@ impl DecisionNames {
             }
             Readout::ProcessTime { object, time } => format!("{}.process_time = {}", self.object(*object), time.map_or_else(none, crabsim::time::format_time_exact)),
             Readout::Attribute { attribute, value } => format!("mu.{} = {}", self.attribute(*attribute), value.map_or_else(none, |value| self.attribute_value(*attribute, value))),
+            Readout::ObjectAttribute { object, attribute, value } => {
+                format!("{}.{} = {}", self.object(*object), self.attribute(*attribute), value.map_or_else(none, |value| self.attribute_value(*attribute, value)))
+            }
             Readout::Load { kinds, count } => match (kinds.as_slice(), self.class_of_kinds(kinds)) {
                 ([], _) => format!("mu.load = {count}"),
                 (_, Some(class)) => format!("mu.load.{class} = {count}"),

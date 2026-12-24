@@ -43,7 +43,7 @@ pub use crate::model::{Dimensions, ModelDescription, MuKind, Position};
 pub use crate::picture::{ObjectPicture, Picture};
 pub use crate::report::{Capacity, ActiveInterruption, TableFigures, TableState, ObjectKind, ObjectState, Occurrence, OccurrenceKind, OccurrenceType, Recording, RunState, Interruption};
 pub use crate::mu_classes::{ClassCounts, MuClassFigures};
-pub use crate::attributes::{AttributeId, MuAttributes, SourceValue};
+pub use crate::attributes::{AttributeId, MuAttributes, ObjectAttributes, SetTo, SourceValue};
 pub use crate::report::{CarriedState, JoiningState, LoadState, SourceMade};
 pub use crate::simulation_run::{BoundedAdvance, HookRun, SimulationRun, ZERO_TIME_EVENT_LIMIT};
 pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, CallReport, HookPoint, Decision, Hook, HookCall, HookError, HookFunction, HookFigures, Hooks, Lifecycle, LoggedLine, ObjectHooks, Observed, Observer, ObserverId, Refusal, Row, TriggerPoint, Triggers, Value};

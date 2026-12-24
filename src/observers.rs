@@ -16,7 +16,8 @@
 //! times it set tell (`Observing::look_after_code`), then at every other, so nothing is assumed
 //! about what code reaches. A run without observed objects keeps `None` and pays one check of it
 //! per event. An MU's attribute changes only by code's `set_mu_value`, which asks
-//! `mu_value_changed`. Nothing calls at Init or as an MU is made: only changes after them.
+//! `mu_value_changed`, and an object's own only by an action too, which asks
+//! `object_value_changed` (ADR 0044). Nothing calls at Init or as an MU is made: only changes after them.
 
 use crate::hooks::{CallKind, HookCall, HookTable, Observed, Observer, ObserverId, Value};
 use crate::materialflow_objects::flows::EventInterface;
@@ -50,7 +51,7 @@ struct Watched {
 }
 
 /// Something code changed during a call, at the number of occurrences recorded by then: a
-/// Station's process time, which no occurrence names, or an MU's attribute, whose call takes its
+/// Station's process time, which no occurrence names, or an MU's or object's attribute, whose call takes its
 /// place among the objects' in the order code made the changes.
 #[derive(Debug, Clone)]
 enum ByCode {
@@ -196,7 +197,7 @@ impl Observing {
         }
     }
 
-    /// Code changed an MU's attribute, which makes `call`, with `count` occurrences recorded by
+    /// Code changed an MU's or an object's attribute, which makes `call`, with `count` occurrences recorded by
     /// then.
     pub(crate) fn called_by_code(&mut self, count: usize, call: HookCall) {
         if self.live {
@@ -291,6 +292,17 @@ fn look_at(watched: &mut Watched, table: &HookTable, objects: &[ModelObject], no
             call(Observed::ProcessTime, Value::Time(old), Value::Time(new));
         }
     }
+}
+
+/// The call an object's own attribute changing from `before` to `after` makes (ADR 0044), if its
+/// observer has a row on the attribute.
+pub(crate) fn object_value_changed(observer: &Observer, object: u32, attribute: crate::attributes::AttributeId, before: f64, after: f64) -> Option<HookCall> {
+    if before == after {
+        return None;
+    }
+    let attribute = Observed::Attribute(attribute);
+    let function = observer.function(attribute)?;
+    Some(HookCall { function, kind: CallKind::Changed { object, mu: None, attribute, old: Value::Number(before), new: Value::Number(after) } })
 }
 
 /// The call an MU's attribute changing from `before` to `after` makes, the MU held or carried by

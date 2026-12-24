@@ -505,6 +505,27 @@ impl SingleStation {
 			_ => Err(crate::hooks::Refusal::new(format!("MU {mu_id} isn't in work at object {}", self.base.object_id))),
 		}
 	}
+	/// Whether the time code gives for this MU as it enters (ADR 0044) still has work to be the time
+	/// of: the MU is loading, waiting for its parts or in work.
+	pub(crate) fn awaits_process_time(&self, mu_id: u32) -> bool {
+		self.content.as_ref().map(|mu| mu.id) == Some(mu_id)
+			&& self.state != ProcessState::Unloading
+			&& (matches!(self.finish, Finish::At(_) | Finish::Interrupted(_)) || self.waits_for_parts())
+	}
+	/// Works on the MU that entered at this instant for the time code gave (ADR 0044), in place of
+	/// the time it entered with, from now or once it is loaded or has its parts.
+	pub(crate) fn give_process_time(&mut self, mu_id: u32, time: SimTime, context: &mut EventContext) {
+		let mut work = time;
+		if let Some(handling) = self.handling.as_deref_mut() {
+			handling.work = time;
+			if self.state == ProcessState::Loading {
+				return;
+			}
+			work += self.give_main_work(time);
+		}
+		// Refused while it waits for its parts, whose work begins with the time just given.
+		let _ = self.set_work_time(mu_id, work, context);
+	}
 	/// The first interruption of a stop freezes the work, so time spent stopped counts once
 	/// however many overlap.
 	fn freeze_work(&mut self, context: &mut EventContext) {

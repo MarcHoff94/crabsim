@@ -96,7 +96,7 @@ fn hooks_are_checked_against_their_code_where_they_are_written() {
     assert_eq!(
         messages(&model.code_problems(&library)),
         [
-            "/classes/0/attributes/on_entry/code/function \"Fast\": code module `routing` has no function `every_second`; it has cycle, every_nth, pass, random_exit, report, shortest_queue, watch",
+            "/classes/0/attributes/on_entry/code/function \"Fast\": code module `routing` has no function `every_second`; it has cycle, every_nth, own_time, pass, random_exit, report, shortest_queue, watch, with_setup",
             "/instances/1/attributes/distribution/code/with/n \"Fork\": parameter `n` of `routing.every_nth`: 1.5 isn't a whole number",
             "/instances/1/attributes/distribution/code/with/left \"Fork\": parameter `left` of `routing.every_nth`: there is no instance `Lfet`",
             "/instances/3/attributes/on_exit/code/function \"Right\": there is no code module `sorting`",
@@ -429,17 +429,17 @@ fn an_observers_call_is_worded_as_its_attribute_is_written() {
 fn a_module_built_before_observers_cant_be_an_observers() {
     let folder = folder("old-module");
     // The module as one built before observers' rows declares its functions: `1.1|` rather than
-    // `1.2|`.
+    // `1.3|`.
     let bytes = std::fs::read(folder.join("code/routing.wasm")).unwrap();
-    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.2|").then(|| {
+    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.3|").then(|| {
         let mut bytes = bytes.clone();
         let mut at = 0;
-        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.2|") {
+        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.3|") {
             bytes[at + found..at + found + 4].copy_from_slice(b"1.1|");
             at += found + 4;
         }
         bytes
-    }).expect("the module declares its functions with addition 2");
+    }).expect("the module declares its functions with addition 3");
     std::fs::write(folder.join("code/routing.wasm"), old).unwrap();
     let mut file = every_nth();
     file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch" } });

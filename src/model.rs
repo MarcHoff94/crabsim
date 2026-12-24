@@ -116,6 +116,11 @@ pub struct ModelDescription {
     arrangements: Vec<[u32; 2]>,
     /// What the model says about MU attributes (ADR 0036): each kind's, and each Source's values.
     attributes: crate::attributes::Declared,
+    /// The objects' own attributes with the values they start with (ADR 0044), by id: only those
+    /// with any.
+    object_attributes: std::collections::HashMap<u32, Vec<(crate::attributes::AttributeId, f64)>>,
+    /// The texts `String` attributes' values are the places of.
+    texts: Vec<String>,
 }
 
 impl Default for ModelDescription {
@@ -135,6 +140,8 @@ impl Default for ModelDescription {
             capacities: Vec::new(),
             arrangements: Vec::new(),
             attributes: Default::default(),
+            object_attributes: Default::default(),
+            texts: Vec::new(),
         }
     }
 }
@@ -810,6 +817,10 @@ impl ModelDescription {
         if self.attributes.by_kind.iter().any(|declared| !declared.is_empty()) {
             run.attach_values(self.attributes.clone());
         }
+        // Texts alone attach nothing: a run without attributes pays nothing for them.
+        if !self.object_attributes.is_empty() || self.attributes.by_kind.iter().any(|declared| !declared.is_empty()) {
+            run.attach_object_values(&self.object_attributes, &self.texts);
+        }
         if !self.hook_table.is_empty() {
             let hooks = self.hooks.clone().expect("a model with hooks has user code: set it with set_hooks");
             run.attach_hooks(self.hook_table.clone(), hooks);
@@ -821,6 +832,30 @@ impl ModelDescription {
             run.attach_times(&self.times);
         }
         run
+    }
+
+    /// Gives an object attributes of its own (ADR 0044), each with the value it starts with, in the
+    /// order they are reported, replacing any it had. Ids are the model's, the same list as MU
+    /// attributes'. Lines read them (`rules::Operand::Object`), code reads and sets them, and
+    /// `SimulationRun::set_object_value` sets them from outside.
+    pub fn set_object_attributes(&mut self, id: u32, attributes: Vec<(crate::attributes::AttributeId, f64)>) {
+        assert!((id as usize) < self.objects.len(), "object {id} is not in the model");
+        if attributes.is_empty() {
+            self.object_attributes.remove(&id);
+        } else {
+            self.object_attributes.insert(id, attributes);
+        }
+    }
+
+    /// The object's own attributes, with the values they start with.
+    pub fn object_attributes(&self, id: u32) -> &[(crate::attributes::AttributeId, f64)] {
+        self.object_attributes.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Sets the texts that `String` attributes' values, MUs' and objects', are the places of.
+    /// Without any, code reads such a value as no text.
+    pub fn set_texts(&mut self, texts: Vec<String>) {
+        self.texts = texts;
     }
 
     /// Gives a Station its process time by MU (ADR 0030), replacing any it had: when/then lines
@@ -868,6 +903,9 @@ impl ModelDescription {
     pub fn set_object_hooks(&mut self, id: u32, hooks: crate::hooks::ObjectHooks) {
         if hooks.distribution_on_entry.is_some() && hooks.distribution.is_none() {
             panic!("a distribution's moment moves only with a distribution hook");
+        }
+        if hooks.process_time.is_some() && !self.objects.get(id as usize).is_some_and(ModelObject::is_station) {
+            panic!("object {id} isn't a Station, so it has no process time");
         }
         match self.objects.get(id as usize) {
             Some(ModelObject::Drain(_)) if hooks.on_exit.is_some() || hooks.distribution.is_some() => panic!("a Drain has only a hook on entry"),

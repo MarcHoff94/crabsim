@@ -105,6 +105,12 @@ pub struct ObjectHooks {
     pub distribution_on_entry: Option<TriggerPoint>,
     /// Its observer (ADR 0038), by its place in the table's observers.
     pub on_change: Option<ObserverId>,
+    /// A Station's process time by code (ADR 0044): asked once for each MU as it enters, how long
+    /// it is worked on, before the hook on entry, which may still change it. A work plan step's own
+    /// time wins, and the function isn't asked then. The Station's process time lines are read
+    /// first, so `Decision::Default` hands back to them. Not asked for a part an Assembly station
+    /// loads, on an Indexing table, whose places have their own times, or for a starting MU.
+    pub process_time: Option<HookFunction>,
 }
 
 /// An observer's place in a `HookTable`'s observers.
@@ -124,7 +130,8 @@ pub enum Observed {
     Mus,
     /// A Station's process time.
     ProcessTime,
-    /// An MU's value of an attribute its class declares.
+    /// An MU's value of an attribute its class declares, or an object's of one of its own
+    /// (ADR 0044).
     Attribute(crate::attributes::AttributeId),
 }
 
@@ -135,7 +142,7 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Time(SimTime),
-    /// An MU attribute's value as the run holds it (ADR 0036): its type, and how to read it, is
+    /// An attribute's value as the run holds it (ADR 0036): its type, and how to read it, is
     /// the model's.
     Number(f64),
 }
@@ -237,6 +244,9 @@ pub enum CallKind {
     Exit { object: u32, mu: MoveableUnit, at: TriggerPoint, to: u32 },
     /// The MU wants to leave `object`: which successor gets it? Answered with a `Decision`.
     Distribution { object: u32, mu: MoveableUnit },
+    /// The MU came into `object`, a Station: how long is it worked on? Answered with
+    /// `Decision::Time`.
+    ProcessTime { object: u32, mu: MoveableUnit },
     Lifecycle(Lifecycle),
     /// A timer the code started with `HookRun::call_at`, with the number it gave.
     Timer { data: u32 },
@@ -253,15 +263,18 @@ pub struct HookCall {
     pub kind: CallKind,
 }
 
-/// A distribution's answer.
+/// The answer of a distribution, or of a process time by code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     /// This successor, by object id, which the MU then waits for alone.
     Successor(u32),
     /// The object keeps the MU until code moves it.
     Hold,
-    /// The object's own distribution strategy chooses, as without code.
+    /// The object's own distribution strategy chooses, as without code; the Station's own process
+    /// time holds, or its lines'.
     Default,
+    /// The MU is worked on this long: only for `CallKind::ProcessTime`.
+    Time(SimTime),
 }
 
 /// User code failed: its own message, such as a panic's. The run ends with `RunError::Hook`.
@@ -310,6 +323,8 @@ pub enum Action {
     CallAt { after: SimTime, function: HookFunction, data: u32 },
     /// Sets an MU's attribute (ADR 0036).
     SetValue { mu: u32, attribute: crate::attributes::AttributeId, value: f64 },
+    /// Sets an object's own attribute (ADR 0044).
+    SetObjectValue { object: u32, attribute: crate::attributes::AttributeId, value: f64 },
     /// Loads an MU onto a carrier, at a place or its first free one.
     LoadOnto { mu: u32, carrier: u32, place: Option<u32> },
     /// Takes a carried MU off its carrier into an object.
@@ -326,7 +341,7 @@ pub struct ActionTaken {
 /// What one call did, as a debugger is shown it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallReport {
-    /// A distribution's answer.
+    /// A distribution's or a process time's answer.
     pub decision: Option<Decision>,
     /// What the code read, with what it found.
     pub read: Vec<crate::decisions::Read>,
@@ -339,6 +354,7 @@ pub enum HookPoint {
     Entry,
     Exit,
     Distribution,
+    ProcessTime,
     Timer,
     Changed,
 }
@@ -350,6 +366,7 @@ impl HookPoint {
             CallKind::Entry { .. } => Some(HookPoint::Entry),
             CallKind::Exit { .. } => Some(HookPoint::Exit),
             CallKind::Distribution { .. } => Some(HookPoint::Distribution),
+            CallKind::ProcessTime { .. } => Some(HookPoint::ProcessTime),
             CallKind::Timer { .. } => Some(HookPoint::Timer),
             CallKind::Changed { .. } => Some(HookPoint::Changed),
             CallKind::Lifecycle(_) => None,
@@ -362,7 +379,7 @@ impl Breakpoint {
     pub fn holds_for(&self, call: &HookCall, time: SimTime) -> bool {
         let Some(point) = HookPoint::of(&call.kind) else { return false };
         let object = match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::ProcessTime { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         };
         self.function.is_none_or(|function| function == call.function)
@@ -407,7 +424,8 @@ impl Refusal {
 /// User code, as a run sees it. One instance lives for the run: its memory is kept between calls,
 /// cleared at Reset, and copied into every checkpoint, so going back stays exact.
 pub trait Hooks: Send + Sync {
-    /// Runs the call. A distribution call answers with a decision, and no answer means `Default`.
+    /// Runs the call. A distribution or process time call answers with a decision, and no answer
+    /// means `Default`.
     /// Every other call's answer is ignored.
     fn call(&mut self, call: &HookCall, run: &mut crate::simulation_run::HookRun<'_>) -> Result<Option<Decision>, HookError>;
     /// Clears the code's memory, between the hooks before and after Reset.
@@ -494,9 +512,17 @@ impl HookTable {
         self.mu_kinds.iter().any(Option::is_some)
     }
 
-    /// The objects with an observer, and its id, in id order.
+    /// The objects with an observer whose values the run looks at after events, and its id, in id
+    /// order: one with rows on own attributes alone (ADR 0044) needs none, since only an action of
+    /// code or from outside changes those, which notes their calls.
     pub(crate) fn observed_objects(&self) -> impl Iterator<Item = (u32, ObserverId)> + '_ {
-        self.objects.iter().enumerate().filter_map(|(id, hooks)| hooks.on_change.map(|observer| (id as u32, observer)))
+        let looked_at = |observer: &ObserverId| self.observer(*observer).rows.iter().any(|row| !matches!(row.attribute, Observed::Attribute(_)));
+        self.objects.iter().enumerate().filter_map(move |(id, hooks)| hooks.on_change.filter(looked_at).map(|observer| (id as u32, observer)))
+    }
+
+    /// The object's observer.
+    pub(crate) fn object_observer(&self, id: u32) -> Option<&Observer> {
+        self.object(id).on_change.map(|observer| self.observer(observer))
     }
 
     pub fn set_lifecycle(&mut self, moment: Lifecycle, function: Option<HookFunction>) {
@@ -538,6 +564,7 @@ pub fn describe(call: &HookCall) -> String {
         CallKind::Entry { object, mu, .. } => format!("the hook on entry of object {object}, for MU {}", mu.id),
         CallKind::Exit { object, mu, .. } => format!("the hook on exit of object {object}, for MU {}", mu.id),
         CallKind::Distribution { object, mu } => format!("the distribution hook of object {object}, for MU {}", mu.id),
+        CallKind::ProcessTime { object, mu } => format!("the process time by code of object {object}, for MU {}", mu.id),
         CallKind::Lifecycle(moment) => format!("the hook {}", match moment {
             Lifecycle::BeforeInit => "before Init",
             Lifecycle::AfterInit => "after Init",

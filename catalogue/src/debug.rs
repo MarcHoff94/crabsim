@@ -601,6 +601,7 @@ fn hook_name(point: HookPoint) -> &'static str {
         HookPoint::Entry => "on_entry",
         HookPoint::Exit => "on_exit",
         HookPoint::Distribution => "distribution",
+        HookPoint::ProcessTime => "process_time",
         HookPoint::Timer => "timer",
         HookPoint::Changed => "on_change",
     }
@@ -805,7 +806,7 @@ impl Shared {
                 output.to = Some(self.names.object(*to));
                 output.mu = Some(self.mu(run, mu));
             }
-            CallKind::Distribution { object, mu } => {
+            CallKind::Distribution { object, mu } | CallKind::ProcessTime { object, mu } => {
                 output.object = Some(self.names.object(*object));
                 output.mu = Some(self.mu(run, mu));
             }
@@ -826,7 +827,7 @@ impl Shared {
         let state = run.state();
         let mut shown: Vec<(u32, &str)> = Vec::new();
         let object = call.and_then(|call| match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::ProcessTime { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         });
         if let Some(object) = object {
@@ -1088,6 +1089,7 @@ fn outcome(mut copy: SimulationRun, function: Option<HookFunction>, names: &Deci
     match copy.make_pending_call(function) {
         Ok(Some(report)) => {
             outcome.answer = report.decision.map(|decision| match decision {
+                Decision::Time(time) => format!("a process time of {}", crabsim::time::format_time_exact(time)),
                 Decision::Successor(to) => format!("to {}", names.object(to)),
                 Decision::Hold => "hold: the object keeps the MU until code moves it".to_string(),
                 Decision::Default => "default: the object's own strategy chooses".to_string(),
@@ -1120,6 +1122,7 @@ fn action_words(taken: &crabsim::ActionTaken, names: &DecisionNames) -> String {
         Action::Stop { object: id, on } => format!("{} {}", if *on { "stop" } else { "end the stop of" }, object(*id)),
         Action::CallAt { after, data, .. } => format!("call again after {} with {data}", format_time_exact(*after)),
         Action::SetValue { mu, attribute, value } => format!("set MU {mu}'s {} to {}", names.attribute(*attribute), names.attribute_value(*attribute, *value)),
+        Action::SetObjectValue { object: id, attribute, value } => format!("set {}'s {} to {}", object(*id), names.attribute(*attribute), names.attribute_value(*attribute, *value)),
         Action::LoadOnto { mu, carrier, place: Some(place) } => format!("load MU {mu} onto MU {carrier} at place {place}"),
         Action::LoadOnto { mu, carrier, place: None } => format!("load MU {mu} onto MU {carrier}"),
         Action::UnloadTo { mu, to } => format!("unload MU {mu} into {}", object(*to)),

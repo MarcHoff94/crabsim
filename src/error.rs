@@ -23,6 +23,11 @@ pub enum RunError {
     UnknownObject(u32),
     /// Only a Station can do what was asked, such as change its process time.
     NotAStation(u32),
+    /// The object has no such attribute of its own (ADR 0044).
+    NoAttribute { object: u32, attribute: crate::attributes::AttributeId },
+    /// An attribute can't take this value: it isn't a finite number, or the run has added too many
+    /// texts (`crate::attributes::ADDED_TEXTS_LIMIT`).
+    BadValue { object: u32, attribute: crate::attributes::AttributeId },
     ObjectFailed { object_id: u32, time: SimTime },
     /// Too many events in a row happened without simulation time moving.
     ZeroTimeLoop { time: SimTime },
@@ -70,6 +75,8 @@ impl fmt::Display for RunError {
             RunError::EventInThePast => write!(f, "an event cannot be scheduled before the current simulation time"),
             RunError::UnknownObject(id) => write!(f, "an event names object {id}, which is not in the model"),
             RunError::NotAStation(id) => write!(f, "object {id} is not a Station, and only a Station can do this"),
+            RunError::NoAttribute { object, attribute } => write!(f, "object {object} has no attribute {attribute} of its own"),
+            RunError::BadValue { object, attribute } => write!(f, "object {object}'s attribute {attribute} can't take this value"),
             RunError::ObjectFailed { object_id, time } => {
                 write!(f, "object {object_id} could not handle an event at {:.3}s", time.as_secs_f64())
             }

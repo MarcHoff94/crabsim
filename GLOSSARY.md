@@ -593,7 +593,7 @@ A compiled WebAssembly file in a model's own code folder or in a library, holdin
 _Avoid_: Library (a tree of classes and code modules), plugin, DLL
 
 **Hook**:
-A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
+A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. A Station also has a **process time by code**, asked once for each MU as it enters how long it is worked on. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
 _Avoid_: Callback, event (an engine internal), trigger
 
 **Observer**:

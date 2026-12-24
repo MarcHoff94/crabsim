@@ -51,7 +51,8 @@ A `ScheduledEvent` is 32 bytes (time, seq, object id, event type), because it is
 | `state` | The full typed `RunState`, including each object's statistics |
 | `schedule_event` | Queues an event from outside, such as a Pause |
 | `set_process_time` | Changes a Station's process time from the next MU on, scheduling nothing |
-| `keep_changes_as_default` | Makes changed process times the default state, so Reset keeps them |
+| `set_object_value` | Changes an object's own attribute (ADR 0044) from now on, scheduling nothing |
+| `keep_changes_as_default` | Makes changed process times and own attributes the default state, so Reset keeps them |
 | `clear_statistics` | Starts every object's statistics afresh, such as after a warm-up, and changes nothing else |
 | `set_measuring_period` | Measures in periods from when statistics begin, each period's figures one sample, reported in `RunState::periods` |
 | `watch` | Which MUs watched objects may take (ADR 0030), a setting Reset keeps; only runs judging expectations use it |

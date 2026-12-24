@@ -7,7 +7,8 @@ mod common;
 use crabsim::hooks::{Hook, Lifecycle, ObjectHooks};
 use crabsim::random_numbers::Distribution;
 use crabsim::{FailureProfile, ModelDescription, Occurrence, OccurrenceKind, Recording, RunError, SimTime, SimulationRun};
-use crabsim_code::{Code, Library, LogLine, Options, Signature};
+use crabsim::Type;
+use crabsim_code::{Code, Gives, Library, LogLine, Options, Signature};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -92,7 +93,7 @@ fn a_module_declares_its_functions_and_parameters() {
     let library = library_with("routing", common::routing());
     let module = library.module("routing").unwrap();
     let declared: Vec<String> = module.functions().iter().map(ToString::to_string).collect();
-    assert_eq!(declared, ["cycle()", "every_nth(n: Int, left: Object, right: Object)", "pass()", "random_exit()", "report(drain: Object, every: Time)", "shortest_queue()", "watch(change: Change<Bool>)"]);
+    assert_eq!(declared, ["cycle()", "every_nth(n: Int, left: Object, right: Object)", "own_time()", "pass()", "random_exit()", "report(drain: Object, every: Time)", "shortest_queue()", "watch(change: Change<Bool>)", "with_setup(setup: Time)"]);
     assert_eq!(module.hash().len(), 64, "a SHA-256 in hex");
 }
 
@@ -383,9 +384,34 @@ fn a_parameter_declared_before_the_shared_types_is_read_as_its_type_now() {
 
 #[test]
 fn a_type_a_parameter_cant_have_yet_is_refused_by_name() {
-    for ty in ["Length", "Speed", "Share", "Angle", "Class", "Function", "List<Int>", "Table", "State", "Object<Station>", "Colour", "Change<Object>", "Change<Length>", "Change<Colour>", "Change<Int"] {
+    for ty in ["Class", "Function", "List<Int>", "Table", "State", "Object<Station>", "Colour", "Change<Colour>", "Change<Int"] {
         let message = Signature::parse(&format!("f(x:{ty})")).unwrap_err();
-        assert_eq!(message, format!("parameter `x` of `f` has type `{ty}`, which isn't Int, Float, Bool, Time, Object, String or a Change of Int, Float, Bool, Time, String or State"));
+        assert_eq!(
+            message,
+            format!("parameter `x` of `f` has type `{ty}`, which isn't Int, Float, Bool, Time, Length, Speed, Share, Angle, Object, String or a Change of one of them or of State")
+        );
+    }
+}
+
+#[test]
+fn a_function_declares_what_it_gives_back() {
+    let given = |module: &str, bytes: &[u8]| {
+        let library = library_with(module, bytes);
+        library.module(module).unwrap().functions().iter().map(|function| (function.name.clone(), function.gives.clone())).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let routing = given("routing", common::routing());
+    assert_eq!(routing["every_nth"], Gives::Answer);
+    assert_eq!(routing["with_setup"], Gives::Value(Type::Time));
+    assert_eq!(routing["watch"], Gives::Nothing);
+    assert_eq!(routing["report"], Gives::Nothing, "a result gives what it holds");
+    let faults = given("faults", common::faults());
+    assert_eq!((&faults["a_share"], &faults["a_time_or_not"]), (&Gives::Value(Type::Share), &Gives::Value(Type::Time)));
+    assert_eq!(faults["a_share"].value(), Some(&Type::Share));
+    let words = [Gives::Unknown, Gives::Nothing, Gives::Answer, Gives::Value(Type::Time)].map(|gives| gives.to_string());
+    assert_eq!(words, ["unknown", "nothing", "Answer", "Time"]);
+    for gives in ["String", "State", "List<Int>", "Colour", ""] {
+        let message = Signature::parse(&format!("f(x:Int)->{gives}")).unwrap_err();
+        assert!(message.contains(&format!("`f(x:Int)` gives back `{gives}`, which isn't")), "{message}");
     }
 }
 
@@ -394,10 +420,189 @@ fn a_module_built_before_an_addition_loads_and_says_so() {
     let module = |version: &str| format!(r#"(module (@custom "crabsim-functions" "{version}|f()\n") (memory (export "memory") 1) (func (export "crabsim:f") (param i32 i32 i32 i32) (result i32) i32.const -1))"#);
     for (version, addition) in [("1", 0), ("1.1", 1), ("1.2", 2)] {
         let library = library_with("old", &wat::parse_str(module(version)).unwrap());
-        assert_eq!(library.module("old").unwrap().addition(), addition);
+        let old = library.module("old").unwrap();
+        assert_eq!((old.addition(), old.addition() < crabsim_code::GIVES_ADDITION), (addition, true));
+        assert_eq!(old.function("f").unwrap().gives, Gives::Unknown);
     }
     let message = Library::new().load_wasm("new", &wat::parse_str(module("1.9")).unwrap()).unwrap_err();
-    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.2"), "{message}");
+    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.3"), "{message}");
+}
+
+#[test]
+fn a_module_built_before_functions_declared_what_they_give_back_runs_as_it_did() {
+    // A distribution answering its first successor, as a module of addition 2 declares it.
+    let old = r#"(module (@custom "crabsim-functions" "1.2|first()\n") (memory (export "memory") 1) (func (export "crabsim:first") (param i32 i32 i32 i32) (result i32) i32.const 2))"#;
+    let mut fork = fork_model();
+    assert_eq!(fork.left, 2);
+    give_code(&mut fork.model, library_with("old", &wat::parse_str(old).unwrap()), &[("old.first", json!({}))], Options::default());
+    fork.model.set_object_hooks(fork.fork, ObjectHooks { distribution: Some(0), ..ObjectHooks::default() });
+    let mut run = fork.model.build(0);
+    run.init().unwrap();
+    run.advance_to(secs(1000)).unwrap();
+    assert!(mus_in(&run, fork.left) > 10 && mus_in(&run, fork.right) == 0);
+}
+
+/// The Fork's process time by `function`, with its parameters, and the log's lines.
+fn timed_by(library: Library, function: &str, with: serde_json::Value) -> (Fork, Arc<Mutex<Vec<String>>>) {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = lines.clone();
+    let options = Options { log: Some(Arc::new(move |line: &LogLine| sink.lock().unwrap().push(line.message.clone()))), ..Options::default() };
+    let mut fork = fork_model();
+    give_code(&mut fork.model, library, &[(function, with)], options);
+    fork.model.set_object_hooks(fork.fork, ObjectHooks { process_time: Some(0), ..ObjectHooks::default() });
+    (fork, lines)
+}
+
+#[test]
+fn a_process_time_by_code_in_webassembly_and_natively_is_the_same() {
+    let occurrences = |library: Library, function: &str, with: serde_json::Value| {
+        let (mut fork, _) = timed_by(library, function, with);
+        // Two classes in turn, so every MU is set up for but the first.
+        let other = fork.model.add_separate_mu_kind(crabsim::MuKind::default(), Vec::new());
+        let second = fork.model.add_source(secs(10));
+        fork.model.set_mu_kind(second, other);
+        fork.model.connect(second, fork.fork);
+        let mut run = fork.model.build(0);
+        run.set_recording(Recording::ALL);
+        let mut occurrences = run.init().unwrap();
+        occurrences.extend(run.advance_to(secs(600)).unwrap());
+        (occurrences, fork.fork)
+    };
+    let native = || {
+        let mut native = Library::new();
+        native.add_native(crabsim_guest::native_module!("routing", [routing::with_setup, routing::own_time])).unwrap();
+        native
+    };
+    let wasm = || library_with("routing", common::routing());
+    let setup = json!({"setup": "00:00:02"});
+    let (given, fork) = occurrences(wasm(), "routing.with_setup", setup.clone());
+    assert_eq!(given, occurrences(native(), "routing.with_setup", setup).0);
+    // Work begins with the Station's own time, and again at the same instant with the time given.
+    let mut worked = std::collections::BTreeMap::new();
+    for occurrence in &given {
+        if let OccurrenceKind::WorkStarted { mu_id, at, duration } = occurrence.kind
+            && at == fork
+        {
+            worked.insert(occurrence.time, (mu_id, duration));
+        }
+    }
+    let times: Vec<u64> = worked.values().map(|(_, duration)| duration.as_secs()).collect();
+    assert_eq!(times[..4], [5, 7, 7, 7], "{times:?}");
+    assert_eq!(occurrences(wasm(), "routing.own_time", json!({})).0, occurrences(native(), "routing.own_time", json!({})).0);
+}
+
+#[test]
+fn a_measure_reaches_code_in_its_unit() {
+    let measures = json!({"length": 12, "speed": 0.5, "share": 0.25, "angle": 90});
+    let (fork, lines) = timed_by(library_with("faults", common::faults()), "faults.by_measures", measures);
+    let mut run = fork.model.build(0);
+    run.set_recording(Recording::ALL);
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(secs(15)).unwrap());
+    assert_eq!(*lines.lock().unwrap(), ["Length(12.0) Speed(0.5) Share(0.25) Angle(90.0)"]);
+    let last = occurrences.iter().rev().find_map(|o| match o.kind {
+        OccurrenceKind::WorkStarted { duration, .. } => Some(duration),
+        _ => None,
+    });
+    assert_eq!(last, Some(secs(6)));
+    let library = library_with("faults", common::faults());
+    let problems = library.bind("faults.by_measures", json!({"length": "far", "speed": 1, "share": 1, "angle": 1}).as_object().unwrap(), &names(&fork.model)).unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("a length in metres"), "{problems:?}");
+}
+
+#[test]
+fn a_function_that_gives_back_the_wrong_thing_ends_the_run_saying_so() {
+    let ends = |function: &str, with: serde_json::Value| {
+        let (fork, _) = timed_by(library_with("faults", common::faults()), function, with);
+        let mut run = fork.model.build(0);
+        run.init().unwrap();
+        run.advance_to(secs(200)).unwrap_err().to_string()
+    };
+    for (function, why) in [
+        ("faults.count", "it gave back no Time, which a process time needs"),
+        ("faults.a_share", "it gave back no Time, which a process time needs"),
+        ("faults.nonsense", "it gave back no Time, which a process time needs"),
+        ("faults.minus_a_second", "a process time can't be negative: -1000 ms"),
+    ] {
+        let message = ends(function, json!({}));
+        assert!(message.contains(function) && message.contains(why), "{function}: {message}");
+    }
+    let message = ends("faults.a_time_or_not", json!({"limit": "5s"}));
+    assert!(message.contains("no more MUs") && message.contains("for MU 3"), "{message}");
+
+    let mut fork = fork_model();
+    give_code(&mut fork.model, library_with("faults", common::faults()), &[("faults.minus_a_second", json!({}))], Options::default());
+    fork.model.set_object_hooks(fork.fork, ObjectHooks { distribution: Some(0), ..ObjectHooks::default() });
+    let mut run = fork.model.build(0);
+    run.init().unwrap();
+    let message = run.advance_to(secs(200)).unwrap_err().to_string();
+    assert!(message.contains("it gave back a value, and a distribution needs an Answer"), "{message}");
+}
+
+#[test]
+fn code_reads_and_sets_attributes_as_their_types() {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = lines.clone();
+    let attributes = ["setup", "reach", "colour", "open", "next", "weight"];
+    let options = Options {
+        log: Some(Arc::new(move |line: &LogLine| sink.lock().unwrap().push(line.message.clone()))),
+        attributes: attributes.map(String::from).to_vec(),
+        ..Options::default()
+    };
+    let mut fork = fork_model();
+    let kind = fork.model.add_separate_mu_kind(crabsim::MuKind::default(), Vec::new());
+    fork.model.declare_attribute(kind, 5, 3.0);
+    fork.model.declare_attribute(kind, 2, 1.0);
+    fork.model.set_mu_kind(0, kind);
+    fork.model.set_texts(vec![String::new(), "red".to_string()]);
+    // setup 4 s, reach 1.5 m, colour red, open, next Left.
+    fork.model.set_object_attributes(fork.fork, vec![(0, 4000.0), (1, 1.5), (2, 1.0), (3, 1.0), (4, f64::from(fork.left))]);
+    give_code(&mut fork.model, library_with("faults", common::faults()), &[("faults.own_attributes", json!({})), ("faults.mus_attributes", json!({}))], options);
+    fork.model.set_object_hooks(fork.fork, ObjectHooks { on_entry: Some(Hook::new(0)), on_exit: Some(Hook::new(1)), ..ObjectHooks::default() });
+    let mut run = fork.model.build(0);
+    run.init().unwrap();
+    run.advance_to(secs(20)).unwrap();
+    let lines = lines.lock().unwrap();
+    assert_eq!(
+        lines[..6],
+        [
+            r#"Some(Time(4000)) Some(Length(1.5)) Some("red") Some(true) Some("Left")"#,
+            "None None",
+            "refused: object 1 has no attribute 5 of its own",
+            "refused: the model has no attribute named nothing",
+            r#"Some(3) Some("red")"#,
+            r#"Some(7) Some("green")"#,
+        ]
+    );
+    assert_eq!(lines[6], r#"Some(Time(5000)) Some(Length(3.0)) Some("red!") Some(false) Some("Fork")"#, "as the first call left them");
+    assert_eq!(run.state().added_texts, ["red!", "green", "red!!"]);
+}
+
+#[test]
+fn an_observers_change_of_a_measure_or_an_object_reaches_code() {
+    use crabsim::{Observed, Observer, Row};
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = lines.clone();
+    let options = Options {
+        log: Some(Arc::new(move |line: &LogLine| sink.lock().unwrap().push(line.message.clone()))),
+        attributes: vec!["reach".to_string(), "next".to_string()],
+        ..Options::default()
+    };
+    let mut fork = fork_model();
+    fork.model.set_object_attributes(fork.fork, vec![(0, 1.5), (1, f64::from(fork.left))]);
+    give_code(&mut fork.model, library_with("faults", common::faults()), &[("faults.seen_length", json!({})), ("faults.seen_object", json!({}))], options);
+    let observer = fork.model.add_observer(Observer::new([0, 1].map(|n| Row { attribute: Observed::Attribute(n as u16), function: n })));
+    fork.model.set_object_hooks(fork.fork, ObjectHooks { on_change: Some(observer), ..ObjectHooks::default() });
+    let mut run = fork.model.build(0);
+    run.init().unwrap();
+    run.set_object_value(fork.fork, 0, 2.5.into()).unwrap();
+    run.set_object_value(fork.fork, 1, f64::from(fork.right).into()).unwrap();
+    run.advance_to(secs(1)).unwrap();
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("Fork Attribute(") && lines[0].ends_with(" Length(1.5) Length(2.5) None"), "{lines:?}");
+    assert!(lines[1].ends_with(" Object(2) Object(3) None"), "{lines:?}");
 }
 
 // Modules that don't fit, written by hand.
@@ -452,7 +657,7 @@ fn parameters_are_checked_against_the_function() {
             "`routing.every_nth` needs its parameter `right`, of type Object",
         ]
     );
-    assert!(library.bind("routing.every_second", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("has no function `every_second`; it has cycle, every_nth, pass, random_exit, report, shortest_queue"));
+    assert!(library.bind("routing.every_second", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("has no function `every_second`; it has cycle, every_nth, own_time, pass, random_exit, report, shortest_queue, watch, with_setup"));
     assert!(library.bind("routes.every_nth", &serde_json::Map::new(), &names(&model)).unwrap_err()[0].message.contains("there is no code module `routes`"));
 }
 

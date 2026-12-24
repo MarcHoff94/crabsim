@@ -295,7 +295,8 @@ impl Model {
             }
         }
         let table = self.mu_attribute_table();
-        let options = Options { mu_classes, attributes: table.names, texts: table.texts, ..options };
+        description.set_texts(table.texts);
+        let options = Options { mu_classes, attributes: table.names, ..options };
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)

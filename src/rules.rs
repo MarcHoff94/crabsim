@@ -75,6 +75,11 @@ pub enum Operand {
     Figure(Reading),
     /// In the figure's own unit: a share from 0 to 1, MUs an hour, seconds, a count.
     Number(f64),
+    /// An object's value of its own attribute (ADR 0044, `this.<attribute>`), as the run holds it:
+    /// a time in milliseconds.
+    Object { object: u32, attribute: crate::attributes::AttributeId },
+    /// The MU's value of an attribute (`mu.<attribute>`), as the run holds it.
+    Mu(crate::attributes::AttributeId),
 }
 
 /// A state a rule compares an object's with, as the statistics keep it: a stop by hand is failed.
@@ -127,6 +132,10 @@ pub enum Condition {
     /// A figure against a value or another figure. A figure with no value, such as a share
     /// measured over no time, holds nothing.
     Compare { left: Reading, compare: Compare, right: Operand },
+    /// Any two operands (ADR 0044), such as `mu.weight > this.limit`: what `Compare` and
+    /// `Attribute` can't say. One without a value, such as an attribute its MU or object lacks,
+    /// holds nothing.
+    Values { left: Operand, compare: Compare, right: Operand },
     /// An object's state now is (or isn't) this one.
     State { object: u32, state: StateName, equal: bool },
     /// The MU's value of an attribute against a number (ADR 0036, `mu.<attribute>`). An MU whose
@@ -137,12 +146,13 @@ pub enum Condition {
     Load { kinds: Vec<MuKindId>, compare: Compare, value: f64 },
 }
 
-/// What a rule reads of the MU beyond itself: its attributes and its load (ADR 0036), in a run
-/// that has them.
+/// What a rule reads beyond the MU and the objects themselves, in a run that has them: the MU's
+/// attributes and its load (ADR 0036), and objects' own attributes (ADR 0044).
 #[derive(Clone, Copy, Default)]
 pub struct MuFacts<'a> {
     pub values: Option<&'a crate::attributes::MuValues>,
     pub loads: Option<&'a crate::loads::Loads>,
+    pub objects: Option<&'a crate::attributes::ObjectValues>,
 }
 
 impl MuFacts<'_> {
@@ -210,14 +220,15 @@ impl Rules {
 fn condition_stretches(when: &[Vec<Condition>]) -> Vec<(u32, SimTime)> {
     let mut found = Vec::new();
     for condition in when.iter().flatten() {
-        if let Condition::Compare { left, right, .. } = condition {
-            for reading in std::iter::once(left).chain(match right {
-                Operand::Figure(right) => Some(right),
-                Operand::Number(_) => None,
-            }) {
-                if let RuleScope::Last(length) = reading.scope {
-                    found.push((reading.object, length));
-                }
+        let figure = |operand: &Operand| if let Operand::Figure(reading) = operand { Some(*reading) } else { None };
+        let readings = match condition {
+            Condition::Compare { left, right, .. } => [Some(*left), figure(right)],
+            Condition::Values { left, right, .. } => [figure(left), figure(right)],
+            _ => [None, None],
+        };
+        for reading in readings.into_iter().flatten() {
+            if let RuleScope::Last(length) = reading.scope {
+                found.push((reading.object, length));
             }
         }
     }
@@ -538,10 +549,23 @@ fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, facts: MuFacts<'_>, de
 #[allow(clippy::too_many_arguments)]
 fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
     use crate::decisions::Readout;
-    let mut reading = |reading: &Reading| {
-        let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
-        note.note(|| Readout::Figure { object: reading.object, figure: reading.figure, scope: reading.scope, value });
-        value
+    let mut value = |operand: &Operand| match *operand {
+        Operand::Number(value) => Some(value),
+        Operand::Figure(reading) => {
+            let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
+            note.note(|| Readout::Figure { object: reading.object, figure: reading.figure, scope: reading.scope, value });
+            value
+        }
+        Operand::Object { object, attribute } => {
+            let value = facts.objects.and_then(|values| values.get(object, attribute));
+            note.note(|| Readout::ObjectAttribute { object, attribute, value });
+            value
+        }
+        Operand::Mu(attribute) => {
+            let value = facts.values.and_then(|values| values.get(mu.id, attribute));
+            note.note(|| Readout::Attribute { attribute, value });
+            value
+        }
     };
     match condition {
         Condition::Class { kinds, equal } => {
@@ -567,11 +591,11 @@ fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destinati
             compare.holds(of_day as f64, time.as_millis() as f64)
         }
         Condition::Compare { left, compare, right } => {
-            let left = reading(left);
-            let right = match right {
-                Operand::Number(value) => Some(*value),
-                Operand::Figure(right) => reading(right),
-            };
+            let (left, right) = (value(&Operand::Figure(*left)), value(right));
+            matches!((left, right), (Some(left), Some(right)) if compare.holds(left, right))
+        }
+        Condition::Values { left, compare, right } => {
+            let (left, right) = (value(left), value(right));
             matches!((left, right), (Some(left), Some(right)) if compare.holds(left, right))
         }
         Condition::State { object, state, equal } => {

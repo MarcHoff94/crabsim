@@ -1083,7 +1083,8 @@ impl Conveyor {
 		match decision {
 			Some(crate::hooks::Decision::Successor(to)) => CodeExit::Decided(self.succ.iter().position(|&succ| succ == to)),
 			Some(crate::hooks::Decision::Hold) => CodeExit::Decided(None),
-			Some(crate::hooks::Decision::Default) => CodeExit::Builtin,
+			// A time is refused as it is delivered, so none gets here.
+			Some(crate::hooks::Decision::Default | crate::hooks::Decision::Time(_)) => CodeExit::Builtin,
 			None => {
 				crate::flows::ask_once(coded, context, id, mu.clone());
 				CodeExit::Asked

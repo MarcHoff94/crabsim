@@ -13,7 +13,9 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 
 - Objects live in one `Vec` of an enum (ADR 0005). Blocked predecessors wait by MU (ADR 0018). Every object is interruptible through one struct (ADR 0020). The live session reads ahead with checkpoints and replay (ADR 0002).
 - Observers are rows, one attribute and one function each, called after the event with the old and new value, in the order objects changed (ADR 0038 as amended 2026-12-17, issue 338): occurrence order after an event, code's order after a call. Values cross as `Change<T>`, read during the call (interface addition 2).
-- One `Type` in `src/types.rs` is every value's type (ADR 0044, issue 403, 2026-12-23), checked as a model is loaded or changed and never read by a run. What a parameter of code may be so far is `Parameter::read` in the code host, apart from what a type is; new ones come with interface addition 3 (T5).
+- One `Type` in `src/types.rs` is every value's type (ADR 0044, issue 403, 2026-12-23), checked as a model is loaded or changed and never read by a run. What a parameter of code may be is `Parameter::read` in the code host, apart from what a type is.
+- What a function gives back is declared in its module (interface addition 3), and a value crosses by an import, `give_int` or `give_float`, so a call's four numbers and its answer stay as they were (issue 403 T5, 2026-12-24).
+- A process time by code is asked after the event, as every hook is, and replaces the time the MU entered with: objects never call code. That leaves the hot path alone and costs one stale exit an MU, only where it is used.
 
 ## Lessons
 

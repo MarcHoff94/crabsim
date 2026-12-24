@@ -3,7 +3,7 @@
 //! egui types, so it is tested without a window. `main.rs` draws them.
 //!
 //! The rail holds the places for finding things: the Study, the folder's Models, the Libraries
-//! of classes, MU classes and code, with the macros, the model's History, and Settings at its foot. Clicking the
+//! of classes, MU classes and code, with the macros, the Layout with its drawings, the model's History, and Settings at its foot. Clicking the
 //! open place's icon folds the panel, and the canvas takes the room.
 
 /// A place on the rail, each with a panel of its own.
@@ -12,13 +12,14 @@ pub enum Place {
     Study,
     Models,
     Libraries,
+    Layout,
     History,
     Settings,
 }
 
 impl Place {
     /// The places from the rail's top, Settings last, at its foot.
-    pub const ALL: [Place; 5] = [Place::Study, Place::Models, Place::Libraries, Place::History, Place::Settings];
+    pub const ALL: [Place; 6] = [Place::Study, Place::Models, Place::Libraries, Place::Layout, Place::History, Place::Settings];
 
     /// Its name, as the panel's heading and `window.json` give it.
     pub fn name(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Place {
             Place::Study => "Study",
             Place::Models => "Models",
             Place::Libraries => "Libraries",
+            Place::Layout => "Layout",
             Place::History => "History",
             Place::Settings => "Settings",
         }
@@ -37,6 +39,7 @@ impl Place {
             Place::Study => "What the model must do, and where it stands.",
             Place::Models => "The folder's model files. Click one to open it.",
             Place::Libraries => "This model's classes and code, crabsim's own and the libraries it uses. Drag a class onto the canvas.",
+            Place::Layout => "The CAD drawings a model stands on. Add a DXF, switch its layers and put it in its place.",
             Place::History => "The open model's changes, newest first, with who made each.",
             Place::Settings => "Theme, keys, MCP servers for agents, and the agents holding or blocked from the folder's models.",
         }

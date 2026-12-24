@@ -2796,6 +2796,7 @@ dependencies = [
  "crabsim-catalogue",
  "crabsim-chat",
  "crabsim-code",
+ "crabsim-dxf",
  "crabsim-model",
  "dirs",
  "egui_commonmark",

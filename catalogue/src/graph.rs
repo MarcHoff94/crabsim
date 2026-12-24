@@ -28,6 +28,8 @@ pub(crate) fn entries() -> Vec<Entry> {
 const LISTED: usize = 10;
 /// How many classes a summary lists.
 const LISTED_CLASSES: usize = 50;
+/// How many enums a summary lists, and how many words of each.
+const LISTED_ENUMS: usize = 10;
 /// How many loops a summary shows.
 const LISTED_LOOPS: usize = 5;
 /// How many names a cycle shows.
@@ -366,7 +368,22 @@ pub struct DescribeModelOutput {
     /// Its user code (ADR 0029): left out for a model without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<CodeSummary>,
+    /// The enums an MU attribute can have as its type, the model's own and its libraries' by their
+    /// names, the first 10, each with its first 10 words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enums: Vec<EnumSummary>,
+    /// How many enums there are beyond those listed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_enums: usize,
     pub problems: Problems,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct EnumSummary {
+    pub name: String,
+    pub words: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_words: usize,
 }
 
 /// A model's user code, summed up. The analysis (describe_model's flows, query_model's paths,
@@ -576,6 +593,8 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         dead_ends: some(dead_ends),
         routing,
         code,
+        enums: model.enums.iter().take(LISTED_ENUMS).map(|own| EnumSummary { name: own.name.clone(), words: own.words.iter().take(LISTED_ENUMS).cloned().collect(), more_words: own.words.len().saturating_sub(LISTED_ENUMS) }).collect(),
+        more_enums: model.enums.len().saturating_sub(LISTED_ENUMS),
         problems: Problems { count: problems.len(), first: problems.iter().take(LISTED).map(ModelProblem::from).collect() },
     }
 }

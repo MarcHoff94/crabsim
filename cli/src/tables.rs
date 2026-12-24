@@ -262,10 +262,10 @@ pub fn attributes(name: &str, got: &Value) -> String {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
             });
-            vec![cell(&attribute["attribute"]), value, from]
+            vec![cell(&attribute["attribute"]), value, from, cell(&attribute["type"])]
         })
         .collect();
-    text += &table(&["Attribute", "Value", "From"], &rows);
+    text += &table(&["Attribute", "Value", "From", "Type"], &rows);
     for (field, what) in [("successors", "Successors, by exit"), ("predecessors", "Predecessors, by entrance")] {
         if let Some(list) = got[field].as_array() {
             let names: Vec<String> = list.iter().map(cell).collect();

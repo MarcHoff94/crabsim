@@ -332,6 +332,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("add_request", json!({ "path": "line.json" })),
         ("revise_request", json!({ "path": "line.json", "id": "r1" })),
         ("withdraw_request", json!({ "path": "line.json", "id": "r1" })),
+        ("set_enums", json!({ "path": "line.json", "enums": [] })),
+        ("rename_enum", json!({ "path": "line.json", "name": "Colour", "to": "Paint" })),
         ("add_draft", json!({ "path": "line.json", "request": "r1", "draft": {} })),
         ("set_draft", json!({ "path": "line.json", "request": "r1", "id": "d1", "draft": {} })),
         ("remove_draft", json!({ "path": "line.json", "request": "r1", "id": "d1" })),
@@ -536,10 +538,15 @@ fn write_model_saves_a_valid_model_canonical_and_an_invalid_one_as_given_with_it
     assert_ne!(canonical, SMALL, "the test needs a model that isn't canonical yet");
     assert_eq!(setup.folder.read("new/small.json"), canonical);
 
-    let written = setup.ok("write_model", json!({ "path": "draft.json", "text": BROKEN }));
+    // A value of the wrong type is never saved (ADR 0044), other problems are.
+    let refused = setup.err("write_model", json!({ "path": "draft.json", "text": BROKEN }));
+    assert_eq!((&refused["kind"], &refused["problems"][0]["pointer"]), (&json!("invalid_input"), &json!("/instances/0/attributes/interval")), "{refused}");
+    assert!(!setup.folder.path.join("draft.json").exists());
+    let broken = BROKEN.replace(r#""interval":"soon""#, r#""mu_class":"Nobody""#);
+    let written = setup.ok("write_model", json!({ "path": "draft.json", "text": broken }));
     assert_eq!(written["saved"], "as_given");
-    assert_eq!(written["problems"], problems_of(BROKEN));
-    assert_eq!(setup.folder.read("draft.json"), BROKEN);
+    assert_eq!(written["problems"], problems_of(&broken));
+    assert_eq!(setup.folder.read("draft.json"), broken);
 
     let not_json = "{ this is work in progress";
     let written = setup.ok("write_model", json!({ "path": "draft.json", "text": not_json, "overwrite": true }));

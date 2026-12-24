@@ -1,0 +1,133 @@
+//! Values of the wrong type, which no change saves (ADR 0044, spec issue 403, T3): an attribute's
+//! type is the same in every model, so a value of another one can never be right, unlike an object
+//! that isn't there yet or a number out of range, which are problems a model may have between two
+//! changes (ADR 0041). A file changed outside crabsim opens with its wrong values as problems, and
+//! may be changed while it has them: a change is refused only for those it adds.
+
+use crate::{ErrorKind, ModelProblem, OperationError};
+use crabsim_model::{Changeable, Model, ValueType, BUILT_IN_CLASSES};
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// A value of the wrong type in a model file.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WrongValue {
+    /// A JSON Pointer to it.
+    pub pointer: String,
+    /// The instance, class or scenario it is on.
+    pub name: Option<String>,
+    pub message: String,
+    /// What it is told by once names and places changed: the attribute, the field and the value.
+    key: (String, String, String),
+}
+
+/// Every value of the wrong type in the model file `json`, which reads as `model`: attributes of
+/// instances and classes, and what scenarios set. The parameters of code aren't among them: they
+/// are the module's to declare, and it may be built again (`Model::code_problems`).
+pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
+    let mut found = Vec::new();
+    for (list, above) in [("instances", "class"), ("classes", "parent")] {
+        for (place, owner) in items(json, list) {
+            let name = owner.get("name").and_then(Value::as_str);
+            // The built-in class it is of, by which some attributes' types differ. With no sound
+            // chain of classes a value is wrong only if it is for every class it could be of.
+            let of_class = |class: Option<&str>| class.and_then(|class| model.chain(class)).map(|(_, built_in)| built_in);
+            let own = if list == "classes" { of_class(name) } else { None };
+            let built_ins = match own.or_else(|| of_class(owner.get(above).and_then(Value::as_str))) {
+                Some(built_in) => vec![built_in],
+                None => BUILT_IN_CLASSES.to_vec(),
+            };
+            for (written, value) in owner.get("attributes").and_then(Value::as_object).into_iter().flatten() {
+                let Some(attribute) = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == written) else { continue };
+                let mut wrong = built_ins.iter().filter(|built_in| attribute.applies_to(built_in)).map(|built_in| model.wrong_types(attribute, built_in, value));
+                let Some(mut least) = wrong.next() else { continue };
+                for other in wrong {
+                    if other.len() < least.len() {
+                        least = other;
+                    }
+                }
+                found.extend(least.into_iter().map(|wrong| WrongValue {
+                    key: key(written, &wrong.pointer, value.pointer(&wrong.pointer)),
+                    pointer: format!("/{list}/{place}/attributes/{written}{}", wrong.pointer),
+                    name: name.map(str::to_owned),
+                    message: wrong.message,
+                }));
+            }
+        }
+    }
+    scenarios(json, "", &mut found);
+    for (place, request) in items(json, "requests").filter(|(_, request)| !matches!(request.get("state").and_then(Value::as_str), Some("accepted" | "declined"))) {
+        scenarios(request, &format!("/requests/{place}"), &mut found);
+    }
+    found
+}
+
+/// The values of the wrong type in the `scenarios` of `owner`, the model or a request at `at`.
+fn scenarios(owner: &Value, at: &str, found: &mut Vec<WrongValue>) {
+    for (place, scenario) in items(owner, "scenarios") {
+        let name = scenario.get("name").and_then(Value::as_str);
+        let mut wrong = |inner: String, field: &str, value: &Value, message: String| {
+            found.push(WrongValue { pointer: format!("{at}/scenarios/{place}{inner}"), name: name.map(str::to_owned), message, key: key("scenarios", field, Some(value)) });
+        };
+        let time = ValueType::Single(crabsim_model::Type::Time);
+        let whole = ValueType::Single(crabsim_model::Type::Int);
+        for (field, kind) in [("length", &time), ("warm_up", &time), ("observations", &whole)] {
+            for (value, refused) in scenario.get(field).into_iter().flat_map(|value| kind.wrong(value).into_iter().map(move |refused| (value, refused))) {
+                wrong(format!("/{field}"), field, value, refused.message);
+            }
+        }
+        for (row, change) in items(scenario, "changes") {
+            let changeable = change.get("attribute").and_then(Value::as_str).and_then(|name| Changeable::named(name).ok());
+            let (Some(changeable), Some(value)) = (changeable, change.get("value")) else { continue };
+            if let Some(message) = changeable.wrong_type(value) {
+                wrong(format!("/changes/{row}/value"), changeable.name(), value, message);
+            }
+        }
+    }
+}
+
+fn key(attribute: &str, pointer: &str, value: Option<&Value>) -> (String, String, String) {
+    let field = pointer.rsplit('/').find(|part| part.parse::<usize>().is_err()).unwrap_or_default();
+    (attribute.to_string(), field.to_string(), value.map(Value::to_string).unwrap_or_default())
+}
+
+/// The items of the list `key` in `owner`, by place, none if it isn't one.
+fn items<'v>(owner: &'v Value, key: &str) -> impl Iterator<Item = (usize, &'v Value)> {
+    owner.get(key).and_then(Value::as_array).into_iter().flatten().enumerate()
+}
+
+/// Of `after`, those `before` didn't have. Counted rather than told by their names, which a change
+/// may have given the object, so a renaming of what holds one isn't taken for a new one.
+fn added(before: &[WrongValue], after: Vec<WrongValue>) -> Vec<WrongValue> {
+    let mut had: HashMap<&(String, String, String), usize> = HashMap::new();
+    for wrong in before {
+        *had.entry(&wrong.key).or_default() += 1;
+    }
+    let mut had_here = |wrong: &WrongValue| had.get_mut(&wrong.key).filter(|left| **left > 0).map(|left| *left -= 1).is_some();
+    // Those of the same object first, so what is named is what is new.
+    let (same, others): (Vec<_>, Vec<_>) = after.into_iter().partition(|wrong| before.iter().any(|had| had.key == wrong.key && had.name == wrong.name));
+    let mut new: Vec<WrongValue> = Vec::new();
+    for wrong in same.into_iter().chain(others) {
+        if !had_here(&wrong) {
+            new.push(wrong);
+        }
+    }
+    new
+}
+
+/// Refuses `what` for each value of the wrong type in `after` that `before` didn't have, each a
+/// problem saying where it is and how such a value is written. Nothing was saved by then.
+pub(crate) fn refuse(before: &[WrongValue], after: Vec<WrongValue>, what: &str) -> Result<(), OperationError> {
+    let new = added(before, after);
+    if new.is_empty() {
+        return Ok(());
+    }
+    let pointers: Vec<&str> = new.iter().map(|wrong| wrong.pointer.as_str()).collect();
+    let said = match new.len() {
+        1 => "a value of the wrong type, which crabsim never saves. Nothing was changed. The problem says how to write it".to_string(),
+        count => format!("{count} values of the wrong type, which crabsim never saves. Nothing was changed. The problems say how to write them"),
+    };
+    let mut error = OperationError::new(ErrorKind::InvalidInput, format!("{what} would leave {said}{}", crate::syntax::hint(&pointers)));
+    error.problems = new.into_iter().map(|wrong| ModelProblem { pointer: wrong.pointer, name: wrong.name, message: wrong.message, change: None, count: None, names: Vec::new() }).collect();
+    Err(error)
+}

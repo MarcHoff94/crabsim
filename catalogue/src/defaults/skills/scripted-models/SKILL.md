@@ -17,7 +17,7 @@ Every agent has its own drafts folder in the models folder, `.crabsim/drafts/<yo
 
 crabsim removes the file once the model is written and keeps it when it refuses, so you can fix it and try again. A whole model written without `expectations`, `requests` and `scenarios` keeps the file's own, so a script needn't carry what the user agreed. Each instance keeps its random numbers by its name.
 
-Read the model file format first (`.crabsim/format/index.md` and the topic you need), and `syntax` for lines such as rules and expectations, so the script writes what crabsim reads.
+Read the model file format first (`.crabsim/format/index.md` and the topic you need), and `syntax` for lines such as rules and expectations, so the script writes what crabsim reads. Every attribute has one type (`syntax types`), and one value of the wrong type refuses the whole batch, each such value named, so have the script write a time as text (`"90s"`) and a share as a percentage (`"97%"`).
 
 ## Run in this models folder
 

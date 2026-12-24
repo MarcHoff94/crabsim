@@ -677,6 +677,9 @@ pub struct GetLibraryOutput {
     /// Its classes and MU classes, each with its path in the model and its parent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<LibraryClass>,
+    /// The enums it defines, by their names in the model (`robots/Colour`), each with its words.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub enums: std::collections::BTreeMap<String, Vec<String>>,
     /// Its code modules: get_code gives their functions and sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<String>,
@@ -702,7 +705,7 @@ pub struct GetLibrary;
 
 impl Operation for GetLibrary {
     const NAME: &'static str = "get_library";
-    const DESCRIPTION: &'static str = "Gives a library the model at `path` uses (ADR 0040), or `crabsim` for the built-in classes: its version, what it builds on, its folders, its classes and MU classes by path with their parents, and its code modules. With `class`, that class's attributes. A library's classes are read-only in a model: derive a class from one to give its own values. A model uses a library, or another version, only by a request with `use_library` the user accepts.";
+    const DESCRIPTION: &'static str = "Gives a library the model at `path` uses (ADR 0040), or `crabsim` for the built-in classes: its version, what it builds on, its folders, its classes and MU classes by path with their parents, its enums and its code modules. With `class`, that class's attributes. A library's classes are read-only in a model: derive a class from one to give its own values. A model uses a library, or another version, only by a request with `use_library` the user accepts.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetLibraryInput;
     type Output = GetLibraryOutput;
@@ -751,6 +754,7 @@ impl Operation for GetLibrary {
             libraries: library.libraries.iter().map(|(library, version)| LibraryVersion { library: library.clone(), version: *version }).collect(),
             folders: library.all_folders().iter().map(|folder| format!("{}{}{folder}", linked.name_in_model, crabsim_model::PATH_SEPARATOR)).collect(),
             classes,
+            enums: model.enums.iter().filter(|own| own.library.as_deref() == Some(linked.name_in_model.as_str())).map(|own| (own.name.clone(), own.words.clone())).collect(),
             code: library.code.clone(),
             class,
         })
@@ -919,6 +923,7 @@ fn built_in(class: Option<&str>) -> Result<GetLibraryOutput, OperationError> {
         libraries: Vec::new(),
         folders: Vec::new(),
         classes,
+        enums: Default::default(),
         code: Vec::new(),
         class: None,
     })

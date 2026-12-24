@@ -61,6 +61,8 @@ change_operations!(
     SetClassValues,
     AddFolder,
     MoveToFolder,
+    SetEnums,
+    RenameEnum,
     AddRequest,
     ReviseRequest,
     WithdrawRequest,
@@ -413,7 +415,7 @@ pub struct AddInstancesInput {
 
 impl Operation for AddInstances {
     const NAME: &'static str = "add_instances";
-    const DESCRIPTION: &'static str = "Adds instances to a model file at the end of its instances, each a stream of its own, then connects their successors. Claim the file first (claim_model). Every call of these change operations applies all of it or none, naming each item that can't apply, and saves the model even with problems, which its answer counts; with `expected_hash`, the file_hash you read, it is refused as a conflict if the file changed since.";
+    const DESCRIPTION: &'static str = "Adds instances to a model file at the end of its instances, each a stream of its own, then connects their successors. Claim the file first (claim_model). Every call of these change operations applies all of it or none, naming each item that can't apply, and saves the model even with problems, which its answer counts, but never a value of the wrong type (syntax `types`); with `expected_hash`, the file_hash you read, it is refused as a conflict if the file changed since.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = AddInstancesInput;
@@ -1045,6 +1047,79 @@ impl Asks for SetClassValues {
 
     fn read_draft(catalogue: &Catalogue, input: &mut ClassValuesInput) -> Result<Option<Given<()>>, OperationError> {
         read_list(catalogue, "values", &mut input.values, &mut input.file)
+    }
+}
+
+pub struct SetEnums;
+
+// An enum of the user's own, a type for MU attributes.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnumWords {
+    pub name: String,
+    /// All its words, the first the default. `[]` removes it.
+    pub words: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetEnumsInput {
+    pub path: String,
+    pub enums: Vec<EnumWords>,
+    /// The model's draft of this library instead.
+    pub library: Option<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SetEnums {
+    const NAME: &'static str = "set_enums";
+    const DESCRIPTION: &'static str = "Defines enums, fixed lists of words an MU attribute can have as its type, or gives one other words.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SetEnumsInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SetEnumsInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SetEnums {
+    fn asked(input: &SetEnumsInput) -> Result<Asked, OperationError> {
+        let labelled = input.enums.iter().enumerate().map(|(place, item)| (format!("enums/{place} ({})", item.name), Change::SetEnum { name: item.name.clone(), words: item.words.clone() })).collect();
+        Ok(Asked::new(&input.path, &input.expected_hash, labelled, input.enums.len()).in_library(&input.library))
+    }
+}
+
+pub struct RenameEnum;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameEnumInput {
+    pub path: String,
+    pub name: String,
+    /// The word of it to rename, rather than the enum.
+    pub word: Option<String>,
+    pub to: String,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for RenameEnum {
+    const NAME: &'static str = "rename_enum";
+    const DESCRIPTION: &'static str = "Renames one of the model's enums, or a word of it, in every value and line using it.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = RenameEnumInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: RenameEnumInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for RenameEnum {
+    fn asked(input: &RenameEnumInput) -> Result<Asked, OperationError> {
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::RenameEnum { name: input.name.clone(), word: input.word.clone(), to: input.to.clone() }))
     }
 }
 

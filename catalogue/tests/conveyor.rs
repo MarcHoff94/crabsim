@@ -33,9 +33,9 @@ fn a_conveyor_has_its_attributes_with_defaults_and_they_change_through_edit_mode
     let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Belt" }, "all": true }));
     let names: Vec<&str> = got["attributes"].as_array().unwrap().iter().map(|a| a["attribute"].as_str().unwrap()).collect();
     assert_eq!(names, ["failures", "dimensions", "description", "state_notes", "distribution", "width", "path", "speed", "gap", "accumulating", "direction", "min_radius", "max_incline", "on_entry", "on_exit", "on_change"], "every attribute a Conveyor has");
-    assert_eq!(attribute(&setup, "accumulating"), json!({ "attribute": "accumulating", "value": true, "from": "built_in" }));
-    assert_eq!(attribute(&setup, "speed"), json!({ "attribute": "speed", "value": 0.5, "from": "built_in" }));
-    assert_eq!(attribute(&setup, "path"), json!({ "attribute": "path", "value": [{ "straight": 10.0 }], "from": "instance" }));
+    assert_eq!(attribute(&setup, "accumulating"), json!({ "attribute": "accumulating", "type": "Bool", "value": true, "from": "built_in" }));
+    assert_eq!(attribute(&setup, "speed"), json!({ "attribute": "speed", "type": "Speed", "value": 0.5, "from": "built_in" }));
+    assert_eq!(attribute(&setup, "path"), json!({ "attribute": "path", "type": type_of("path", "Conveyor"), "value": [{ "straight": 10.0 }], "from": "instance" }));
 
     setup.edits(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "speed", "value": 1.0 },
@@ -43,13 +43,13 @@ fn a_conveyor_has_its_attributes_with_defaults_and_they_change_through_edit_mode
         { "change": "set_attribute", "target": { "class": "Conveyor" }, "attribute": "gap", "value": 0.2 } ] }));
     assert_eq!(attribute(&setup, "accumulating")["value"], false);
     assert_eq!(attribute(&setup, "speed")["value"], 1.0);
-    assert_eq!(attribute(&setup, "gap"), json!({ "attribute": "gap", "value": 0.2, "from": "class", "class": "Conveyor" }));
+    assert_eq!(attribute(&setup, "gap"), json!({ "attribute": "gap", "type": "Length", "value": 0.2, "from": "class", "class": "Conveyor" }));
     let refused = setup.edits_err(json!({ "path": "line.json", "changes": [
         { "change": "set_attribute", "target": { "instance": "Belt" }, "attribute": "path", "value": [{ "helix": { "turns": 2 } }] } ] }));
     assert!(refused.to_string().contains("`radius` is missing"), "{refused}");
-    assert_eq!(attribute(&setup, "direction"), json!({ "attribute": "direction", "value": "forward", "from": "built_in" }));
-    assert_eq!(attribute(&setup, "max_incline"), json!({ "attribute": "max_incline", "value": 30.0, "from": "built_in" }));
-    assert_eq!(attribute(&setup, "min_radius"), json!({ "attribute": "min_radius", "from": "not_set" }));
+    assert_eq!(attribute(&setup, "direction"), json!({ "attribute": "direction", "type": "Direction", "words": ["forward", "backward"], "value": "forward", "from": "built_in" }));
+    assert_eq!(attribute(&setup, "max_incline"), json!({ "attribute": "max_incline", "type": "Angle", "value": 30.0, "from": "built_in" }));
+    assert_eq!(attribute(&setup, "min_radius"), json!({ "attribute": "min_radius", "type": "Length", "from": "not_set" }));
 }
 
 #[test]
@@ -277,4 +277,10 @@ fn attach_lines_up_several_in_flow_order_from_the_first() {
     // The command line completes it like any other.
     let model = crabsim_model::load(&setup.folder.read("line.json")).unwrap();
     assert_eq!(crabsim_catalogue::commands::complete("atta", &model, &[]), vec!["attach ".to_string()]);
+}
+
+/// The whole type of an attribute, as `all` gives it.
+fn type_of(name: &str, built_in: &str) -> String {
+    let attribute = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).unwrap();
+    attribute.value_type(built_in).gives.to_string()
 }

@@ -178,7 +178,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 76, "{listed}");
+    assert_eq!(tools.len(), 79, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
@@ -329,7 +329,7 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 79, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 82, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
@@ -417,7 +417,7 @@ fn the_tool_lists_size() {
 /// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
 /// 1,000. Scenarios (spec issue 386, S2) went 1,500 over and were paid for by trimming
 /// descriptions, and so were the enums' `set_enums` and `rename_enum` (spec issue 403, T3),
-/// about 1,200. Raise them only on purpose, saying why in the handoff.
+/// about 1,200, and layouts' three tools (spec issue 416, L2), about 3,600. Raise them only on purpose, saying why in the handoff.
 const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 

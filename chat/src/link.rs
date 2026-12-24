@@ -8,7 +8,7 @@ use crate::login::{LoginWindow, Terminal};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -136,7 +136,8 @@ pub fn plain(path: &Path) -> PathBuf {
 pub struct Link {
     writer: Box<dyn Write + Send + Sync>,
     incoming: Mutex<Receiver<Incoming>>,
-    child: Option<Child>,
+    /// Shared with the thread that reads its stdout, which sees it end.
+    child: Option<Arc<Mutex<Child>>>,
 }
 
 impl Link {
@@ -160,11 +161,12 @@ impl Link {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
+        let child = Arc::new(Mutex::new(child));
         let (sender, incoming) = channel();
         // The stderr pump's end, which the stdout pump waits for before saying the agent closed, so
         // what the agent said as it ended is there to say why: stdout can close first.
         let (stderr_done, stderr_ended) = channel::<()>();
-        pump(stdout, sender.clone(), waker.clone(), Incoming::Line, Some(stderr_ended), None);
+        pump(stdout, sender.clone(), waker.clone(), Incoming::Line, Some((stderr_ended, child.clone())), None);
         pump(stderr, sender, waker, Incoming::Stderr, None, Some(stderr_done));
         Ok(Link { writer: Box::new(stdin), incoming: Mutex::new(incoming), child: Some(child) })
     }
@@ -198,17 +200,37 @@ impl Link {
         self.incoming.get_mut().expect("never poisoned").recv_timeout(timeout).ok()
     }
 
-    /// How the process ended, once it has, in crabsim's words.
+    /// How the process ended, once it has, in crabsim's words. It never waits: `Incoming::Closed`
+    /// comes only once the process ended, or after a moment (`EXIT_WAIT`).
     pub fn exit_status(&mut self) -> Option<String> {
-        let child = self.child.as_mut()?;
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Some(worded(status)),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                _ => return None,
-            }
+        let child = self.child.as_ref()?;
+        locked(child).try_wait().ok().flatten().map(worded)
+    }
+}
+
+/// How long an agent that closed its stdout has to end before the conversation says it ended
+/// without saying how.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
+
+/// How long an agent has to end once its stdin closed, before it is killed.
+const END_WAIT: Duration = Duration::from_secs(2);
+
+fn locked(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the process ended within `wait`, holding its lock only to look.
+fn ends_within(child: &Mutex<Child>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        match locked(child).try_wait() {
+            Ok(None) => {}
+            ended => return ended.is_ok(),
         }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -225,28 +247,59 @@ pub(crate) fn worded(status: std::process::ExitStatus) -> String {
 }
 
 impl Drop for Link {
-    /// Ends the agent: its stdin closes, which an ACP agent ends on, and it is killed if it is
-    /// still there a moment later.
+    /// Ends the agent without waiting for it, since a window drops its chat on its drawing
+    /// thread: its stdin closes, which an ACP agent ends on, and a thread of its own kills it if
+    /// it is still there two seconds later. `wait_for_ended_agents` waits for that.
     fn drop(&mut self) {
         self.writer = Box::new(std::io::sink());
-        if let Some(child) = self.child.as_mut() {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
+        let Some(child) = self.child.take() else { return };
+        // Counted before the thread starts, so whoever waits next waits for this one too.
+        let ending = Ending::new();
+        std::thread::spawn(move || {
+            let _ending = ending;
+            if !ends_within(&child, END_WAIT) {
+                let mut child = locked(&child);
+                let _ = child.kill();
+                let _ = child.wait();
             }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        });
     }
 }
 
+/// The agents told to end that haven't yet.
+static ENDING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// One agent counted in `ENDING` while it lives.
+struct Ending;
+
+impl Ending {
+    fn new() -> Ending {
+        *ENDING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Ending
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        *ENDING.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        ENDING.1.notify_all();
+    }
+}
+
+/// Waits until every agent whose chat was dropped has ended, two seconds at most and four should the
+/// system not let go of one: before a
+/// program ends, whose threads end with it and would leave an agent running that doesn't end on
+/// its stdin closing, and before an agent's files are replaced, which Windows refuses while it
+/// runs. Never on a drawing thread.
+pub fn wait_for_ended_agents() {
+    let ending = ENDING.0.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(ENDING.1.wait_timeout_while(ending, END_WAIT * 2, |ending| *ending > 0));
+}
+
 /// Reads lines from `from` on a thread of its own. With `closes`, once `from` ends it waits for
-/// the other pump to end, a moment at most, and then sends `Incoming::Closed`; `ended` is dropped
+/// the other pump and then the process to end, a moment each at most, and then sends `Incoming::Closed`; `ended` is dropped
 /// as this pump ends, telling the other.
-fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, waker: Waker, wrap: fn(String) -> Incoming, closes: Option<Receiver<()>>, ended: Option<Sender<()>>) {
+fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, waker: Waker, wrap: fn(String) -> Incoming, closes: Option<(Receiver<()>, Arc<Mutex<Child>>)>, ended: Option<Sender<()>>) {
     std::thread::spawn(move || {
         let _ended = ended;
         for line in BufReader::new(from).lines() {
@@ -256,10 +309,12 @@ fn pump(from: impl std::io::Read + Send + 'static, sender: Sender<Incoming>, wak
             }
             waker();
         }
-        if let Some(other) = closes {
+        if let Some((other, child)) = closes {
             // Disconnected once the other pump ends; a process that left stderr open to a child
             // of its own is waited for no longer than this.
             let _ = other.recv_timeout(Duration::from_secs(1));
+            // Here rather than where the end is taken in, which is a window's drawing thread.
+            ends_within(&child, EXIT_WAIT);
             let _ = sender.send(Incoming::Closed);
             waker();
         }

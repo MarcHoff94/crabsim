@@ -9,6 +9,7 @@
 //! into the file the batch would have produced.
 
 use crate::error::{ErrorKind, OperationError};
+use crate::layouts::PlanPoint;
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Attribute, LibraryPlaces, Origin, BUILT_IN_CLASSES};
@@ -287,6 +288,9 @@ pub enum Change {
     RestoreInheritance { target: Target, attribute: String },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
+    /// Has the model stand in `layout`, or in none if left out (ADR 0046): where, left out, stays
+    /// as it is for the layout it stands in already, and is that layout's zero for another.
+    UseLayout { layout: Option<String>, position: Option<PlanPoint>, rotation_degrees: Option<f64> },
     /// Adds an enum of the file's own (ADR 0044), or gives it these words in place of its own.
     /// None removes it, refused while an MU attribute is of it.
     SetEnum { name: String, words: Vec<String> },
@@ -448,6 +452,7 @@ impl Change {
             Change::SetAttribute { .. } => "set_attribute",
             Change::RestoreInheritance { .. } => "restore_inheritance",
             Change::SetModelDescription { .. } => "set_model_description",
+            Change::UseLayout { .. } => "use_layout",
             Change::SetEnum { .. } => "set_enums",
             Change::RenameEnum { .. } => "rename_enum",
             Change::SetStream { .. } => "set_stream",
@@ -540,6 +545,12 @@ impl Change {
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
             Change::SetModelDescription { description: Some(description) } => format!("describe the model as {description}"),
             Change::SetModelDescription { description: None } => "remove the model's description".to_string(),
+            Change::UseLayout { layout: None, .. } => "stand in no layout".to_string(),
+            Change::UseLayout { layout: Some(layout), position, rotation_degrees } => {
+                let at = position.map(|position| format!(" at {} {}", position.x, position.y)).unwrap_or_default();
+                let turned = rotation_degrees.map(|degrees| format!(" turned {degrees}°")).unwrap_or_default();
+                format!("stand in the layout {layout}{at}{turned}")
+            }
             Change::SetEnum { name, words } if words.is_empty() => format!("remove the enum {name}"),
             Change::SetEnum { name, words } => format!("enum {name}: {}", words.join(", ")),
             Change::RenameEnum { name, word: Some(word), to } => format!("rename {word} of the enum {name} to {to}"),
@@ -640,8 +651,7 @@ impl ScenarioInput {
     }
 }
 
-/// A module of the model's own code, or without `module` the model's draft of `library`, as the
-/// library's next version (ADR 0040): `library` defaults to the module's name.
+/// Without `module`, your draft of `library`, which else defaults to the module's name (ADR 0040).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublishInput {
@@ -649,7 +659,7 @@ pub struct PublishInput {
     pub library: Option<String>,
 }
 
-/// A library version for the model to use (ADR 0040): `version` defaults to the newest installed.
+/// `version` defaults to the newest installed (ADR 0040).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseLibraryInput {
@@ -1721,6 +1731,23 @@ impl Draft {
                     None => fields.remove("description"),
                 };
             }
+            Change::UseLayout { layout: None, .. } => {
+                self.model.as_object_mut().expect("a model is an object").remove("layout");
+            }
+            Change::UseLayout { layout: Some(name), position, rotation_degrees } => {
+                crate::layouts::refuse_missing(&self.folder, &name)?;
+                let mut layout = match self.model.get("layout") {
+                    Some(Value::Object(now)) if now.get("name").and_then(Value::as_str) == Some(name.as_str()) => now.clone(),
+                    _ => Map::from_iter([("name".to_string(), json!(name))]),
+                };
+                if let Some(position) = position {
+                    layout.insert("position".into(), json!(position));
+                }
+                if let Some(degrees) = rotation_degrees {
+                    layout.insert("rotation_degrees".into(), json!(degrees));
+                }
+                self.model["layout"] = Value::Object(layout);
+            }
             Change::AddExpectation { id, text, scenarios, assumptions, source } => {
                 if !self.user {
                     // Shown the change that proposes it, filled from the line (spec issue 251).
@@ -2107,6 +2134,9 @@ pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation:
         error.message = format!("{}, and {why}, so {operation} can't change it: fix it with write_model", error.message);
         error
     };
+    if crate::layouts::is_layout_text(text) {
+        return Err(OperationError::invalid_input(format!("`{path}` is a layout, not a model: set_layout changes it")));
+    }
     let mut json: Value = serde_json::from_str(text).map_err(|_| refuse("it isn't JSON".to_string()))?;
     with_problems_converted(&mut json, &read, &problems);
     if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
@@ -2764,7 +2794,7 @@ pub struct GetAttributes;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetAttributesInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// An instance or a class: a built-in one gives the defaults.
     pub target: Target,
@@ -2991,7 +3021,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its type, its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs. Use it to see why an object behaves as it does.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its type, its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;

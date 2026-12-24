@@ -1180,6 +1180,16 @@ impl Workspace {
         self.pending.is_some()
     }
 
+    /// Whether a run of the changed model would differ from one of the model the window uses. What
+    /// is expected of it, the requests and the texts that only describe it don't reach a run.
+    pub fn pending_runs_differently(&self) -> bool {
+        let Some(loaded) = &self.pending else { return false };
+        let new = &loaded.model;
+        let Model { schema: _, description: _, layout: _, enums, classes, folders: _, instances, connections, hooks, libraries, expectations: _, requests: _, scenarios, linked, version_choices, meetings } = &self.model;
+        (enums, classes, instances, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.instances, &new.connections, &new.hooks, &new.scenarios)
+            || (libraries, linked, version_choices, meetings) != (&new.libraries, &new.linked, &new.version_choices, &new.meetings)
+    }
+
     /// Uses the changed model: `description` and `session` give it from now on. Gives the
     /// instances the change touched, by name, which the window lights up (spec issue 174, PR 2).
     pub fn apply_pending(&mut self) -> Vec<String> {
@@ -1427,6 +1437,13 @@ impl Workspace {
         let Some(catalogue) = &self.catalogue else { return };
         let desk = self.desk();
         self.behind.ask(catalogue, move |_| Answer::Read(work(&desk)));
+    }
+
+    /// Reads something of the results store by `work` away from the drawing thread, answered by
+    /// `came`, without the open model (`read_behind`).
+    pub fn read_results_behind(&mut self, work: impl FnOnce(&Catalogue) -> crate::saving::Answer + Send + 'static) {
+        let Some(catalogue) = &self.catalogue else { return };
+        self.behind.ask(catalogue, move |catalogue| Answer::Read(work(catalogue)));
     }
 
     fn issues_of(&self, validated: &Value) -> Vec<Issue> {

@@ -418,6 +418,9 @@ fn install_into(plan: &Plan, home: &Home, fetch: &dyn Fetch, report: &mut dyn Fn
             installed.node = Some(node.bin_dir());
         }
     }
+    // The agent whose chat ended for this install may still be ending, and Windows keeps the files of
+    // a running program.
+    crate::link::wait_for_ended_agents();
     let _ = std::fs::remove_dir_all(&plan.into);
     std::fs::rename(staging, &plan.into).map_err(io("put the agent in its folder"))?;
     Ok(installed)

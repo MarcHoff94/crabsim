@@ -147,7 +147,7 @@ pub struct WaitForAnswer;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitForAnswerInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// How long to wait at most, in seconds: 120 if left out, at most 600. Give less if your
     /// harness cuts a tool call short sooner.
@@ -181,7 +181,7 @@ fn stamp(catalogue: &Catalogue, path: &str) -> Option<(u64, Option<std::time::Sy
 
 impl Operation for WaitForAnswer {
     const NAME: &'static str = "wait_for_answer";
-    const DESCRIPTION: &'static str = "Waits for the user's answer to your requests in a model file (ADR 0030): returns as soon as the user accepts, asks for changes to or declines one of your requests, or changes one of its drafts, with what they said, or after `wait_s` seconds (120 if left out) saying it still waits. Call it after asking the user to answer a request, instead of asking the user to confirm in chat: the user answers in crabsim's window or with `crabsim answer`. It returns at once with anything you hadn't been told yet, and when none of your requests waits for the user. Your claim on the file is renewed while it waits, so it lasts while the user reads. It changes nothing in the model. get_status lists the same answers you haven't been given; each reaches you once.";
+    const DESCRIPTION: &'static str = "Waits for the user's answer to your requests in a model file (ADR 0030): returns as soon as the user accepts, asks for changes to or declines one of your requests, or changes one of its drafts, with what they said, or after `wait_s` seconds (120 if left out) saying it still waits. Call it after asking the user to answer a request, instead of asking the user to confirm in chat: the user answers in crabsim's window or with `crabsim answer`. It returns at once with anything you hadn't been told yet, and when none of your requests waits for the user. Your claim is renewed while it waits. get_status lists the same answers you haven't been given; each reaches you once.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = WaitForAnswerInput;
     type Output = WaitForAnswerOutput;
@@ -262,7 +262,7 @@ pub struct TakeAnswers;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TakeAnswersInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// The agent, by the name its requests give it, such as `claude-code`.
     pub agent: String,

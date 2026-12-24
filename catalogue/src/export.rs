@@ -435,8 +435,7 @@ pub enum Format {
     /// One `.cypher` script of statements that create the graph in Neo4j or another database that
     /// reads Cypher.
     Cypher,
-    /// A folder of five CSV files for `neo4j-admin database import`: instances.csv, classes.csv,
-    /// feeds.csv, is_a.csv and derives_from.csv.
+    /// A folder of five CSV files for `neo4j-admin database import`.
     Neo4jCsv,
     /// One `.graphml` file, which graph tools such as Gephi, yEd and NetworkX read.
     Graphml,
@@ -474,7 +473,7 @@ pub struct ExportModelOutput {
 
 impl Operation for ExportModel {
     const NAME: &'static str = "export_model";
-    const DESCRIPTION: &'static str = "Writes a valid model, from a file in the models folder (`path`) or the one a run ran (`run`), as a graph for other tools, into the models folder's `exports` folder, overwriting an earlier export of it in the same format. `format` is cypher (a script for Neo4j), neo4j-csv (CSV files for its bulk import) or graphml (for Gephi, yEd, NetworkX and others). The graph is the same in every format: Instance nodes, labelled with their built-in class, with name, class, stream, position and every resolved attribute value (times in seconds, such as process_time_s); Class nodes, the built-in ones too, with the values each sets; FEEDS for each connection, from an instance to a successor, with its `exit`, `entrance` and `description`; IS_A from an instance to its class; and DERIVES_FROM from a class to its parent. Returns the paths and sizes of the files written: to answer questions about a model, use describe_model and query_model instead.";
+    const DESCRIPTION: &'static str = "Writes a valid model (`path`), or the one a run ran (`run`), as a graph for other tools, into the models folder's `exports` folder, over an earlier export of it in the same format. The graph is the same in every format: Instance nodes, labelled with their built-in class, with name, class, stream, position and every resolved attribute value (times in seconds, such as process_time_s); Class nodes, the built-in ones too, with the values each sets; FEEDS for each connection, from an instance to a successor, with its `exit`, `entrance` and `description`; IS_A from an instance to its class; and DERIVES_FROM from a class to its parent. Returns the paths and sizes of the files written: to answer questions about a model, use describe_model and query_model instead.";
     const EFFECT: Effect = Effect::Destructive;
     type Input = ExportModelInput;
     type Output = ExportModelOutput;

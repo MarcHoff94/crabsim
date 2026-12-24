@@ -498,7 +498,7 @@ pub struct AnswerRequest;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerRequestInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// The waiting request, such as `r1`.
     pub request: String,

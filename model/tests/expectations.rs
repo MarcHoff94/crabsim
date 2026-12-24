@@ -182,3 +182,18 @@ fn a_limit_is_judged_from_the_end_of_the_warm_up() {
     assert!(violation.time > HOUR && violation.time < hours(2), "{violation:?}");
     assert_eq!(observe(&model, 1, true, SimTime::ZERO, HOUR)[0].violation, None, "not broken in the first hour");
 }
+
+/// A line being written is checked as one in the file is, without checking the model around it.
+#[test]
+fn a_line_being_written_is_read_and_fitted_to_the_model_as_a_file_s_is() {
+    let model = load(&line(json!([]))).unwrap();
+    for text in ["Press A.working_share since start >= 60%", "every Press.working_share since start>=60%", "model.throughput_per_hour since start = 60/h ± 3%", "Buffer.mus always <= 20", "Press A.entering_mu.class = MU", "MU.max_mus since start <= 9", "Press.count = needed for 60/h"] {
+        assert_eq!(model.read_line(text).map(|check| check.text()), expect::Check::parse(text).map(|check| check.text()).map_err(|error| error.to_string()), "{text}");
+    }
+    for wrong in ["Pres A.working_share since start >= 60%", "Drain.working_full_share since start >= 60%", "Press A.working_share since start >= 60", "Press A", "Pres A.entering_mu.class = MU", "MU.availability since start >= 90%", "Buffer.count = needed for 60/h"] {
+        let said = model.read_line(wrong).unwrap_err();
+        let expectation = json!([{ "id": "one", "text": wrong }]);
+        let problems = load(&line(expectation)).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.message.contains(&said)), "{wrong}: {said}, and a file says {:?}", problems.iter().map(|problem| &problem.message).collect::<Vec<_>>());
+    }
+}

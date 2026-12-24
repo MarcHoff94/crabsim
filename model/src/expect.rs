@@ -1067,18 +1067,20 @@ impl Model {
                 problem("/text", format!("an expectation needs its `text`: {FORM}"));
                 continue;
             }
-            let check = match Check::parse(&expectation.text) {
-                Ok(check) => check,
-                Err(error) => {
-                    problem("/text", error.to_string());
-                    continue;
-                }
-            };
-            if let Err(message) = self.fits(&check) {
+            if let Err(message) = self.read_line(&expectation.text) {
                 problem("/text", message);
             }
         }
         problems
+    }
+
+    /// Reads a line and checks that it fits this model, without
+    /// checking the rest of the model, so a line being written is judged as it will be in the file.
+    /// What is wrong with it otherwise, saying at which character where it can't be read.
+    pub fn read_line(&self, text: &str) -> Result<Check, String> {
+        let check = Check::parse(text).map_err(|error| error.to_string())?;
+        self.fits(&check)?;
+        Ok(check)
     }
 
     /// Whether a parsed line fits this model: its subject exists and has its figure and state.

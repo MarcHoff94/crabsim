@@ -10,6 +10,11 @@ description = "The chat inside crabsim's window: an ACP client hosting an existi
 name = "crabsim-fake-agent"
 path = "src/bin/crabsim-fake-agent.rs"
 
+# A small MCP server for tests, such as one the user adds in Settings (spec issue 417).
+[[bin]]
+name = "crabsim-fake-mcp"
+path = "src/bin/crabsim-fake-mcp.rs"
+
 # What crabsim's operations sent the agent in a recording made with `--chat-log` (issue 58).
 [[bin]]
 name = "crabsim-measure"

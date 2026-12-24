@@ -440,6 +440,15 @@ pub const RUN_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(1
 
 pub use crate::agents::Starter;
 
+/// The agent profile `name` on the catalogue's folder, or why the chat can't use it.
+fn usable_profile(catalogue: &Catalogue, name: &str) -> Result<crabsim_catalogue::Profile, String> {
+    match catalogue.profile(name) {
+        Some(profile) if profile.problems.is_empty() => Ok(profile),
+        Some(profile) => Err(format!("The agent profile {} can't be used: {}. Put that right, or choose another profile.", profile.name, profile.problems.join("; "))),
+        None => Err(format!("There is no agent profile {name} any more: choose another.")),
+    }
+}
+
 impl Workspace {
     /// The workspace on `models`, a models folder, with no model open yet. A folder another window
     /// has, or that can't be opened, leaves the workspace empty, with a banner saying why.
@@ -2814,14 +2823,10 @@ impl Workspace {
         // crabsim's defaults to read and copy (ADR 0035). The chat works without them, as
         // `crabsim-mcp` writes them too.
         let _ = crabsim_catalogue::write_defaults(catalogue.folder());
-        let profile = match catalogue.profile(&self.profile) {
-            Some(profile) if profile.problems.is_empty() => profile,
-            Some(profile) => {
-                self.profile_refused = Some(format!("The agent profile {} can't be used: {}. Change its file, or choose another profile.", profile.name, profile.problems.join("; ")));
-                return false;
-            }
-            None => {
-                self.profile_refused = Some(format!("There is no agent profile {} any more: choose another.", self.profile));
+        let profile = match usable_profile(catalogue, &self.profile) {
+            Ok(profile) => profile,
+            Err(why) => {
+                self.profile_refused = Some(why);
                 return false;
             }
         };
@@ -2836,6 +2841,28 @@ impl Workspace {
         let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message, profile: Some(profile) };
         self.chat = self.agent.start(setup, waker);
         self.chat.is_some()
+    }
+
+    /// Starts a new conversation with the same agent and the MCP servers of Settings as they are
+    /// now (spec issue 417); refused, saying why and leaving the open one as it is, while the
+    /// agent works or once its profile can't be used any more.
+    pub fn new_conversation(&mut self) -> Result<(), String> {
+        self.chat_with_servers_now()?.new_conversation()
+    }
+
+    /// Opens the earlier conversation `id`, with the MCP servers as `new_conversation` does.
+    pub fn open_earlier(&mut self, id: &str) -> Result<(), String> {
+        self.chat_with_servers_now()?.open_earlier(id)
+    }
+
+    /// The chat, given the MCP servers its profile has now for its next conversation.
+    fn chat_with_servers_now(&mut self) -> Result<&mut Chat, String> {
+        let (Some(catalogue), Some(chat)) = (self.catalogue.as_ref(), self.chat.as_mut()) else { return Err("The chat has no agent.".to_string()) };
+        // While the agent works the chat itself refuses, and nothing is read.
+        if chat.conversation().can_switch() {
+            chat.set_other_servers(usable_profile(catalogue, &self.profile)?.mcp_servers);
+        }
+        Ok(chat)
     }
 
     /// The agent profiles on the models folder, crabsim's first (ADR 0035).

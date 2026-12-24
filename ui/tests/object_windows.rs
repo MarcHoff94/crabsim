@@ -176,7 +176,7 @@ fn a_failure_profile_not_applied_stays_until_the_failures_themselves_change() {
     assert_eq!(mill.forms["process_time"].parts[0].text, "00:00:50", "what was applied shows as saved");
     assert_eq!(names(&mill), ["Failures"]);
     let typed = mill.forms["failures"].value().unwrap();
-    assert_eq!(typed[0]["availability"], json!(0.9), "with what was typed in it");
+    assert_eq!(typed[0]["availability"], json!("90%"), "with what was typed in it");
 
     // Applied, it is the file's, and nothing waits.
     workspace.set_attribute("Mill", "failures", typed, false).unwrap();

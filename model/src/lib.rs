@@ -51,6 +51,8 @@ pub use scenario::{ChangedValue, Changeable, Except, InScenario, NewValue, Scena
 pub mod schema;
 mod overlap;
 mod suggest;
+pub mod types;
+pub use types::{AttributeType, Enum, ValueType, Way, WrongType};
 mod warn;
 mod write;
 
@@ -65,12 +67,15 @@ use std::fmt;
 /// 0014), and version 1 isn't read any more. Version 3 made requests hold their draft lines and
 /// the user's answers, the expectations only what is agreed (ADR 0030, amended on 2026-11-28):
 /// version 2 is still read, its requests and expectations converted. Version 4 made models
-/// checked in scenarios (ADR 0043): version 3 is still read, its stages converted.
-pub const FORMAT_VERSION: u64 = 4;
+/// checked in scenarios (ADR 0043): version 3 is still read, its stages converted. Version 5 gave
+/// every value a type (ADR 0044): a share is written `97%` rather than 0.97, a type by its name,
+/// `String` rather than `text`, and `enums` came. Version 4 is still read, and needs no converting.
+pub const FORMAT_VERSION: u64 = 5;
 
-/// The older format versions this crabsim reads and converts. In version 2, expectations each had
-/// a `state`, `proposed` when left out, and requests listed them. In both, a model had stages.
-pub const OLDER_VERSIONS: [u64; 2] = [3, 2];
+/// The older format versions this crabsim reads and saves as [`FORMAT_VERSION`]. In version 2,
+/// expectations each had a `state`, `proposed` when left out, and requests listed them. In versions
+/// 2 and 3, a model had stages.
+pub const OLDER_VERSIONS: [u64; 3] = [4, 3, 2];
 
 /// An exit strategy's name in a file.
 pub fn exit_strategy_name(strategy: ExitStrategy) -> &'static str {
@@ -178,6 +183,9 @@ pub struct Model {
     pub schema: Option<String>,
     /// About the model as a whole.
     pub description: Option<String>,
+    /// The enums of the user's own (ADR 0044), each a type by its name: the model's, in the order
+    /// the file lists them, and then those of the libraries it uses, never saved with it.
+    pub enums: Vec<Enum>,
     /// The model's own classes, in any order. A class's name is its path (ADR 0040): its folders
     /// and its own name joined by `/`, such as `Welding/Robot cell`.
     pub classes: Vec<Class>,
@@ -482,18 +490,13 @@ impl CarrierCapacity {
 
 pub use crabsim::Type;
 
-/// An MU attribute type's name in a file, and a code parameter's as agents read it: in lower
-/// case, a `String` being `text`, until file format version 5 (spec issue 403, T2 and T3).
+/// A code parameter's type as agents read it: in lower case, a `String` being `text`, until spec
+/// issue 403's T3 gives it by the type's own name, as a file has it since format version 5.
 pub fn attribute_type_name(kind: &Type) -> String {
     match kind {
         Type::String => "text".to_string(),
         other => other.to_string().to_lowercase(),
     }
-}
-
-/// The MU attribute type a file names, if it names one.
-pub fn attribute_type_named(name: &str) -> Option<Type> {
-    [Type::Int, Type::Float, Type::Bool, Type::Time, Type::String].into_iter().find(|kind| attribute_type_name(kind) == name)
 }
 
 /// A value of an MU attribute as a file writes it (ADR 0036).
@@ -503,27 +506,30 @@ pub enum MuValue {
     Number(f64),
     Bool(bool),
     Time(SimTime),
+    /// A text, or an enum's word.
     Text(String),
 }
 
 impl MuValue {
-    /// Its type's default: 0, false, 0 s or no text.
+    /// Its type's default: 0, false, 0 s or no text. An enum's is its first word, which
+    /// [`Model::default_of`] knows.
     pub fn default_of(kind: &Type) -> MuValue {
         match kind {
             Type::Int | Type::Float => MuValue::Number(0.0),
             Type::Bool => MuValue::Bool(false),
             Type::Time => MuValue::Time(SimTime::ZERO),
             Type::String => MuValue::Text(String::new()),
-            other => unreachable!("no MU attribute is of type {other} yet: `attribute_type_named` reads none"),
+            other => unreachable!("no MU attribute is of type {other}: `types::mu_attribute_type` reads none"),
         }
     }
 
-    /// Whether it is a value of this type: an int a whole number.
+    /// Whether it is a value of this type: an int a whole number. Any text is one of an enum here:
+    /// [`Model::mu_value_problem`] knows its words.
     pub fn fits(&self, kind: &Type) -> bool {
         match (self, kind) {
             (MuValue::Number(value), Type::Int) => value.fract() == 0.0 && value.is_finite(),
             (MuValue::Number(value), Type::Float) => value.is_finite(),
-            (MuValue::Bool(_), Type::Bool) | (MuValue::Time(_), Type::Time) | (MuValue::Text(_), Type::String) => true,
+            (MuValue::Bool(_), Type::Bool) | (MuValue::Time(_), Type::Time) | (MuValue::Text(_), Type::String | Type::Enum(_)) => true,
             _ => false,
         }
     }
@@ -546,7 +552,7 @@ impl MuValue {
             Type::Int | Type::Float => MuValue::Number(value),
             Type::Bool => MuValue::Bool(value != 0.0),
             Type::Time => MuValue::Time(SimTime::from_millis(value.max(0.0) as u64)),
-            Type::String => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
+            Type::String | Type::Enum(_) => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
             _ => return None,
         })
     }
@@ -1512,13 +1518,14 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
     (model, problems)
 }
 
-/// Orders pointers as they come in the file: by each part, numbers as numbers. Classes come
-/// before instances, and instances before connections, as a saved file writes them.
+/// Orders pointers as they come in the file: by each part, numbers as numbers. Enums and then
+/// classes come before instances, and instances before connections, as a saved file writes them.
 pub(crate) fn order(pointer: &str) -> Vec<(u64, String)> {
     pointer
         .split('/')
         .map(|part| match part {
-            "classes" => (0, String::new()),
+            "enums" => (0, String::new()),
+            "classes" => (0, "classes".to_string()),
             "instances" => (1, String::new()),
             "connections" => (2, String::new()),
             "stages" | "scenarios" => (3, String::new()),

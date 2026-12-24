@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 4,
+  "format_version": 5,
   "description": "A line with Buffers and a Station with capacity: a Saw, a Store of 10 places, a Mill, an Oven baking up to 6 at once for 25 s each, a Cooling section where every MU stays a minute and the newest that may leave goes first, and packing. The Mill fails most, so the Store fills while it is down.",
   "instances": [
     {
@@ -28,7 +28,7 @@
         "failures": [
           {
             "name": "Failures",
-            "availability": 0.9,
+            "availability": "90%",
             "repair_time": {
               "erlang": {
                 "mean": "00:01:00",
@@ -64,7 +64,7 @@
         "failures": [
           {
             "name": "Failures",
-            "availability": 0.85,
+            "availability": "85%",
             "repair_time": {
               "erlang": {
                 "mean": "00:01:30",
@@ -115,7 +115,7 @@
         "failures": [
           {
             "name": "Failures",
-            "availability": 0.95,
+            "availability": "95%",
             "repair_time": {
               "erlang": {
                 "mean": "00:00:30",

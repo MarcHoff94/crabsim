@@ -404,7 +404,7 @@ fn a_row_that_makes_the_model_invalid_is_a_problem_at_that_row() {
     assert!(found.starts_with("/scenarios/0/changes/0: the model can't run with this value at `Belt`: a speed must be above 0"), "{found}");
     // So close to never failing that the engine can't tell.
     let found = row_problem(json!([{ "all": true, "attribute": "availability", "profile": "Jam", "value": "99.999999%" }]));
-    assert!(found.contains("an availability must be above 0 and below 1"), "{found}");
+    assert!(found.contains("an availability must be above 0% and below 100%"), "{found}");
     // Several at once are one problem.
     let found = row_problem(json!([{ "classes": ["Press"], "attribute": "capacity", "value": 0 }]));
     assert!(found.ends_with(", and 1 more like it"), "{found}");
@@ -743,7 +743,7 @@ fn the_trials_lines_count_in_the_scenario_with_the_settings_they_were_checked_wi
         // The answered request's drafts are its record, as written, and stay so in the file.
         let drafts = |file: &Value| file["requests"][0]["drafts"].clone();
         assert_eq!(drafts(&serde_json::from_str(&saved).unwrap()), drafts(&file));
-        assert!(saved.contains("\"format_version\": 4") && !saved.contains("\"stages\""));
+        assert!(saved.contains("\"format_version\": 5") && !saved.contains("\"stages\""));
         assert_eq!(crabsim_model::load(&saved).unwrap(), after);
     }
 }

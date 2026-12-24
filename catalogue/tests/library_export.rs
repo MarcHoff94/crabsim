@@ -195,9 +195,9 @@ fn a_folder_imports_too_and_a_newer_format_is_refused() {
     unpacked.write("crablib.json", &manifest("0.0.1", 1).to_string());
     let older = ok(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
     assert!(older["warnings"][0].as_str().unwrap().contains("was exported by crabsim 0.0.1"), "{older}");
-    unpacked.write("crablib.json", &manifest("9.0.0", 2).to_string());
+    unpacked.write("crablib.json", &manifest("9.0.0", 3).to_string());
     let newer = refused(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
-    assert!(message(&newer).contains("library file format version 2, and this crabsim reads 1: update crabsim"), "{newer}");
+    assert!(message(&newer).contains("library file format version 3, and this crabsim reads 2: update crabsim"), "{newer}");
 }
 
 #[test]

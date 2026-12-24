@@ -17,7 +17,7 @@ const SCHEMA_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../models/librar
 fn robots() -> Value {
     json!({
         "$schema": "./library-file.schema.json",
-        "format_version": 1,
+        "format_version": 2,
         "name": "robots",
         "version": 2,
         "description": "Welding robots and their cells",
@@ -72,7 +72,7 @@ fn a_library_reads_and_saves_in_one_canonical_form() {
 fn saving_writes_the_fields_in_the_format_s_order_and_leaves_out_what_is_empty() {
     let library = Library { name: "tools".into(), version: 1, ..Library::default() };
     assert_eq!(library.check(), vec![]);
-    assert_eq!(library.save(), "{\n  \"format_version\": 1,\n  \"name\": \"tools\",\n  \"version\": 1\n}\n");
+    assert_eq!(library.save(), "{\n  \"format_version\": 2,\n  \"name\": \"tools\",\n  \"version\": 1\n}\n");
     let mut shuffled = robots();
     let fields = shuffled.as_object_mut().unwrap();
     let moves = fields.remove("moves").unwrap();
@@ -92,8 +92,8 @@ fn the_library_s_own_fields_are_checked() {
     let mut file = robots();
     file.as_object_mut().unwrap().remove("format_version");
     has_problem(&file, "", "`format_version` is missing");
-    file["format_version"] = json!(2);
-    has_problem(&file, "/format_version", "library file format version 2 isn't supported");
+    file["format_version"] = json!(3);
+    has_problem(&file, "/format_version", "library file format version 3 isn't supported");
     let mut file = robots();
     file["name"] = json!("Robots");
     has_problem(&file, "/name", "lowercase letters, digits and underscores");
@@ -238,7 +238,7 @@ fn every_library_the_reader_accepts_passes_the_schema() {
 fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
     let mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
         ("an unknown field", Box::new(|file| file["seed"] = json!(3))),
-        ("another format version", Box::new(|file| file["format_version"] = json!(2))),
+        ("another format version", Box::new(|file| file["format_version"] = json!(3))),
         ("a name in capitals", Box::new(|file| file["name"] = json!("Robots"))),
         ("a version of 0", Box::new(|file| file["version"] = json!(0))),
         ("a dependency's version of 0", Box::new(|file| file["libraries"]["conveyors"] = json!(0))),

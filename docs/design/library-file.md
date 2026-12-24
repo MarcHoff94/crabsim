@@ -1,18 +1,19 @@
 # The library file
 
-A **library** (ADR 0040) is a named, versioned tree of folders holding classes, MU classes and the code modules their hooks and observers call. Each version is a folder of readable text: a `library.json`, its code modules' sources and their built `.wasm` beside it. This page describes `library.json`, format version 1 (spec issue 339, PR M2). Where libraries live, drafts and publishing belong to the catalogue (PRs A1 to A3); how a model uses a library is PR M3.
+A **library** (ADR 0040) is a named, versioned tree of folders holding classes, MU classes and the code modules their hooks and observers call. Each version is a folder of readable text: a `library.json`, its code modules' sources and their built `.wasm` beside it. This page describes `library.json`, format version 2 (spec issue 339, PR M2). Where libraries live, drafts and publishing belong to the catalogue (PRs A1 to A3); how a model uses a library is PR M3.
 
 ## The file
 
 ```json
 {
   "$schema": "./library-file.schema.json",
-  "format_version": 1,
+  "format_version": 2,
   "name": "robots",
   "version": 2,
   "description": "Welding robots and their cells",
   "crabsim": "0.1.0",
   "libraries": { "conveyors": 3 },
+  "enums": { "Weld": ["spot", "seam"] },
   "folders": ["Painting"],
   "classes": [
     { "name": "Welding/Robot cell", "parent": "Station", "attributes": { "process_time": "00:00:40", "on_entry": { "code": { "function": "robots.count" } } } },
@@ -23,11 +24,12 @@ A **library** (ADR 0040) is a named, versioned tree of folders holding classes, 
 }
 ```
 
-- `format_version` is required, and is 1. Any other is refused.
+- `format_version` is required, and is 2. Version 1, before enums and shares written as `"97%"` (ADR 0044), is read too, and a version saved from it is version 2. Any other is refused.
 - `name` is required: lowercase letters, digits and `_`, starting with a letter, at most 64 characters, as a code module is named. A model names the library by it and puts it before the library's classes' paths: `robots/Welding/Robot cell`.
 - `version` is required, a whole number from 1. A published version is frozen.
 - `description` is optional. `crabsim` is the crabsim version that published it, given when it is published.
 - `libraries` is optional: the libraries it builds on, each with the version it uses, as a model file's `libraries`. It can't name itself. Its classes derive from theirs by path, `conveyors/Pallet`, and its hooks call their functions.
+- `enums` is optional: the enums it defines, as a model file's (see "Types" in `model-file.md`). Its own classes name them plainly, `Weld`, and models and libraries using it `robots/Weld`.
 - `folders` is optional and works as a model file's (see "Folders and paths" in `model-file.md`): only folders no class's path names, sorted.
 - `classes` is optional: classes and MU classes in exactly the form a model file writes them, one reader for both, each named by its path inside the library, `Welding/Robot cell`, never with the library's own name in front.
 - `code` is optional: its code module, for now one, named like the library, `["robots"]`, whose functions models, other libraries and the library's own classes call as `robots.<function>`, as phase 4's code libraries were called (spec issue 156). The format keeps a list so a library can hold more modules once the code host can name them apart.

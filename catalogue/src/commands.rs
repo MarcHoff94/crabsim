@@ -891,7 +891,8 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                 (None, Some(json!({ "exponential": { "mean": crabsim::time::format_time_exact(mean) } })))
             } else {
                 let share = match first.strip_suffix('%') {
-                    Some(percent) => percent.trim().parse::<f64>().ok().map(|percent| percent / 100.0),
+                    // Not divided by 100, which would make 99.9% 0.9990000000000001.
+                    Some(percent) => crabsim_model::types::read_number(&crabsim_model::Type::Share, &json!(format!("{}%", percent.trim()))),
                     None => first.parse::<f64>().ok(),
                 }
                 .filter(|share| *share > 0.0 && *share < 1.0)
@@ -946,7 +947,7 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                         added["time_basis"] = json!(crabsim_model::time_basis_name(basis));
                     }
                     if let Some(share) = share {
-                        added["availability"] = json!(share);
+                        added["availability"] = json!(crabsim_model::types::share_written(share));
                     }
                     added["repair_time"] = json!({ "constant": repair });
                     if let Some(between) = &between {

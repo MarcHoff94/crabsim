@@ -133,7 +133,7 @@ fn a_file_with_problems_that_changes_cant_work_on_is_refused_naming_write_model(
         ("not JSON at all", "isn't JSON"),
         (
             &BROKEN.replace("\"format_version\":4", "\"format_version\":2") as &str,
-            "format version 4",
+            "format version 5",
         ),
         (
             &BROKEN.replace("\"connections\":[", "\"connections\":[7,") as &str,

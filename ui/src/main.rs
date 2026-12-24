@@ -13992,7 +13992,7 @@ mod tests {
         assert_eq!(fields.saved.len(), 2, "{:?}", fields.saved);
         let AttributeChange::Set(_, value) = &fields.saved[1] else { panic!("{:?}", fields.saved) };
         assert_eq!(value.as_array().unwrap().len(), 1, "{value}");
-        assert_eq!((&value[0]["availability"], &value[0]["repair_time"]["constant"]), (&serde_json::json!(0.9), &serde_json::json!("0:10:00")));
+        assert_eq!((&value[0]["availability"], &value[0]["repair_time"]["constant"]), (&serde_json::json!("90%"), &serde_json::json!("0:10:00")));
     }
 
     /// A profile added with the cursor still in another's field isn't saved with it, but waits for
@@ -14007,7 +14007,7 @@ mod tests {
         assert_eq!(fields.forms["failures"].profiles.as_ref().unwrap().len(), 2);
         fields.click(fields.at("Apply"));
         let [AttributeChange::Set(_, value)] = fields.saved.as_slice() else { panic!("{:?}", fields.saved) };
-        assert_eq!((&value[0]["availability"], &value[1]["availability"]), (&serde_json::json!(0.9), &serde_json::json!(0.95)));
+        assert_eq!((&value[0]["availability"], &value[1]["availability"]), (&serde_json::json!("90%"), &serde_json::json!("95%")));
     }
 
     /// An attribute shows no Apply until it has had something to apply.
@@ -14072,7 +14072,7 @@ mod tests {
     /// be scrolled away from it after (issue 394).
     #[test]
     fn why_apply_was_refused_comes_into_view() {
-        let failures = serde_json::json!([{ "name": "Tool", "availability": 0.95, "repair_time": { "constant": "00:01:00" } }]);
+        let failures = serde_json::json!([{ "name": "Tool", "availability": "95%", "repair_time": { "constant": "00:01:00" } }]);
         let values = vec![not_set("distribution"), not_set("detour"), AttributeView { attribute: "failures".to_string(), value: Some(failures), from: ValueFrom::Instance }];
         let mut fields = Fields::new(values, Group::Routing);
         fields.folds.toggle(Group::Failures);

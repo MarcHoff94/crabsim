@@ -2178,7 +2178,7 @@ pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation:
     };
     let mut json: Value = serde_json::from_str(text).map_err(|_| refuse("it isn't JSON".to_string()))?;
     let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), text);
-    scenarios_for_stages(&mut json, &read, &problems);
+    with_problems_converted(&mut json, &read, &problems);
     if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
         return Err(refuse(format!("it isn't in format version {}, which only a valid file is converted to", crabsim_model::FORMAT_VERSION)));
     }
@@ -2189,14 +2189,14 @@ pub(crate) fn start_of(catalogue: &Catalogue, path: &str, text: &str, operation:
 }
 
 /// The model `text` as JSON in the current format version, read as the file at `path`: converted
-/// when it is an older one, also version 3 with problems, and otherwise as it is. `None` when it
+/// when it is an older one, also version 3 or 4 with problems, and otherwise as it is. `None` when it
 /// isn't a JSON object.
 pub(crate) fn in_current_form(catalogue: &Catalogue, path: &str, text: &str) -> Option<serde_json::Map<String, Value>> {
     let mut json: Value = serde_json::from_str(text).ok()?;
     if json.get("format_version").and_then(Value::as_u64) != Some(crabsim_model::FORMAT_VERSION) {
         match crate::libraries::load(catalogue, Some(path), text) {
             Ok(model) => json = serde_json::from_str(&model.save()).expect("a saved model is JSON"),
-            Err(problems) => scenarios_for_stages(&mut json, &crate::libraries::load_what_can_be_read(catalogue, Some(path), text).0, &problems),
+            Err(problems) => with_problems_converted(&mut json, &crate::libraries::load_what_can_be_read(catalogue, Some(path), text).0, &problems),
         }
     }
     match json {
@@ -2205,12 +2205,18 @@ pub(crate) fn in_current_form(catalogue: &Catalogue, path: &str, text: &str) -> 
     }
 }
 
-/// Gives a file of format version 3 with problems, which only a valid file is otherwise converted
-/// from, the scenarios its stages become (ADR 0043), so work on it goes on: that is all version 4
-/// changed. Not while something is wrong in what is converted, which would be lost.
-fn scenarios_for_stages(json: &mut Value, read: &crabsim_model::Model, problems: &[crabsim_model::Problem]) {
+/// Brings a file of format version 3 or 4 with problems, which only a valid file is otherwise
+/// converted from, to the current one, so work on it goes on. Version 4 is read as it is: version
+/// 5 only writes shares and types in a new way (ADR 0044). Version 3 is given the scenarios its
+/// stages become (ADR 0043), not while something is wrong in what is converted, which would be
+/// lost.
+fn with_problems_converted(json: &mut Value, read: &crabsim_model::Model, problems: &[crabsim_model::Problem]) {
     const CONVERTED: [&str; 3] = ["expectations", "requests", "scenarios"];
     let in_converted = |problem: &crabsim_model::Problem| ["/expectations", "/requests", "/scenarios", "/stages"].iter().any(|part| problem.pointer.starts_with(part));
+    if json.get("format_version").and_then(Value::as_u64) == Some(4) {
+        json["format_version"] = json!(crabsim_model::FORMAT_VERSION);
+        return;
+    }
     if json.get("format_version").and_then(Value::as_u64) != Some(3) || misshapen(json).is_some() || problems.iter().any(in_converted) {
         return;
     }

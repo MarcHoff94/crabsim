@@ -305,18 +305,19 @@ fn a_count_field_takes_only_whole_numbers() {
 #[test]
 fn a_failure_profiles_fields_go_round_from_a_value_and_back() {
     for value in [
-        json!({ "availability": 0.9, "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } }),
-        json!({ "availability": 0.75, "repair_time": { "constant": "00:02:00" } }),
-        json!({ "availability": 0.99, "repair_time": { "uniform": { "min": "00:00:30", "max": "00:01:30" } } }),
-        json!({ "availability": 0.8, "repair_time": { "normal": { "mean": "00:01:00", "std": "00:00:10" } } }),
+        json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } }),
+        json!({ "availability": "75%", "repair_time": { "constant": "00:02:00" } }),
+        json!({ "availability": "99.9%", "repair_time": { "constant": "00:02:00" } }),
+        json!({ "availability": "99%", "repair_time": { "uniform": { "min": "00:00:30", "max": "00:01:30" } } }),
+        json!({ "availability": "80%", "repair_time": { "normal": { "mean": "00:01:00", "std": "00:00:10" } } }),
     ] {
         let form = Form::new("failure", Some(&value));
         assert_eq!(form.value(), Ok(value.clone()), "{value}");
     }
-    let mut form = Form::new("failure", Some(&json!({ "availability": 0.9, "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } })));
+    let mut form = Form::new("failure", Some(&json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:01:00", "k": 2 } } })));
     assert_eq!(form.parts[0].text, "90", "availability as a percentage");
     form.set_repair(RepairKind::Constant);
-    assert_eq!(form.value(), Ok(json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } })), "what was typed stays");
+    assert_eq!(form.value(), Ok(json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" } })), "what was typed stays");
     typed(&mut form, &["101"]);
     assert!(form.value().unwrap_err().contains("100 for one that never fails"));
 }
@@ -324,8 +325,8 @@ fn a_failure_profiles_fields_go_round_from_a_value_and_back() {
 #[test]
 fn a_profiles_time_between_failures_goes_round_from_a_value_and_back() {
     for value in [
-        json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": "constant" }),
-        json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 3 } } }),
+        json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" }, "time_between_failures": "constant" }),
+        json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 3 } } }),
         json!({ "repair_time": { "exponential": { "mean": "00:01:00" } }, "time_between_failures": { "exponential": { "mean": "08:00:00" } } }),
         json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "uniform": { "min": "01:00:00", "max": "03:00:00" } } }),
         json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "normal": { "mean": "02:00:00", "std": "00:10:00" } } }),
@@ -339,7 +340,7 @@ fn a_profiles_time_between_failures_goes_round_from_a_value_and_back() {
 
 #[test]
 fn choosing_a_whole_time_between_failures_hides_the_availability_and_a_shape_shows_it_again() {
-    let mut form = Form::new("failure", Some(&json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } })));
+    let mut form = Form::new("failure", Some(&json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" } })));
     assert_eq!(form.between, Some(BetweenKind::Exponential), "exponential when the file gives none");
     let shown = |form: &Form| form.parts.iter().filter(|part| !part.label.is_empty()).map(|part| part.label).collect::<Vec<_>>();
     assert_eq!(shown(&form), ["available %", "repair time"]);
@@ -350,14 +351,14 @@ fn choosing_a_whole_time_between_failures_hides_the_availability_and_a_shape_sho
     form.set_between(BetweenKind::Erlang);
     assert_eq!(shown(&form), ["available %", "repair time", "between k"]);
     form.parts[3].text = "2".into();
-    assert_eq!(form.value(), Ok(json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 2 } } })));
+    assert_eq!(form.value(), Ok(json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 2 } } })));
     form.set_between(BetweenKind::Exponential);
-    assert_eq!(form.value(), Ok(json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } })), "the default, left out");
+    assert_eq!(form.value(), Ok(json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" } })), "the default, left out");
 }
 
 #[test]
 fn a_repair_time_can_be_exponential_in_the_window() {
-    let value = json!({ "availability": 0.9, "repair_time": { "exponential": { "mean": "00:01:00" } } });
+    let value = json!({ "availability": "90%", "repair_time": { "exponential": { "mean": "00:01:00" } } });
     let form = Form::new("failure", Some(&value));
     assert_eq!(form.repair, Some(RepairKind::Exponential));
     assert_eq!(form.value(), Ok(value));
@@ -366,15 +367,15 @@ fn a_repair_time_can_be_exponential_in_the_window() {
 
 #[test]
 fn an_explicit_exponential_time_between_failures_waits_for_nothing() {
-    let list = json!([{ "name": "Jam", "stream": 0, "availability": 0.9, "repair_time": { "constant": "00:01:00" }, "time_between_failures": "exponential" }]);
+    let list = json!([{ "name": "Jam", "stream": 0, "availability": "90%", "repair_time": { "constant": "00:01:00" }, "time_between_failures": "exponential" }]);
     assert!(Form::new("failures", Some(&list)).matches(Some(&list)));
 }
 
 #[test]
 fn failures_are_a_list_of_named_profiles_each_keeping_its_stream() {
     let list = json!([
-        { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "constant": "00:01:00" } },
-        { "name": "Jam", "stream": 3, "availability": 0.8, "repair_time": { "constant": "00:00:20" } },
+        { "name": "Tool wear", "stream": 0, "availability": "90%", "repair_time": { "constant": "00:01:00" } },
+        { "name": "Jam", "stream": 3, "availability": "80%", "repair_time": { "constant": "00:00:20" } },
     ]);
     let mut form = Form::new("failures", Some(&list));
     assert_eq!(form.value(), Ok(list.clone()));
@@ -393,9 +394,9 @@ fn failures_are_a_list_of_named_profiles_each_keeping_its_stream() {
 
 #[test]
 fn an_older_single_failures_object_reads_as_one_profile_named_failures() {
-    let old = json!({ "availability": 0.9, "repair_time": { "constant": "00:01:00" } });
+    let old = json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" } });
     let form = Form::new("failures", Some(&old));
-    assert_eq!(form.value(), Ok(json!([{ "name": "Failures", "stream": 0, "availability": 0.9, "repair_time": { "constant": "00:01:00" } }])));
+    assert_eq!(form.value(), Ok(json!([{ "name": "Failures", "stream": 0, "availability": "90%", "repair_time": { "constant": "00:01:00" } }])));
 }
 
 #[test]
@@ -412,8 +413,8 @@ fn no_failures_is_an_empty_list_which_waits_for_nothing_and_a_profile_at_100_per
 fn a_list_of_profiles_reads_as_one_line_naming_each() {
     use crabsim_ui::attributes::summary;
     let list = json!([
-        { "name": "Tool wear", "availability": 0.9, "repair_time": { "constant": "00:01:00" } },
-        { "name": "Jam", "availability": 0.8, "repair_time": { "constant": "00:00:20" } },
+        { "name": "Tool wear", "availability": "90%", "repair_time": { "constant": "00:01:00" } },
+        { "name": "Jam", "availability": "80%", "repair_time": { "constant": "00:00:20" } },
     ]);
     assert_eq!(summary(&list), "Tool wear: 90 % available, repair 00:01:00; Jam: 80 % available, repair 00:00:20");
 }
@@ -436,17 +437,17 @@ fn a_value_reads_as_one_short_line_for_a_class_shown_in_the_inspector() {
     assert_eq!(summary(&json!(0)), "0");
     assert_eq!(summary(&json!({ "length": 2.0, "width": 1.5, "height": 1.5 })), "2 × 1.5 × 1.5 m");
     assert_eq!(summary(&json!({ "length": 2.0, "width": 1.0, "height": 1.0, "rotation_degrees": 90.0 })), "2 × 1 × 1 m, turned 90°");
-    assert_eq!(summary(&json!({ "availability": 0.95, "repair_time": { "constant": "00:01:00" } })), "95 % available, repair 00:01:00");
-    assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } })), "90 % available, repair mean 00:05:00 (Erlang, k 2)");
-    assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "uniform": { "min": "0:10", "max": "0:20" } } })), "90 % available, repair 0:10 to 0:20");
-    assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "normal": { "mean": "1:00", "std": "0:10" } } })), "90 % available, repair mean 1:00 (normal, sd 0:10)");
-    assert_eq!(summary(&json!({ "availability": 0.9, "repair_time": { "exponential": { "mean": "1:00" } } })), "90 % available, repair mean 1:00 (exponential)");
+    assert_eq!(summary(&json!({ "availability": "95%", "repair_time": { "constant": "00:01:00" } })), "95 % available, repair 00:01:00");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } })), "90 % available, repair mean 00:05:00 (Erlang, k 2)");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "uniform": { "min": "0:10", "max": "0:20" } } })), "90 % available, repair 0:10 to 0:20");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "normal": { "mean": "1:00", "std": "0:10" } } })), "90 % available, repair mean 1:00 (normal, sd 0:10)");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "exponential": { "mean": "1:00" } } })), "90 % available, repair mean 1:00 (exponential)");
     assert_eq!(
-        summary(&json!({ "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": "constant" })),
+        summary(&json!({ "availability": "90%", "repair_time": { "constant": "1:00" }, "time_between_failures": "constant" })),
         "90 % available, repair 1:00, a constant time between failures"
     );
     assert_eq!(
-        summary(&json!({ "availability": 0.9, "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 3 } } })),
+        summary(&json!({ "availability": "90%", "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 3 } } })),
         "90 % available, repair 1:00, an Erlang time between failures, k 3"
     );
     assert_eq!(
@@ -581,8 +582,8 @@ fn an_exit_strategy_is_one_of_two_and_a_dwelling_time_a_time() {
 #[test]
 fn a_profiles_time_basis_goes_round_and_simulation_time_is_left_out() {
     let list = json!([
-        { "name": "Wear", "stream": 0, "time_basis": "processing", "availability": 0.9, "repair_time": { "constant": "00:01:00" } },
-        { "name": "Jam", "stream": 1, "availability": 0.8, "repair_time": { "constant": "00:00:20" } },
+        { "name": "Wear", "stream": 0, "time_basis": "processing", "availability": "90%", "repair_time": { "constant": "00:01:00" } },
+        { "name": "Jam", "stream": 1, "availability": "80%", "repair_time": { "constant": "00:00:20" } },
     ]);
     let mut form = Form::new("failures", Some(&list));
     assert_eq!(form.value(), Ok(list.clone()));
@@ -603,9 +604,12 @@ fn an_mus_footprint_is_metres_above_0_and_its_booking_point_a_share_of_its_lengt
     length.parts[0].text = "0".into();
     assert!(length.value().unwrap_err().contains("metres above 0"));
 
-    let mut point = Form::new("booking_point", Some(&json!(0.5)));
+    let mut point = Form::new("booking_point", Some(&json!("50%")));
+    point.parts[0].text = "50%".into();
+    assert!(point.matches(Some(&json!("50%"))), "nothing waits to be applied");
     point.parts[0].text = "1".into();
-    assert_eq!(point.value(), Ok(json!(1.0)));
+    assert!(!point.matches(Some(&json!("50%"))));
+    assert_eq!(point.value(), Ok(json!("100%")));
     point.parts[0].text = "1.5".into();
     assert!(point.value().unwrap_err().contains("0 at the front to 1 at the rear"));
 }
@@ -617,12 +621,14 @@ fn a_sources_own_mu_values_are_those_typed_and_none_typed_is_none() {
     assert_eq!(form.plan.as_ref().map(|plan| plan.rows.len()), Some(0), "no work plan of its own");
     assert!(form.matches(Some(&json!({ "width": 0.45 }))));
     form.parts[2].text = "0".into();
-    assert_eq!(form.value(), Ok(json!({ "width": 0.45, "booking_point": 0.0 })));
+    assert_eq!(form.value(), Ok(json!({ "width": 0.45, "booking_point": "0%" })));
+    form.parts[2].text = "50%".into();
+    assert!(form.matches(Some(&json!({ "width": 0.45, "booking_point": "50%" }))) && !form.matches(Some(&json!({ "width": 0.45 }))));
     for part in &mut form.parts {
         part.text.clear();
     }
     assert_eq!(form.value(), Ok(Value::Null), "nothing of its own");
-    assert_eq!(summary(&json!({ "length": 1.2, "booking_point": 0 })), "length 1.2 m, booking point 0");
+    assert_eq!(summary(&json!({ "length": 1.2, "booking_point": "0%" })), "length 1.2 m, booking point 0%");
 }
 
 #[test]

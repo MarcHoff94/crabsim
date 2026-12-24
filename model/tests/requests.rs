@@ -234,7 +234,7 @@ fn an_older_file_is_read_as_requests_with_drafts_and_saved_in_the_new_form() {
     assert_eq!((r3.words.as_deref(), r3.reason.as_deref()), (None, Some(crabsim_model::CONVERTED_REASON)), "the agent's own");
     assert_eq!(r3.lines().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["rate"], "a proposed line no request lists");
     let saved = model.save();
-    assert!(saved.contains("\"format_version\": 4"), "{saved}");
+    assert!(saved.contains("\"format_version\": 5"), "{saved}");
     for gone in ["\"accepted\": true", "\"questioned\"", "\"question\"", "\"built\"", "\"proposed\""] {
         assert!(!saved.contains(gone), "{gone} in {saved}");
     }

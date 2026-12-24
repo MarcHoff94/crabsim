@@ -324,11 +324,10 @@ fn mu_condition(rest: &str) -> Result<Cond, String> {
 /// `reader` is how the line reads the MU: `mu` in a rule, `entering_mu` in an expectation.
 pub(crate) fn attribute_value(reader: &str, name: &str, kind: &crate::Type, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
     use crate::Type;
-    let kind_name = crate::attribute_type_name(kind);
     // An observer of an MU class names its attributes bare (ADR 0038).
     let named = if reader.is_empty() { name.to_string() } else { format!("{reader}.{name}") };
-    if matches!(kind, Type::Bool | Type::String) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
-        return Err(format!("`{named}` is a {kind_name}, compared with = or !="));
+    if matches!(kind, Type::Bool | Type::String | Type::Enum(_)) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
+        return Err(format!("`{named}` is {}, compared with = or !=", crate::types::with_article(kind)));
     }
     let read = match kind {
         Type::Int | Type::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(crate::MuValue::Number),
@@ -338,11 +337,10 @@ pub(crate) fn attribute_value(reader: &str, name: &str, kind: &crate::Type, comp
             _ => None,
         },
         Type::Time => crabsim::time::parse_time(value).map(crate::MuValue::Time),
-        Type::String => Some(crate::MuValue::Text(value.to_string())),
+        Type::String | Type::Enum(_) => Some(crate::MuValue::Text(value.to_string())),
         _ => None,
     };
-    let article = if *kind == Type::Int { "an" } else { "a" };
-    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{named}`, which is {article} {kind_name}"))
+    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{named}`, which is {}", crate::types::with_article(kind)))
 }
 
 fn action(text: &str) -> Result<Act, String> {
@@ -691,8 +689,8 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                         }
                         return Err(format!("no MU class has an attribute `{name}`{}", crate::suggest::did_you_mean(name, table.names.iter().map(String::as_str))));
                     };
-                    if *kind == crate::Type::String
-                        && let Some(problem) = context.model.text_problem(name, value)
+                    if matches!(kind, crate::Type::String | crate::Type::Enum(_))
+                        && let Some(problem) = context.model.text_problem(name, kind, value)
                     {
                         return Err(problem);
                     }

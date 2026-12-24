@@ -13,7 +13,7 @@ use crabsim::{Dimensions, SimTime};
 use std::collections::{HashMap, VecDeque};
 
 pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
-    let mut checker = Checker { model, broken, problems: Vec::new(), by_name: HashMap::new(), in_library: false };
+    let mut checker = Checker { model, broken, problems: crate::types::enum_problems(&model.enums, &broken.enums), by_name: HashMap::new(), in_library: false };
     checker.class_names();
     checker.folders();
     for index in 0..model.classes.len() {
@@ -562,7 +562,7 @@ impl<'m> Checker<'m> {
             self.problem(
                 owner,
                 &format!("{at}/availability"),
-                format!("an availability must be above 0 and below 1, not {availability}: leave out `failures` for one that never fails"),
+                format!("an availability must be above 0% and below 100%, not {}: leave out `failures` for one that never fails", crate::types::share_written(availability)),
             );
         }
         self.time_distribution(owner, &format!("{at}/repair_time"), &failures.repair_time, "a repair has to take some time");
@@ -617,22 +617,29 @@ impl<'m> Checker<'m> {
             }
         }
         if booking_point.is_some_and(|share| !(0.0..=1.0).contains(&share)) {
-            self.problem(owner, &format!("{at}/booking_point"), "a booking point is a share of the MU's length, from 0 (its front) to 1 (its rear)");
+            self.problem(owner, &format!("{at}/booking_point"), "a booking point is a share of the MU's length, from 0% (its front) to 100% (its rear)");
         }
     }
 
     /// Each step names a place in the model, and only one that can be a Station has a process
     /// time of its own (ADR 0026).
+    ///
+    /// Each place is looked up once, however many steps name it: a plan can have 65,535 steps, and
+    /// a lookup goes through the model's instances.
     fn work_plan(&mut self, owner: Owner, at: &str, plan: &[crate::WorkStep]) {
+        let mut places: HashMap<&str, (Option<String>, bool)> = HashMap::new();
         for (index, step) in plan.iter().enumerate() {
-            let at = format!("{at}/{index}");
-            if self.destination(owner, &format!("{at}/at"), &step.at)
-                && step.process_time.is_some()
-                && !self.model.destination_built_in(&step.at).is_some_and(|built_in| built_in == "Station" || crate::joins(built_in))
-            {
+            let (problem, station) = places.entry(&step.at).or_insert_with(|| {
+                let station = self.model.destination_built_in(&step.at).is_some_and(|built_in| built_in == "Station" || crate::joins(built_in));
+                (self.destination_problem(&step.at), station)
+            });
+            if let Some(message) = problem {
+                let message = message.clone();
+                self.problem(owner, &format!("{at}/{index}/at"), message);
+            } else if step.process_time.is_some() && !*station {
                 self.problem(
                     owner,
-                    &format!("{at}/process_time"),
+                    &format!("{at}/{index}/process_time"),
                     format!("`{}` is no Station, so nothing works on the MU there: leave out the step's process time", step.at),
                 );
             }
@@ -640,25 +647,30 @@ impl<'m> Checker<'m> {
     }
 
     /// A destination is an instance, or a class of material-flow objects standing for any of its
-    /// instances (ADR 0025). Whether it names one.
-    fn destination(&mut self, owner: Owner, at: &str, name: &str) -> bool {
+    /// instances (ADR 0025). Says so where it names neither.
+    fn destination(&mut self, owner: Owner, at: &str, name: &str) {
+        if let Some(message) = self.destination_problem(name) {
+            self.problem(owner, at, message);
+        }
+    }
+
+    /// Why `name` is no destination, or nothing when it is one.
+    fn destination_problem(&self, name: &str) -> Option<String> {
         let model = self.model;
         if model.destination_members(name).is_some() {
-            return true;
+            return None;
         }
         if self.in_library && self.library_named_by(name).is_some() {
             // A class of a library this one builds on: checked where a model uses both.
-            return true;
+            return None;
         }
-        let message = if model.is_mu_class(name) {
+        Some(if model.is_mu_class(name) {
             format!("`{name}` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
         } else {
             let known = model.instances.iter().map(|instance| instance.name.as_str()).chain(model.classes.iter().map(|class| class.name.as_str()));
             let guess = crate::suggest::closest(name, known).map_or(String::new(), |known| format!(" (did you mean `{known}`?)"));
             format!("nothing is called `{name}`{guess}: a destination is an instance or a class")
-        };
-        self.problem(owner, at, message);
-        false
+        })
     }
 
     /// An MU counts its step and its detour in 16 bits each (ADR 0027), so a model can have at

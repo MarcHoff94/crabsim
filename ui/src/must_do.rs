@@ -787,7 +787,7 @@ fn objects_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut Row
 /// The list of what a row can change of the objects it names.
 fn what_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts) {
     let shown = edit.what.as_ref().map(What::label).unwrap_or_default();
-    let field = PickField { value: &shown, shown: &shown, hint: "Choose", hover: "What it changes of them. Type to narrow the list", width: width - 8.0, focus: None };
+    let field = PickField { value: &shown, shown: &shown, hint: "Choose", hover: "What it changes of them. Type to narrow the list", width: width - 8.0, height: 26.0, focus: None };
     let picked = pick_field::pick_field(ui, (salt, "what"), &field, || Arc::new(facts.whats(edit).iter().map(|what| Entry::new(what.label(), "")).collect()));
     if let Some(what) = picked.and_then(|picked| facts.whats(edit).into_iter().find(|what| what.label() == picked)) {
         edit.choose(what);

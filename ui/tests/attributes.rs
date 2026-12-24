@@ -9,7 +9,7 @@ use crabsim_model::State;
 use crabsim::Side;
 use crabsim_ui::attributes::{mu_values_summary, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
 use crabsim_ui::pick::{Entries, Entry};
-use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows};
+use crabsim_ui::rule_rows::{Gives, RuleRows};
 use crabsim_ui::view::Change;
 use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
@@ -433,7 +433,7 @@ fn a_list_of_profiles_reads_as_one_line_naming_each() {
         { "name": "Tool wear", "availability": "90%", "repair_time": { "constant": "00:01:00" } },
         { "name": "Jam", "availability": "80%", "repair_time": { "constant": "00:00:20" } },
     ]);
-    assert_eq!(summary(&list), "Tool wear: 90 % available, repair 00:01:00; Jam: 80 % available, repair 00:00:20");
+    assert_eq!(summary(&list), "Tool wear: availability 90%, repair_time 00:01:00; Jam: availability 80%, repair_time 00:00:20");
 }
 
 #[test]
@@ -454,26 +454,26 @@ fn a_value_reads_as_one_short_line_for_a_class_shown_in_the_inspector() {
     assert_eq!(summary(&json!(0)), "0");
     assert_eq!(summary(&json!({ "length": 2.0, "width": 1.5, "height": 1.5 })), "2 × 1.5 × 1.5 m");
     assert_eq!(summary(&json!({ "length": 2.0, "width": 1.0, "height": 1.0, "rotation_degrees": 90.0 })), "2 × 1 × 1 m, turned 90°");
-    assert_eq!(summary(&json!({ "availability": "95%", "repair_time": { "constant": "00:01:00" } })), "95 % available, repair 00:01:00");
-    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } })), "90 % available, repair mean 00:05:00 (Erlang, k 2)");
-    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "uniform": { "min": "0:10", "max": "0:20" } } })), "90 % available, repair 0:10 to 0:20");
-    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "normal": { "mean": "1:00", "std": "0:10" } } })), "90 % available, repair mean 1:00 (normal, sd 0:10)");
-    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "exponential": { "mean": "1:00" } } })), "90 % available, repair mean 1:00 (exponential)");
+    assert_eq!(summary(&json!({ "availability": "95%", "repair_time": { "constant": "00:01:00" } })), "availability 95%, repair_time 00:01:00");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } })), "availability 90%, repair_time mean 00:05:00 (Erlang, k 2)");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "uniform": { "min": "0:10", "max": "0:20" } } })), "availability 90%, repair_time 0:10 to 0:20");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "normal": { "mean": "1:00", "std": "0:10" } } })), "availability 90%, repair_time mean 1:00 (normal, sd 0:10)");
+    assert_eq!(summary(&json!({ "availability": "90%", "repair_time": { "exponential": { "mean": "1:00" } } })), "availability 90%, repair_time mean 1:00 (exponential)");
     assert_eq!(
         summary(&json!({ "availability": "90%", "repair_time": { "constant": "1:00" }, "time_between_failures": "constant" })),
-        "90 % available, repair 1:00, a constant time between failures"
+        "availability 90%, repair_time 1:00, time_between_failures constant"
     );
     assert_eq!(
         summary(&json!({ "availability": "90%", "repair_time": { "constant": "1:00" }, "time_between_failures": { "erlang": { "k": 3 } } })),
-        "90 % available, repair 1:00, an Erlang time between failures, k 3"
+        "availability 90%, repair_time 1:00, time_between_failures erlang, k 3"
     );
     assert_eq!(
         summary(&json!({ "repair_time": { "constant": "1:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } })),
-        "between failures mean 8h (exponential), repair 1:00"
+        "time_between_failures mean 8h (exponential), repair_time 1:00"
     );
     assert_eq!(
         summary(&json!([{ "name": "Jam", "repair_time": { "constant": "1:00" }, "time_between_failures": { "constant": "8h" } }])),
-        "Jam: between failures 8h, repair 1:00"
+        "Jam: time_between_failures 8h, repair_time 1:00"
     );
     assert_eq!(summary(&json!({ "blocked": "waits for the crane", "failed": "spindle" })), "notes on blocked, failed");
 }

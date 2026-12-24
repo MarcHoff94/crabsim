@@ -6470,7 +6470,7 @@ fn placeholder_contents(window: &mut egui::Ui, stream: u64, inspector: &mut Insp
 
 /// A list of the model's classes that `offers` takes, giving the one chosen.
 fn class_choice(row: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, classes: &[ClassEntry], editable: bool, offers: impl Fn(&ClassEntry) -> bool) -> Option<String> {
-    let field = PickField { value: "", shown: "", hint: "Choose a class", hover: "Type to narrow the list", width: 200.0, focus: None };
+    let field = PickField { value: "", shown: "", hint: "Choose a class", hover: "Type to narrow the list", width: 200.0, height: 0.0, focus: None };
     row.add_enabled_ui(editable, |row| {
         pick_field(row, salt, &field, || {
             let entry = |entry: &ClassEntry| {
@@ -7602,7 +7602,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f6
         }
         parts => {
             let typed = form.attribute != "state_notes";
-            commit |= named_fields(ui, parts.iter_mut(), key, typed, Some(key));
+            commit |= named_fields(ui, parts, key, typed, Some(key));
         }
     }
     // A Source's own MU values end with its own work plan, empty for its MU class's.
@@ -7610,8 +7610,10 @@ fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f6
         if form.attribute == "mu_values" {
             ui.horizontal(|row| {
                 row.label("work_plan");
-                row.label(egui::RichText::new("of its own, none for its MU class's").weak().small());
+                row.label(egui::RichText::new("no steps: its MU class's").weak().small());
             });
+        } else if rows.rows().is_empty() {
+            ui.label(egui::RichText::new("No steps: its MUs go nowhere in particular.").weak());
         }
         commit |= plan_fields(ui, rows, &form.choices, key);
     }
@@ -7621,13 +7623,16 @@ fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f6
 /// Fields under each other, each with its name in the model file and, when `typed`, its type.
 /// Those without a name aren't used now and don't show. `focus` is what the window's wish to give
 /// a field the keyboard calls the first.
-fn named_fields<'a>(ui: &mut egui::Ui, parts: impl Iterator<Item = &'a mut Part>, key: &str, typed: bool, focus: Option<&str>) -> bool {
+fn named_fields(ui: &mut egui::Ui, parts: &mut [Part], key: &str, typed: bool, focus: Option<&str>) -> bool {
     let mut commit = false;
+    // What names, units and types leave, so that a narrow window shows them all.
+    let longest = parts.iter().map(|part| part.label.chars().count()).max().unwrap_or(0) as f32 * 7.5;
+    let room = ui.available_width() - longest - if typed { 100.0 } else { 40.0 };
     egui::Grid::new(("fields", key)).num_columns(3).spacing([8.0, 2.0]).show(ui, |grid| {
-        for (place, part) in parts.enumerate().filter(|(_, part)| !part.label.is_empty()) {
+        for (place, part) in parts.iter_mut().enumerate().filter(|(_, part)| !part.label.is_empty()) {
             grid.label(&part.label);
             grid.horizontal(|row| {
-                let width = if part.drawn() == Drawn::Text { 100.0 } else { 130.0 };
+                let width = if part.drawn() == Drawn::Text { room.clamp(60.0, 100.0) } else { room.clamp(80.0, 130.0) };
                 commit |= part_field(row, part, width, (key, "field", place), focus.filter(|_| place == 0));
             });
             if typed {
@@ -7667,7 +7672,7 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
         if of != Of::Places {
             let mut left = false;
             ui.indent((key, "entry", place), |fields| {
-                left = named_fields(fields, entries.rows[place].iter_mut(), &format!("{key} {place}"), true, (place == 0).then_some(key));
+                left = named_fields(fields, &mut entries.rows[place], &format!("{key} {place}"), true, (place == 0).then_some(key));
             });
             if left {
                 entries.follow(place);
@@ -7693,6 +7698,9 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
     commit
 }
 
+/// The room `row_buttons` takes.
+const ROW_BUTTONS: f32 = 120.0;
+
 /// Up, Down and Remove for the row at `index` of `count`, close together so a row fits the docked
 /// inspector's width.
 fn row_buttons(ui: &mut egui::Ui, index: usize, count: usize, what: &str) -> Option<RowAction> {
@@ -7713,10 +7721,10 @@ fn row_buttons(ui: &mut egui::Ui, index: usize, count: usize, what: &str) -> Opt
 }
 
 /// The most steps a work plan shows without scrolling on its own, how high it then is, and how
-/// high a step is.
+/// wide a step's time is.
 const STEPS_SHOWN: usize = 30;
 const PLAN_HEIGHT: f32 = 420.0;
-const STEP_HEIGHT: f32 = 24.0;
+const STEP_TIME: f32 = 52.0;
 
 /// A work plan as a row per step: its place, picked from the model's `places`, its process time,
 /// empty for the Station's own, Up, Down and Remove, then Add step. A plan may have thousands of
@@ -7726,22 +7734,22 @@ fn plan_fields(ui: &mut egui::Ui, plan: &mut crabsim_ui::attributes::PlanRows, p
     let mut commit = false;
     let mut action = None;
     let count = plan.rows().len();
-    if count == 0 {
-        ui.label(egui::RichText::new("No steps: its MUs go nowhere in particular.").weak());
-    }
     // As wide as the last number, so the places stand in a column.
-    let digits = 8.0 * count.to_string().len() as f32;
+    let digits = 7.0 * count.to_string().len() as f32;
     let mut draw = |ui: &mut egui::Ui, index: usize| {
         let mut row = plan.rows()[index].clone();
+        // The name first, which a narrow window cuts off in the field.
+        let named = if row.at.is_empty() { String::new() } else { format!("{}. ", row.at) };
+        let hover = format!("{named}Where the MU goes: an object, or a class standing for any of its objects. Type to narrow the list");
         ui.horizontal(|line| {
-            line.set_height(STEP_HEIGHT - 4.0);
             line.add_sized([digits, 18.0], egui::Label::new(egui::RichText::new(format!("{}", index + 1)).weak()));
             let field = PickField {
                 value: &row.at,
                 shown: &row.at,
                 hint: "place",
-                hover: "Where the MU goes: an object, or a class standing for any of its objects. Type to narrow the list",
-                width: 130.0,
+                hover: &hover,
+                width: (line.available_width() - STEP_TIME - 2.0 * line.spacing().item_spacing.x - ROW_BUTTONS).clamp(60.0, 180.0),
+                height: 0.0,
                 focus: (index == 0).then_some(key),
             };
             let picked = pick_field(line, (key, "place", index), &field, || places.clone());
@@ -7750,7 +7758,7 @@ fn plan_fields(ui: &mut egui::Ui, plan: &mut crabsim_ui::attributes::PlanRows, p
                 row.at = place;
             }
             let time = line
-                .add_sized([64.0, 18.0], egui::TextEdit::singleline(&mut row.time).hint_text("own time"))
+                .add(egui::TextEdit::singleline(&mut row.time).hint_text("own").desired_width(STEP_TIME).min_size(egui::vec2(STEP_TIME, 0.0)))
                 .on_hover_text("How long a Station this step names works on the MU, such as 0:40. Empty is the Station's own process_time");
             commit |= left(&time);
             action = action.take().or(row_buttons(line, index, count, "step"));
@@ -7760,8 +7768,9 @@ fn plan_fields(ui: &mut egui::Ui, plan: &mut crabsim_ui::attributes::PlanRows, p
     if count <= STEPS_SHOWN {
         (0..count).for_each(|index| draw(ui, index));
     } else {
-        let spacing = ui.spacing().item_spacing.y;
-        egui::ScrollArea::vertical().id_salt((key, "steps")).max_height(PLAN_HEIGHT).auto_shrink([false, true]).show_rows(ui, STEP_HEIGHT - spacing, count, |rows, range| {
+        // Each step is a line as high as `horizontal` makes it, or scrolling jumps.
+        let height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical().id_salt((key, "steps")).max_height(PLAN_HEIGHT).auto_shrink([false, true]).show_rows(ui, height, count, |rows, range| {
             range.for_each(|index| draw(rows, index));
         });
     }
@@ -7801,7 +7810,7 @@ fn rule_fields(ui: &mut egui::Ui, rules: &mut RuleRows, classes: &Entries, objec
             match rule {
                 RuleRow::Class { class, then } => {
                     let shown = shown_as(classes, class);
-                    let field = PickField { value: class, shown, hint: "MU class", hover: "MUs of this class and of those derived from it. Type to narrow the list", width: 110.0, focus: None };
+                    let field = PickField { value: class, shown, hint: "MU class", hover: "MUs of this class and of those derived from it. Type to narrow the list", width: 110.0, height: 0.0, focus: None };
                     if let Some(picked) = pick_field(row, (key, "class", place), &field, || classes.clone()) {
                         *class = picked;
                         commit = true;
@@ -7810,7 +7819,7 @@ fn rule_fields(ui: &mut egui::Ui, rules: &mut RuleRows, classes: &Entries, objec
                         Gives::Object => {
                             row.label("to");
                             let shown = if then.as_str() == DEFAULT { AS_BELOW } else { then.as_str() };
-                            let field = PickField { value: then, shown, hint: "object", hover: "An object this one passes MUs to, or what is chosen below. Type to narrow the list", width: 110.0, focus: None };
+                            let field = PickField { value: then, shown, hint: "object", hover: "An object this one passes MUs to, or what is chosen below. Type to narrow the list", width: 130.0, height: 0.0, focus: None };
                             let picked = pick_field(row, (key, "then", place), &field, || {
                                 Arc::new(objects.iter().cloned().chain([Offered::shown(DEFAULT, AS_BELOW, "what is chosen below")]).collect())
                             });
@@ -7827,10 +7836,19 @@ fn rule_fields(ui: &mut egui::Ui, rules: &mut RuleRows, classes: &Entries, objec
                     }
                 }
                 RuleRow::Text(line) => {
-                    let width = (row.available_width() - 96.0).max(140.0);
+                    // The whole line in a narrow window, its buttons under it, so more of it shows.
+                    let beside = row.available_width() - ROW_BUTTONS - row.spacing().item_spacing.x;
+                    let width = if beside < 240.0 { row.available_width() - 2.0 } else { beside };
                     let field = row.add(egui::TextEdit::singleline(line).font(egui::TextStyle::Monospace).desired_width(width));
-                    commit |= left(&field.on_hover_text(line.as_str()));
+                    commit |= left(&field);
+                    if !field.has_focus() {
+                        field.on_hover_text(line.as_str());
+                    }
                 }
+            }
+            // A row that ran past the window's edge would widen it with every frame.
+            if row.available_size_before_wrap().x < ROW_BUTTONS {
+                row.end_row();
             }
             action = action.take().or(row_buttons(row, place, count, "rule"));
         });
@@ -7841,7 +7859,7 @@ fn rule_fields(ui: &mut egui::Ui, rules: &mut RuleRows, classes: &Entries, objec
         _ => {}
     }
     commit |= action.is_some();
-    ui.horizontal(|row| {
+    ui.horizontal_wrapped(|row| {
         let hint = match gives {
             Gives::Object => "Another MU class and the object it goes to",
             Gives::Time => "Another MU class and how long it takes",
@@ -7891,7 +7909,7 @@ fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists,
                 commit = true;
             }
             let hover = "A destination this side takes: an object, or a class standing for any of its objects. Type to narrow the list";
-            let field = PickField { value: "", shown: "", hint: "add a destination", hover, width: 160.0, focus: None };
+            let field = PickField { value: "", shown: "", hint: "add a destination", hover, width: 160.0, height: 0.0, focus: None };
             if let Some(destination) = pick_field(inside, (salt, "add exit", place), &field, || places.clone()) {
                 commit |= exits.add(place, destination);
             }
@@ -7904,6 +7922,8 @@ fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists,
 /// with Remove, and Add a profile after them. Returns whether to apply them now, as when a field
 /// is left or a profile removed.
 fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
+    /// How wide a menu of how a time is spread is.
+    const SPREAD: f32 = 116.0;
     let mut commit = false;
     let mut remove = None;
     let profiles = form.profiles.as_mut().expect("a failures form has profiles");
@@ -7926,26 +7946,27 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
             let kind = profile.form.repair.unwrap_or(RepairKind::Constant);
             let between = profile.form.between.unwrap_or(BetweenKind::Exponential);
             let (mut repair, mut spread) = (kind, between);
-            egui::Grid::new(("profile", &key)).num_columns(3).spacing([8.0, 2.0]).show(ui, |grid| {
+            let [availability, first, second, third, fourth] = profile.form.parts.as_mut_slice() else { return };
+            let field = |grid: &mut egui::Ui, part: &mut Part, place: usize, indented: bool| {
+                if part.label.is_empty() {
+                    return false;
+                }
+                grid.label(if indented { format!("    {}", part.label) } else { part.label.clone() });
+                let left = grid.horizontal(|row| part_field(row, part, 100.0, (&key, "part", place), None)).inner;
+                type_tag(grid, &type_name(&part.kind));
+                grid.end_row();
+                left
+            };
+            let grid = |name: &str| egui::Grid::new((name.to_string(), &key)).num_columns(3).spacing([8.0, 2.0]);
+            grid("profile").show(ui, |grid| {
                 let time_basis = &mut profile.time_basis;
                 grid.label(&time_basis.label).on_hover_text("What counts down to its next failure. Only a Station or Source has time busy");
-                commit |= part_field(grid, time_basis, 130.0, (&key, "basis"), None);
+                commit |= part_field(grid, time_basis, SPREAD, (&key, "basis"), None);
                 type_tag(grid, &type_name(&time_basis.kind));
                 grid.end_row();
-                let [availability, first, second, third, fourth] = profile.form.parts.as_mut_slice() else { return };
-                let field = |grid: &mut egui::Ui, part: &mut Part, place: usize, indented: bool| {
-                    if part.label.is_empty() {
-                        return false;
-                    }
-                    grid.label(if indented { format!("    {}", part.label) } else { part.label.clone() });
-                    let left = grid.horizontal(|row| part_field(row, part, 100.0, (&key, "part", place), None)).inner;
-                    type_tag(grid, &type_name(&part.kind));
-                    grid.end_row();
-                    left
-                };
                 commit |= field(grid, availability, 0, false);
                 grid.label("repair_time").on_hover_text("How long a repair takes, and how that is spread");
-                egui::ComboBox::from_id_salt(("repair", &key)).width(130.0).selected_text(kind.name()).show_ui(grid, |menu| {
+                egui::ComboBox::from_id_salt(("repair", &key)).width(SPREAD).selected_text(kind.name()).show_ui(grid, |menu| {
                     for choice in RepairKind::ALL {
                         menu.selectable_value(&mut repair, choice, choice.name());
                     }
@@ -7953,17 +7974,23 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
                 grid.end_row();
                 commit |= field(grid, first, 1, true);
                 commit |= field(grid, second, 2, true);
-                grid.label("time_between_failures")
+            });
+            // On a line of its own, whose long name would push every field aside.
+            ui.horizontal(|row| {
+                row.label("time_between_failures")
                     .on_hover_text("How the time to the next failure is spread: exponential, constant or Erlang with the availability's mean, or given whole");
-                egui::ComboBox::from_id_salt(("between", &key)).width(130.0).selected_text(between.label()).show_ui(grid, |menu| {
+                egui::ComboBox::from_id_salt(("between", &key)).width(SPREAD).truncate().selected_text(between.label()).show_ui(row, |menu| {
                     for choice in BetweenKind::ALL {
                         menu.selectable_value(&mut spread, choice, choice.label());
                     }
                 });
-                grid.end_row();
-                commit |= field(grid, third, 3, true);
-                commit |= field(grid, fourth, 4, true);
             });
+            if !third.label.is_empty() {
+                grid("between").show(ui, |grid| {
+                    commit |= field(grid, third, 3, true);
+                    commit |= field(grid, fourth, 4, true);
+                });
+            }
             // Another spread waits for its values.
             if repair != kind {
                 profile.form.set_repair(repair);
@@ -10110,7 +10137,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
         };
         let value = key(&paths.weigh);
         let hover = if live { "An attribute of each object, or a figure of the run so far. Type to narrow the list" } else { "An attribute of each object, and after Init a figure of the run too. Type to narrow the list" };
-        let field = PickField { value: &value, shown: paths.weigh.label(), hint: "", hover, width: 160.0, focus: Some("tab") };
+        let field = PickField { value: &value, shown: paths.weigh.label(), hint: "", hover, width: 160.0, height: 0.0, focus: Some("tab") };
         let picked = pick_field(row, "paths weigh", &field, || Arc::new(offered().iter().map(|(weigh, says)| Offered::shown(key(weigh), weigh.label(), *says)).collect()));
         if let Some((weigh, _)) = picked.and_then(|picked| offered().into_iter().find(|(weigh, _)| key(weigh) == picked)) {
             paths.weigh = weigh;
@@ -10126,7 +10153,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
         egui::Grid::new("paths ends").num_columns(2).show(ui, |grid| {
             for (label, end) in [("From", &mut paths.from), ("To", &mut paths.to)] {
                 grid.label(label);
-                let field = PickField { value: name(*end), shown: name(*end), hint: "object", hover: "Type to narrow the list", width: 180.0, focus: None };
+                let field = PickField { value: name(*end), shown: name(*end), hint: "object", hover: "Type to narrow the list", width: 180.0, height: 0.0, focus: None };
                 if let Some(picked) = pick_field(grid, ("paths end", label), &field, || Arc::new(workspace.instance_entries())) {
                     *end = objects.iter().find(|object| object.name == picked).map(|object| object.id);
                 }
@@ -10136,7 +10163,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
             let any = "a Source's, or any";
             let shown = paths.mu_class.as_deref().map_or(any, own_name);
             let hover = "Follow the rules for one MU class: steps only the run decides are dashed. Without one, a Source's own MUs, or every route";
-            let field = PickField { value: paths.mu_class.as_deref().unwrap_or_default(), shown, hint: "", hover, width: 180.0, focus: None };
+            let field = PickField { value: paths.mu_class.as_deref().unwrap_or_default(), shown, hint: "", hover, width: 180.0, height: 0.0, focus: None };
             let picked = pick_field(grid, "paths mu class", &field, || Arc::new(std::iter::once(Offered::shown("", any, "")).chain(workspace.mu_class_entries()).collect()));
             if let Some(class) = picked {
                 paths.mu_class = Some(class).filter(|class| !class.is_empty());
@@ -10501,7 +10528,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
     }
     egui::Grid::new(("distribution", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
         grid.label("by");
-        let field = PickField { value: &choice.by, shown: &choice.by, hint: "", hover: "The attribute each object weighs by", width: 140.0, focus: None };
+        let field = PickField { value: &choice.by, shown: &choice.by, hint: "", hover: "The attribute each object weighs by", width: 140.0, height: 0.0, focus: None };
         let picked = pick_field(grid, ("weigh by", salt), &field, || Arc::new(crabsim_ui::attributes::weighable().map(Offered::from).to_vec()));
         if let Some(by) = picked {
             choice.by = by;
@@ -10544,6 +10571,7 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
         hint: none,
         hover: "The function it calls, `<module>.<function>`, of the modules in the models folder's code/. Type to narrow the list",
         width: 220.0,
+        height: 0.0,
         focus: Some(salt),
     };
     let chosen = pick_field(ui, ("function", salt), &field, || {
@@ -10705,7 +10733,7 @@ fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::Observer
     } else {
         if !table.addable().is_empty() {
             let hover = "Another attribute to observe, its function called at every change of it. Type to narrow the list";
-            let field = PickField { value: "", shown: "", hint: "Add a row", hover, width: 180.0, focus: None };
+            let field = PickField { value: "", shown: "", hint: "Add a row", hover, width: 180.0, height: 0.0, focus: None };
             let chosen = pick_field(ui, ("observe", salt), &field, || {
                 Arc::new(table.addable().into_iter().map(|observable| Offered::new(observable.attribute.clone(), observable.change.clone())).collect())
             });
@@ -13969,7 +13997,7 @@ pub(crate) mod tests {
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let mut asked = None;
             let (forms, folds, refused, unapplied) = (&mut self.forms, &mut self.folds, &mut self.refused, &mut self.unapplied);
-            let attributes = Ok(self.attributes.clone());
+            let attributes = Ok(std::mem::take(&mut self.attributes));
             let output = self.ctx.clone().run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |panel| {
                     egui::ScrollArea::vertical().stick_to_bottom(true).show(panel, |inside| {
@@ -13977,6 +14005,9 @@ pub(crate) mod tests {
                     });
                 });
             });
+            if let Ok(given) = attributes {
+                self.attributes = given;
+            }
             self.drawn = output
                 .shapes
                 .iter()
@@ -15034,5 +15065,109 @@ pub(crate) mod tests {
         }
         said("a class's window made", made);
         said("a class's window drawn", frames);
+    }
+
+    /// Every attribute's fields, with values in all their rows, in a window as narrow as one
+    /// opens and a wide one: a field past its edge would widen the window with every frame, as a
+    /// rule's row did (2026-12-24).
+    #[test]
+    fn no_attributes_fields_run_past_the_windows_edge() {
+        use serde_json::json;
+        let names = crabsim_ui::attributes::Names { mu_classes: vec!["Frame".into()].into(), instances: vec!["Paint booth 1".into()].into(), ..Default::default() };
+        let long = "when mu.colour = black and time > 14:00 then smallest working_share of Paint booth 1, Paint booth 2";
+        let values = [
+            ("distribution", json!({ "rules": ["when class = Frame then to Paint booth 1", long], "default": { "weighted": { "by": "process_time", "order": "smallest", "rank": "route" } } })),
+            ("process_time", json!({ "rules": ["when class = Frame then 0:30", "when class = Frame and time > 14:00 then default"], "default": "0:40" })),
+            ("work_plan", json!([{ "at": "Paint booth 1", "process_time": "0:40" }, { "at": "Out" }, { "at": "Out" }])),
+            ("mu_values", json!({ "length": 1.2, "work_plan": [{ "at": "Paint booth 1" }] })),
+            ("parts", json!([{ "class": "Frame", "count": "mu.doors", "process_time": "0:20", "match": "colour" }])),
+            ("unload", json!([{ "where": { "attribute": "colour", "equals": "red" }, "exit": 1 }])),
+            ("mu_attributes", json!({ "a_rather_long_name": { "type": "String", "default": "a rather long text" } })),
+            ("places", json!([{ "process_time": "0:20" }, { "process_time": "0" }])),
+            ("failures", json!([{ "name": "Robot", "stream": 0, "availability": "97%", "repair_time": { "normal": { "mean": "0:05:00", "std": "0:01:00" } }, "time_between_failures": { "uniform": { "min": "1h", "max": "2h" } } }])),
+            ("exits", json!({ "left": ["Paint booth 1"] })),
+            ("turns", json!(["left"])),
+            ("dimensions", json!({ "length": 1, "width": 1, "height": 1, "rotation_degrees": 90 })),
+            ("on_entry", json!({ "function": "routing.every_nth", "with": { "n": 3 } })),
+            ("start", json!("batch")),
+            ("booking_point", json!("50%")),
+            ("limit", json!(null)),
+            ("main", json!({ "entrance": 1 })),
+        ];
+        let ctx = styled();
+        for width in [288.0, 560.0] {
+            for (attribute, value) in &values {
+                let mut form = Form::for_attribute(attribute, Some(value), &[], &names);
+                let mut took = 0.0;
+                let mut wide: Vec<egui::Rect> = Vec::new();
+                for _ in 0..3 {
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
+                    let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                        root.set_max_width(width);
+                        form_fields(root, &mut form, (1.0, None, 10.0), attribute);
+                        took = root.min_rect().width();
+                    });
+                    wide = output.shapes.iter().map(|clipped| clipped.shape.visual_bounding_rect()).filter(|at| at.right() > width).collect();
+                }
+                assert!(took <= width + 0.5, "{attribute} takes {took} of {width}: {wide:?}");
+            }
+        }
+    }
+
+    /// A grid gives a cell no more room than it took the frame before, so its fields say how wide
+    /// they are at least: an MU class's `x`, `y` and `z` stood 40 wide in the window.
+    #[test]
+    fn fields_in_a_grid_are_as_wide_as_they_ask_to_be() {
+        let ctx = styled();
+        let names = crabsim_ui::attributes::Names { built_in: "MU".into(), ..Default::default() };
+        let mut form = Form::for_attribute("capacity", Some(&serde_json::json!({ "x": 2, "y": 1, "z": 1 })), &[], &names);
+        let mut took = 0.0;
+        for _ in 0..3 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |root| {
+                took = root.scope(|scope| form_fields(scope, &mut form, (1.0, None, 10.0), "capacity")).response.rect.width();
+            });
+        }
+        assert!(took > 140.0, "its name, a field of 100 and its type take {took}");
+    }
+
+    /// The MU class of a trial model has a work plan of 65,535 steps, whose window took 1.6 s to
+    /// draw each frame: only the steps in view are drawn, and what waits is worked out once.
+    #[test]
+    fn a_work_plan_of_thousands_of_steps_costs_no_slow_frame() {
+        let steps: Vec<serde_json::Value> = (0..65_535).map(|_| serde_json::json!({ "at": "Shipping" })).collect();
+        let plan = AttributeView { attribute: "work_plan".to_string(), value: Some(steps.into()), from: ValueFrom::Instance };
+        let mut fields = Fields::new(vec![plan], Group::Routing);
+        assert!(fields.sees("Add step"), "{:?}", fields.drawn);
+        let took = (0..5).map(|_| {
+            let started = std::time::Instant::now();
+            fields.frame(Vec::new());
+            started.elapsed().as_secs_f64() * 1e3
+        }).fold(f64::MAX, f64::min);
+        println!("a frame of a plan of 65,535 steps: {took:.1} ms");
+        assert!(took < 8.0, "{took} ms");
+    }
+
+    /// A long plan's steps are as high as its list takes them to be, or scrolling would jump, and
+    /// scrolled to its end it shows the last one whole.
+    #[test]
+    fn a_long_work_plan_scrolls_to_its_last_step() {
+        let steps: Vec<serde_json::Value> = (0..2_000).map(|_| serde_json::json!({ "at": "Shipping" })).collect();
+        let plan = AttributeView { attribute: "work_plan".to_string(), value: Some(steps.into()), from: ValueFrom::Instance };
+        let mut fields = Fields::new(vec![plan], Group::Routing);
+        let at = |fields: &Fields, words: &str| fields.drawn.iter().find(|(drawn, _)| drawn == words).map(|(_, at)| *at);
+        assert_eq!(at(&fields, "2000"), None, "it begins at its first step");
+        let spacing = &fields.ctx.global_style().spacing;
+        assert_eq!(at(&fields, "2").unwrap().min.y - at(&fields, "1").unwrap().min.y, spacing.interact_size.y + spacing.item_spacing.y);
+        fields.frame(vec![egui::Event::PointerMoved(egui::pos2(60.0, 150.0))]);
+        for _ in 0..40 {
+            fields.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1e5),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let (last, add) = (at(&fields, "2000"), at(&fields, "Add step").unwrap());
+        assert!(last.is_some_and(|last| last.max.y <= add.min.y), "{last:?} above {add:?}: {:?}", fields.drawn);
     }
 }

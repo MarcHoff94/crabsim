@@ -109,6 +109,12 @@ pub fn unit(kind: &Type) -> &'static str {
     }
 }
 
+/// The unit of an attribute that is a number with one, whatever has it.
+pub fn unit_of(attribute: &str) -> Option<&'static str> {
+    let kind = Attribute::ALL.iter().find(|known| known.name() == attribute)?.value_type("").gives.single().cloned()?;
+    Some(unit(&kind)).filter(|unit| !unit.is_empty())
+}
+
 /// How a value of this type is typed, for hovering over its field.
 pub fn how_typed(kind: &Type) -> &'static str {
     match kind {

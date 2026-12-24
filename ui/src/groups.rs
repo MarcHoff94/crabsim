@@ -164,7 +164,11 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
             };
             declared.iter().map(words).collect::<Vec<_>>().join(", ")
         }),
-        _ => None,
+        // A length or a speed in its unit.
+        _ => value.as_f64().and_then(|_| {
+            let unit = crate::value_types::unit_of(attribute)?;
+            Some(format!("{} {unit}", crate::attributes::summary(value)))
+        }),
     };
     words.unwrap_or_else(|| crate::attributes::summary(value))
 }

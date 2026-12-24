@@ -1133,14 +1133,15 @@ impl Workspace {
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
+        let mut got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
         Ok(got["attributes"]
-            .as_array()
+            .as_array_mut()
             .into_iter()
             .flatten()
             .map(|attribute| AttributeView {
                 attribute: attribute["attribute"].as_str().unwrap_or_default().to_string(),
-                value: attribute.get("value").cloned(),
+                // Taken rather than copied: a work plan may have thousands of steps.
+                value: attribute.get_mut("value").map(Value::take),
                 from: match attribute["from"].as_str() {
                     Some("instance") => ValueFrom::Instance,
                     Some("class") => ValueFrom::Class(attribute["class"].as_str().unwrap_or_default().to_string()),
@@ -1428,10 +1429,15 @@ impl Workspace {
 
     /// The names of the open model's Drains, in file order.
     pub fn drains(&self) -> Vec<String> {
-        (0..self.model.instances.len())
-            .filter(|&index| self.model.resolve(index).is_some_and(|resolved| resolved.built_in == "Drain"))
-            .map(|index| self.model.instances[index].name.clone())
-            .collect()
+        // Asked of each class once: its chain is walked for every instance otherwise.
+        let mut kinds = std::collections::HashMap::new();
+        let mut drains = Vec::new();
+        for instance in &self.model.instances {
+            if *kinds.entry(instance.class.as_str()).or_insert_with(|| self.built_in_of(&instance.class) == Some("Drain")) {
+                drains.push(instance.name.clone());
+            }
+        }
+        drains
     }
 
     /// The open model's MU classes, the built-in MU first: what a Source can make.

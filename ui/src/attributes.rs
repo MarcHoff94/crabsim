@@ -14,7 +14,7 @@ use crabsim_model::{Attribute, Bend, Segment, State, Type, BUILT_IN_MU_CLASS};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
-/// A model file's value as one short line, such as "2 × 1.5 × 1.5 m" or "95 % available, repair
+/// A model file's value as one short line, such as "2 × 1.5 × 1.5 m" or "availability 95%, repair_time
 /// 00:01:00", for showing a class's values without fields.
 pub fn summary(value: &Value) -> String {
     let number = |value: &Value| value.as_f64().map_or_else(|| value.to_string(), |n| format!("{n}"));
@@ -131,18 +131,18 @@ pub fn summary(value: &Value) -> String {
                 value.to_string()
             }
         };
-        let repair = spread("repair", repair);
+        let repair = spread("repair_time", repair);
         let between = fields.get("time_between_failures");
         if let Some(availability) = fields.get("availability").and_then(share) {
             let shape = match between {
-                Some(Value::String(shape)) if shape == "constant" => ", a constant time between failures".to_string(),
-                Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", an Erlang time between failures, k {}", number(&shape["erlang"]["k"])),
+                Some(Value::String(shape)) if shape == "constant" => ", time_between_failures constant".to_string(),
+                Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", time_between_failures erlang, k {}", number(&shape["erlang"]["k"])),
                 _ => String::new(),
             };
-            return format!("{} % available, {repair}{shape}", (availability * 1000.0).round() / 10.0);
+            return format!("availability {}%, {repair}{shape}", (availability * 1000.0).round() / 10.0);
         }
         if let Some(given) = between {
-            return format!("{}, {repair}", spread("between failures", given));
+            return format!("{}, {repair}", spread("time_between_failures", given));
         }
     }
     // How many MUs an MU carries, along its length, across it and up.

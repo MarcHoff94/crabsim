@@ -235,7 +235,7 @@ impl EntryRows {
                     (Of::Parts | Of::Unload, "count") => field.read().map(|count| count.map(|count| count.as_str().and_then(|text| text.parse::<u64>().ok()).map_or(count.clone(), |n| json!(n)))),
                     _ => field.read(),
                 };
-                if let Some(value) = value.map_err(&wrong)? {
+                if let Some(value) = value.map_err(wrong)? {
                     fields.insert(field.label.clone(), value);
                 }
             }

@@ -417,7 +417,9 @@ fn the_tool_lists_size() {
 /// bytes for that tool, and add_request's `import_library` and use_library's `versions`, about
 /// 1,000. Scenarios (spec issue 386, S2) went 1,500 over and were paid for by trimming
 /// descriptions, and so were the enums' `set_enums` and `rename_enum` (spec issue 403, T3),
-/// about 1,200, and layouts' three tools (spec issue 416, L2), about 3,600. Raise them only on purpose, saying why in the handoff.
+/// about 1,200, layouts' three tools (spec issue 416, L2), about 3,600, and what own attributes
+/// and functions (spec issue 403, T7) added to descriptions, under 100, with no operation of
+/// their own. Raise them only on purpose, saying why in the handoff.
 const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 

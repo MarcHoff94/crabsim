@@ -11,7 +11,7 @@ pub const HELP: &str = "\
              next call when its module has no debug information
   i          step into: as s, and into the functions a line calls
   b SPEC ... set breakpoints and run on: each `key=value,...` with function, object, hook (on_entry,
-             on_exit, distribution, on_change, timer), on_change (an observer's row by its
+             on_exit, distribution, process_time, on_change, timer), on_change (an observer's row by its
              attribute, `object=F03,on_change=failed`), call (the nth) and after (a time), or a line
              of code: `line=12`, `file=src/lib.rs,line=12`, `module=routing,line=12`, or `lib.rs:12`;
              `b` alone is every call, `b none` runs to the end

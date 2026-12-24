@@ -66,6 +66,22 @@ fn add_spare(agent: &Catalogue) {
     agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] })).unwrap();
 }
 
+/// A run on the canvas says that the file changed only where Reset would give another run.
+#[test]
+fn what_is_expected_of_a_model_doesnt_change_its_runs() {
+    let folder = Folder::new("runs-differently");
+    let mut workspace = open(&folder, "line.json");
+    assert!(!workspace.pending_runs_differently(), "nothing changed");
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "a day", "doing": "adding it" })).unwrap();
+    agent.call("set_model_description", json!({ "path": "line.json", "description": "One line" })).unwrap();
+    assert_eq!(workspace.check(), Some(ModelChange::Changed));
+    assert!(workspace.has_pending() && !workspace.pending_runs_differently(), "its description");
+    agent.call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] })).unwrap();
+    assert_eq!(workspace.check(), Some(ModelChange::Changed));
+    assert!(workspace.pending_runs_differently(), "another object");
+}
+
 #[test]
 fn nothing_changed_is_nothing_to_report() {
     let folder = Folder::new("quiet");

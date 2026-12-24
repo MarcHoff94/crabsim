@@ -2,6 +2,7 @@
 //! The binary in `main.rs` draws what this works out, with Bevy and egui.
 
 pub mod agents;
+pub mod at_object;
 pub mod attributes;
 pub mod badges;
 mod behind;

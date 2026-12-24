@@ -171,9 +171,25 @@ impl Section {
     }
 }
 
+/// Makes a window wider when its section with columns opens, for the few frames egui takes to do
+/// so, and leaves its width to the user after that.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Widening(u8);
+
+impl Widening {
+    const FRAMES: u8 = 3;
+
+    /// Whether the section, `open` in this frame, asks for its width now.
+    pub fn widens(&mut self, open: bool) -> bool {
+        self.0 = if open { self.0.saturating_add(1) } else { 0 };
+        (1..=Widening::FRAMES).contains(&self.0)
+    }
+}
+
 /// What a window shows of one instance.
 #[derive(Debug)]
 pub struct Inspector {
+    pub statistics: Widening,
     stream: u64,
     /// What has been typed into the process time field.
     pub process_time_text: String,
@@ -234,6 +250,7 @@ impl ReadValues {
 impl Inspector {
     pub fn new(stream: u64) -> Inspector {
         Inspector {
+            statistics: Widening::default(),
             stream,
             process_time_text: String::new(),
             name_text: (String::new(), String::new()),

@@ -14,6 +14,7 @@
 //! left drag on an object moves it, saved to the model file when let go.
 
 mod expectation_rows;
+mod expected_section;
 mod must_do;
 mod pick_field;
 
@@ -48,6 +49,7 @@ use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Openin
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
+use crabsim_ui::at_object::About;
 use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
 use crabsim_ui::entry_rows::{EntryRows, Of};
 use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
@@ -70,7 +72,7 @@ use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, Accepted
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -336,6 +338,7 @@ fn main() {
     // The bottom dock's open tab, fold and height (spec issue 297, PR 4).
     let bottom = remembered_file.as_deref().map(BottomDock::read).unwrap_or_default();
     let verdicts = remembered_file.as_deref().map(VerdictBadges::read).unwrap_or_default();
+    let expected = Expected { chosen: remembered_file.as_deref().map(crabsim_ui::at_object::Chosen::read).unwrap_or_default(), ..Expected::default() };
     // And the Performance window's (spec issue 156, PR 4b).
     let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
     if let Some(registry) = opts.registry {
@@ -496,6 +499,7 @@ fn main() {
             clock: std::time::Instant::now(),
             main_wanted: false,
             theme,
+            expected,
             remembered_file,
         })
         .insert_resource(Session(Mutex::new(session)))
@@ -1110,6 +1114,9 @@ fn status_came(ui: &mut Ui, wall: Duration) {
         };
         if let Ok(status) = &status {
             ui.status_tab.follow_check(status);
+            ui.expected.settings.retain(|_, setting| !setting.arrived(status));
+        } else {
+            ui.expected.settings.retain(|_, setting| !matches!(setting.saving, crabsim_ui::at_object::Saving::Saved(_)));
         }
         ui.status = Some((status, wall));
     }
@@ -1297,6 +1304,8 @@ struct Ui {
     confirm_removal: Option<Removal>,
     /// The class window, where a class's values change, open on one class whatever is selected.
     class_window: Option<ClassWindow>,
+    /// What is expected of the objects and classes whose windows are open (ADR 0045).
+    expected: Expected,
     /// Why a building change was refused, to show once the frame's other commands are done.
     build_error: Option<String>,
     /// The objects selected together, and the values they share, each with a value only where
@@ -1685,6 +1694,9 @@ struct Dragged {
 /// A class's own window, where its values change, as an object window is for an instance.
 struct ClassWindow {
     class: String,
+    /// Its Statistics section is open or closed, once the user said so.
+    statistics: Option<bool>,
+    widening: crabsim_ui::inspector::Widening,
     /// Its values as last read, none until they are.
     values: Option<Result<Vec<AttributeView>, String>>,
     /// They are to be read, as when it opens and after the model changed.
@@ -1705,7 +1717,7 @@ struct ClassWindow {
 
 impl ClassWindow {
     fn new(class: String, focus: Option<String>) -> ClassWindow {
-        ClassWindow { class, values: None, to_read: true, read: 0, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
+        ClassWindow { class, statistics: None, widening: Default::default(), values: None, to_read: true, read: 0, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
     }
 }
 
@@ -2000,7 +2012,9 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
             }
         }
         Some(ModelChange::Changed) => {
-            ui.view.set_model_changed(true);
+            // An expectation added while it runs changes nothing that Reset would use.
+            let differs = ui.workspace.pending_runs_differently();
+            ui.view.set_model_changed(differs);
             ui.history = None;
             ui.view.commanded(wall);
         }
@@ -2860,7 +2874,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // The verdict badges on the canvas read it too, while they show.
     // So does Results, beside the figures of the scenario played.
     let compares = ui.bottom.showing(DockTab::Results) && ui.workspace.playing().is_some();
-    if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on() || compares) && ui.workspace.opened().is_some() {
+    // And the windows of objects and classes, beside their figures.
+    let expects = !ui.windows.is_empty() || ui.class_window.is_some();
+    if (ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on() || compares || expects) && ui.workspace.opened().is_some() {
         let checking = matches!(&ui.status, Some((Ok(status), _)) if status.checking());
         let again = if checking { STATUS_READ_CHECKING } else { STATUS_READ_AGAIN };
         if ui.status.as_ref().is_none_or(|(_, read)| wall.saturating_sub(*read) >= again) && ui.workspace.status_asked_for().is_none() {
@@ -3595,8 +3611,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         labels(&ctx, &ui.view, &camera, canvas, size as f32, ui.labels);
         paths_labels(&ctx, ui, &camera, canvas, size as f32);
         // A maximized dock covers the canvas, and its marks and badges with it.
+        let mut marks = Vec::new();
         if !ui.bottom.maximized()
-            && let Some(on) = problem_marks(&ctx, ui, &camera, canvas)
+            && let Some(on) = problem_marks(&ctx, ui, &camera, canvas, &mut marks)
         {
             match on {
                 MarkedOn::Object(id) => ui.view.select(Some(id)),
@@ -3607,10 +3624,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         if ui.verdicts.on()
             && !ui.bottom.maximized()
-            && let Some((line, scenario)) = verdict_badges(&ctx, ui, &camera, canvas)
+            && let Some((line, scenario)) = verdict_badges(&ctx, ui, &camera, canvas, &mut marks)
         {
             open_status(ui);
             ui.status_tab.open_at_line(&line, Some(&scenario));
+        }
+        if !marks.is_empty() {
+            let windows: Vec<egui::LayerId> = open_windows(ui).iter().map(|open| bar_layer(ui, open.window)).collect();
+            keep_above(&ctx, &windows, &marks);
         }
     }
     // A building change refused this frame, or from the canvas before it, says why last of all.
@@ -3707,6 +3728,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.history = None;
     if new_model {
         ui.status = None;
+        ui.expected.another_model();
     } else if ui.status.is_some() {
         ui.workspace.ask_status();
     }
@@ -3962,6 +3984,8 @@ enum LibraryAsk {
 
 /// What the class window asks for, about its own class.
 enum ClassWindowAsk {
+    /// About what is expected of its objects, in its Statistics section.
+    Expected(expected_section::Ask),
     /// A value changed, and whether taking over from an agent.
     Change(AttributeChange, bool),
     /// Another class's window, from a link.
@@ -5054,7 +5078,13 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     let entry = ui.class_window.as_ref().and_then(|window| ui.workspace.classes().into_iter().find(|entry| entry.name == window.class));
     let built_in = ui.class_window.as_ref().and_then(|window| ui.workspace.built_in_of(&window.class)).unwrap_or("Station");
     let with_bar = canvas_with_bar(ui);
+    let model_key = expected_key(ui);
+    let played = (!building).then(|| ui.workspace.playing().map(|playing| playing.name.clone())).flatten();
+    let mut wanted = Vec::new();
     let window = ui.class_window.as_mut()?;
+    let of = About::Class(window.class.clone());
+    let status = ui.status.as_ref().and_then(|(status, read)| Some((status.as_ref().ok()?, *read)));
+    let mut shown_expected = ui.expected.shown(&of, &model_key, &ui.workspace, status, played.as_deref(), &ui.status_tab.starting, &mut wanted);
     let problems = ui.workspace.flaws().map(|flaws| flaws.of_class(&window.class)).unwrap_or_default();
     // Its chain of classes is broken, so what it can be derived from instead is offered.
     let broken = ui.workspace.built_in_of(&window.class).is_none();
@@ -5143,6 +5173,25 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                     }
                     _ => {}
                 }
+                // The same as an object's Statistics, of its objects' last check together.
+                let open = window.statistics.unwrap_or(!shown_expected.lines.is_empty() || shown_expected.setting.is_some());
+                let widens = window.widening.widens(open);
+                let toggled = section_header(inside, Section::Statistics, open, |section| {
+                    if widens {
+                        section.set_min_width(STATISTICS_WIDTH);
+                    }
+                    let checked = shown_expected.checked.clone();
+                    let kind = if ui.workspace.model().is_mu_class(&window.class) { None } else { help::kind_of(built_in) };
+                    if let Some(ask) = expected_section::section(section, &mut shown_expected, kind, crabsim_ui::at_object::Values::ClassCheck(checked.as_deref()), false) {
+                        asked = Some(ClassWindowAsk::Expected(ask));
+                    }
+                    if let Some(checked) = checked.filter(|checked| checked.objects > 1) {
+                        section.label(egui::RichText::new(format!("A figure without an expectation is the mean of the {} objects.", checked.objects)).weak().small());
+                    }
+                });
+                if toggled {
+                    window.statistics = Some(!open);
+                }
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
                     && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None)
@@ -5155,7 +5204,188 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
     if !open {
         ui.class_window = None;
     }
+    read_checks(ui, wanted);
     asked
+}
+
+/// What the windows of objects and classes keep about what is expected of them (ADR 0045).
+#[derive(Default)]
+struct Expected {
+    /// The scenario shown, for each model.
+    chosen: crabsim_ui::at_object::Chosen,
+    checks: crabsim_ui::at_object::Checks,
+    /// The expectations of each open window, and what they were worked out from.
+    lines: HashMap<About, (LinesOf, Arc<Vec<crabsim_ui::at_object::Line>>)>,
+    /// What is being set, by the window it is set in.
+    settings: HashMap<About, crabsim_ui::at_object::Setting>,
+    /// The window whose new fields take the keyboard.
+    wish: Option<About>,
+    typed: crabsim_ui::status::LineChecks,
+}
+
+/// What a window's expectations are worked out from: when the status was read, the scenario, the
+/// model's version, and whether its last check's figures were there.
+#[derive(PartialEq)]
+struct LinesOf {
+    read: Duration,
+    scenario: String,
+    model: Option<String>,
+    checked: bool,
+}
+
+impl Expected {
+    /// Another model is open: nothing kept but the scenarios chosen is about it.
+    fn another_model(&mut self) {
+        *self = Expected { chosen: std::mem::take(&mut self.chosen), ..Expected::default() };
+    }
+
+    /// What the window of `of` shows, with the runs whose figures are still to be read noted in
+    /// `wanted`.
+    #[allow(clippy::too_many_arguments)]
+    fn shown<'a>(
+        &'a mut self,
+        of: &'a About,
+        model_key: &str,
+        workspace: &'a Workspace,
+        status: Option<(&Status, Duration)>,
+        played: Option<&str>,
+        starting: &HashSet<String>,
+        wanted: &mut Vec<(String, About)>,
+    ) -> expected_section::Shown<'a> {
+        let model = workspace.latest();
+        let scenarios: Vec<String> = model.scenarios.iter().map(|scenario| scenario.name.clone()).collect();
+        let names: Vec<&str> = scenarios.iter().map(String::as_str).collect();
+        let in_which = self.chosen.shown(model_key, &names, played);
+        let name = in_which.name().map(str::to_string);
+        let block = name.as_ref().and_then(|name| status?.0.scenarios.iter().find(|block| &block.name == name)).cloned();
+        let (mut checked, mut unread) = (None, None);
+        if let Some(run) = block.as_ref().and_then(|block| block.run.as_ref()) {
+            if self.checks.wants(run, of) {
+                wanted.push((run.clone(), of.clone()));
+            }
+            match self.checks.get(run, of) {
+                Some(Ok(read)) => checked = Some(read.clone()),
+                Some(Err(why)) => unread = Some(why.clone()),
+                None => {}
+            }
+        }
+        let lines = match (status, name) {
+            (Some((status, read)), Some(scenario)) => {
+                let worked_out_of = LinesOf { read, scenario, model: workspace.file_hash().map(str::to_string), checked: checked.is_some() };
+                match self.lines.get(of) {
+                    Some((of, lines)) if *of == worked_out_of => lines.clone(),
+                    _ => {
+                        let lines = Arc::new(crabsim_ui::at_object::lines(of, &worked_out_of.scenario, status, model, checked.as_deref()));
+                        self.lines.insert(of.clone(), (worked_out_of, lines.clone()));
+                        lines
+                    }
+                }
+            }
+            _ => Arc::default(),
+        };
+        let starting = block.as_ref().is_some_and(|block| starting.contains(&block.name));
+        let wanted_here = self.wish.take_if(|wish| wish == of).is_some();
+        expected_section::Shown {
+            of,
+            in_which,
+            scenarios,
+            block,
+            lines,
+            checked,
+            unread,
+            model,
+            hash: workspace.file_hash(),
+            setting: self.settings.get_mut(of),
+            wanted: wanted_here,
+            checks: &mut self.typed,
+            starting,
+        }
+    }
+}
+
+/// What the open model is called where the scenario its windows show is kept: its whole path.
+fn expected_key(ui: &Ui) -> String {
+    ui.workspace.watched_file().map(|file| file.display().to_string()).unwrap_or_default()
+}
+
+/// Reads the figures of last checks away from the drawing thread, each run and object once.
+fn read_checks(ui: &mut Ui, wanted: Vec<(String, About)>) {
+    use crabsim_ui::at_object::Checked;
+    for (run, of) in wanted {
+        ui.workspace.read_results_behind(move |catalogue| {
+            let read = catalogue.call("run_results", Checked::question(&run, &of)).map(|answer| Checked::read(&answer)).map_err(|error| error.message);
+            Box::new(Then(Box::new(move |ui: &mut Ui| ui.expected.checks.came(run, of, read))))
+        });
+    }
+}
+
+/// Does what the Statistics section of an object's or a class's window asked for.
+fn expected_does(ui: &mut Ui, of: About, asked: expected_section::Ask) {
+    use crabsim_ui::at_object::{Saving, Setting};
+    use expected_section::Ask;
+    let scenario = |ui: &Ui| {
+        let names: Vec<&str> = ui.workspace.latest().scenarios.iter().map(|scenario| scenario.name.as_str()).collect();
+        let played = (!ui.view.reloads_now()).then(|| ui.workspace.playing().map(|playing| playing.name.as_str())).flatten();
+        ui.expected.chosen.shown(&expected_key(ui), &names, played).name().map(str::to_string)
+    };
+    let refused = |refusal: Refusal| (crabsim_ui::status::capitalised(&refusal.to_string()), matches!(refusal, Refusal::NotEditor(_)));
+    match asked {
+        Ask::Choose(name) => {
+            let key = expected_key(ui);
+            ui.expected.chosen.choose(&key, &name);
+            if let Some(file) = &ui.remembered_file
+                && let Err(error) = ui.expected.chosen.write(file)
+            {
+                ui.build_error = Some(format!("The scenario couldn't be kept for next time: {error}"));
+            }
+        }
+        Ask::Run(name) => run_scenarios(ui, &[name]),
+        Ask::NewScenario => {
+            ui.bottom.show(DockTab::MustDo);
+            keep_bottom(ui);
+            ui.status_tab.want_scenario();
+        }
+        Ask::OpenClass(class) => show_class(ui, class),
+        Ask::Set(figure) => {
+            if let Some(scenario) = scenario(ui) {
+                let setting = Setting::new(&of, figure, &scenario, ui.workspace.latest());
+                ui.expected.settings.insert(of.clone(), setting);
+                ui.expected.wish = Some(of);
+            }
+        }
+        Ask::Change(id) => {
+            let status = ui.status.as_ref().and_then(|(status, _)| status.as_ref().ok());
+            if let Some(setting) = scenario(ui).zip(status).and_then(|(scenario, status)| Setting::of(&id, &scenario, status)) {
+                ui.expected.settings.insert(of.clone(), setting);
+                ui.expected.wish = Some(of);
+            }
+        }
+        Ask::Cancel => drop(ui.expected.settings.remove(&of)),
+        Ask::Save { take_over } | Ask::Remove { take_over } => {
+            let Some(setting) = ui.expected.settings.get_mut(&of) else { return };
+            (setting.refused, setting.saving) = (None, Saving::Asked);
+            let (id, edit, remove) = (setting.id.clone(), setting.edit.clone(), setting.removing);
+            let work = move |workspace: &mut Workspace| match &id {
+                Some(id) if remove => workspace.remove_line(id, take_over),
+                Some(id) => workspace.change_line(id, &edit, take_over),
+                None => workspace.add_line(&edit, take_over),
+            };
+            save_change(ui, "The change of what is expected", take_over, work, move |ui, done| match done {
+                Ok(()) => {
+                    ui.history = None;
+                    // The fields stay until the row they set has it.
+                    if let Some(setting) = ui.expected.settings.get_mut(&of) {
+                        setting.saving = Saving::Saved(0);
+                    }
+                    read_status_again(ui);
+                }
+                Err(refusal) => match ui.expected.settings.get_mut(&of) {
+                    Some(setting) => (setting.refused, setting.saving) = (Some(refused(refusal)), Saving::Not),
+                    None => ui.build_error = Some(format!("What is expected wasn't changed: {refusal}")),
+                },
+            });
+        }
+    }
 }
 
 /// Does what the class window asked for.
@@ -5167,6 +5397,10 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
         }
         ClassWindowAsk::SetParent(parent) => {
             build(ui, Building::SetParent { name: class, parent });
+            return ui.view.commanded(wall);
+        }
+        ClassWindowAsk::Expected(asked) => {
+            expected_does(ui, About::Class(class), asked);
             return ui.view.commanded(wall);
         }
         ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
@@ -6205,9 +6439,15 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How wide an object window opens.
 const WINDOW_WIDTH: f32 = 340.0;
 
+/// How wide the Statistics section makes the window it opens in: enough for the figures with what
+/// is expected of them in columns. The user can make it narrower again.
+const STATISTICS_WIDTH: f32 = 590.0;
+
 
 /// What an object window asks for, about its own instance.
 enum WindowAsk {
+    /// About what is expected of it, in its Statistics section.
+    Expected(expected_section::Ask),
     Intervention(Intervention),
     /// A line of commands to run, such as an attach.
     Line(String),
@@ -6315,6 +6555,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
     let mut asked: Vec<(u32, u64, WindowAsk)> = Vec::new();
     let mut closed = Vec::new();
     let streams = ui.windows.streams();
+    let played = running.then(|| ui.workspace.playing().map(|playing| playing.name.clone())).flatten();
+    let model_key = expected_key(ui);
+    let mut wanted = Vec::new();
     // Where each open window's top left is, as egui remembers it: a window closed and opened
     // again keeps its place, unless another window now covers it.
     let first_place = egui::pos2(canvas.right() - WINDOW_WIDTH - 16.0, canvas.top() + 8.0);
@@ -6323,7 +6566,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         streams.iter().filter_map(|&stream| ctx.memory(|memory| memory.area_rect(window_id(stream))).map(|rect| (stream, rect.min))).collect();
     for stream in streams {
         let Some(id) = ui.view.id_of_stream(stream) else { continue };
-        let Ui { view, workspace, windows, breakpoints, row_breaks, .. } = &mut *ui;
+        let Ui { view, workspace, windows, breakpoints, row_breaks, expected, status, status_tab, .. } = &mut *ui;
         let Some(inspector) = windows.get_mut(stream) else { continue };
         let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id) && breakpoint.attribute.is_none()));
         let mut breaks = workspace.model().has_code().then(|| RowBreaks { on: row_breaks.iter().filter(|(object, _)| *object == id).map(|(_, attribute)| attribute.clone()).collect(), toggled: None });
@@ -6344,6 +6587,16 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             .and_then(|inspection| inspector.mu_shown_in(&inspection.contents))
             .map(|mu| (mu, crabsim_ui::decisions::shown(view.picture().decisions_of(mu), workspace.decision_names())));
         let name = object.name.clone();
+        let of = About::Object(name.clone());
+        let status = status.as_ref().and_then(|(status, read)| Some((status.as_ref().ok()?, *read)));
+        let mut shown_expected = expected.shown(&of, &model_key, workspace, status, played.as_deref(), &status_tab.starting, &mut wanted);
+        let live = |figure: crabsim::figures::Figure| {
+            let state = view.full_state().filter(|state| state.initialised)?.objects.iter().find(|object| object.id == id)?;
+            match figure {
+                crabsim::figures::Figure::State => Some(inspection.as_ref()?.state.to_lowercase()),
+                _ => figure.value(state).map(|value| figures::value_text(figure, value)),
+            }
+        };
         let mut close = false;
         // Its own title row, since egui's title bar takes no buttons of ours: dragged by it as by
         // any empty part of the window. Maximized it is another window, filling the canvas's area,
@@ -6374,7 +6627,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
             let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
-                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut()) {
+                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut(), (&mut shown_expected, &live)) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -6391,6 +6644,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
     for stream in closed {
         ui.windows.close(stream);
     }
+    read_checks(ui, wanted);
     for (id, stream, ask) in asked {
         let name = ui.view.objects()[id as usize].name.clone();
         ui.view.commanded(wall);
@@ -6436,6 +6690,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                     (Err(refusal), None) => ui.build_error = Some(format!("{named} didn't happen: {refusal}")),
                 });
             }
+            WindowAsk::Expected(asked) => expected_does(ui, About::Object(name), asked),
             WindowAsk::SetClass(class) => build(ui, Building::SetClass { name, class }),
             WindowAsk::Rename(to) => build(ui, Building::RenameInstance { name, to }),
             WindowAsk::Line(text) => build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) }),
@@ -6521,6 +6776,7 @@ fn object_window_contents(
     running: bool,
     breakpoint: Option<bool>,
     mut breaks: Option<&mut RowBreaks>,
+    (expected, live): (&mut expected_section::Shown, &dyn Fn(crabsim::figures::Figure) -> Option<String>),
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -6729,29 +6985,37 @@ fn object_window_contents(
         }
     }
 
-    let open = inspector.is_open(Section::Statistics, running);
+    // Open by itself during a run, and where something is expected of the object.
+    let open = inspector.is_open(Section::Statistics, running || !expected.lines.is_empty() || expected.setting.is_some());
+    let widens = inspector.statistics.widens(open);
     if section_header(window, Section::Statistics, open, |section| {
-        let Some(details) = &inspection.details else {
-            section.label("Statistics come once the model has been through Init.");
-            return;
+        use crabsim_ui::at_object::{Values, What};
+        if widens {
+            section.set_min_width(STATISTICS_WIDTH);
+        }
+        let checked = expected.checked.clone();
+        let values = match &inspection.details {
+            Some(_) => Values::Live(inspection.statistics_rows().into_iter().map(|row| (row.figure.map_or(What::Pauses, What::Figure), row.value)).collect(), live),
+            None => Values::Check(checked.as_deref()),
         };
-        section.label(egui::RichText::new(format!("Since {}", format_time(details.statistics_since))).weak());
-        egui::Grid::new("statistics").num_columns(2).spacing([12.0, 2.0]).striped(true).show(section, |grid| {
-            for row in inspection.statistics_rows() {
-                figure_name(grid, row.name(), row.figure.is_some_and(figures::is_part)).on_hover_text(row.hover());
-                grid.label(row.value);
-                grid.end_row();
-            }
-            for (name, value) in inspection.failure_profile_rows() {
-                grid.label(name).on_hover_text("A failure profile: its failures, and the share of the time it was failing, overlaps with others included");
-                grid.label(value);
-                grid.end_row();
-            }
-        });
+        if let Some(ask) = expected_section::section(section, expected, Some(inspection.kind), values, inspection.details.is_some()) {
+            asked.push(WindowAsk::Expected(ask));
+        }
+        let Some(details) = &inspection.details else { return };
+        let profiles = inspection.failure_profile_rows();
+        if !profiles.is_empty() {
+            egui::Grid::new("failure profiles").num_columns(2).spacing([12.0, 2.0]).show(section, |grid| {
+                for (name, value) in profiles {
+                    grid.label(name).on_hover_text("A failure profile: its failures, and the share of the time it was failing, overlaps with others included");
+                    grid.label(value);
+                    grid.end_row();
+                }
+            });
+        }
         if let Some(fill) = &details.fill {
             fill_histogram(section, fill);
         }
-        section.label(egui::RichText::new(format!("as of {}", format_time_exact(details.as_of))).weak().small());
+        section.label(egui::RichText::new(format!("Since {}, as of {}", format_time(details.statistics_since), format_time_exact(details.as_of))).weak().small());
     }) {
         inspector.set_open(Section::Statistics, !open);
     }
@@ -13748,10 +14012,29 @@ fn badge_colour(badge: &Badge) -> egui::Color32 {
     if badge.stale() { colour.gamma_multiply(0.45) } else { colour }
 }
 
+/// Keeps the open windows above the marks on the canvas: egui puts an area that has just come, or
+/// was just pressed, over everything of its kind, and a window's figures would be read through the
+/// badges of the objects behind it. The windows keep their order among themselves.
+fn keep_above(ctx: &egui::Context, windows: &[egui::LayerId], marks: &[egui::LayerId]) {
+    ctx.memory_mut(|memory| {
+        let (mut in_order, mut covered) = (Vec::new(), false);
+        for layer in memory.layer_ids() {
+            if windows.contains(&layer) {
+                in_order.push(layer);
+            } else {
+                covered |= !in_order.is_empty() && marks.contains(&layer);
+            }
+        }
+        if covered {
+            in_order.into_iter().for_each(|window| memory.areas_mut().move_to_top(window));
+        }
+    });
+}
+
 /// The marks of a model's problems (spec issue 353, PR E3): a triangle in the problem colour at the
 /// top left of each object, and in the middle of each connection, that a problem is about.
 /// Hovering over one says its first problem, and a click gives what it is on, to select.
-fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect) -> Option<MarkedOn> {
+fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect, drawn: &mut Vec<egui::LayerId>) -> Option<MarkedOn> {
     const SIZE: f32 = 20.0;
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
     let mut clicked = None;
@@ -13773,6 +14056,7 @@ fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui
                 prose(hover, &mark.hover());
             })
         });
+        drawn.push(area.response.layer_id);
         if area.inner.clicked() {
             clicked = Some(mark.on);
         }
@@ -13784,7 +14068,7 @@ fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui
 /// the top right of each object a line not met or undecided is about, and a chip at the canvas's
 /// top right for the lines about the model or a class's mean. Hovering one lists its lines; a
 /// click gives the line to open in What the model must do.
-fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect) -> Option<(String, String)> {
+fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect, drawn: &mut Vec<egui::LayerId>) -> Option<(String, String)> {
     let Some((Ok(status), _)) = &ui.status else { return None };
     let names: Vec<String> = ui.view.objects().iter().map(|object| object.name.clone()).collect();
     let badges = crabsim_ui::badges::badges(&status.expectations, &ui.verdicts.judged, &names);
@@ -13819,6 +14103,7 @@ fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egu
             });
             response.on_hover_text(badge.hover())
         });
+        drawn.push(area.response.layer_id);
         if area.inner.clicked() {
             clicked = badge.first().map(|line| (line.id.clone(), line.scenario.clone()));
         }
@@ -13837,6 +14122,7 @@ fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egu
                 frame.add(egui::Label::new(egui::RichText::new(text).color(badge_colour(badge))).sense(egui::Sense::click())).on_hover_text(badge.hover())
             })
         });
+        drawn.push(area.response.layer_id);
         if area.inner.inner.clicked() {
             clicked = badge.first().map(|line| (line.id.clone(), line.scenario.clone()));
         }

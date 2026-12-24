@@ -32,8 +32,8 @@ fn set(name: &str, value: Value) -> Value {
 #[test]
 fn a_station_has_a_capacity_of_1_and_individual_start_until_set() {
     let setup = setup("capacity-defaults");
-    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "value": 1, "from": "built_in" }));
-    assert_eq!(attribute(&setup, "start"), json!({ "attribute": "start", "value": "individual", "from": "built_in" }));
+    assert_eq!(attribute(&setup, "capacity"), json!({ "attribute": "capacity", "type": "Int", "value": 1, "from": "built_in" }));
+    assert_eq!(attribute(&setup, "start"), json!({ "attribute": "start", "type": "StationStart", "words": ["individual", "batch"], "value": "individual", "from": "built_in" }));
     setup.ok("edit_model", json!({ "path": "line.json", "changes": [set("capacity", json!(3)), set("start", json!("batch"))] }));
     assert_eq!(attribute(&setup, "capacity")["value"], 3);
     assert_eq!(attribute(&setup, "start")["value"], "batch");

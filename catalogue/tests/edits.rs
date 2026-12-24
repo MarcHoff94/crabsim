@@ -60,14 +60,14 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
     let given: Vec<String> = ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"].map(String::from).to_vec();
     place.agent.give_operations(&given);
     let path = json!("line.json");
-    // In order, each with whether it leaves the model valid: a Buffer's capacity of "many" is a
+    // In order, each with whether it leaves the model valid: a Buffer's capacity of 0 is a
     // problem, saved as it is, and 4 mends it.
     let table: Vec<(&str, Value, bool)> = vec![
         ("add_instances", json!({ "path": path, "instances": [{ "name": "Spare", "class": "Station", "position": { "x": 3, "y": 3 } }] }), true),
         ("move_instances", json!({ "path": path, "moves": [{ "name": "Spare", "position": { "x": 4, "y": 3 } }] }), true),
         ("rename_instance", json!({ "path": path, "name": "Spare", "to": "Spare 2" }), true),
         ("change_class", json!({ "path": path, "instances": [{ "name": "Spare 2", "class": "Buffer" }] }), true),
-        ("set_instance_values", json!({ "path": path, "values": [{ "name": "Spare 2", "attribute": "capacity", "value": "many" }] }), false),
+        ("set_instance_values", json!({ "path": path, "values": [{ "name": "Spare 2", "attribute": "capacity", "value": 0 }] }), false),
         ("set_instance_values", json!({ "path": path, "values": [{ "name": "Spare 2", "attribute": "capacity", "value": 4 }] }), true),
         ("connect", json!({ "path": path, "connections": [{ "from": "In", "to": "Spare 2" }, { "from": "Spare 2", "to": "Out" }] }), true),
         ("set_connection", json!({ "path": path, "from": "Spare 2", "to": "Out", "description": "spare" }), true),
@@ -87,6 +87,8 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), true),
         ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), true),
+        ("set_enums", json!({ "path": path, "enums": [{ "name": "Colour", "words": ["red", "blue"] }] }), true),
+        ("rename_enum", json!({ "path": path, "name": "Colour", "word": "red", "to": "crimson" }), true),
         ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("revise_request", json!({ "path": path, "id": "r1", "reason": "a faster line, soon" }), true),
         ("add_draft", json!({ "path": path, "request": "r1", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h", "scenarios": ["Without breakdowns"] } }), true),
@@ -390,11 +392,11 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
 fn the_window_keeps_no_new_problems_where_the_cli_user_saves_any() {
     let place = Place::new("edits-window");
     place.agent.call("release_model", json!({ "path": "line.json" })).unwrap();
-    let mistake = json!({ "path": "line.json", "commands": "set Work.process_time soon" });
+    let mistake = json!({ "path": "line.json", "commands": "set Work.capacity 0" });
     let window = Catalogue::open(Settings::new(&place.folder.path, Source::Ui)).unwrap();
     let refused = window.call("run_commands", mistake.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidModel, "{refused}");
-    let refused = window.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "process_time", "value": "soon" }] })).unwrap_err();
+    let refused = window.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "capacity", "value": 0 }] })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidModel, "{refused}");
     drop(window);
     let cli = Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap();

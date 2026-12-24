@@ -1,6 +1,6 @@
 # crabsim's model file format
 
-A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, their attributes, connections, what the model must achieve, the scenarios it is checked in and the user's requests, never an experiment's settings. Change a model through crabsim's operations: the change operations, one an action taking a list, such as `add_instances`, `connect` or `set_instance_values`, `run_commands` with crabsim's command language, or `write_model` with a whole new text. A model is saved with the problems a change leaves, which its answer counts, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder `.crabsim/drafts/<your name>/`, such as a model or a list your script generated, so it needn't pass through you; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
+A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, each taking a list, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole new text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value with examples, and `list_figures` the figures.
 
 This is the overview of nine topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
 
@@ -10,8 +10,9 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 
 ```json
 {
-  "format_version": 4,
+  "format_version": 5,
   "description": "A line with two branches",
+  "enums": { ... },
   "classes": [ ... ],
   "folders": [ ... ],
   "instances": [ ... ],
@@ -24,15 +25,18 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 }
 ```
 
-- `format_version` is required, and is 4. Versions 2 and 3 are read and saved as 4 on their next change; version 1 is refused.
+- `format_version` is required, and is 5. Versions 2 to 4 are read and saved as 5 on their next change; version 1 is refused.
 - `$schema` is optional, for an editor: crabsim keeps it and ignores it.
 - `description` is optional, for the model as a whole.
+- `enums` are fixed lists of words, `{"Colour": ["red", "blue"]}`, types for MU attributes (topic `carriers`).
 - `instances` are the placed objects, in Init order. `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
 - `connections` are the edges MUs move along, in any order (topic `objects`).
 - `hooks` are user code around Init and Reset, `libraries` the published code its hooks may call, each with its version (topic `code`). Where two versions of a library meet, an entry says which: `{"version": 4, "kept": [3]}` keeps version 3 too, its classes named `conveyors@3/Pallet` and its module `conveyors@3`; `{"version": 2, "uses": {"conveyors": 4}}` has that library use version 4.
 - `expectations`, `requests` and `scenarios` are what the model must achieve, what was proposed, and the conditions it is checked under (topic `expectations`).
 
 **Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included, but `/` and `@`: an instance's name holds neither, and a class's name is its path, with `/` only between folders (topic `classes`). Instances and classes are separate namespaces.
+
+**Types.** Each attribute has one type (topic `classes`), and a value of another type is never saved.
 
 **Times** are strings, read the same wherever a time is entered: a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the window shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. A model file saves a time as the window shows it, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
 
@@ -92,14 +96,14 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 
 ```json
 "failures": [
-  { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
-  { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } },
-  { "name": "Service", "stream": 2, "availability": 0.97, "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" },
+  { "name": "Tool wear", "stream": 0, "availability": "90%", "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
+  { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": "98%", "repair_time": { "constant": "0:20" } },
+  { "name": "Service", "stream": 2, "availability": "97%", "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" },
   { "name": "Breakdown", "stream": 3, "repair_time": { "exponential": { "mean": "10:00" } }, "time_between_failures": { "exponential": { "mean": "8h" } } }
 ]
 ```
 
-- `availability` is the share of time it isn't failed, strictly between 0 and 1. The time between failures is then exponential, its mean following from the availability and the mean repair time, unless `time_between_failures` gives another shape with that mean: `"constant"`, always the mean, or `{"erlang": {"k": n}}`.
+- `availability` is the share of time it isn't failed, above 0% and below 100%. The time between failures is then exponential, its mean following from the availability and the mean repair time, unless `time_between_failures` gives another shape with that mean: `"constant"`, always the mean, or `{"erlang": {"k": n}}`.
 - Or `time_between_failures` is a whole distribution with its mean, as `repair_time` takes, in place of `availability`, which then follows from it: its mean over its mean plus the mean repair time. A profile gives one or the other, not both.
 - `repair_time` is `{"constant": t}`, `{"exponential": {"mean": t}}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, its mean above 0.
 - `time_basis` is what counts down to the next failure: `"simulation"`, all time, the default; `"working"`, all time but paused; or `"processing"`, only busy time, which only a Station or Source has.
@@ -146,6 +150,8 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 
 **Where a value comes from:** an instance's value of an attribute is the first one set along its chain: on the instance, then its class, then that class's parent and so on, then the model's own values for the built-in class, ending at the built-in default. Setting a value cuts inheritance of that attribute only, and removing it restores it. `get_attributes` gives every value of an instance with where it comes from. A class's change reaches every instance that inherits that attribute.
 
+**Types.** Every attribute has one type, the same in every model, which `get_attributes` gives with its value: `Int`, `Float`, `Bool`, `String`, `Time`, `Length`, `Speed`, `Angle`, `Share`, an enum such as `Direction`, `Object`, `Class`, `Function`, or a `List` or group of them. A `Length`, `Speed` or `Angle` is a number in metres, metres a second or degrees, or text with its unit (`"600 mm"`, `"30 m/min"`, `"90°"`), and a `Share` a percentage (`"97%"`). A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, such as an object that isn't there or a number out of range, is saved as a problem. `syntax types` gives the form of each.
+
 **The attributes,** by the built-in class at the root of the chain; any other is a problem. Each is explained in its topic.
 
 | Attribute | On | Default | Topic |
@@ -176,7 +182,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 | `state`, each state (`failed`, `blocked`, …), `mus` | any, read-only: observed, never set | | code |
 | `path`, `direction`, `min_radius`, `max_incline`, `width`, `speed`, `gap`, `accumulating` | Conveyor | see topic | conveyors |
 | `length`, `width`, `speed`, `switch_time`, `release_time`, `exits`, `turns`, `turn_time` | CrossConveyor | see topic | conveyors |
-| `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 0.5, none | mu_classes |
+| `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 50%, none | mu_classes |
 | `dimensions`, `description`, `state_notes` | all | by type, none, none | objects |
 
 `failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits`, `parts`, `unload`, `on_entry` and `on_exit` are each inherited as a whole: setting one replaces the class's. `mu_attributes` and `on_change`'s rows add up: an MU class has its parents' and its own, an observer its classes' rows and its own.
@@ -188,11 +194,11 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 **MU classes** derive from the built-in class `MU`, or from another MU class, and say what a Source's MUs are. They are never placed as instances.
 
 ```json
-{ "name": "Tote", "parent": "MU", "attributes": { "length": 0.6, "width": 0.4, "booking_point": 0.5 } }
+{ "name": "Tote", "parent": "MU", "attributes": { "length": 0.6, "width": 0.4, "booking_point": "50%" } }
 ```
 
 - `length`, along the way it travels, and `width`, across it, are its footprint in metres above 0, 0.6 by 0.4 by default.
-- `booking_point` is a share of its length from its front, 0 at the front to 1 at the rear, 0.5 by default: where it passes from one object to the next.
+- `booking_point` is a share of its length from its front, 0% at the front to 100% at the rear, 50% by default: where it passes from one object to the next.
 - A class named `MU` with no parent is the model's own values for the built-in MU.
 - A Source makes MUs of its `mu_class`, `"MU"` by default. Its `mu_values` change any of `length`, `width`, `booking_point` and `work_plan` for its MUs alone, and give values of the class's own attributes (topic `carriers`).
 - Only objects whose geometry counts, conveyors and cross conveyors, read an MU's footprint: a Source, Station, Buffer or Drain takes any MU.
@@ -265,11 +271,12 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 **MU attributes** are values each MU of a class has, declared on its MU class:
 
 ```json
-"mu_attributes": { "order": { "type": "int" }, "colour": { "type": "text", "default": "red" }, "baked": { "type": "time", "default": "1:30" } }
+"mu_attributes": { "order": { "type": "Int" }, "colour": { "type": "Colour", "default": "blue" }, "baked": { "type": "Time", "default": "1:30" } }
 ```
 
-- `type` is `int`, a whole number, `float`, `bool`, `time` or `text`; `default`, 0, false, 0 s or no text when left out, is every MU's value unless a Source or code gives another. A derived class has its parent's attributes and its own. An attribute has one type in the whole model, and none is called `load`, `class`, `step`, `orientation`, `lead_time_s` or a figure's name (`list_figures`), which `entering_mu.` reads as their own.
-- A Source's `mu_values` give its MUs a value, such as `"colour": "blue"`, or `{"from": "sequence"}` for an int: 1 for its first MU, 2 for the next and on.
+- `type` is `Int`, a whole number, `Float`, `Bool`, `Time`, `String` or an enum's name; `default`, 0, false, 0 s, no text or an enum's first word when left out, is every MU's value unless a Source or code gives another. A derived class has its parent's attributes and its own. An attribute has one type in the whole model, and none is called `load`, `class`, `step`, `orientation`, `lead_time_s` or a figure's name (`list_figures`), which `entering_mu.` reads as their own.
+- A Source's `mu_values` give its MUs a value, such as `"colour": "blue"`, or `{"from": "sequence"}` for an Int: 1 for its first MU, 2 for the next and on.
+- **An enum** is one word from a fixed list, defined in the model's `enums`, `{"Colour": ["red", "blue"]}`, or in a library's, named with the library in front, `robots/Colour`. Prefer one to a `String` where the words are known: a word it doesn't have is never saved as a value, and is a problem in a line. `set_enums` gives an enum its words, and `rename_enum` renames it, or one word in every value and line using it.
 - Rules read them as `mu.<attribute>` (topic `rules`), and code reads and sets them (topic `code`). Only MU classes that declare attributes cost memory in a run.
 
 ## Conveyors and cross conveyors
@@ -457,7 +464,7 @@ A model can run user code: functions in code modules, WebAssembly built from Rus
   ```
 
   - On an object it observes `state` as a whole, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`, a stop by hand reading as `failed`), `mus`, the MUs it holds, and a Station's `process_time`. On an MU class, each attribute it declares, for each of its MUs. Other attributes can't change during a run yet, so they can't be observed. These states and `mus` are read-only: a file never sets them.
-  - The function declares one parameter for the change, of the attribute's type: `Change<Bool>` for a state, `Change<State>` for `state`, `Change<Int>` for `mus`, `Change<Time>` for `process_time`, an MU attribute's own type. It reads `change.old` and `change.new`; `with` gives its other parameters. There are no conditions: compare the new value in the function. One function may sit on many rows whose attributes have its type.
+  - The function declares one parameter for the change, of the attribute's type: `Change<Bool>` for a state, `Change<State>` for `state`, `Change<Int>` for `mus`, `Change<Time>` for `process_time`, `Change<String>` or any other type an MU attribute declares, an enum's words as `String`. It reads `change.old` and `change.new`; `with` gives its other parameters. There are no conditions: compare the new value in the function. One function may sit on many rows whose attributes have its type.
   - Rows add up along the classes: an instance gets every row of its classes and adds its own. Its row on an attribute a class observes replaces the class's, and `"failed": "off"` switches the class's row off. `off` on an attribute no class observes is a problem. Each attribute is observed at most once. `set_instance_values` and `set_class_values` change one row as `on_change.failed`, and get_attributes gives every row that applies with the class it comes from.
   - Calls come after the event's own hooks, object by object in the order they changed, each object's rows together: the state it left, the state it entered, `state`, then `mus`. A value that changes and changes back within one event calls nothing. Nothing calls at Init or as an MU is made, only later changes. `syntax on_change` gives the form.
   - Observe what you need: `failed` calls at failures and repairs only, `state` at every change, about two calls per MU on a busy Station.
@@ -502,7 +509,7 @@ codegen-units = 1
 [workspace]
 ```
 
-- **`hook!`** wraps the module's functions. Each takes a `Call` first, then its parameters, each typed `Int`, `Float`, `Bool`, `Time`, `Object` or `Text`, which `with` gives by name, and an observer's function one `Change<T>`, which the call gives. A distribution returns an `Answer`: `Answer::Successor(object)`, `Answer::Hold` or `Answer::Default`. Any other hook returns nothing, or `Result<(), Refusal>` so an action can use `?`, its error ending the run with its message.
+- **`hook!`** wraps the module's functions. Each takes a `Call` first, then its parameters, each typed `Int`, `Float`, `Bool`, `Time`, `Object` or `String`, which `with` gives by name, and an observer's function one `Change<T>`, which the call gives. A distribution returns an `Answer`: `Answer::Successor(object)`, `Answer::Hold` or `Answer::Default`. Any other hook returns nothing, or `Result<(), Refusal>` so an action can use `?`, its error ending the run with its message.
 - **`Call`** says why it was called (`call.kind`: `CallKind::Entry { at }`, `Exit { at, to }`, `Distribution`, `Timer { data }`, `Changed { attribute }`, `BeforeInit`, `AfterInit`, `BeforeReset`, `AfterReset`), on which object (`call.this()`) and which MU (`call.mu()`). An observer's `Changed` says which row's attribute changed (`Observed::State`, `Is(state)`, `Mus`, `ProcessTime` or `Attribute(attribute)`, `attribute.is("quality")`); its `Change<T>` parameter gives the old and new value.
 - **`Object`** reads `name()`, `kind()`, `successors()`, `successor(exit)`, `predecessors()`, `process_time()`, `state()`, `mus_held()`, `contents()`, `mus_in()`, `mus_out()`, `busy_share()` and the other shares, `mus_per_hour()` and `random()`, its own random number for code, and acts with `set_process_time`, `set_work_time(mu, time)`, `pause(on)` and `stop(on)`. **`Mu`** reads `class()`, `location()` and `left_source()`, and acts with `move_to(object)` and `place_on(conveyor, metres, point)`. Actions give a `Refusal` saying why they couldn't.
 - **`find(name)`** finds an object by name, once rather than on every call, **`now()`** is the time, **`call_after(time, data)`** calls the function again later with `CallKind::Timer { data }`, **`with_state(|state: &mut T| …)`** keeps the module's own state for the run (any `Default + Clone` type, fresh at Reset), and **`log!`** writes a line to the code log.

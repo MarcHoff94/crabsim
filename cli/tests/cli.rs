@@ -338,10 +338,13 @@ fn edit_needs_a_file_adopted_then_applies_commands_given_or_from_stdin() {
     assert!(stdout(&from_stdin).contains("2 commands applied"), "{}", stdout(&from_stdin));
 
     // A line leaving a problem is saved, and says how many it has.
-    let broken = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.process_time soon"]);
+    let broken = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.capacity 0"]);
     assert!(broken.status.success(), "{broken:?}");
     assert!(stdout(&broken).contains("It has 1 problem: crabsim validate lists them"), "{}", stdout(&broken));
-    ok(&["edit", "--models", models.arg(), "demo.json", SLOWER]);
+    ok(&["edit", "--models", models.arg(), "demo.json", "set Station 1.capacity 1"]);
+    // One of the wrong type isn't (ADR 0044): it is refused, saying how such a value is written.
+    let refused = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.process_time soon"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("\"soon\" is not a Time: write it as text"), "{refused:?}");
 
     let stale = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-", "--expected-hash", "0000"], SLOWER);
     assert!(!stale.status.success());

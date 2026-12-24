@@ -287,6 +287,12 @@ pub enum Change {
     RestoreInheritance { target: Target, attribute: String },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
+    /// Adds an enum of the file's own (ADR 0044), or gives it these words in place of its own.
+    /// None removes it, refused while an MU attribute is of it.
+    SetEnum { name: String, words: Vec<String> },
+    /// Renames an enum and every MU attribute's type naming it, or its word `word` with every
+    /// value and line of an MU attribute of it.
+    RenameEnum { name: String, word: Option<String>, to: String },
     /// For the user only: gives an instance another stream, which ends pairing with every earlier
     /// run of it. Not advised: crabsim gives each instance its stream when it's placed.
     SetStream { name: String, stream: u64 },
@@ -442,6 +448,8 @@ impl Change {
             Change::SetAttribute { .. } => "set_attribute",
             Change::RestoreInheritance { .. } => "restore_inheritance",
             Change::SetModelDescription { .. } => "set_model_description",
+            Change::SetEnum { .. } => "set_enums",
+            Change::RenameEnum { .. } => "rename_enum",
             Change::SetStream { .. } => "set_stream",
             Change::AddExpectation { .. } => "add_expectation",
             Change::SetExpectation { .. } => "set_expectation",
@@ -532,6 +540,10 @@ impl Change {
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
             Change::SetModelDescription { description: Some(description) } => format!("describe the model as {description}"),
             Change::SetModelDescription { description: None } => "remove the model's description".to_string(),
+            Change::SetEnum { name, words } if words.is_empty() => format!("remove the enum {name}"),
+            Change::SetEnum { name, words } => format!("enum {name}: {}", words.join(", ")),
+            Change::RenameEnum { name, word: Some(word), to } => format!("rename {word} of the enum {name} to {to}"),
+            Change::RenameEnum { name, word: None, to } => format!("rename the enum {name} to {to}"),
             Change::SetStream { name, stream } => format!("set the stream of {name} to {stream}"),
             Change::AddExpectation { id: Some(id), text, .. } => format!("expect {id}: {text}"),
             Change::AddExpectation { id: None, text, .. } => format!("expect {text}"),
@@ -1196,6 +1208,34 @@ impl Draft {
     }
 
     /// The folders the file keeps while nothing is in them.
+    fn enums(&mut self) -> &mut Map<String, Value> {
+        let enums = &mut self.model["enums"];
+        if !enums.is_object() {
+            *enums = json!({});
+        }
+        enums.as_object_mut().expect("just made one")
+    }
+
+    /// Refuses an enum the file doesn't define itself, naming those it does.
+    fn own_enum(&mut self, name: &str) -> Result<(), Refusal> {
+        self.not_a_librarys_enum(name)?;
+        if self.enums().contains_key(name) {
+            return Ok(());
+        }
+        let own: Vec<String> = self.enums().keys().cloned().collect();
+        Err(match own.is_empty() {
+            true => format!("there is no enum `{name}`: none is defined"),
+            false => format!("there is no enum `{name}`: there {} {}", if own.len() == 1 { "is" } else { "are" }, quoted(&own)),
+        })
+    }
+
+    fn not_a_librarys_enum(&self, name: &str) -> Result<(), Refusal> {
+        match name.split_once(crabsim_model::PATH_SEPARATOR) {
+            Some((library, own)) => Err(format!("`{name}` is an enum of the library `{library}`, which only its draft changes: set_enums with `library` \"{library}\" and the name `{own}`")),
+            None => Ok(()),
+        }
+    }
+
     fn kept_folders(&mut self) -> &mut Vec<Value> {
         let fields = self.model.as_object_mut().expect("a model is an object");
         fields.entry("folders").or_insert_with(|| json!([])).as_array_mut().expect("folders are a list")
@@ -2061,6 +2101,40 @@ impl Draft {
                 let at = self.draft_at(index, &id)?;
                 self.drafts(index).remove(at);
             }
+            Change::SetEnum { name, words } => {
+                if words.is_empty() {
+                    self.own_enum(&name)?;
+                    let of_it = crabsim_model::enum_attributes_in_file(&mut self.model, &name);
+                    if !of_it.is_empty() {
+                        let of_it: Vec<String> = of_it.into_iter().map(|(class, attribute)| format!("{class}.{attribute}")).collect();
+                        return Err(format!("the enum `{name}` is the type of {}: give them another type first", quoted(&of_it)));
+                    }
+                    self.enums().remove(&name);
+                } else {
+                    self.not_a_librarys_enum(&name)?;
+                    self.enums().insert(name, json!(words));
+                }
+            }
+            Change::RenameEnum { name, word: None, to } => {
+                self.own_enum(&name)?;
+                // Its own name in other capitals is no clash.
+                if let Some(other) = self.enums().keys().find(|other| **other != name && other.eq_ignore_ascii_case(&to)) {
+                    return Err(format!("there is an enum `{other}` already"));
+                }
+                crabsim_model::rename_enum_in_file(&mut self.model, &name, &to);
+            }
+            Change::RenameEnum { name, word: Some(word), to } => {
+                self.own_enum(&name)?;
+                let words: Vec<String> = self.enums()[&name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                if !words.contains(&word) {
+                    return Err(format!("`{word}` is no word of the enum `{name}`, which has {}", quoted(&words)));
+                }
+                if word != to && words.contains(&to) {
+                    return Err(format!("`{to}` is a word of the enum `{name}` already"));
+                }
+                let missed = crabsim_model::rename_enum_word_in_file(&mut self.model, &name, &word, &to);
+                self.not_renamed.extend(missed);
+            }
             Change::AddScenarioDraft { request, scenario } => {
                 let index = self.revisable(&request)?;
                 let scenario = self.scenario_draft_json(scenario)?;
@@ -2233,12 +2307,16 @@ fn with_problems_converted(json: &mut Value, read: &crabsim_model::Model, proble
 }
 
 /// The first part of a file with problems that changes can't work on, by its pointer: the file
-/// isn't an object, a list of instances, classes, connections, expectations, requests or scenarios
+/// isn't an object, `enums` isn't one of lists of words, a list of instances, classes, connections, expectations, requests or scenarios
 /// isn't a list of objects, an item's `attributes` aren't an object, or a request's `drafts`,
 /// `thread` or `scenarios` aren't a list of objects. Whatever else is wrong is a problem changes may leave or mend.
 fn misshapen(json: &Value) -> Option<String> {
     let Some(root) = json.as_object() else { return Some(String::new()) };
     let list_of_objects = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(Value::is_object));
+    let list_of_words = |value: &Value| value.as_array().is_some_and(|words| words.iter().all(Value::is_string));
+    if root.get("enums").is_some_and(|enums| !enums.as_object().is_some_and(|enums| enums.values().all(list_of_words))) {
+        return Some("/enums".to_string());
+    }
     for list in ["instances", "classes", "connections", "expectations", "requests", "scenarios"] {
         let Some(value) = root.get(list) else { continue };
         if !list_of_objects(value) {
@@ -2327,7 +2405,10 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     let replay = |count: usize| Replay { start: &start.json, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), with_problems, changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
-            replay(count).blame(&mut error.problems);
+            replay(count).blame(&mut error.problems, |text| match crabsim_model::load_with_libraries(text, &places) {
+                Ok(_) => Default::default(),
+                Err(problems) => problems.into_iter().map(|problem| (problem.name, problem.message)).collect(),
+            });
             error.message += ", each with the change that made it";
         }
         error
@@ -2338,6 +2419,19 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     if applied.model.is_err() {
         let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&applied.json.to_string(), &places);
         refuse_never_right(Some(&start.read), &after, "these changes")?;
+        // Nor is a value of the wrong type (ADR 0044). The window's rule below refuses it with
+        // every other new problem.
+        if rule == Rule::SaveAny {
+            use crate::wrong_types::{refuse, wrong_values};
+            refuse(&wrong_values(&start.json, &start.read), wrong_values(&applied.json, &after), "these changes").map_err(|mut error| {
+                replay(count).blame(&mut error.problems, |text| {
+                    let read = crabsim_model::load_with_libraries_what_can_be_read(text, &places).0;
+                    let json = serde_json::from_str(text).unwrap_or_default();
+                    wrong_values(&json, &read).into_iter().map(|wrong| (wrong.name, wrong.message)).collect()
+                });
+                error
+            })?;
+        }
     }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model
@@ -2496,7 +2590,7 @@ fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&
 /// rename things, the same problems under the new names, those of the file with only its renames
 /// made, so renaming what has a problem isn't refused for it (spec issue 353).
 pub(crate) fn had_problems(start: &Start, changes: &[Change], user: bool, agent: &Option<String>, (places, path): (&LibraryPlaces, &str)) -> Vec<crabsim_model::Problem> {
-    let renames: Vec<Change> = changes.iter().filter(|change| matches!(change, Change::RenameInstance { .. } | Change::RenameClass { .. } | Change::RenameFolder { .. } | Change::RenamePath { .. } | Change::MoveToFolder { .. })).cloned().collect();
+    let renames: Vec<Change> = changes.iter().filter(|change| matches!(change, Change::RenameInstance { .. } | Change::RenameClass { .. } | Change::RenameFolder { .. } | Change::RenamePath { .. } | Change::MoveToFolder { .. } | Change::RenameEnum { .. })).cloned().collect();
     if start.problems.is_empty() || renames.is_empty() {
         return start.problems.clone();
     }
@@ -2550,7 +2644,7 @@ pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user
 
 /// What class changes made of the model's draft of a library (spec issue 353, PR E6).
 pub(crate) struct AppliedToDraft {
-    /// The draft's `library.json` with its classes and folders as the changes leave them.
+    /// The draft's `library.json` with its classes, folders and enums as the changes leave them.
     pub file: Value,
     /// The classes renamed or moved, in the order they were, by their paths in the library.
     pub renamed: Vec<(String, String)>,
@@ -2558,12 +2652,12 @@ pub(crate) struct AppliedToDraft {
 }
 
 /// What `changes` make of `file`, the `library.json` of the model's draft of `library`, all or
-/// nothing: its classes and folders change as a model's own do, and the classes of the libraries
+/// nothing: its classes, folders and enums change as a model's own do, and the classes of the libraries
 /// it builds on, `library_classes` by their paths in it, stay as they are. A library sets no
 /// values on a built-in class and copies only its own classes. A refusal names every change that
 /// can't apply. Nothing is saved.
 pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<LibraryClass>, changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<AppliedToDraft, OperationError> {
-    let own = json!({ "classes": file.get("classes").cloned().unwrap_or_else(|| json!([])), "folders": file.get("folders").cloned().unwrap_or_else(|| json!([])), "instances": [], "connections": [] });
+    let own = json!({ "classes": file.get("classes").cloned().unwrap_or_else(|| json!([])), "folders": file.get("folders").cloned().unwrap_or_else(|| json!([])), "enums": file.get("enums").cloned().unwrap_or_else(|| json!({})), "instances": [], "connections": [] });
     let mut draft = Draft {
         model: own,
         also: AlsoRemoved::default(),
@@ -2603,6 +2697,10 @@ pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<L
     match draft.model["folders"].take() {
         Value::Array(folders) if folders.is_empty() => fields.remove("folders"),
         folders => fields.insert("folders".to_string(), folders),
+    };
+    match draft.model["enums"].take() {
+        Value::Object(enums) if enums.is_empty() => fields.remove("enums"),
+        enums => fields.insert("enums".to_string(), enums),
     };
     Ok(AppliedToDraft { file, renamed: draft.renamed, also: draft.also })
 }
@@ -2696,15 +2794,11 @@ impl Replay<'_> {
     /// Names on each problem the change that made it: the last change before which the model
     /// didn't have it, by the problem's message and what it is about, since a pointer moves as
     /// the batch adds and removes. The model before the batch had none.
-    fn blame(&self, problems: &mut [crate::ModelProblem]) {
+    ///
+    /// `of` finds such problems in a model's text, each by what it is about and its message.
+    fn blame(&self, problems: &mut [crate::ModelProblem], of: impl Fn(&str) -> std::collections::HashSet<(Option<String>, String)>) {
         let Some(models) = self.models() else { return };
-        let had: Vec<std::collections::HashSet<(Option<String>, String)>> = models
-            .iter()
-            .map(|model| match crabsim_model::load_with_libraries(model, self.places) {
-                Ok(_) => Default::default(),
-                Err(problems) => problems.into_iter().map(|problem| (problem.name, problem.message)).collect(),
-            })
-            .collect();
+        let had: Vec<_> = models.iter().map(|model| of(model)).collect();
         for problem in problems.iter_mut() {
             let key = (problem.name.clone(), problem.message.clone());
             let made = (0..self.changes.len()).rev().find(|&place| place == 0 || !had[place - 1].contains(&key));
@@ -2762,8 +2856,7 @@ pub struct GetAttributes;
 pub struct GetAttributesInput {
     /// The model file, in the models folder, such as `line.json`.
     pub path: String,
-    /// The instance or class, such as `{"instance": "Mill 1"}` or `{"class": "CNC mill"}`. A
-    /// built-in class, such as `{"class": "Station"}`, gives the defaults.
+    /// An instance or a class: a built-in one gives the defaults.
     pub target: Target,
     /// Also the attributes set nowhere, and `model_hash` when it equals `file_hash`.
     #[serde(default)]
@@ -2787,6 +2880,18 @@ pub enum ComesFrom {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AttributeValue {
     pub attribute: String,
+    /// What its value is, by crabsim's types (syntax, kind `types`), whichever way it is given:
+    /// `Time`, `Int or unlimited`, `List<{at: Object, process_time: Time}>`. A value of another
+    /// type is refused. Of a long one only its fields' names, unless `all` asks for all of it.
+    #[serde(rename = "type")]
+    pub value_type: String,
+    /// The words it may be, for a type that is a fixed list of them, such as `StationStart`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+    /// Besides a fixed value, how it may be given: `lines` (when/then), `function` (of a code
+    /// module) or `strategy` (one of crabsim's own).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_by: Vec<&'static str>,
     /// As a model file writes it. Left out when not set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
@@ -2813,6 +2918,9 @@ pub struct GetAttributesOutput {
     pub chain: Vec<String>,
     /// Every attribute its built-in class has, in a fixed order.
     pub attributes: Vec<AttributeValue>,
+    /// For an MU class, the words of each enum its `mu_attributes` have as their type.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub enums: std::collections::BTreeMap<String, Vec<String>>,
     /// An instance's stream, which with a run's seed gives its random numbers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<u64>,
@@ -2973,7 +3081,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs. Use it to see why an object behaves as it does.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its type, its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs. Use it to see why an object behaves as it does.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -3027,7 +3135,19 @@ impl Operation for GetAttributes {
                     (Origin::BuiltIn, Some(_)) => (ComesFrom::BuiltIn, None),
                     (Origin::BuiltIn, None) => (ComesFrom::NotSet, None),
                 };
-                AttributeValue { attribute: attribute.name().to_string(), value, from, class }
+                let kind = attribute.value_type(built_in);
+                AttributeValue {
+                    attribute: attribute.name().to_string(),
+                    value_type: if input.all { kind.gives.to_string() } else { short_type(&kind.gives) },
+                    words: match kind.gives.single() {
+                        Some(crabsim_model::Type::Enum(name)) => model.enum_words(name).unwrap_or_default(),
+                        _ => Vec::new(),
+                    },
+                    given_by: kind.ways.iter().map(|way| way_name(*way)).collect(),
+                    value,
+                    from,
+                    class,
+                }
             })
             .filter(|value: &AttributeValue| input.all || value.from != ComesFrom::NotSet)
             // An observer's rows come in `on_change`, each with where it comes from, rather than
@@ -3044,6 +3164,16 @@ impl Operation for GetAttributes {
             built_in_class: built_in.to_string(),
             chain,
             attributes,
+            enums: resolved
+                .attributes
+                .mu_attributes
+                .iter()
+                .flatten()
+                .filter_map(|attribute| match &attribute.kind {
+                    crabsim_model::Type::Enum(name) => Some((name.clone(), model.enum_words(name)?)),
+                    _ => None,
+                })
+                .collect(),
             position: instance.and_then(|instance| instance.position).map(|position| {
                 if position.z == 0.0 { json!({ "x": position.x, "y": position.y }) } else { json!({ "x": position.x, "y": position.y, "z": position.z }) }
             }),
@@ -3072,6 +3202,31 @@ impl Operation for GetAttributes {
                     .collect()
             }),
         })
+    }
+}
+
+/// The longest type said whole.
+const TYPE_LENGTH: usize = 80;
+
+/// A type as `get_attributes` gives it: whole when short, and otherwise its fields' names.
+fn short_type(kind: &crabsim_model::ValueType) -> String {
+    use crabsim_model::ValueType;
+    fn names(kind: &ValueType) -> String {
+        match kind {
+            ValueType::List(of) => format!("List<{}>", names(of)),
+            ValueType::Fields(known, None) => format!("{{{}}}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")),
+            kind => kind.to_string(),
+        }
+    }
+    let whole = kind.to_string();
+    if whole.len() <= TYPE_LENGTH { whole } else { names(kind) }
+}
+
+pub(crate) fn way_name(way: crabsim_model::Way) -> &'static str {
+    match way {
+        crabsim_model::Way::Lines => "lines",
+        crabsim_model::Way::Function => "function",
+        crabsim_model::Way::Strategy => "strategy",
     }
 }
 

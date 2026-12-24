@@ -36,7 +36,7 @@ fn get_code_lists_each_module_with_its_hash_functions_and_sources() {
     assert_eq!(routing["module"], "routing");
     assert_eq!(routing["hash"].as_str().unwrap().len(), 64, "SHA-256 in hex");
     let every_nth = routing["functions"].as_array().unwrap().iter().find(|function| function["function"] == "routing.every_nth").expect("every_nth is declared");
-    assert_eq!(every_nth["parameters"], json!(["n: int", "left: object", "right: object"]));
+    assert_eq!(every_nth["parameters"], json!(["n: Int", "left: Object", "right: Object"]));
     assert_eq!(routing["sources"], json!(["Cargo.toml", "src/lib.rs"]), "target is left out");
 
     // One module, and a source file's text, from a line.

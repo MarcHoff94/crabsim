@@ -36,12 +36,12 @@ impl Folder {
     }
 }
 
-/// A line of `count` Stations, each with a process time that isn't a time.
+/// A line of `count` Stations, each with a capacity of 0.
 fn many_stations(count: usize) -> String {
     let mut instances = vec![json!({ "name": "In", "class": "Source", "attributes": { "interval": "10" } })];
     let mut connections = Vec::new();
     for at in 1..=count {
-        instances.push(json!({ "name": format!("Mill {at}"), "class": "Station", "attributes": { "process_time": "soon" } }));
+        instances.push(json!({ "name": format!("Mill {at}"), "class": "Station", "attributes": { "capacity": 0 } }));
         connections.push(json!({ "from": "In", "to": format!("Mill {at}"), "exit": at, "entrance": 1 }));
         connections.push(json!({ "from": format!("Mill {at}"), "to": "Out", "exit": 1, "entrance": at }));
     }
@@ -50,7 +50,7 @@ fn many_stations(count: usize) -> String {
 }
 
 fn about_mills(problems: &Value) -> Vec<&Value> {
-    problems.as_array().unwrap().iter().filter(|problem| problem["message"].as_str().is_some_and(|message| message.contains("soon"))).collect()
+    problems.as_array().unwrap().iter().filter(|problem| problem["message"].as_str().is_some_and(|message| message.contains("soon") || message.contains("at least 1"))).collect()
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn an_agent_gets_alike_problems_as_one_with_five_names_and_full_gives_every_one(
 #[test]
 fn an_agents_changes_are_saved_with_the_problems_they_leave_which_are_counted() {
     let folder = Folder::new("refusals-saved");
-    let instances: Vec<Value> = (1..=12).map(|at| json!({ "name": format!("Mill {at}"), "class": "Station", "attributes": { "process_time": "soon" } })).collect();
+    let instances: Vec<Value> = (1..=12).map(|at| json!({ "name": format!("Mill {at}"), "class": "Station", "attributes": { "capacity": 0 } })).collect();
     let saved = folder.agent.call("add_instances", json!({ "path": "line.json", "instances": instances })).unwrap();
     assert_eq!((saved["changed"].clone(), saved["valid"].clone(), saved["problems"].clone()), (json!(12), json!(false), json!(12)), "{saved:#}");
     let validated = folder.agent.call("validate_model", json!({ "path": "line.json" })).unwrap();

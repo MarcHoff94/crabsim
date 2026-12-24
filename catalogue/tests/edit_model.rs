@@ -296,7 +296,7 @@ fn a_built_in_classs_values_are_set_for_the_model_and_go_when_the_last_is_restor
     let mill = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 1" }, "all": true }));
     assert_eq!(mill["chain"], json!(["Mill", "Station"]));
     let description = mill["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "description").unwrap().clone();
-    assert_eq!(description, json!({ "attribute": "description", "value": "ours", "from": "class", "class": "Station" }));
+    assert_eq!(description, json!({ "attribute": "description", "type": "String", "value": "ours", "from": "class", "class": "Station" }));
     let station = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Station" }, "all": true }));
     assert_eq!(station["chain"], json!(["Station"]));
 
@@ -424,15 +424,15 @@ fn get_attributes_gives_every_attribute_with_its_value_and_origin() {
         "every attribute a Station has"
     );
     let of = |name: &str| attributes.iter().find(|(n, _)| n == name).unwrap().1.clone();
-    assert_eq!(of("distribution"), json!({ "attribute": "distribution", "from": "not_set" }), "round robin by default, set nowhere");
-    assert_eq!(of("process_time"), json!({ "attribute": "process_time", "value": "00:00:50", "from": "instance" }));
-    assert_eq!(of("failures"), json!({ "attribute": "failures", "value": [{ "name": "Failures", "availability": "90%", "repair_time": { "constant": "00:01:00" } }], "from": "class", "class": "Mill" }));
-    assert_eq!(of("starting_mus"), json!({ "attribute": "starting_mus", "value": 0, "from": "built_in" }));
-    assert_eq!(of("capacity"), json!({ "attribute": "capacity", "value": 1, "from": "built_in" }));
-    assert_eq!(of("start"), json!({ "attribute": "start", "value": "individual", "from": "built_in" }));
+    assert_eq!(of("distribution"), json!({ "attribute": "distribution", "type": "Object", "given_by": ["strategy", "lines", "function"], "from": "not_set" }), "round robin by default, set nowhere");
+    assert_eq!(of("process_time"), json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines"], "value": "00:00:50", "from": "instance" }));
+    assert_eq!(of("failures"), json!({ "attribute": "failures", "type": type_of("failures", "Station"), "value": [{ "name": "Failures", "availability": "90%", "repair_time": { "constant": "00:01:00" } }], "from": "class", "class": "Mill" }));
+    assert_eq!(of("starting_mus"), json!({ "attribute": "starting_mus", "type": "Int", "value": 0, "from": "built_in" }));
+    assert_eq!(of("capacity"), json!({ "attribute": "capacity", "type": "Int", "value": 1, "from": "built_in" }));
+    assert_eq!(of("start"), json!({ "attribute": "start", "type": "StationStart", "words": ["individual", "batch"], "value": "individual", "from": "built_in" }));
     assert_eq!(of("dimensions")["from"], "built_in");
-    assert_eq!(of("description"), json!({ "attribute": "description", "from": "not_set" }));
-    assert_eq!(of("state_notes"), json!({ "attribute": "state_notes", "from": "not_set" }));
+    assert_eq!(of("description"), json!({ "attribute": "description", "type": "String", "from": "not_set" }));
+    assert_eq!(of("state_notes"), json!({ "attribute": "state_notes", "type": type_of("state_notes", "Station"), "from": "not_set" }));
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn state_notes_are_set_on_a_class_and_checked_against_its_built_in_class() {
         { "change": "set_attribute", "target": { "class": "Mill" }, "attribute": "state_notes", "value": notes } ] }));
     let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Mill 2" }, "all": true }));
     let state_notes = got["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "state_notes").unwrap().clone();
-    assert_eq!(state_notes, json!({ "attribute": "state_notes", "value": notes, "from": "class", "class": "Mill" }));
+    assert_eq!(state_notes, json!({ "attribute": "state_notes", "type": type_of("state_notes", "Station"), "value": notes, "from": "class", "class": "Mill" }));
 
     let error = edit_err(&setup, json!([
         { "change": "set_attribute", "target": { "instance": "Out" }, "attribute": "state_notes", "value": { "busy": "never" } } ]));
@@ -457,11 +457,11 @@ fn get_attributes_of_a_class_and_of_a_source_without_a_value() {
     assert_eq!(mill["chain"], json!(["Station"]));
     assert!(mill.get("position").is_none() && mill.get("successors").is_none() && mill.get("predecessors").is_none());
     let process_time = mill["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "process_time").unwrap().clone();
-    assert_eq!(process_time, json!({ "attribute": "process_time", "value": "00:00:45", "from": "class", "class": "Mill" }));
+    assert_eq!(process_time, json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines"], "value": "00:00:45", "from": "class", "class": "Mill" }));
 
     let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Source" }, "all": true }));
     let interval = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "interval").unwrap().clone();
-    assert_eq!(interval, json!({ "attribute": "interval", "value": "00:00:00", "from": "built_in" }), "a Source's interval is 0 by default");
+    assert_eq!(interval, json!({ "attribute": "interval", "type": "Time", "value": "00:00:00", "from": "built_in" }), "a Source's interval is 0 by default");
 
     assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "instance": "Nobody" }, "all": true }))["kind"], "not_found");
     assert_eq!(setup.err("get_attributes", json!({ "path": "line.json", "target": { "class": "Lathe" }, "all": true }))["kind"], "not_found");
@@ -618,7 +618,7 @@ fn an_mu_class_is_derived_set_and_chosen_for_a_source_and_its_mus_have_its_value
     assert_eq!(names, ["capacity", "mu_attributes", "description", "length", "width", "booking_point", "work_plan", "on_change"], "an MU class has only an MU's attributes");
     let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "In" }, "all": true }));
     let mu_class = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "mu_class").unwrap().clone();
-    assert_eq!(mu_class, json!({ "attribute": "mu_class", "value": "Tote", "from": "instance" }));
+    assert_eq!(mu_class, json!({ "attribute": "mu_class", "type": "Class<MU>", "value": "Tote", "from": "instance" }));
 
     let model = crabsim_model::load(&setup.folder.read("line.json")).unwrap();
     assert_eq!(model.mu_kind_of(0), Some(crabsim::MuKind { length: 0.8, width: 0.5, booking_point: 0.0 }));
@@ -724,4 +724,10 @@ fn moving_a_class_into_a_folder_is_renaming_it_and_reaches_every_line_naming_it(
     assert_eq!(model.instances[1].attributes.process_time_rules, Some(vec!["when class = Parts/Totes/Tote and step = Machining/Mill then 00:00:40".to_string()]));
     let lines: Vec<&str> = model.expectations.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(lines, ["every Machining/Mill.working_share since start <= 100%", "Parts/Totes/Tote.mus always <= 50", "Mill 1.entering_mu.class = Parts/Totes/Tote"]);
+}
+
+/// The whole type of an attribute, as `all` gives it.
+fn type_of(name: &str, built_in: &str) -> String {
+    let attribute = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).unwrap();
+    attribute.value_type(built_in).gives.to_string()
 }

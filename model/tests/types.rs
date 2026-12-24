@@ -466,3 +466,58 @@ fn a_version_4_file_is_the_same_model_and_runs_the_same_seed_for_seed() {
         }
     }
 }
+
+// ---------- Renaming an enum in a file ----------
+
+#[test]
+fn an_enum_and_a_word_of_it_are_renamed_wherever_a_file_uses_them() {
+    use crabsim_model::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file};
+    let mut file = json!({
+        "format_version": 5,
+        "enums": { "Size": ["small"], "Colour": ["red", "blue"], "Finish": ["red", "matt"] },
+        "classes": [
+            { "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": "Colour", "default": "red" }, "finish": { "type": "Finish", "default": "red" }, "note": { "type": "String", "default": "red" } } } }
+        ],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "mu_class": "Part", "mu_values": { "colour": "red", "finish": "red", "note": "red" }, "distribution": { "rules": ["when mu.colour = red and mu.note = red then to Work", "when mu.colour is red"] } } },
+            { "name": "Work", "class": "DisassemblyStation", "attributes": {
+                "process_time": { "rules": ["when mu.colour != red then 30s", "when mu.finish = red then 40s"], "default": "20s" },
+                "unload": [{ "where": { "attribute": "colour", "equals": "red" }, "exit": 1 }, { "where": { "attribute": "note", "equals": "red" }, "exit": 2 }]
+            } }
+        ],
+        "expectations": [{ "id": "e1", "text": "Work.entering_mu.colour = red" }, { "id": "e2", "text": "Work.entering_mu.note = red" }],
+        "requests": [
+            { "id": "r1", "drafts": [{ "id": "d1", "text": "Work.entering_mu.colour != red" }] },
+            { "id": "r2", "state": "accepted", "drafts": [{ "id": "d2", "text": "Work.entering_mu.colour = red" }] }
+        ]
+    });
+    assert_eq!(enum_attributes_in_file(&mut file, "Colour"), [("Part".to_string(), "colour".to_string())]);
+    let missed = rename_enum_word_in_file(&mut file, "Colour", "red", "crimson");
+    rename_enum_in_file(&mut file, "Colour", "Paint");
+
+    let keys: Vec<&String> = file["enums"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["Size", "Paint", "Finish"], "it keeps its place");
+    assert_eq!((&file["enums"]["Paint"], &file["enums"]["Finish"]), (&json!(["crimson", "blue"]), &json!(["red", "matt"])));
+    let declared = &file["classes"][0]["attributes"]["mu_attributes"];
+    assert_eq!(declared["colour"], json!({ "type": "Paint", "default": "crimson" }));
+    assert_eq!((&declared["finish"]["default"], &declared["note"]["default"]), (&json!("red"), &json!("red")), "another enum's word and a String stay");
+    let source = &file["instances"][0]["attributes"];
+    assert_eq!(source["mu_values"], json!({ "colour": "crimson", "finish": "red", "note": "red" }));
+    assert_eq!(source["distribution"]["rules"][0], "when mu.colour = crimson and mu.note = red then to Work");
+    let work = &file["instances"][1]["attributes"];
+    assert_eq!(work["process_time"]["rules"], json!(["when mu.colour != crimson then 30s", "when mu.finish = red then 40s"]));
+    assert_eq!((&work["unload"][0]["where"]["equals"], &work["unload"][1]["where"]["equals"]), (&json!("crimson"), &json!("red")));
+    assert_eq!((&file["expectations"][0]["text"], &file["expectations"][1]["text"]), (&json!("Work.entering_mu.colour = crimson"), &json!("Work.entering_mu.note = red")));
+    assert_eq!(file["requests"][0]["drafts"][0]["text"], "Work.entering_mu.colour != crimson");
+    assert_eq!(file["requests"][1]["drafts"][0]["text"], "Work.entering_mu.colour = red", "an answered request is its record");
+    // The line that doesn't read is given back.
+    assert_eq!(missed.iter().map(|missed| (missed.pointer.as_str(), missed.text.as_str())).collect::<Vec<_>>(), [("/instances/0/attributes/distribution/rules/1", "when mu.colour is red")]);
+}
+
+#[test]
+fn a_value_that_may_be_given_in_several_ways_says_how_its_one_type_is_written() {
+    let wrong = |attribute: Attribute, value: Value| Model::default().wrong_types(attribute, "Station", &value).remove(0).message;
+    assert!(wrong(Attribute::ProcessTime, json!("soon")).starts_with("\"soon\" is not a Time: write it as text, such as \"300s\""));
+    assert!(wrong(Attribute::ProcessTime, json!(20)).ends_with(", or {rules, default}"));
+    assert_eq!(wrong(Attribute::Distribution, json!(3)), "3 should be \"round_robin\" or {weighted, by_destination, rules, code, default, asked_on_entry}");
+}

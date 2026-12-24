@@ -559,6 +559,16 @@ impl ValueType {
         }
     }
 
+    /// What a value of it looks like in a file, in a few words: a group by its fields' names.
+    fn shape(&self) -> String {
+        match self {
+            ValueType::Word(word) => format!("\"{word}\""),
+            ValueType::List(_) => "a list, [...]".to_string(),
+            ValueType::Fields(known, _) => format!("{{{}}}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")),
+            kind => kind.to_string(),
+        }
+    }
+
     /// Everything in `value` that is of another type, each below it. A field it doesn't know and
     /// one missing are the reader's to report, not wrong types.
     pub fn wrong(&self, value: &Value) -> Vec<WrongType> {
@@ -595,10 +605,15 @@ impl ValueType {
                 let inside = found.iter().position(|wrong| wrong.iter().all(|wrong| !wrong.pointer.is_empty()));
                 match inside {
                     Some(at) => found.swap_remove(at),
-                    None => match (self.single(), self.words()) {
-                        (Some(kind), words) if !words.is_empty() => refused(format!("{}, or {}", not_a(kind, value), listed(&words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>()))),
-                        _ => refused(format!("{value} should be {self}")),
-                    },
+                    None => {
+                        let (single, others): (Vec<_>, Vec<_>) = ways.iter().partition(|way| matches!(way, ValueType::Single(_)));
+                        let others = listed(&others.into_iter().map(ValueType::shape).collect::<Vec<_>>());
+                        match single[..] {
+                            // How its one type is written, then what else it takes.
+                            [ValueType::Single(kind)] if !others.is_empty() => refused(format!("{}, or {others}", not_a(kind, value))),
+                            _ => refused(format!("{value} should be {}", listed(&ways.iter().map(ValueType::shape).collect::<Vec<_>>()))),
+                        }
+                    }
                 }
             }
         }

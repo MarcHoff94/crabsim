@@ -181,7 +181,7 @@ fn a_quick_run_needs_no_mark_takes_one_observation_and_starts_no_check() {
     assert_eq!(quick_runs["rows"][0][0], 3);
 
     // A model with problems is still refused, listing them.
-    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "process_time", "value": "soon" }] })).unwrap();
+    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "capacity", "value": 0 }] })).unwrap();
     let refused = place.agent.call("start_run", json!({ "model": "line.json", "length": "1h", "quick": true })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidModel, "{refused}");
     assert!(!refused.problems.is_empty());
@@ -190,13 +190,13 @@ fn a_quick_run_needs_no_mark_takes_one_observation_and_starts_no_check() {
 #[test]
 fn a_model_with_problems_is_never_marked_and_its_next_step_is_to_fix_them() {
     let place = Place::new("validated-problems");
-    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "process_time", "value": "soon" }] })).unwrap();
+    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "capacity", "value": 0 }] })).unwrap();
     let valid = place.agent.call("validate_model", json!({ "path": "line.json" })).unwrap();
     assert_eq!(valid["valid"], false);
     assert_eq!(place.run(&place.agent).unwrap_err().kind, ErrorKind::InvalidModel, "the problems first");
     let status = place.agent.call("get_status", json!({ "path": "line.json" })).unwrap();
     assert_eq!(status["next_step"]["kind"], "fix_problems", "{status}");
-    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "process_time", "value": "5" }] })).unwrap();
+    place.agent.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "capacity", "value": 1 }] })).unwrap();
     let status = place.agent.call("get_status", json!({ "path": "line.json" })).unwrap();
     assert_eq!(status["next_step"]["kind"], "validate", "{status}");
     place.refused("mended but not validated");

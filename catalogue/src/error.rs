@@ -9,7 +9,8 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    /// The input doesn't fit the operation, such as a missing field or a length that isn't a time.
+    /// The input doesn't fit the operation, such as a missing field, a length that isn't a time
+    /// or a value of the wrong type for its attribute.
     InvalidInput,
     /// The model has problems, each listed with where it is.
     InvalidModel,
@@ -126,7 +127,8 @@ pub fn group_problems(problems: Vec<ModelProblem>) -> (Vec<ModelProblem>, bool) 
 pub struct OperationError {
     pub kind: ErrorKind,
     pub message: String,
-    /// For `invalid_model`, every problem in the model, in file order.
+    /// For `invalid_model`, every problem in the model, in file order; for `invalid_input`, what
+    /// can't be saved, such as each value of the wrong type.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<ModelProblem>,
 }

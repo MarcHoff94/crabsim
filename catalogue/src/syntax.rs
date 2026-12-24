@@ -33,6 +33,8 @@ pub enum SyntaxKind {
     OnChange,
     /// A scenario, with its rows of changed values.
     Scenario,
+    /// The types values have, an MU attribute's and enums among them.
+    Types,
 }
 
 impl SyntaxKind {
@@ -47,6 +49,7 @@ impl SyntaxKind {
             SyntaxKind::Time => "time",
             SyntaxKind::OnChange => "on_change",
             SyntaxKind::Scenario => "scenario",
+            SyntaxKind::Types => "types",
         }
     }
 
@@ -66,12 +69,14 @@ impl SyntaxKind {
         } else if pointer.contains("/on_change") {
             // Before the others: a row's key is an attribute's name, which may hold their words.
             SyntaxKind::OnChange
-        } else if pointer.contains("/failures") {
+        } else if pointer.contains("/attributes/failures") {
             SyntaxKind::Failures
-        } else if pointer.contains("/work_plan") {
+        } else if pointer.ends_with("/attributes/work_plan") || pointer.contains("/work_plan/") || pointer.ends_with("/mu_values/work_plan") {
             SyntaxKind::WorkPlan
-        } else if ["/interval", "/process_time", "/dwelling_time", "/switch_time", "/release_time"].iter().any(|end| pointer.ends_with(end)) {
+        } else if ["/interval", "/process_time", "/load_time", "/unload_time", "/index_time", "/dwelling_time", "/switch_time", "/release_time", "/turn_time"].iter().any(|end| pointer.ends_with(end)) {
             SyntaxKind::Time
+        } else if pointer.starts_with("/enums") || pointer.contains("/mu_attributes") || pointer.contains("/mu_values") {
+            SyntaxKind::Types
         } else {
             return None;
         })
@@ -199,7 +204,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`orientation` is `lengthwise` or `crosswise`, with `=` or `!=`: an MU lies crosswise after a cross conveyor sends it out sideways, until a side that `turns` or another cross conveyor turns it again, and an object without geometry passes MUs on lengthwise.",
                 "`lead_time_s` is a Drain's, or the model's for every Drain: each MU's time from leaving its Source, compared with <=, <, >= or >, a time with its unit.",
                 "`load` is how many MUs the MU carries as it enters, those on it and not what they carry in turn, `load.<MU class>` those of a class, compared with >=, <=, >, <, = or != and a whole number (topic `carriers`).",
-                "`<attribute>` is an MU attribute's value, compared by its type: an int, float or time with >=, <=, >, <, = or !=, a bool (`true`, `false`) or a text (one a default or Source gives) with = or !=. An MU whose class lacks the attribute isn't judged.",
+                "`<attribute>` is an MU attribute's value, compared by its type: an Int, Float or Time with >=, <=, >, <, = or !=, a Bool (`true`, `false`), a String (one a default or Source gives) or an enum's word with = or !=. An MU whose class lacks the attribute isn't judged.",
                 "It is a check, never a constraint: routing decides where MUs go. Its value is the number of MUs that broke it, not met when any did, and the first is named with its time, MU, class and step.",
                 "`every` takes a class, each of its instances meeting it; `mean`, a scope word and a tolerance aren't taken. A Source takes no MU, so it is no subject.",
                 "The older forms `Mill.class always in Frame`, `Mill.step always not in Deburr` and `Drain.lead_time_s always <= 1h` are still read, and saved in this form.",
@@ -221,7 +226,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ],
             notes(&[
                 "The lines are read in order as the object passes an MU on, and the first that holds decides; `otherwise` always holds. When none holds, `default` decides.",
-                "Conditions join with `and`, which binds first, and `or`: `class = <MU classes>` or `!=`; `destination = <instance or class>` or `!=`, the MU's next one; `step = <classes or instances>` or `!=`, its current step; `orientation = lengthwise` or `crosswise`, or `!=`, how it lies, crosswise only off a cross conveyor that sent it out sideways; `time of day <comparison> <hh:mm>`; `<instance>.state now = <state>` or `!=`; and `<instance>.<figure> <now|since start|last <time>> <comparison> <value or another instance's figure>`, a figure the statistics keep as the run goes; `mu.<attribute> <comparison> <value>`, the MU's own value of an attribute its class declares, a bool or text with `=` or `!=` only, a time with its unit; and `mu.load <comparison> <count>`, how many MUs it carries, or `mu.load.<MU class>`. A list means any of them; `mu.` always means the MU.",
+                "Conditions join with `and`, which binds first, and `or`: `class = <MU classes>` or `!=`; `destination = <instance or class>` or `!=`, the MU's next one; `step = <classes or instances>` or `!=`, its current step; `orientation = lengthwise` or `crosswise`, or `!=`, how it lies, crosswise only off a cross conveyor that sent it out sideways; `time of day <comparison> <hh:mm>`; `<instance>.state now = <state>` or `!=`; and `<instance>.<figure> <now|since start|last <time>> <comparison> <value or another instance's figure>`, a figure the statistics keep as the run goes; `mu.<attribute> <comparison> <value>`, the MU's own value of an attribute its class declares, a Bool, a String or an enum's word with `=` or `!=` only, a Time with its unit; and `mu.load <comparison> <count>`, how many MUs it carries, or `mu.load.<MU class>`. A list means any of them; `mu.` always means the MU.",
                 "Actions: `to <successor>`, waited for alone; `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, the best free one, or only the best, waited for; `round robin [among <successors>]`; `weighted among <successors>`, by the object's own ranking, so `default` must be weighted; and `default`.",
                 "`default` is `round_robin` when left out, `{\"weighted\": {…}}` or `{\"by_destination\": {…}}`, never code or rules.",
                 "A rule never names the object deciding, and `always` is for expectations: a rule reads a figure now, since start or over the last stretch.",
@@ -250,17 +255,17 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
         ),
         SyntaxKind::Failures => (
             "An object's failures: its `failures` attribute, a list of named failure profiles, independent of each other, each failing and being repaired on its own. Any object can have them.",
-            "[{\"name\": \"<unique in the object>\", \"availability\": <between 0 and 1>, \"repair_time\": <distribution>, [\"time_between_failures\": \"exponential\"|\"constant\"|{\"erlang\": {\"k\": <n>}}], [\"time_basis\": \"simulation|working|processing\"], [\"stream\": <n>]}, …], or \"time_between_failures\": <distribution> in place of \"availability\"",
+            "[{\"name\": \"<unique in the object>\", \"availability\": \"<share>%\", \"repair_time\": <distribution>, [\"time_between_failures\": \"exponential\"|\"constant\"|{\"erlang\": {\"k\": <n>}}], [\"time_basis\": \"simulation|working|processing\"], [\"stream\": <n>]}, …], or \"time_between_failures\": <distribution> in place of \"availability\"",
             vec![
-                example(r#"[{ "name": "Tool wear", "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } }]"#, "up 90% of the time, each repair an Erlang time with a mean of a minute"),
-                example(r#"[{ "name": "Jam", "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }]"#, "fails only by the time it is busy, up 98% of that, each repair 20 seconds"),
-                example(r#"[{ "name": "Power", "availability": 0.995, "repair_time": { "uniform": { "min": "5:00", "max": "20:00" } } }, { "name": "Tooling", "stream": 1, "availability": 0.97, "repair_time": { "normal": { "mean": "2:00", "std": "0:30" } } }]"#, "two profiles, overlapping failures making one"),
-                example(r#"[{ "name": "Service", "availability": 0.97, "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" }]"#, "up 97% of the time, each repair 10 minutes, and the next failure always the same time after it"),
+                example(r#"[{ "name": "Tool wear", "availability": "90%", "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } }]"#, "up 90% of the time, each repair an Erlang time with a mean of a minute"),
+                example(r#"[{ "name": "Jam", "time_basis": "processing", "availability": "98%", "repair_time": { "constant": "0:20" } }]"#, "fails only by the time it is busy, up 98% of that, each repair 20 seconds"),
+                example(r#"[{ "name": "Power", "availability": "99.5%", "repair_time": { "uniform": { "min": "5:00", "max": "20:00" } } }, { "name": "Tooling", "stream": 1, "availability": "97%", "repair_time": { "normal": { "mean": "2:00", "std": "0:30" } } }]"#, "two profiles, overlapping failures making one"),
+                example(r#"[{ "name": "Service", "availability": "97%", "repair_time": { "constant": "10:00" }, "time_between_failures": "constant" }]"#, "up 97% of the time, each repair 10 minutes, and the next failure always the same time after it"),
                 example(r#"[{ "name": "Breakdown", "repair_time": { "exponential": { "mean": "10:00" } }, "time_between_failures": { "exponential": { "mean": "8h" } } }]"#, "8 hours between failures and 10 minutes a repair on average, as a machine log gives them, and the availability following from them"),
                 example("[]", "never fails, though its class does"),
             ],
             notes(&[
-                "Availability is strictly between 0 and 1: up time over up and failed time. The time between failures is then exponential, its mean worked out from the availability and the mean repair time, unless `time_between_failures` gives another shape with the same mean: `\"constant\"`, always that mean, or `{\"erlang\": {\"k\": n}}`.",
+                "Availability is up time over up and failed time, a percentage above 0% and below 100%. The time between failures is then exponential, its mean worked out from the availability and the mean repair time, unless `time_between_failures` gives another shape with the same mean: `\"constant\"`, always that mean, or `{\"erlang\": {\"k\": n}}`.",
                 "Or leave out `availability` and give `time_between_failures` whole, a distribution as `repair_time` takes, with its mean: the availability follows from it, its mean over its mean plus the mean repair time. Not both.",
                 "`repair_time` is `{\"constant\": t}`, `{\"exponential\": {\"mean\": t}}`, `{\"uniform\": {\"min\": t, \"max\": t}}`, `{\"normal\": {\"mean\": t, \"std\": t}}` or `{\"erlang\": {\"mean\": t, \"k\": n}}`, each a time (kind `time`), such as `\"90s\"` or `\"1:30\"`, its mean above 0.",
                 "`time_basis` is what counts down to the next failure: `simulation`, all time, the default; `working`, all but paused time; or `processing`, only time busy, which only a Station or Source has.",
@@ -305,6 +310,33 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`last <time>` in a line takes one word: write `54h` rather than `2d 06:00:00`.",
             ]),
         ),
+        SyntaxKind::Types => (
+            "The types of values (ADR 0044): every attribute has one, the same in every model, which get_attributes gives with its value, and an MU attribute the one its class declares. A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, an object that isn't there or a number out of range, is saved, and a problem.",
+            "\"<attribute>\": <a value of its type>; an MU attribute: \"mu_attributes\": {\"<name>\": {\"type\": \"<Int, Float, Bool, Time, String or an enum>\"[, \"default\": <value>]}}",
+            vec![
+                example(r#"{"process_time": "90s"}"#, "a Time, as text (kind `time`)"),
+                example(r#"{"length": "600 mm"}"#, "a Length: a number in metres, or text with its unit, m, cm, mm or km"),
+                example(r#"{"speed": "30 m/min"}"#, "a Speed: a number in metres a second, or text with its unit, m/s, cm/s, mm/s, m/min or km/h"),
+                example(r#"{"booking_point": "50%"}"#, "a Share, always as a percentage"),
+                example(r#"{"max_incline": "15°"}"#, "an Angle: a number in degrees, or text with °"),
+                example(r#"{"capacity": 4}"#, "an Int, a whole number; a Float takes 1.5 too"),
+                example(r#"{"accumulating": true}"#, "a Bool, true or false"),
+                example(r#"{"direction": "backward"}"#, "one of crabsim's own enums, Direction: one of its words, which get_attributes lists"),
+                example(r#"{"detour": "Press B"}"#, "an Object, by its name, or a class standing for any of its objects"),
+                example(r#"{"mu_class": "Frame"}"#, "a Class<MU>: an MU class, by its name"),
+                example(r#"{"mu_attributes": {"order": {"type": "Int", "default": 1}, "colour": {"type": "Colour"}}}"#, "on an MU class: an Int, and an enum of the user's own, whose default is its first word"),
+                example(r#"{"mu_values": {"colour": "blue", "order": 7}}"#, "on a Source: values of the types its MU class declares"),
+            ],
+            notes(&[
+                "An enum is a fixed list of words, defined once for the model in the file's `enums`, `{\"Colour\": [\"red\", \"blue\"]}`, with set_enums, and then a type by its name. Prefer one to a String wherever the words are known: a word it doesn't have is refused, and a line comparing with one is a problem. A library's is named with the library in front, `robots/Colour`.",
+                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it. A word a value still has can't go, and an enum that is an MU attribute's type can't be removed.",
+                "To give an MU attribute another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
+                "The type says what comes out, however it is given. get_attributes' `given_by` names what else than a fixed value an attribute takes: `lines` (kinds `process_time_rules`, `distribution_rules`), a code module's `function`, or a `strategy` of crabsim's own.",
+                "A list is `List<…>` and a group of fields `{field: type, …}`. `Int or unlimited` takes the word `\"unlimited\"` too.",
+                "A scenario's changed value has its attribute's type, or for a Time, a Length or a Speed a relative one, `\"+10%\"`.",
+                "A function's parameters have the types get_code gives them, checked with the code by validate_model rather than refused, since building the module again may change them.",
+            ]),
+        ),
         SyntaxKind::OnChange => (
             "An observer: `on_change` on an object or an MU class, a table from each attribute it observes to the function called at every change of it, with the old and new value. Rows add up along the classes.",
             "{\"<attribute>\": {\"function\": \"<module>.<function>\", \"with\": {…}}, …}, or \"<attribute>\": \"off\" to switch off a class's row",
@@ -315,7 +347,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example(r#"{"state": {"function": "lines.log_state"}}"#, "at every change of the object's state, a `Change<State>`: about two calls per MU on a busy Station"),
                 example(r#"{"process_time": {"function": "lines.retime"}}"#, "as a Station's process time is set by an intervention or code: a `Change<Time>`"),
                 example(r#"{"blocked": "off"}"#, "on an instance whose class observes `blocked`: switches that row off for this instance alone"),
-                example(r#"{"quality": {"function": "lines.sort"}}"#, "on an MU class: as an MU's `quality`, an attribute it declares, changes: a `Change<Text>`"),
+                example(r#"{"quality": {"function": "lines.sort"}}"#, "on an MU class: as an MU's `quality`, an attribute it declares, changes: a `Change<String>`"),
             ],
             notes(&[
                 "An object observes `state`, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`), `mus` and a Station's `process_time`; an MU class each attribute it declares (topic `carriers`). Other attributes can't change during a run yet, so they can't be observed. An object or MU class observes each attribute once.",

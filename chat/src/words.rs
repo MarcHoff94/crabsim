@@ -69,6 +69,9 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
                 "failures" => "failures",
                 "work_plan" => "a work plan",
                 "time" => "a time",
+                "on_change" => "an observer",
+                "scenario" => "a scenario",
+                "types" => "values of each type",
                 _ => "a line",
             };
             same(format!("Read how to write {what}"))

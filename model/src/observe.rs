@@ -137,13 +137,9 @@ impl Observable {
     }
 }
 
-/// `Change<T>` as a function declares it, such as `Change<Bool>`, a text's by its name before ADR
-/// 0044, `Change<Text>`, as the format document has it until spec issue 403's T3.
+/// `Change<T>` as a function declares it, such as `Change<Bool>`.
 pub fn change_type_written(change: &Type) -> String {
-    match change {
-        Type::String => "Change<Text>".to_string(),
-        other => format!("Change<{other}>"),
-    }
+    format!("Change<{change}>")
 }
 
 /// The attributes an object of `built_in` can be observed on, in the order the format table gives

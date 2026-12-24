@@ -195,7 +195,9 @@ const NAMED: &str = r#"{"format_version":4,"classes":[
 #[test]
 fn renaming_what_has_a_problem_keeps_the_problem_under_its_new_name() {
     let setup = Setup::new("problems-renamed");
-    setup.ok("write_model", json!({ "path": "line.json", "text": NAMED, "overwrite": true }));
+    // Its values of the wrong type, which no operation saves, came in from outside crabsim.
+    setup.folder.write("line.json", NAMED);
+    setup.ok("adopt_model", json!({ "path": "line.json" }));
     let before = problems(&setup, "line.json").len();
     assert!(before >= 2, "{:?}", problems(&setup, "line.json"));
     for change in [
@@ -519,6 +521,8 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         ("add_folder", json!({ "path": path, "folder": "Cells" }), Works, false),
         ("add_classes", json!({ "path": path, "classes": [{ "name": "Cells/Mill", "parent": "Station" }, { "name": "Cells/Lathe", "parent": "Cells/Mill" }] }), Works, false),
         ("set_class_values", json!({ "path": path, "values": [{ "name": "Cells/Mill", "attribute": "process_time", "value": "10" }] }), Works, false),
+        ("set_enums", json!({ "path": path, "enums": [{ "name": "Colour", "words": ["red", "blue"] }] }), Works, false),
+        ("rename_enum", json!({ "path": path, "name": "Colour", "to": "Paint" }), Works, false),
         ("set_parent", json!({ "path": path, "classes": [{ "name": "Cells/Lathe", "parent": "Station" }] }), Works, false),
         ("rename_class", json!({ "path": path, "name": "Cells/Lathe", "to": "Cells/Big lathe" }), Works, false),
         ("move_to_folder", json!({ "path": path, "names": ["Cells/Big lathe"], "folder": "" }), Works, false),

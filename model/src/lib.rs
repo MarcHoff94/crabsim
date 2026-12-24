@@ -39,7 +39,7 @@ pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod library;
 mod rename;
-pub use rename::{rename_in_file, NotRenamed, Renamed};
+pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, NotRenamed, Renamed};
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;
@@ -489,15 +489,6 @@ impl CarrierCapacity {
 }
 
 pub use crabsim::Type;
-
-/// A code parameter's type as agents read it: in lower case, a `String` being `text`, until spec
-/// issue 403's T3 gives it by the type's own name, as a file has it since format version 5.
-pub fn attribute_type_name(kind: &Type) -> String {
-    match kind {
-        Type::String => "text".to_string(),
-        other => other.to_string().to_lowercase(),
-    }
-}
 
 /// A value of an MU attribute as a file writes it (ADR 0036).
 #[derive(Debug, Clone, PartialEq)]

@@ -287,10 +287,10 @@ fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
     described
 }
 
-/// A parameter as `get_code` gives it: `n: int`, and a change as the function declares it,
-/// `change: Change<Bool>`.
-fn parameter_written(parameter: &crabsim_model::crabsim_code::Parameter) -> String {
-    let ty = if parameter.change { crabsim_model::observe::change_type_written(&parameter.ty) } else { crabsim_model::attribute_type_name(&parameter.ty) };
+/// A parameter as `get_code` and `build_code` give it, its type by its name (ADR 0044): `n: Int`,
+/// and a change as the function declares it, `change: Change<Bool>`.
+pub(crate) fn parameter_written(parameter: &crabsim_model::crabsim_code::Parameter) -> String {
+    let ty = if parameter.change { crabsim_model::observe::change_type_written(&parameter.ty) } else { parameter.ty.to_string() };
     format!("{}: {ty}", parameter.name)
 }
 

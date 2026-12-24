@@ -48,3 +48,7 @@ What we knew before deciding:
 - **The warning about a target at the validation stage (issue 229) goes** with the stage.
 - **Studies (ADR 0039, spec issue 329)** hold scenarios where they planned stage settings, shared by all candidates. Scenarios are built first, for single models.
 - **Performance:** a scenario that runs by itself costs what verification costs today. One with breakdowns costs its runs each time it is switched to do so, which is why that is off by default.
+
+## Amended on 2026-12-23, in the design round on types (ADR 0044)
+
+The changed values get the look of a table: a row for each object or class, a column for each attribute, and exceptions unfolding under their class. A row may also give an object another table, such as a Source its December orders. What a row means stays as this ADR says.

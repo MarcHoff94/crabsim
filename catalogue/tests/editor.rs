@@ -235,16 +235,20 @@ fn a_claim_ends_on_release_and_when_its_agents_process_ends() {
 
 #[test]
 fn an_unused_claim_ends_after_the_timeout_and_a_change_or_a_claim_renews_it() {
-    let folder = Folder::with_timeout("timeout", Duration::from_millis(400));
+    // Each wait is well inside the timeout and two together are past it, so a busy machine can take
+    // most of a second longer over a step without ending a claim early.
+    let wait = Duration::from_millis(1100);
+    let folder = Folder::with_timeout("timeout", Duration::from_millis(2000));
     let (a, b) = (folder.agent(), folder.agent());
     a.claim("one", "working");
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(wait);
     a.change().unwrap();
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(wait);
+    assert_eq!(b.claim_err("two", "next")["kind"], "model_in_use", "a change renews it");
     a.claim("one", "still working");
-    std::thread::sleep(Duration::from_millis(250));
-    assert_eq!(b.claim_err("two", "next")["kind"], "model_in_use", "a change and a claim renew it");
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(wait);
+    assert_eq!(b.claim_err("two", "next")["kind"], "model_in_use", "a claim renews it");
+    std::thread::sleep(wait);
     b.claim("two", "next");
     assert_eq!(a.change().unwrap_err()["kind"], "not_editor");
 }

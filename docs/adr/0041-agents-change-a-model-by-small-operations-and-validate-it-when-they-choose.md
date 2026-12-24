@@ -67,3 +67,7 @@ Only the user adds, changes and removes agreed expectations. These become `add_e
 ## Amends ADR 0040
 
 ADR 0040 planned `edit_library` for a library draft and rejected letting existing operations work on a library, because each would grow broader. With one operation per action, the class operations stay narrow, so they work on a library draft too and `edit_library` is never built. A library draft's dependencies change by a request, as a model's `libraries` do.
+
+## Amended on 2026-12-23, in the design round on types (ADR 0044)
+
+A value of the wrong type, such as `true` for a process time, is refused and nothing is saved, since no later call makes it right. A value of the right type that doesn't fit yet is still saved and reported as a problem.

@@ -245,7 +245,7 @@ The MUs a carrier carries directly, each keeping its identity, class and departu
 How many MUs an MU class's carriers can carry, given as x, y and z, which only arrange the places for drawing: x by y in a layer, z layers. No size is checked.
 
 **MU attribute**:
-A value of the model's own on each MU, declared on its MU class with a type (int, float, bool, time or text) and a default, set by a Source's MU values, numbered by a Source in sequence, or set by user code. Rules read it as `mu.<attribute>` and expectations as `entering_mu.<attribute>` (ADR 0036).
+A value of the model's own on each MU, declared on its MU class with a type (any that is a single value, ADR 0044) and a default, set by a Source's MU values, numbered by a Source in sequence, or set by user code. Rules read it as `mu.<attribute>` and expectations as `entering_mu.<attribute>` (ADR 0036).
 _Avoid_: Label, tag
 
 **Limit** (of a Source):
@@ -344,14 +344,18 @@ How an MU lies, **lengthwise** or **crosswise**: crosswise after a cross conveyo
 ### Classes
 
 **Attribute**:
-Anything about a class or instance that a user can set, such as a process time, a capacity or the choice of exit strategy, or read during a run. The ones only read are **read-only**: an object's `state`, each state as a yes/no attribute of its own (`failed`, `blocked`, …) and `mus`, the MUs it holds. Any attribute can be observed (ADR 0038). How an object works inside is hidden: users change attributes, and later add behaviour only at defined hooks.
+Anything about a class or instance that a user can set, such as a process time, a capacity or the choice of exit strategy, or read during a run. The ones only read are **read-only**: an object's `state`, each state as a yes/no attribute of its own (`failed`, `blocked`, …) and `mus`, the MUs it holds. Any attribute can be observed (ADR 0038). Each has a type. How an object works inside is hidden: users change attributes, and later add behaviour only at defined hooks.
 _Avoid_: Parameter
 
+**Own attribute**:
+An attribute the user declares on a class, with a type and a starting value, such as `Tool wear`. On an MU class it is an MU attribute. Lines, code and tables read it, and code may change it during a run (ADR 0044).
+_Avoid_: Custom attribute, user-defined attribute, variable
+
 **Class**:
-What a material-flow object is. Source, Station, Buffer and Drain are built-in classes, those of the default library, and users make their own by deriving from them, in a model or in a library, each named by its class path. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
+What an object in the model is, a material-flow object or a table. Source, Station, Buffer and Drain are built-in classes, those of the default library, and users make their own by deriving from them, in a model or in a library, each named by its class path. A model can also change a built-in class's values for itself alone, with a class of the built-in's name and no parent, which everything built on it inherits.
 
 **Instance**:
-A material-flow object placed in a model, made from a class. Its name, position and connections are its own, and every other attribute, including its dimensions and look, it can inherit.
+A material-flow object or table placed in a model, made from a class. Its name, position and connections are its own, and every other attribute, including its dimensions and look, it can inherit.
 
 **Derived class**:
 A class made from another class, which stays linked to it: it inherits every value it hasn't set itself, including any later change to its parent. Classes can be derived from derived classes.
@@ -362,6 +366,36 @@ _Avoid_: Derived class (that stays linked)
 
 **Inheritance**:
 Taking a value from the parent class rather than setting it, decided separately for each attribute. Setting a value cuts the inheritance of that one value. A change to a class reaches every instance and derived class whose inheritance of that value isn't cut, during a simulation run too.
+
+### Types and tables
+
+**Type**:
+What a value has to be, from one list for attributes, parameters of code and columns of tables: `Int`, `Float`, `Bool`, `String` and `Enum`; the measures `Time`, `Length`, `Speed`, `Share` and `Angle`; the pointers `Object`, `Class` and `Function`; the collections `List` and `Table`. A value of the wrong type is refused. The type says what comes out, not how it is given: a `Time` may be a fixed value, when/then lines, a function's answer or a table's cell (ADR 0044).
+_Avoid_: Data type, format, kind (an MU's kind is the engine's)
+
+**Enum**:
+A type that is one word from a fixed list, such as a Station's start, `individual` or `batch`. crabsim has its own, an object's state among them, and users define theirs, such as a colour.
+_Avoid_: Choice, option list
+
+**Pointer**:
+A value that names something in the model rather than being data itself: an object on the canvas, a class, or a function of a code module. Renaming what it names renames it too.
+_Avoid_: Reference, link, path
+
+**Table**:
+An object that holds data in rows and typed columns, such as cycle times or orders. It is made from the built-in class `Table` or one derived from it, has an icon on the canvas and opens in a window, and inherits its columns and its rows separately. It has no connections and holds no MUs. A cell may itself hold a list or a table. An own attribute may hold one too.
+_Avoid_: Data table, table file, spreadsheet
+
+**List**:
+A table's simpler sibling: an object, or an own attribute, holding values of one type in order.
+_Avoid_: Array, queue
+
+**Row index**:
+The column of a table whose entries find its rows, the first unless another is chosen, each entry in it only once. With the columns' headings it finds a cell without searching: `Cycle times[this, mu.class]`, column first. A place by number is written with `#`.
+_Avoid_: Key, primary key
+
+**Order list**:
+A table a Source works off: which MU class, how many and from when, in the order of its rows.
+_Avoid_: Delivery table, schedule
 
 ### Libraries
 
@@ -633,7 +667,7 @@ The conditions a model is checked under, defined by the user or proposed by an a
 _Avoid_: Stage, phase, run (one started job, such as `run-3`), variant (an experiment's change to try out)
 
 **Changed value**:
-A row of a scenario saying which objects have which attribute at which value there, fixed (`94%`) or relative to each object's own (`-10%`), such as `Production station except M05`, `availability`, `94%`. A class reaches every object of it, also those with a value of their own. The model itself doesn't change.
+A row of a scenario saying which objects have which attribute at which value there, fixed (`94%`) or relative to each object's own (`-10%`), such as `Production station except M05`, `availability`, `94%`. The window shows a scenario's as one table, a row for each object or class and a column for each attribute. A class reaches every object of it, also those with a value of their own. The model itself doesn't change.
 _Avoid_: Override (an instance's own value over its class's), intervention (a change during a run)
 
 **Check**:

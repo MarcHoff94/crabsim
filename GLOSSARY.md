@@ -70,7 +70,7 @@ A simulation run controlled while it goes, on its own thread. It takes Start, Ha
 
 **Picture**:
 What the user currently knows about a simulation run at shown time, rebuilt from a full state and occurrences. It says what is where and since when, and nothing about how that is drawn.
-_Avoid_: Layout image (a picture of the real site)
+_Avoid_: Drawing (a CAD file in a layout)
 
 **Instant**:
 One point in simulation time and everything that happens at it. Instants are as far apart as the events make them.
@@ -162,9 +162,24 @@ _Avoid_: Taskbar (the operating system's)
 **Compare & Report window**:
 A dedicated OS window for comparing stored runs, experiments of one model, or candidates in a study side by side against a reference run, and authoring a report whose figures and verdicts come directly from the results store (ADR 0039).
 
-**Layout image**:
-An image of the real site, placed under the model at a known scale, so objects can be positioned on it. It has no effect on results.
-_Avoid_: Picture (what the user knows about a run)
+**Layout**:
+A file in the models folder saying where a line has to fit: its **drawings** and its **hall**. A model stands in at most one, several models can share one, and it has no effect on results (ADR 0046).
+_Avoid_: Layout for where a model's objects stand: say their placement
+
+**Drawing**:
+A CAD file (DXF) in a layout, shown under the model at its real size with its own colours and layers. crabsim checks nothing against it.
+_Avoid_: Layout image, picture (what the user knows about a run)
+
+**Hall**:
+The part of a layout crabsim checks a model against: the outline, the pillars, the areas kept clear and the distance to keep. An object that doesn't fit gets a warning.
+_Avoid_: Building, facility
+
+**Area kept clear**:
+A named part of the hall where no object may stand, such as an aisle or the space before a door, up to a height if it has one.
+
+**Floor space**:
+The rectangle around all of a model's objects, in square metres.
+_Avoid_: Footprint (an MU's length and width)
 
 **Dimensions**:
 An object's real size in metres: length, width and height, plus its rotation around the vertical axis. For a Source, Station, Buffer or Drain they are visual only and have no effect on results: MU moves stay instant whatever the distance. A geometry-aware object, such as a conveyor, reads its own dimensions and path, and what it can take depends on them.
@@ -661,6 +676,9 @@ _Avoid_: Estimate, limit (a Limit is an expectation)
 
 **Verdict**:
 What crabsim says of an expectation: **met**, **not met**, **undecided**, when an experiment's 95% interval straddles its limit and more observations would tell, or **error**, when it couldn't be judged. In a single run or a live session, met so far.
+
+**Layout rule**:
+An expectation about the model itself rather than a run, such as "no curves" or at most so much floor space. It counts in no scenario and is judged after each change. Once agreed, an agent can't change a fixed size or add a curve against it (ADR 0046).
 
 **Scenario**:
 The conditions a model is checked under, defined by the user or proposed by an agent in a request: a name, a length, a warm-up, a number of runs and the changed values that differ from the model's, such as "Without breakdowns" or "A bad month". Each expectation names the scenarios it counts in and gets a verdict in each. A scenario is met when every expectation in it is. It replaces the stages verification, goal and validation (ADR 0043).

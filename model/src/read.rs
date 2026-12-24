@@ -39,6 +39,10 @@ pub(crate) struct Broken {
     /// A library's code modules and moves, by index, that couldn't be read.
     pub code: HashSet<usize>,
     pub moves: HashSet<usize>,
+    /// A layout's drawings, by index, whose file couldn't be read, and layers switched off, by
+    /// drawing and place, that weren't text.
+    pub drawing_files: HashSet<usize>,
+    pub layers: HashSet<(usize, usize)>,
     /// Enums, by name, whose words couldn't all be read.
     pub enums: HashSet<String>,
     /// How the stages of a file older than scenarios (ADR 0043) are checked, until they become
@@ -68,6 +72,19 @@ pub(crate) fn read_library(text: &str) -> (crate::library::Library, Vec<Problem>
         }
     };
     (library, reader.problems, reader.broken)
+}
+
+/// Reads a layout file as far as it can, with every problem in its shape.
+pub(crate) fn read_layout(text: &str) -> (crate::Layout, Vec<Problem>, Broken) {
+    let mut reader = Reader::default();
+    let layout = match serde_json::from_str::<Value>(text) {
+        Ok(value) => reader.layout(&value),
+        Err(error) => {
+            reader.problem(String::new(), None, format!("this isn't JSON: {error}"));
+            crate::Layout::default()
+        }
+    };
+    (layout, reader.problems, reader.broken)
 }
 
 pub(crate) fn read(text: &str) -> (Model, Vec<Problem>, Broken) {
@@ -344,7 +361,125 @@ impl Reader {
         library
     }
 
+    /// A layout file (ADR 0046).
+    fn layout(&mut self, value: &Value) -> crate::Layout {
+        use crate::layout::LAYOUT_VERSION;
+        if value.get("format_version").is_some() && !crate::is_layout(value) {
+            self.problem(String::new(), None, "this is a model or library file, not a layout: a layout has a `layout_version`");
+            return crate::Layout::default();
+        }
+        let Some(fields) = self.object(value, "", None, "a layout file", &LAYOUT_TOP_LEVEL) else {
+            return crate::Layout::default();
+        };
+        match fields.get("layout_version") {
+            None => self.problem(String::new(), None, format!("`layout_version` is missing: this crabsim reads layouts of version {LAYOUT_VERSION}")),
+            Some(version) if version.as_u64() == Some(LAYOUT_VERSION) => {}
+            Some(version) => self.problem("/layout_version".into(), None, format!("layout version {version} isn't supported: this crabsim reads version {LAYOUT_VERSION}")),
+        }
+        let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
+        let description = fields.get("description").and_then(|value| self.text(value, "/description", None));
+        let drawings = match fields.get("drawings") {
+            None => Vec::new(),
+            Some(Value::Array(drawings)) => drawings.iter().enumerate().map(|(index, value)| self.drawing(index, value)).collect(),
+            Some(_) => {
+                self.problem("/drawings".into(), None, "`drawings` should be a list, such as [{\"file\": \"hall 3.dxf\"}]");
+                Vec::new()
+            }
+        };
+        crate::Layout { schema, description, drawings }
+    }
+
+    fn drawing(&mut self, index: usize, value: &Value) -> crate::Drawing {
+        use crate::layout::{LengthUnit, Scale};
+        let pointer = format!("/drawings/{index}");
+        let mut drawing = crate::Drawing::new("");
+        let file = value.get("file").and_then(Value::as_str);
+        let Some(fields) = self.object(value, &pointer, file, "a drawing", &DRAWING) else {
+            self.broken.drawing_files.insert(index);
+            return drawing;
+        };
+        match fields.get("file") {
+            None => self.problem(pointer.clone(), None, "`file` is missing: the DXF file's name in `layouts/drawings/`, such as \"hall 3.dxf\""),
+            Some(value) => drawing.file = self.text(value, &format!("{pointer}/file"), None).unwrap_or_default(),
+        }
+        if file.is_none() {
+            self.broken.drawing_files.insert(index);
+        }
+        if let Some(value) = fields.get("unit") {
+            drawing.unit = value.as_str().and_then(LengthUnit::from_name);
+            if drawing.unit.is_none() {
+                let names: Vec<String> = LengthUnit::ALL.iter().map(|unit| format!("\"{}\"", unit.name())).collect();
+                self.problem(format!("{pointer}/unit"), file, format!("{value} is not a drawing's unit: use {}, or leave `unit` out for the one the DXF names", names.join(", ")));
+            }
+        }
+        if let Some(value) = fields.get("scale") {
+            match value.as_str().and_then(Scale::parse) {
+                Some(scale) => drawing.scale = scale,
+                None => self.problem(format!("{pointer}/scale"), file, format!("{value} is not a scale: write what is drawn and what that is in the hall, such as \"1:100\"")),
+            }
+        }
+        if let Some(value) = fields.get("base_point") {
+            drawing.base_point = self.point(&Type::Float, value, &format!("{pointer}/base_point"), file, "a drawing's base point").unwrap_or_default();
+        }
+        (drawing.position, drawing.rotation_degrees) = self.placed(fields, &pointer, file);
+        if let Some(value) = fields.get("strength") {
+            drawing.strength = self.measure(&Type::Share, value, &format!("{pointer}/strength"), file).unwrap_or(1.0);
+        }
+        match fields.get("layers_off") {
+            None => {}
+            Some(Value::Array(layers)) => {
+                for (place, value) in layers.iter().enumerate() {
+                    let layer = self.text(value, &format!("{pointer}/layers_off/{place}"), file);
+                    if layer.is_none() {
+                        self.broken.layers.insert((index, place));
+                    }
+                    drawing.layers_off.push(layer.unwrap_or_default());
+                }
+            }
+            Some(_) => self.problem(format!("{pointer}/layers_off"), file, "`layers_off` should be a list of the drawing's layers that don't show, such as [\"Dimensions\"]"),
+        }
+        drawing
+    }
+
+    /// The layout a model stands in. `None` without a name, whatever else it says.
+    fn layout_use(&mut self, value: &Value) -> Option<crate::LayoutUse> {
+        const SAY: &str = "`layout` names the layout the model stands in, such as {\"name\": \"hall 3\"}, with its `position` and `rotation_degrees` where it isn't at the model's zero";
+        if !value.is_object() {
+            self.problem("/layout".into(), None, SAY);
+            return None;
+        }
+        let fields = self.object(value, "/layout", None, "a model's layout", &LAYOUT_USE)?;
+        let name = match fields.get("name") {
+            None => {
+                self.problem("/layout".into(), None, format!("`name` is missing: {SAY}"));
+                None
+            }
+            Some(value) => self.text(value, "/layout/name", None),
+        };
+        let (position, rotation_degrees) = self.placed(fields, "/layout", None);
+        Some(crate::LayoutUse { name: name?, position, rotation_degrees })
+    }
+
+    /// Where a layout or a drawing lies: its `position` and `rotation_degrees`, 0 when left out.
+    fn placed(&mut self, fields: &Map<String, Value>, pointer: &str, name: Option<&str>) -> (crate::layout::Point, f64) {
+        let position = fields.get("position").and_then(|value| self.point(&Type::Length, value, &format!("{pointer}/position"), name, "a position seen from above"));
+        let rotation = fields.get("rotation_degrees").and_then(|value| self.measure(&Type::Angle, value, &format!("{pointer}/rotation_degrees"), name));
+        (position.unwrap_or_default(), rotation.unwrap_or_default())
+    }
+
+    /// A point seen from above, its coordinates of type `kind`.
+    fn point(&mut self, kind: &Type, value: &Value, pointer: &str, name: Option<&str>, what: &str) -> Option<crate::layout::Point> {
+        let fields = self.object(value, pointer, name, what, &POINT)?;
+        let x = self.number(kind, fields, "x", pointer, name);
+        let y = self.number(kind, fields, "y", pointer, name);
+        Some(crate::layout::Point { x: x?, y: y? })
+    }
+
     fn model(&mut self, value: &Value) -> Model {
+        if crate::is_layout(value) && value.get("format_version").is_none() {
+            self.problem(String::new(), None, "this is a layout, not a model: a model names the layout it stands in, such as \"layout\": {\"name\": \"hall 3\"}");
+            return Model::default();
+        }
         let Some(fields) = self.object(value, "", None, "a model file", &TOP_LEVEL) else {
             return Model::default();
         };
@@ -381,6 +516,7 @@ impl Reader {
         }
         let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
         let description = fields.get("description").and_then(|value| self.text(value, "/description", None));
+        let layout = fields.get("layout").and_then(|value| self.layout_use(value));
         let enums = self.enums(fields.get("enums"));
         let classes = match fields.get("classes") {
             None => Vec::new(),
@@ -463,7 +599,7 @@ impl Reader {
             None => Default::default(),
             Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
+        Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
     }
 
     /// Notes that a file of this version has no `scenarios`, given at `pointer`.

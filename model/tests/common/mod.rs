@@ -65,6 +65,7 @@ pub fn valid_files() -> Vec<Value> {
         ],
     });
     let mut everything = everything;
+    everything["layout"] = json!({ "name": "hall 3", "position": { "x": -4, "y": "250 cm" }, "rotation_degrees": 90 });
     everything["stages"] = json!({ "verification": { "length": "2d" }, "validation": { "length": "30d", "warm_up": "1d", "observations": 20 } });
     everything["requests"] = json!([
         { "id": "r1", "words": "keep the mills busy", "agent": "claude-code", "restatement": "every Mill working at least half the time",

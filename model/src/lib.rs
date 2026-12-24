@@ -26,8 +26,10 @@ pub mod expect;
 mod form;
 mod from_stages;
 pub use from_stages::InStage;
-pub use form::{fixed_form, fixed_library_form, saved_with_folders};
+pub use form::{fixed_form, fixed_layout_form, fixed_library_form, saved_with_folders};
 pub use expect::Expectation;
+pub mod layout;
+pub use layout::{is_layout, load_layout, load_layout_what_can_be_read, Drawing, Layout, LayoutUse, LAYOUTS_FOLDER};
 pub use crabsim_code;
 pub mod needed;
 pub mod observe;
@@ -183,6 +185,8 @@ pub struct Model {
     pub schema: Option<String>,
     /// About the model as a whole.
     pub description: Option<String>,
+    /// The layout it stands in, a file of its own (ADR 0046). A run never reads it.
+    pub layout: Option<LayoutUse>,
     /// The enums of the user's own (ADR 0044), each a type by its name: the model's, in the order
     /// the file lists them, and then those of the libraries it uses, never saved with it.
     pub enums: Vec<Enum>,
@@ -1515,6 +1519,7 @@ pub(crate) fn order(pointer: &str) -> Vec<(u64, String)> {
     pointer
         .split('/')
         .map(|part| match part {
+            "layout" => (0, String::new()),
             "enums" => (0, String::new()),
             "classes" => (0, "classes".to_string()),
             "instances" => (1, String::new()),

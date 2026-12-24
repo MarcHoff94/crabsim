@@ -3,6 +3,7 @@
 //! newline. Saving, loading and saving again gives the same bytes.
 
 use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, FORMAT_VERSION};
+use crate::layout::Point;
 use crate::types::share_written;
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
@@ -16,6 +17,12 @@ pub(crate) fn write(model: &Model) -> String {
     file.insert("format_version".into(), json!(FORMAT_VERSION));
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
+    }
+    if let Some(layout) = &model.layout {
+        let mut fields = Map::new();
+        fields.insert("name".into(), json!(layout.name));
+        placed(&mut fields, layout.position, layout.rotation_degrees);
+        file.insert("layout".into(), Value::Object(fields));
     }
     enums(&mut file, model.enums.iter().filter(|own| own.library.is_none()));
     // A library's classes are the library's: the file names the library in `libraries`.
@@ -106,6 +113,58 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
         file.insert("moves".into(), Value::Array(library.moves.iter().map(|step| json!({ "from": step.from, "to": step.to })).collect()));
     }
     crate::form::fixed_library_form(Value::Object(file))
+}
+
+/// A layout file in its one canonical form (ADR 0046).
+pub(crate) fn write_layout(layout: &crate::Layout) -> String {
+    let mut file = Map::new();
+    if let Some(schema) = &layout.schema {
+        file.insert("$schema".into(), json!(schema));
+    }
+    file.insert("layout_version".into(), json!(crate::layout::LAYOUT_VERSION));
+    if let Some(description) = &layout.description {
+        file.insert("description".into(), json!(description));
+    }
+    if !layout.drawings.is_empty() {
+        file.insert("drawings".into(), Value::Array(layout.drawings.iter().map(drawing).collect()));
+    }
+    crate::form::fixed_layout_form(Value::Object(file))
+}
+
+fn drawing(drawing: &crate::Drawing) -> Value {
+    let mut fields = Map::new();
+    fields.insert("file".into(), json!(drawing.file));
+    if let Some(unit) = drawing.unit {
+        fields.insert("unit".into(), json!(unit.name()));
+    }
+    if drawing.scale != crate::layout::Scale::default() {
+        fields.insert("scale".into(), json!(drawing.scale.written()));
+    }
+    if drawing.base_point != Point::default() {
+        fields.insert("base_point".into(), point(drawing.base_point));
+    }
+    placed(&mut fields, drawing.position, drawing.rotation_degrees);
+    if drawing.strength != 1.0 {
+        fields.insert("strength".into(), json!(share_written(drawing.strength)));
+    }
+    if !drawing.layers_off.is_empty() {
+        fields.insert("layers_off".into(), json!(drawing.layers_off));
+    }
+    Value::Object(fields)
+}
+
+/// Where a layout or a drawing lies, left out where that is at zero and unturned.
+fn placed(fields: &mut Map<String, Value>, position: Point, rotation_degrees: f64) {
+    if position != Point::default() {
+        fields.insert("position".into(), point(position));
+    }
+    if rotation_degrees != 0.0 {
+        fields.insert("rotation_degrees".into(), json!(rotation_degrees));
+    }
+}
+
+fn point(point: Point) -> Value {
+    json!({ "x": point.x, "y": point.y })
 }
 
 /// The enums a model or library defines, left out without any.

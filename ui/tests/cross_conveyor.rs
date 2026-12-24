@@ -232,12 +232,12 @@ fn an_object_window_gives_a_cross_conveyor_s_switching_and_sides_and_a_station_s
     watched.view.select(Some(fork));
     watched.details();
     let rows = watched.view.inspection_of(fork).unwrap().statistics_rows();
-    let labels: Vec<&str> = rows.iter().map(|(label, _)| *label).collect();
-    assert!(labels.contains(&"  switching"), "{labels:?}");
-    assert!(labels.contains(&"Out at the left") && labels.contains(&"Out at the front"), "{labels:?}");
-    assert!(!labels.contains(&"Out at the back"), "no MU left by the back: {labels:?}");
+    let labels: Vec<&str> = rows.iter().map(|row| row.name()).collect();
+    assert!(labels.contains(&"switching_share"), "{labels:?}");
+    assert!(labels.contains(&"mus_out_left") && labels.contains(&"mus_out_front"), "{labels:?}");
+    assert!(!labels.contains(&"mus_out_back"), "no MU left by the back: {labels:?}");
     let rows = watched.view.inspection_of(mill).unwrap().statistics_rows();
-    let on = rows.iter().find(|(label, _)| *label == "On plan").map(|(_, value)| value.clone());
+    let on = rows.iter().find(|row| row.name() == "mus_on_plan").map(|row| row.value.clone());
     assert!(on.is_some_and(|on| on != "0"), "{rows:?}");
 }
 

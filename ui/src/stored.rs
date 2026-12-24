@@ -4,6 +4,7 @@
 //! object with every figure over the run's observations.
 
 use crabsim::SimTime;
+use crabsim::figures::Figure as Fig;
 use crabsim::time::format_time_exact;
 use serde_json::Value;
 
@@ -72,53 +73,63 @@ pub enum Unit {
     Count,
 }
 
-/// A column of a kind's table: the figure it shows, as the store names it, its header and hover.
+/// A column of a kind's table: the figure it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Column {
-    pub figure: &'static str,
-    pub header: &'static str,
-    pub hover: &'static str,
-    pub unit: Unit,
-}
+pub struct Column(pub Fig);
 
-const fn column(figure: &'static str, header: &'static str, hover: &'static str, unit: Unit) -> Column {
-    Column { figure, header, hover, unit }
+impl Column {
+    /// Its figure's name, as the store has it.
+    pub fn figure(self) -> &'static str {
+        self.0.name()
+    }
+
+    pub fn unit(self) -> Unit {
+        match self.0.unit() {
+            crabsim::figures::Unit::Share => Unit::Share,
+            crabsim::figures::Unit::PerHour => Unit::PerHour,
+            crabsim::figures::Unit::Time => Unit::Seconds,
+            _ => Unit::Count,
+        }
+    }
 }
 
 /// Every column a kind's table may have, in order; a table shows those any of its rows has.
-const COLUMNS: [Column; 32] = [
-    column("throughput_per_hour", "Throughput", "MUs an hour", Unit::PerHour),
-    column("mean_lead_time_s", "Lead time", "How long an MU spent in the model on average, from leaving its Source to entering the Drain", Unit::Seconds),
-    column("working_share", "Busy", "Working on an MU", Unit::Share),
-    column("working_full_share", "Full", "Working with every place in work, or for a Conveyor with its start taken, which the likely bottleneck counts", Unit::Share),
-    column("switching_share", "Switching", "Turning an MU or releasing after a turned one: part of busy", Unit::Share),
-    column("blocked_share", "Blocked", "Holding a finished MU no successor could take", Unit::Share),
-    column("idle_share", "Idle", "Waiting for an MU", Unit::Share),
-    column("failed_share", "Failed", "Failed and being repaired", Unit::Share),
-    column("paused_share", "Paused", "Paused or stopped", Unit::Share),
-    column("receiving_share", "Receiving", "A place reserved for an MU being handed over, with nothing else going on", Unit::Share),
-    column("loading_share", "Loading", "Taking an MU in, for its load time", Unit::Share),
-    column("unloading_share", "Unloading", "Handing a finished MU over, for its unload time", Unit::Share),
-    column("availability", "Available", "The share of the time it wasn't failed", Unit::Share),
-    column("full_share", "Full", "The share of the time it held as many as its capacity", Unit::Share),
-    column("working_not_full_share", "Not full", "Moving MUs with its start free", Unit::Share),
-    column("working_partly_blocked_share", "Partly blocked", "Moving MUs while some of them were held up", Unit::Share),
-    column("mean_mus", "Mean MUs", "MUs held on average over time", Unit::Count),
-    column("median_mus", "Median", "Half the time it held this many or fewer", Unit::Count),
-    column("min_mus", "Fewest", "The fewest MUs it held", Unit::Count),
-    column("max_mus", "Most", "The most MUs it held", Unit::Count),
-    column("mean_length_taken_share", "Length", "The share of its length its MUs took on average", Unit::Share),
-    column("max_length_taken_share", "Most length", "The most of its length its MUs took", Unit::Share),
-    column("mean_crossing_time_s", "Crossing", "The mean time an MU took to cross it", Unit::Seconds),
-    column("max_crossing_time_s", "Longest", "The longest crossing", Unit::Seconds),
-    column("mus_out_front", "Out front", "MUs that left by its front", Unit::Count),
-    column("mus_out_back", "Out back", "MUs that left by its back", Unit::Count),
-    column("mus_out_left", "Out left", "MUs that left by its left", Unit::Count),
-    column("mus_out_right", "Out right", "MUs that left by its right", Unit::Count),
-    column("failures", "Failures", "How many times it failed", Unit::Count),
-    column("mus_in", "In", "MUs that entered it", Unit::Count),
-    column("mus_out", "Out", "MUs that left it", Unit::Count),
-    column("lead_time_s", "Lead time", "", Unit::Seconds),
+const COLUMNS: [Fig; 35] = [
+    Fig::ThroughputPerHour,
+    Fig::MeanLeadTime,
+    Fig::WorkingShare,
+    Fig::WorkingFullShare,
+    Fig::SwitchingShare,
+    Fig::BlockedShare,
+    Fig::IdleShare,
+    Fig::FailedShare,
+    Fig::PausedShare,
+    Fig::ReceivingShare,
+    Fig::LoadingShare,
+    Fig::UnloadingShare,
+    Fig::Availability,
+    Fig::FullShare,
+    Fig::WorkingNotFullShare,
+    Fig::WorkingPartlyBlockedShare,
+    Fig::MeanMus,
+    Fig::MedianMus,
+    Fig::MinMus,
+    Fig::MaxMus,
+    Fig::MeanLengthTakenShare,
+    Fig::MaxLengthTakenShare,
+    Fig::MeanCrossingTime,
+    Fig::MaxCrossingTime,
+    Fig::MeanCycleTime,
+    Fig::MeanDwellTime,
+    Fig::MusOutFront,
+    Fig::MusOutBack,
+    Fig::MusOutLeft,
+    Fig::MusOutRight,
+    Fig::MusOnPlan,
+    Fig::MusOffPlan,
+    Fig::Failures,
+    Fig::MusIn,
+    Fig::MusOut,
 ];
 
 /// The kinds of object, in the order their tables show, with each one's heading.
@@ -323,16 +334,16 @@ fn tables(every: &Value) -> Vec<KindTable> {
         }
         let columns: Vec<Column> = COLUMNS
             .iter()
-            .copied()
-            .filter(|column| of_kind.iter().any(|object| !object["figures"][column.figure].is_null()))
+            .map(|&figure| Column(figure))
+            .filter(|column| of_kind.iter().any(|object| !object["figures"][column.figure()].is_null()))
             // A Drain's table shows what decides; its shares are always idle.
-            .filter(|column| kind != "Drain" || matches!(column.figure, "throughput_per_hour" | "mean_lead_time_s" | "mus_in"))
+            .filter(|column| kind != "Drain" || matches!(column.0, Fig::ThroughputPerHour | Fig::MeanLeadTime | Fig::MusIn))
             .collect();
         let rows = of_kind
             .iter()
             .map(|object| {
                 let name = object["name"].as_str().unwrap_or_default().to_string();
-                let figures = columns.iter().map(|column| Figure::of(&object["figures"][column.figure])).collect();
+                let figures = columns.iter().map(|column| Figure::of(&object["figures"][column.figure()])).collect();
                 (name, figures)
             })
             .collect();
@@ -402,11 +413,11 @@ mod tests {
         let headings: Vec<&str> = run.tables.iter().map(|table| table.heading).collect();
         assert_eq!(headings, ["Drains", "Stations", "Sources"], "in the order of kinds, not of the model");
         let stations = run.table("Stations").expect("stations");
-        assert_eq!(stations.columns.iter().map(|column| column.header).collect::<Vec<_>>(), ["Busy", "Blocked", "Idle"]);
+        assert_eq!(stations.columns.iter().map(|column| column.figure()).collect::<Vec<_>>(), ["working_share", "blocked_share", "idle_share"]);
         assert_eq!(stations.rows[0].0, "Mill");
         assert_eq!(stations.rows[0].1[1], None, "Mill was never blocked");
         let drains = run.table("Drains").expect("drains");
-        assert_eq!(drains.columns.iter().map(|column| column.header).collect::<Vec<_>>(), ["Throughput"], "a Drain's idle share says nothing");
+        assert_eq!(drains.columns.iter().map(|column| column.figure()).collect::<Vec<_>>(), ["throughput_per_hour"], "a Drain's idle share says nothing");
         assert_eq!(drains.rows[0].1[0].expect("a throughput").text(Unit::PerHour), "41.2 ± 1.2 an hour");
     }
 

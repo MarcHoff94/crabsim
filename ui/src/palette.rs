@@ -4,8 +4,10 @@
 //! opens it; Enter does the first entry; text starting with `:` is a command line. Plain Rust,
 //! tested without a window.
 
+use crate::figures;
 use crate::keys::{Command, Prefill, PromptKind};
 use crate::view::Results;
+use crabsim::figures::Figure;
 
 /// The entries the palette lists at most.
 pub const SHOWN: usize = 12;
@@ -150,17 +152,21 @@ pub fn entries(objects: &[Placed], classes: &[(&str, &str)], results: Option<&Re
             entries.push(Entry {
                 kind: Kind::Result,
                 title: format!("Bottleneck: {}", bottleneck.instance),
-                detail: format!("full or interrupted {}", percent(bottleneck.full_or_interrupted_share)),
+                detail: format!("full_or_interrupted_share {}", figures::share(bottleneck.full_or_interrupted_share)),
                 key: None,
                 action: Action::Results(id),
             });
         }
         for drain in &results.drains {
-            let detail = drain.throughput_per_hour.map_or_else(|| format!("{} MUs in", drain.mus_in), |per_hour| format!("{per_hour:.1} an hour"));
-            entries.push(Entry { kind: Kind::Result, title: format!("Throughput of {}", drain.name), detail, key: None, action: Action::Results(drain.id) });
+            let figure = |figure: Figure| format!("{} of {}", figure.name(), drain.name);
+            let (title, detail) = match drain.throughput_per_hour {
+                Some(per_hour) => (figure(Figure::ThroughputPerHour), figures::value_text(Figure::ThroughputPerHour, per_hour)),
+                None => (figure(Figure::MusIn), drain.mus_in.to_string()),
+            };
+            entries.push(Entry { kind: Kind::Result, title, detail, key: None, action: Action::Results(drain.id) });
         }
         for station in &results.stations {
-            entries.push(Entry { kind: Kind::Result, title: format!("Busy share of {}", station.name), detail: percent(station.busy), key: None, action: Action::Results(station.id) });
+            entries.push(Entry { kind: Kind::Result, title: format!("{} of {}", Figure::WorkingShare.name(), station.name), detail: figures::share(station.busy), key: None, action: Action::Results(station.id) });
         }
     }
     entries.extend(commands());
@@ -178,10 +184,6 @@ pub fn entries(objects: &[Placed], classes: &[(&str, &str)], results: Option<&Re
 /// such as `seat_marriage/src/lib.rs`.
 pub fn code_entries(files: &[crate::code_window::CodeKey]) -> Vec<Entry> {
     files.iter().map(|key| Entry { kind: Kind::Code, title: key.place(), detail: key.whose().to_string(), key: None, action: Action::OpenCode(key.clone()) }).collect()
-}
-
-fn percent(share: f64) -> String {
-    format!("{:.0}%", share * 100.0)
 }
 
 /// How well `typed` matches `title`, higher better, or none when its letters aren't all in the

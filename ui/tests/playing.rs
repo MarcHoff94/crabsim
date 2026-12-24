@@ -175,7 +175,7 @@ fn results_show_each_figure_in_the_run_so_far_beside_the_last_check() {
     let before = beside(&workspace, None);
     assert_eq!((before.heading.as_str(), before.so_far.as_str(), before.last_check.as_str()), ("A bad month, played on the canvas", "", "Last check"));
     let named: Vec<(&str, &str, Option<u32>)> = before.figures.iter().map(|line| (line.subject.as_str(), line.figure.as_str(), line.object)).collect();
-    assert_eq!(named, [("Out", "throughput", Some(4)), ("Every Machine", "availability", None), ("Out", "throughput", Some(4))], "only what counts in it");
+    assert_eq!(named, [("Out", "throughput_per_hour", Some(4)), ("every Machine", "availability", None), ("Out", "throughput_per_hour", Some(4))], "only what counts in it");
     assert_eq!(before.figures[0].live, Live::NotYet);
     assert_eq!(before.figures[0].last.found, None);
     assert_eq!(before.notes, [("It hasn't been checked yet: run it in What the model must do.".to_string(), Tone::Note)]);

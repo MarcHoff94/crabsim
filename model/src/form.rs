@@ -132,6 +132,24 @@ pub fn fixed_library_form(mut file: Value) -> String {
     text(&file)
 }
 
+/// What saving a model gives when only its folders changed: `saved`, the text of its last save,
+/// with `folders`, those it keeps, in place of its own. Writing a large model whole takes tens of
+/// milliseconds. `None` when `saved` isn't a save's.
+pub fn saved_with_folders(saved: &str, folders: &[String]) -> Option<String> {
+    // A line that starts so is a key of the file itself: deeper ones are indented further, and a
+    // text can't hold a line break. A save writes the folders just before the instances.
+    let after = saved.find("\n  \"instances\":")?;
+    let before = saved[..after].find("\n  \"folders\":").unwrap_or(after);
+    let mut text = String::with_capacity(saved.len() + 64);
+    text.push_str(&saved[..before]);
+    if !folders.is_empty() {
+        let lines: Vec<String> = folders.iter().map(|folder| format!("\n    {}", Value::from(folder.as_str()))).collect();
+        text.push_str(&format!("\n  \"folders\": [{}\n  ],", lines.join(",")));
+    }
+    text.push_str(&saved[after..]);
+    Some(text)
+}
+
 fn text(file: &Value) -> String {
     let mut text = serde_json::to_string_pretty(file).expect("JSON always serialises");
     text.push('\n');

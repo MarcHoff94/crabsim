@@ -15,6 +15,8 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
   - Hover: "a short text on hover is fine, one or two sentences max", and a "? button in the window when i open an object. The user can then click on it and gets a short explanation"
   - Of the mockups, "i like A the most currently", with the rail of steps as its own feature in A and B's dock on the left.
 
+- 2026-12-24, on the window's speed, a general rule for everything in it: "performance is also super important here. it must operate smooth", and "delays can happen when its unavoidable but there must be a very good reason".
+
 ## Decisions
 
 - The window is Bevy with egui panels (ADR 0006).
@@ -68,3 +70,4 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - CI doesn't build the window or run its tests, so a change in the catalogue's answers breaks them unseen: after merging another border's branch, run them all on the joined result (S2 and S3, 2026-12-23: seven fixtures still wrote stages).
 - The scenario played on the canvas is the run's, not the model's: `Workspace::model` stays the file's for all that edits, while `description` and `session` are the scenario's. Anything new that shows a value of the run beside one of the file has to say which it is (`changed_in_play`), and anything that saves from a run must ask `playing` first (spec #386 S4, 2026-12-23).
 - A button that must pick one of several things for the user asks instead: the first scenario taken silently made a target read as met (2026-12-23). When a menu opens, give its first entry the keyboard only if a key opened it, or it looks chosen already. A verdict or a name like the likely bottleneck stands beside what comes close to it, or it reads as certain.
+- A change on the drawing thread costs what its model reads cost, which on a small model nobody notices: a folder added took 550 ms on a model with a 65,535-step work plan, whose text was read about seven times (2026-12-24). A text is read through the catalogue (`Catalogue::read_text`, or an operation), which keeps the last two with their models, never through `crabsim_model::load…` in the window. `ui/tests/smooth.rs` holds folders, moves and an object's values to a few reads of such a model and prints the times: a new gesture that a person repeats joins it.

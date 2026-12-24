@@ -233,6 +233,53 @@ fn classes_are_added_with_their_parent_in_the_same_call_and_moved_into_folders()
 }
 
 #[test]
+fn a_folder_alone_leaves_the_rest_of_the_file_as_it_was() {
+    let place = Place::new("edits-folders");
+    place.ok(
+        "add_classes",
+        json!({ "path": "line.json", "classes": [
+            { "name": "Cells/Mill", "parent": "Station", "attributes": { "process_time": "3" } },
+            { "name": "Body", "parent": "MU", "attributes": { "work_plan": [{ "at": "Work", "process_time": "4" }] } }] }),
+    );
+    let before = place.saved();
+    let with = |folders: Value| {
+        let mut expected = before.clone();
+        expected["folders"] = folders;
+        expected
+    };
+    // The same file as writing the model whole gives, in its one form.
+    let as_written_whole = || {
+        let other = TempFolder::new("edits-folders-whole");
+        let text = place.folder.read("line.json");
+        Catalogue::open(Settings::new(&other.path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
+        assert_eq!(other.read("line.json"), text);
+    };
+    for (folder, kept) in [("Spare", json!(["Spare"])), ("Cells/\"Late\"", json!(["Cells/\"Late\"", "Spare"])), ("Spare/Deep", json!(["Cells/\"Late\"", "Spare/Deep"]))] {
+        let added = place.ok("add_folder", json!({ "path": "line.json", "folder": folder }));
+        assert_eq!(added["file_hash"], place.hash());
+        assert_eq!(place.saved(), with(kept));
+        as_written_whole();
+    }
+    let text = place.folder.read("line.json");
+    for (operation, input) in [
+        ("add_folder", json!({ "path": "line.json", "folder": "Spare" })),
+        ("add_folder", json!({ "path": "line.json", "folder": "Spare//Two" })),
+        ("remove_classes", json!({ "path": "line.json", "names": ["Spare"] })),
+        ("remove_classes", json!({ "path": "line.json", "names": ["Cells"] })),
+    ] {
+        assert!(place.agent.call(operation, input.clone()).is_err(), "{operation} {input}");
+        assert_eq!(place.folder.read("line.json"), text, "nothing written");
+    }
+    // Removing one leaves the folder it was in, which it may have been all that named.
+    place.ok("remove_classes", json!({ "path": "line.json", "names": ["Spare/Deep"] }));
+    assert_eq!(place.saved(), with(json!(["Cells/\"Late\"", "Spare"])));
+    place.ok("remove_classes", json!({ "path": "line.json", "names": ["Spare", "Cells/\"Late\""] }));
+    assert_eq!(place.saved(), before);
+    as_written_whole();
+    assert_eq!(place.problems(), 0);
+}
+
+#[test]
 fn copying_a_librarys_class_names_the_classes_it_also_copied() {
     let folder = TempFolder::new("edits-library");
     let home = TempFolder::new("edits-library-home");

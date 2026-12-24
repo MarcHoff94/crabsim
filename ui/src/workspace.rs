@@ -916,11 +916,19 @@ impl Workspace {
     /// can't be read at all, why being kept.
     fn load(&mut self, path: &str) -> Option<(Loaded, Read)> {
         let catalogue = self.catalogue.as_ref()?;
+        let stamped = catalogue.folder().model_file(path).ok().and_then(|file| stamp_of(&file));
+        let read = catalogue.call("read_model", json!({ "path": path }));
+        self.load_read(path, stamped, read)
+    }
+
+    /// `load`, of what `read_model` gave once the file had the stamp `stamped`.
+    fn load_read(&mut self, path: &str, mut stamped: Option<Stamp>, mut read: Result<Value, crabsim_catalogue::OperationError>) -> Option<(Loaded, Read)> {
+        let catalogue = self.catalogue.as_ref()?;
         let stamp = || catalogue.folder().model_file(path).ok().and_then(|file| stamp_of(&file));
-        let mut stamped = stamp();
-        let mut read = catalogue.call("read_model", json!({ "path": path }));
+        // Only a valid model, so JSON, has a hash of its own.
+        let is_json = |read: &Value| read["model_hash"].is_string() || serde_json::from_str::<Value>(read["text"].as_str().unwrap_or_default()).is_ok();
         // A file read while something writes it isn't JSON for that moment: it gets one more look.
-        if read.as_ref().is_ok_and(|read| serde_json::from_str::<Value>(read["text"].as_str().unwrap_or_default()).is_err()) {
+        if read.as_ref().is_ok_and(|read| !is_json(read)) {
             std::thread::sleep(READ_AGAIN);
             stamped = stamp();
             read = catalogue.call("read_model", json!({ "path": path }));
@@ -943,11 +951,14 @@ impl Workspace {
         // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
         let root = catalogue.folder().root().to_path_buf();
-        let (model, mut problems) = crabsim_model::load_with_libraries_what_can_be_read(text, &catalogue.library_places(Some(path)));
+        let what_was_read = catalogue.read_text(path, text);
+        let (model, mut problems) = (what_was_read.model.clone(), what_was_read.problems.clone());
         known.drafts = draft_files(catalogue, path, &model).iter().map(|file| stamp_of(file)).collect();
-        let not_json = serde_json::from_str::<Value>(text).is_err();
-        let mut built = None;
-        if problems.is_empty() {
+        let not_json = !is_json(&read);
+        // Folders never reach a run, so the description stays as it was when only they changed.
+        // One with code is built again, since a module may have been rebuilt meanwhile.
+        let mut built = (self.opened.as_deref() == Some(path) && problems.is_empty() && !model.has_code()).then(|| self.built_already(&model)).flatten();
+        if built.is_none() && problems.is_empty() {
             match model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()) {
                 Ok(description) => built = Some(description),
                 Err(found) => problems = found,
@@ -969,6 +980,17 @@ impl Workspace {
         Some((Loaded { description, model, flaws }, known))
     }
 
+    /// The description of the open model as last read, when `model` differs from it in its folders
+    /// at most.
+    fn built_already(&self, model: &Model) -> Option<ModelDescription> {
+        let (was, description) = match &self.pending {
+            Some(loaded) => (&loaded.model, &loaded.description),
+            None => (&self.model, &self.description),
+        };
+        let same = self.latest_flaws().is_none() && Model { folders: model.folders.clone(), ..was.clone() } == *model;
+        same.then(|| description.clone())
+    }
+
     /// Whether the open model file changed since it was last read: cheap when it didn't, since it
     /// compares the file's size and modified time first. A different model, which may have
     /// problems, waits in `pending` until the window uses it with `apply_pending`. Each change is
@@ -987,11 +1009,12 @@ impl Workspace {
         }
         read.stamp = stamp;
         read.drafts = drafts;
-        let hash = self.catalogue.as_ref()?.call("read_model", json!({ "path": path })).ok().and_then(|read| read["file_hash"].as_str().map(str::to_string));
-        if !code_changed && !drafts_changed && hash.as_deref() == Some(self.read.as_ref()?.hash.as_str()) {
+        let now = self.catalogue.as_ref()?.call("read_model", json!({ "path": path }));
+        let hash = now.as_ref().ok().and_then(|now| now["file_hash"].as_str());
+        if !code_changed && !drafts_changed && hash == Some(self.read.as_ref()?.hash.as_str()) {
             return None;
         }
-        match self.load(&path) {
+        match self.load_read(&path, stamp, now) {
             Some((loaded, read)) => {
                 // Its code changed but not what is wrong with it: there is nothing new to draw.
                 let same = code_changed && !drafts_changed && self.read.as_ref().is_some_and(|known| known.hash == read.hash) && self.latest_flaws() == loaded.flaws.as_ref();
@@ -1217,7 +1240,8 @@ impl Workspace {
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         let read = catalogue.call("read_model", json!({ "path": path })).map_err(|error| Refusal::Invalid(error.to_string()))?;
         // As far as it can be read: a model with problems is moved about as any other.
-        let (model, _) = crabsim_model::load_with_libraries_what_can_be_read(read["text"].as_str().unwrap_or_default(), &catalogue.library_places(Some(&path)));
+        let read = catalogue.read_text(&path, read["text"].as_str().unwrap_or_default());
+        let model = &read.model;
         let in_file = model.sketch().description;
         // The window draws a conveyor from its centre, and a file places it where its path starts.
         let move_to = |name: &str, to: Position| {
@@ -2261,8 +2285,8 @@ impl Workspace {
         })?;
         // What the window draws now, against the file as the step left it.
         let before = self.latest();
-        let after = catalogue.call("read_model", json!({ "path": path })).ok().map(|read| crabsim_model::load_with_libraries_what_can_be_read(read["text"].as_str().unwrap_or_default(), &catalogue.library_places(Some(&path))).0);
-        let touched = after.map_or_else(Vec::new, |after| crate::history::touched(before, &after));
+        let after = catalogue.call("read_model", json!({ "path": path })).ok().map(|read| catalogue.read_text(&path, read["text"].as_str().unwrap_or_default()));
+        let touched = after.map_or_else(Vec::new, |after| crate::history::touched(before, &after.model));
         Ok(Stepped { entries: History::from_json(&json!({ "entries": stepped[field] })).entries, touched })
     }
 

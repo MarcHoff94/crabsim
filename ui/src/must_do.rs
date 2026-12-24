@@ -124,9 +124,7 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
             return None;
         }
     };
-    if !state.facts.is_of(open.hash) {
-        state.facts = Facts::new(open.model, open.hash);
-    }
+    state.facts.outdated = !state.facts.is_of(open.hash);
     for scenario in &open.model.scenarios {
         if state.follow_rows(&scenario.name, &scenario.changes) {
             state.say(format!("A changed value of \"{}\" you were typing in was changed or removed meanwhile, so what you typed is gone", scenario.name));
@@ -639,7 +637,7 @@ fn value_row(ui: &mut egui::Ui, scenario: &Scenario, place: RowPlace, edit: &mut
     let salt = ("changed value", scenario.name.as_str(), place);
     let beside = |ui: &mut egui::Ui, edit: &RowEdit, facts: &mut Facts, entered: bool, done: &mut Option<RowDone>| {
         let row = edit.row(facts);
-        let looked = row.as_ref().ok().map(|row| {
+        let looked = row.as_ref().ok().and_then(|row| {
             let mut rows = scenario.changes.clone();
             let at = match place {
                 RowPlace::At(at) => {
@@ -657,6 +655,7 @@ fn value_row(ui: &mut egui::Ui, scenario: &Scenario, place: RowPlace, edit: &mut
         if writing {
             let sound = matches!(looked, Some(Ok(_)));
             let why_not = match (&row, &looked) {
+                _ if facts.outdated && !sound => "The model has just changed: looking at what this does in it".to_string(),
                 (Err(why), _) | (_, Some(Err(why))) => why.clone(),
                 _ => String::new(),
             };
@@ -680,6 +679,7 @@ fn value_row(ui: &mut egui::Ui, scenario: &Scenario, place: RowPlace, edit: &mut
             // What is missing in a row only begun is said by Save.
             None => {
                 if let Err(why) = &row
+                    && !facts.outdated
                     && !matches!(edit.which(facts), Err(Unclear::Both(_)))
                     && !edit.objects.trim().is_empty()
                     && edit.what.is_some()

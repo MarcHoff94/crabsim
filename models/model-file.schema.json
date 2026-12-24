@@ -24,6 +24,10 @@
       "description": "What the model is, as a whole.",
       "type": "string"
     },
+    "layout": {
+      "description": "The layout the model stands in, a file of its own in `layouts/` (ADR 0046): it changes no result.",
+      "$ref": "#/$defs/LayoutUseFile"
+    },
     "enums": {
       "description": "The user's own enums (ADR 0044), each with its words: `{\"Colour\": [\"red\", \"blue\"]}`. Its name is then a type, as an MU attribute's `type`. A library's enum is named `conveyors/Colour`.",
       "type": "object",
@@ -106,6 +110,72 @@
     "instances"
   ],
   "$defs": {
+    "LayoutUseFile": {
+      "description": "The layout a model stands in, and where the layout lies in the model.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The layout's name: its file is `layouts/<name>.json` in the models folder.",
+          "type": "string",
+          "pattern": "^[^\\s/\\\\:*?\"<>|\\x00-\\x1f]([^/\\\\:*?\"<>|\\x00-\\x1f]*[^\\s./\\\\:*?\"<>|\\x00-\\x1f])?$"
+        },
+        "position": {
+          "description": "Where the layout's zero lies in the model, in metres. The model's zero if left out.",
+          "$ref": "#/$defs/PointFile"
+        },
+        "rotation_degrees": {
+          "description": "How far the layout is turned about its zero, counter-clockwise. 0 if left out.",
+          "$ref": "#/$defs/Degrees"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PointFile": {
+      "description": "A point seen from above, in metres.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/AnyMetres"
+        },
+        "y": {
+          "$ref": "#/$defs/AnyMetres"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "AnyMetres": {
+      "description": "A distance, which may be below 0, written as any length.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
+        }
+      ]
+    },
+    "Degrees": {
+      "description": "An angle: a number of degrees, or text with its unit, ° or deg, such as \"90°\". Saved as a number of degrees.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(°|deg)?\\s*$"
+        }
+      ]
+    },
     "EnumFile": {
       "description": "An enum's words, at least one, each once, with no spaces at either end.",
       "type": "array",
@@ -1029,19 +1099,6 @@
       "type": "string",
       "pattern": "^\\s*\\+?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
     },
-    "Degrees": {
-      "description": "An angle: a number of degrees, or text with its unit, ° or deg, such as \"90°\". Saved as a number of degrees.",
-      "anyOf": [
-        {
-          "type": "number",
-          "format": "double"
-        },
-        {
-          "type": "string",
-          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(°|deg)?\\s*$"
-        }
-      ]
-    },
     "StateNotesFile": {
       "description": "A note per state, each left out if there is nothing to say.",
       "type": "object",
@@ -1457,19 +1514,6 @@
       "additionalProperties": false,
       "required": [
         "length"
-      ]
-    },
-    "AnyMetres": {
-      "description": "A distance, which may be below 0, written as any length.",
-      "anyOf": [
-        {
-          "type": "number",
-          "format": "double"
-        },
-        {
-          "type": "string",
-          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
-        }
       ]
     },
     "ArcSegmentFile": {

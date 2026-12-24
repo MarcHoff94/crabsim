@@ -6,9 +6,16 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(crate) const TOP_LEVEL: [&str; 14] = ["$schema", "format_version", "description", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
+pub(crate) const TOP_LEVEL: [&str; 15] = ["$schema", "format_version", "description", "layout", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
 pub(crate) const LIBRARY_TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
+/// A layout file's fields (ADR 0046).
+pub(crate) const LAYOUT_TOP_LEVEL: [&str; 4] = ["$schema", "layout_version", "description", "drawings"];
+pub(crate) const DRAWING: [&str; 8] = ["file", "unit", "scale", "base_point", "position", "rotation_degrees", "strength", "layers_off"];
+/// The layout a model stands in.
+pub(crate) const LAYOUT_USE: [&str; 3] = ["name", "position", "rotation_degrees"];
+/// A point seen from above.
+pub(crate) const POINT: [&str; 2] = ["x", "y"];
 pub(crate) const MOVE: [&str; 2] = ["from", "to"];
 pub(crate) const HOOKS: [&str; 4] = ["before_init", "after_init", "before_reset", "after_reset"];
 pub(crate) const LIFECYCLE_HOOK: [&str; 1] = ["code"];
@@ -132,6 +139,12 @@ pub fn fixed_library_form(mut file: Value) -> String {
     text(&file)
 }
 
+/// The same for a layout file.
+pub fn fixed_layout_form(mut file: Value) -> String {
+    layout(&mut file);
+    text(&file)
+}
+
 /// What saving a model gives when only its folders changed: `saved`, the text of its last save,
 /// with `folders` in place of its own: those a save keeps, sorted and each once, without the ones
 /// that classes' paths name. Writing a large model whole takes tens of milliseconds. `saved` must
@@ -195,6 +208,7 @@ fn leaf(value: &mut Value, known: &[&str]) {
 
 fn model(file: &mut Value) {
     within(file, &TOP_LEVEL, |key, value| match key {
+        "layout" => placed(value, &LAYOUT_USE),
         "classes" => each(value, class),
         "instances" => each(value, instance),
         "connections" => each(value, |connection| leaf(connection, &CONNECTION)),
@@ -214,6 +228,23 @@ fn library(file: &mut Value) {
         "classes" => each(value, class),
         "moves" => each(value, |step| leaf(step, &MOVE)),
         _ => {}
+    });
+}
+
+fn layout(file: &mut Value) {
+    within(file, &LAYOUT_TOP_LEVEL, |key, value| {
+        if key == "drawings" {
+            each(value, |drawing| placed(drawing, &DRAWING));
+        }
+    });
+}
+
+/// What lies somewhere, its points in it.
+fn placed(value: &mut Value, known: &[&str]) {
+    within(value, known, |key, value| {
+        if matches!(key, "position" | "base_point") {
+            leaf(value, &POINT);
+        }
     });
 }
 

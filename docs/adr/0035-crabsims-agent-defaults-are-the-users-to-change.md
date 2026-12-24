@@ -27,3 +27,11 @@ We decided it with the owner on 2026-12-09, in the design round on crabsim's pro
 - Constraints crabsim can't judge yet, such as no curves, go into a request's restatement, agreed by the user and kept in the model file, until issue 238 makes them lines. That raises issue 238's priority.
 - Profiles are crabsim's form of #28's in-app agents (story 85), on hosted agents rather than crabsim's own LLM client.
 - Only Claude's adapter can be told its built-in tools today; profiles for other agents control their MCP tools only.
+
+## Amended on 2026-12-24, in the design round on layouts (ADR 0046)
+
+The user adds other MCP servers for agents on a page in Settings, rather than only by writing a profile by hand: a server's name and command, which of its tools agents get, and a switch. It started from servers that read layout files, and works for any. Specified in [spec issue 417](https://github.com/MarcHoff94/crabsim/issues/417).
+
+- **Only the user adds, changes or switches on a server,** never an agent, since it is a program running on the user's PC.
+- **Kept in crabsim's home,** for every models folder, so a password or key in its settings never lies in a folder that is shared.
+- **Off until switched on.** A profile that names its own servers works as before.

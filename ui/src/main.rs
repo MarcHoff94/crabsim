@@ -55,7 +55,7 @@ use pick_field::{name_and_type, part_field, pick_field, type_tag, PickField};
 use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
-use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, Refused, Section, Unapplied};
+use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, ReadValues, Refused, Section, Unapplied};
 use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
 use crabsim_ui::status::{line_parts, Question, RequestLine, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
@@ -66,7 +66,7 @@ use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
 use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, Offer, RequestChoices};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
-use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, ValueFrom, Workspace};
+use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -365,6 +365,8 @@ fn main() {
                         },
                         ..default()
                     }),
+                    // `close_windows` closes them, the main one once every change is saved.
+                    close_when_requested: false,
                     // crabsim ends with its main window, the chat's own window with it.
                     exit_condition: ExitCondition::OnPrimaryClosed,
                     ..default()
@@ -406,6 +408,15 @@ fn main() {
             confirm_take: None,
             moving: None,
             confirm_move: None,
+            unsaved_moves: Vec::new(),
+            unsaved_adds: Vec::new(),
+            unsaved_counted: 0,
+            reads_counted: 0,
+            windows_read: 0,
+            save_refused: false,
+            released: std::collections::VecDeque::new(),
+            closing: false,
+            to_group: false,
             keep_changes: false,
             confirm_reset: None,
             results_sort: SortBy::Model,
@@ -439,6 +450,7 @@ fn main() {
             several_names: Vec::new(),
             several_unapplied: Unapplied::default(),
             validation: None,
+            validate_again: false,
             window_bar: WindowBar::default(),
             code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
             paths: Paths::default(),
@@ -507,6 +519,8 @@ fn main() {
                 .chain(),
         )
         .add_systems(Update, chat_window)
+        // After what reads that a window is closing, in the same frame.
+        .add_systems(Last, close_windows.before(ExitSystems))
         .add_systems(Update, give_windows_the_icon)
         .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
@@ -930,61 +944,14 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
         (StatusAction::Answer { request, .. }, Some((Ok(status), _))) => status.request(request).is_some_and(|request| !request.drafts.is_empty()),
         _ => false,
     };
-    let done = match &action {
-        StatusAction::Answer { request, answer, comment, with } => ui.workspace.answer_with(request, answer, comment.as_deref(), with).map(|()| match *answer {
-            "accept" if agrees => format!("Accepted {request}: its lines are agreed, and only you change them now"),
-            "accept" => format!("Accepted {request}"),
-            "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
-            _ => format!("Declined {request}: it stays, set aside, with your reason"),
-        }),
-        StatusAction::Run(names) => {
-            run_scenarios(ui, names);
-            return;
-        }
-        StatusAction::RunMore { scenario, runs } => match ui.workspace.set_scenario_runs(scenario, *runs, take_over) {
-            Ok(()) => {
-                run_scenarios(ui, std::slice::from_ref(scenario));
-                return;
-            }
-            Err(refusal) => Err(refusal),
-        },
-        StatusAction::AddScenario(edit) => ui.workspace.add_scenario(edit, take_over).map(|()| format!("Added the scenario \"{}\": it runs the model as it is until you add a changed value", edit.name.trim())),
-        StatusAction::ChangeScenario { name, edit } => ui.workspace.change_scenario(name, edit, take_over).map(|()| format!("Changed the scenario \"{}\"", edit.name.trim())),
-        StatusAction::RemoveScenario(name) => ui.workspace.remove_scenario(name, take_over).map(|()| format!("Removed the scenario \"{name}\"")),
-        StatusAction::SetRows { scenario, rows, .. } => ui.workspace.set_scenario_rows(scenario, rows, take_over).map(|()| format!("Changed what is different from the model in \"{scenario}\"")),
-        StatusAction::ChangeDraft { request, id, was, text } => match ui.workspace.change_draft(request, id, was, text) {
-            Ok(()) => Ok(format!("Changed `{id}` of {request}: its agent is told")),
-            Err(DraftRefusal::Revised(now)) => {
-                ui.status_tab.revised(request, id, now);
-                ui.status_tab.say(format!("The agent revised `{id}` since you began: its new text is above the field"));
-                read_status_again(ui);
-                return;
-            }
-            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
-        },
-        StatusAction::RemoveDraft { request, id, was } => match ui.workspace.remove_draft(request, id, was) {
-            Ok(()) => Ok(format!("Took `{id}` out of {request}: its agent is told")),
-            Err(DraftRefusal::Revised(_)) => Err(Refusal::Invalid(format!("The agent revised `{id}` since the window read it: look at it again before you take it out"))),
-            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
-        },
-        StatusAction::RemoveScenarioDraft { request, name } => match ui.workspace.remove_scenario_draft(request, name) {
-            Ok(()) => Ok(format!("Took the scenario \"{name}\" out of {request}: its agent is told")),
-            Err(DraftRefusal::Revised(_)) => Err(Refusal::Invalid(format!("The agent revised {request} since the window read it: look at it again first"))),
-            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
-        },
-        StatusAction::AddLine(line) => ui.workspace.add_line(line, take_over).map(|()| "Added your expectation: it is agreed".to_string()),
-        StatusAction::ChangeLine { id, edit } => ui.workspace.change_line(id, edit, take_over).map(|()| format!("Changed the expectation `{id}`")),
-        StatusAction::RemoveLine(id) => ui.workspace.remove_line(id, take_over).map(|()| format!("Removed your expectation `{id}`")),
-        StatusAction::RemoveRequests(ids) => ui.workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
+    match &action {
+        StatusAction::Run(names) => return run_scenarios(ui, names),
         StatusAction::ShowProblems => {
-            ui.validation = Some(ui.workspace.validate());
+            validate(ui);
             ui.main_wanted = true;
             return;
         }
-        StatusAction::OpenRun(run) => {
-            open_run(ui, run);
-            return;
-        }
+        StatusAction::OpenRun(run) => return open_run(ui, run),
         StatusAction::Select(name) => {
             if let Some(id) = ui.view.objects().iter().find(|object| &object.name == name).map(|object| object.id) {
                 ui.view.select(Some(id));
@@ -1004,15 +971,68 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             ui.status_tab.mixes.insert(id.clone(), found);
             return;
         }
+        _ => {}
+    }
+    let made = action.clone();
+    save_change(ui, "The change in What the model must do", take_over, move |workspace| status_change(workspace, &made, agrees, take_over), move |ui, done| status_changed(ui, action, take_over, done));
+}
+
+/// Makes a change the user asked for in the Status window, giving the note it leaves there.
+fn status_change(workspace: &mut Workspace, action: &StatusAction, agrees: bool, take_over: bool) -> Result<String, DraftRefusal> {
+    let done = match action {
+        StatusAction::Answer { request, answer, comment, with } => workspace.answer_with(request, answer, comment.as_deref(), with).map(|()| match *answer {
+            "accept" if agrees => format!("Accepted {request}: its lines are agreed, and only you change them now"),
+            "accept" => format!("Accepted {request}"),
+            "ask_for_changes" => format!("Asked for changes to {request}: its agent works them in, and it waits for you again"),
+            _ => format!("Declined {request}: it stays, set aside, with your reason"),
+        }),
+        StatusAction::RunMore { scenario, runs } => workspace.set_scenario_runs(scenario, *runs, take_over).map(|()| String::new()),
+        StatusAction::AddScenario(edit) => workspace.add_scenario(edit, take_over).map(|()| format!("Added the scenario \"{}\": it runs the model as it is until you add a changed value", edit.name.trim())),
+        StatusAction::ChangeScenario { name, edit } => workspace.change_scenario(name, edit, take_over).map(|()| format!("Changed the scenario \"{}\"", edit.name.trim())),
+        StatusAction::RemoveScenario(name) => workspace.remove_scenario(name, take_over).map(|()| format!("Removed the scenario \"{name}\"")),
+        StatusAction::SetRows { scenario, rows, .. } => workspace.set_scenario_rows(scenario, rows, take_over).map(|()| format!("Changed what is different from the model in \"{scenario}\"")),
+        StatusAction::ChangeDraft { request, id, was, text } => return workspace.change_draft(request, id, was, text).map(|()| format!("Changed `{id}` of {request}: its agent is told")),
+        StatusAction::RemoveDraft { request, id, was } => match workspace.remove_draft(request, id, was) {
+            Ok(()) => Ok(format!("Took `{id}` out of {request}: its agent is told")),
+            Err(DraftRefusal::Revised(_)) => Err(Refusal::Invalid(format!("The agent revised `{id}` since the window read it: look at it again before you take it out"))),
+            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
+        },
+        StatusAction::RemoveScenarioDraft { request, name } => match workspace.remove_scenario_draft(request, name) {
+            Ok(()) => Ok(format!("Took the scenario \"{name}\" out of {request}: its agent is told")),
+            Err(DraftRefusal::Revised(_)) => Err(Refusal::Invalid(format!("The agent revised {request} since the window read it: look at it again first"))),
+            Err(DraftRefusal::Refused(refusal)) => Err(refusal),
+        },
+        StatusAction::AddLine(line) => workspace.add_line(line, take_over).map(|()| "Added your expectation: it is agreed".to_string()),
+        StatusAction::ChangeLine { id, edit } => workspace.change_line(id, edit, take_over).map(|()| format!("Changed the expectation `{id}`")),
+        StatusAction::RemoveLine(id) => workspace.remove_line(id, take_over).map(|()| format!("Removed your expectation `{id}`")),
+        StatusAction::RemoveRequests(ids) => workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
+        StatusAction::Run(_) | StatusAction::ShowProblems | StatusAction::OpenRun(_) | StatusAction::Select(_) | StatusAction::Syntax | StatusAction::CheckMix { .. } => unreachable!("changes nothing in the model"),
     };
+    done.map_err(DraftRefusal::Refused)
+}
+
+/// What follows a change made in the Status window, saved or refused.
+fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Result<String, DraftRefusal>) {
     match done {
         Ok(note) => {
+            ui.history = None;
+            if let StatusAction::RunMore { scenario, .. } = &action {
+                return run_scenarios(ui, std::slice::from_ref(scenario));
+            }
+            if matches!(action, StatusAction::Answer { .. } | StatusAction::ChangeDraft { .. } | StatusAction::RemoveDraft { .. } | StatusAction::RemoveScenarioDraft { .. }) {
+                ui.workspace.tell_the_chat();
+            }
             ui.status_tab.done(&action);
             ui.status_tab.say(note);
-            ui.history = None;
+        }
+        Err(DraftRefusal::Revised(now)) => {
+            if let StatusAction::ChangeDraft { request, id, .. } = &action {
+                ui.status_tab.revised(request, id, now);
+                ui.status_tab.say(format!("The agent revised `{id}` since you began: its new text is above the field"));
+            }
         }
         // An agent holds the model: as everywhere else, the user may change it anyway.
-        Err(Refusal::NotEditor(_)) if action.takes_over() && !take_over => {
+        Err(DraftRefusal::Refused(Refusal::NotEditor(_))) if action.takes_over() && !take_over => {
             ui.editors = Some(ui.workspace.editors());
             let holding = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.agent_holding(path).cloned());
             let agent = match holding {
@@ -1026,7 +1046,13 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
                 take_over: true,
             });
         }
-        Err(refusal) => ui.status_tab.say(refused_text(&refusal)),
+        Err(DraftRefusal::Refused(refusal)) => {
+            // Said on the canvas too when the tab that says it isn't in sight.
+            if !ui.bottom.showing(DockTab::MustDo) {
+                ui.build_error = Some(refused_text(&refusal));
+            }
+            ui.status_tab.say(refused_text(&refusal));
+        }
     }
     read_status_again(ui);
 }
@@ -1034,6 +1060,17 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
 /// Runs these scenarios in the background: their blocks say so at once, and what came of it is
 /// taken some frames later (`status_came`).
 fn run_scenarios(ui: &mut Ui, names: &[String]) {
+    if ui.workspace.saving() {
+        let names = names.to_vec();
+        after_saving(ui, move |ui| {
+            if ui.save_refused {
+                ui.status_tab.say("Nothing was run, since a change asked for before it wasn't made".to_string());
+            } else {
+                run_scenarios(ui, &names);
+            }
+        });
+        return;
+    }
     ui.status_tab.starting.extend(names.iter().cloned());
     ui.workspace.ask_to_run(names);
     ui.history = None;
@@ -1045,6 +1082,17 @@ fn status_came(ui: &mut Ui, wall: Duration) {
     for came in ui.workspace.came() {
         let status = match came {
             Came::Status(status) => status,
+            Came::Validated(found) => {
+                // Closed meanwhile, the window stays closed.
+                if ui.validation.is_some() {
+                    ui.validation = Some(Validation::Found(found));
+                }
+                continue;
+            }
+            Came::Read(read) => {
+                (read.downcast::<Then>().expect("everything the window reads is answered by a `Then`").0)(ui);
+                continue;
+            }
             Came::Ran(Ok((given, status))) => {
                 ui.status_tab.run_given(&given, Some(&status));
                 Ok(status)
@@ -1060,6 +1108,37 @@ fn status_came(ui: &mut Ui, wall: Duration) {
         }
         ui.status = Some((status, wall));
     }
+}
+
+/// What the Validate window shows.
+enum Validation {
+    /// The model is being checked for the first time since the window opened.
+    Checking,
+    Found(Result<Vec<Issue>, String>),
+}
+
+/// Opens the Validate window, or has it look again, what it found before staying until then.
+fn validate(ui: &mut Ui) {
+    ui.validate_again = false;
+    ui.validation.get_or_insert(Validation::Checking);
+    ui.workspace.ask_validation();
+}
+
+/// Works out what the rows of the scenarios are read with, away from the drawing thread, once for
+/// each version of the model.
+fn work_out_facts(ui: &mut Ui) {
+    let Some(of) = ui.workspace.file_hash().map(str::to_string) else { return };
+    if ui.status_tab.facts.is_of(Some(&of)) || ui.status_tab.facts_asked.as_ref() == Some(&of) {
+        return;
+    }
+    ui.status_tab.facts_asked = Some(of.clone());
+    let read = of.clone();
+    let work = move |workspace: &Workspace| crabsim_ui::scenarios::Facts::worked_out(workspace.latest(), Some(&read));
+    read_behind(ui, work, move |ui, facts| {
+        if ui.status_tab.facts_asked.take_if(|asked| *asked == of).is_some() {
+            ui.status_tab.facts = facts;
+        }
+    });
 }
 
 /// The status is read again, what was read staying on screen meanwhile, so the tab keeps where it
@@ -1137,7 +1216,26 @@ struct Ui {
     moving: Option<Moving>,
     /// A move refused because an agent holds the file or it changed outside crabsim, waiting for
     /// the user to make it anyway or put the object back, with why it was refused.
-    confirm_move: Option<(Moving, Refusal)>,
+    confirm_move: Option<(Moved, Refusal)>,
+    /// The moves not saved yet, oldest first, drawn where they were let go meanwhile.
+    unsaved_moves: Vec<(u64, Moved)>,
+    /// The objects placed and not saved yet, by their class, drawn as outlines meanwhile.
+    unsaved_adds: Vec<(u64, String, Point)>,
+    /// How many of either there have been, which numbers them.
+    unsaved_counted: u64,
+    /// How many readings away from the drawing thread there have been, which numbers them.
+    reads_counted: u64,
+    /// The last of them for the object windows, whose answer alone counts.
+    windows_read: u64,
+    /// Whether a change was refused since everything was last saved: a run asked for after it
+    /// doesn't start then.
+    save_refused: bool,
+    /// What was asked of the session while a change was being saved, for the next frames.
+    released: std::collections::VecDeque<Request>,
+    /// The main window closes once every change is saved.
+    closing: bool,
+    /// The lines waiting are one step of undo, whose group begins with the first of them.
+    to_group: bool,
     /// Whether Reset saves the values changed during the run to the model file. Off by default,
     /// and not remembered between windows.
     keep_changes: bool,
@@ -1170,7 +1268,7 @@ struct Ui {
     duplicating: Option<(String, String)>,
     /// The class selected in the Libraries panel, whose values the inspector shows instead of an
     /// object's, and those values as read.
-    class_selected: Option<(String, Result<Vec<AttributeView>, String>)>,
+    class_selected: Option<String>,
     /// The class or folder being dragged from the Libraries panel.
     dragging: Option<Dragged>,
     /// What is folded in the Libraries panel, and the newest installed versions it shows.
@@ -1210,7 +1308,9 @@ struct Ui {
     /// What was typed for them and not applied, held while their values are read again.
     several_unapplied: Unapplied,
     /// What Validate found in the open model, shown until closed.
-    validation: Option<Result<Vec<Issue>, String>>,
+    validation: Option<Validation>,
+    /// The Validate window looks again once every change is saved.
+    validate_again: bool,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
@@ -1580,8 +1680,12 @@ struct Dragged {
 /// A class's own window, where its values change, as an object window is for an instance.
 struct ClassWindow {
     class: String,
-    /// Its values, read again when `None`, as after the model changed.
+    /// Its values as last read, none until they are.
     values: Option<Result<Vec<AttributeView>, String>>,
+    /// They are to be read, as when it opens and after the model changed.
+    to_read: bool,
+    /// The number of the last reading asked for, whose answer alone counts.
+    read: u64,
     forms: HashMap<String, Form>,
     /// The field to give the keyboard once it is drawn, as when opened at a value.
     focus: Option<String>,
@@ -1596,7 +1700,7 @@ struct ClassWindow {
 
 impl ClassWindow {
     fn new(class: String, focus: Option<String>) -> ClassWindow {
-        ClassWindow { class, values: None, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
+        ClassWindow { class, values: None, to_read: true, read: 0, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
     }
 }
 
@@ -1632,6 +1736,129 @@ impl Moving {
     }
 }
 
+
+/// Where objects were let go, by name, and where each was drawn before.
+#[derive(Clone)]
+struct Moved {
+    /// The object gripped, which names the move.
+    name: String,
+    moves: Vec<(String, crabsim::Position)>,
+    back: Vec<(String, Point)>,
+}
+
+/// How a change is made: as any, or as the user confirmed one that was refused.
+#[derive(Clone, Copy, Default)]
+struct How {
+    /// Past an agent's claim.
+    take_over: bool,
+    /// Adopting the file as it is first, since it changed outside crabsim.
+    adopt: bool,
+    /// Before the changes that still wait, having been asked for before them.
+    first: bool,
+}
+
+impl How {
+    /// As the user confirmed what was refused for `refusal`.
+    fn anyway(refusal: &Refusal) -> How {
+        let adopt = matches!(refusal, Refusal::ChangedOutside(_));
+        How { take_over: !adopt, adopt, first: true }
+    }
+}
+
+/// What the window does with what came of a change, once it is saved or refused.
+struct Then(Box<dyn FnOnce(&mut Ui) + Send>);
+
+/// Makes a change to the open model away from the drawing thread (`Workspace::save_behind`), and
+/// does `then` with what came of it some frames later. `what` names it if saving it breaks off.
+fn save_change<T: Send + 'static, E: Send + 'static>(
+    ui: &mut Ui,
+    what: &str,
+    first: bool,
+    work: impl FnOnce(&mut Workspace) -> Result<T, E> + Send + 'static,
+    then: impl FnOnce(&mut Ui, Result<T, E>) + Send + 'static,
+) {
+    let work = move |workspace: &mut Workspace| -> crabsim_ui::saving::Answer {
+        let came = work(workspace);
+        Box::new(Then(Box::new(move |ui: &mut Ui| {
+            // One confirmed and made is no refusal any more.
+            ui.save_refused = came.is_err() || ui.save_refused && !first;
+            then(ui, came);
+        })))
+    };
+    if first {
+        ui.workspace.save_first(what, work);
+    } else {
+        ui.workspace.save_behind(what, work);
+    }
+}
+
+/// Reads something of the open model by `work` away from the drawing thread
+/// (`Workspace::read_behind`), and does `then` with it some frames later.
+fn read_behind<T: Send + 'static>(ui: &mut Ui, work: impl FnOnce(&Workspace) -> T + Send + 'static, then: impl FnOnce(&mut Ui, T) + Send + 'static) {
+    ui.workspace.read_behind(move |workspace| {
+        let read = work(workspace);
+        Box::new(Then(Box::new(move |ui: &mut Ui| then(ui, read))))
+    });
+}
+
+/// Does `then` once every change asked for until now is saved or refused.
+fn after_saving(ui: &mut Ui, then: impl FnOnce(&mut Ui) + Send + 'static) {
+    ui.workspace.after_saving(Box::new(Then(Box::new(then))));
+}
+
+/// Takes in one change that is saved or refused by now, if any. Whether there was one.
+fn take_saved(ui: &mut Ui) -> bool {
+    let Some(saved) = ui.workspace.saved() else { return false };
+    match saved.map(|answer| answer.downcast::<Then>()) {
+        Ok(Ok(then)) => (then.0)(ui),
+        Ok(Err(_)) => unreachable!("every change the window makes is answered by a `Then`"),
+        Err(what) => {
+            ui.save_refused = true;
+            ui.chat.answering = None;
+            ui.unsaved_moves.clear();
+            ui.unsaved_adds.clear();
+            ui.rebuild_scene = true;
+            ui.build_error = Some(format!("{what} broke off, by an error in crabsim: look whether it happened, and make it again if it didn't"));
+        }
+    }
+    // It says so in the window, which closing would take away.
+    ui.closing &= !ui.save_refused;
+    if !ui.workspace.saving() {
+        ui.save_refused = false;
+    }
+    true
+}
+
+/// Whether the user is asked about a change that was refused, the ones after it waiting.
+fn asked_about_a_change(ui: &Ui) -> bool {
+    ui.confirm_move.is_some() || ui.confirm_building.is_some() || matches!(ui.confirm_reset, Some(ResetAsk::Keep(..)))
+}
+
+/// Closes a window the user closes: the chat's own at once, and the main one, with which crabsim
+/// ends, once every change is saved. One refused, or that needs an answer, keeps it open, since
+/// closing it would lose the change unsaid.
+fn close_windows(mut commands: Commands, mut ui: ResMut<Ui>, mut requests: MessageReader<WindowCloseRequested>, primary: Query<Entity, With<PrimaryWindow>>) {
+    for request in requests.read() {
+        if primary.contains(request.window) {
+            ui.closing = true;
+        } else if let Ok(mut window) = commands.get_entity(request.window) {
+            window.try_despawn();
+        }
+    }
+    if !ui.closing {
+        return;
+    }
+    if asked_about_a_change(&ui) {
+        ui.closing = false;
+    } else if ui.confirm_line.is_some() || ui.confirm_macro.is_some() {
+        // The rest of a macro waits for an answer, as before it was closed.
+        ui.closing = false;
+    } else if !ui.workspace.saving() && ui.pending_lines.is_empty() {
+        for window in &primary {
+            commands.entity(window).despawn();
+        }
+    }
+}
 
 /// How often the Status window reads the status again while it is open, quicker while a check
 /// runs.
@@ -1742,6 +1969,11 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
             *watching = files;
         }
     }
+    // A drag holds what it started on by its place in the model drawn, so what was saved
+    // meanwhile waits until it is let go.
+    if ui.moving.is_none() && ui.connecting.is_none() && ui.boxing.is_none() && take_saved(ui) {
+        ui.view.commanded(wall);
+    }
     let change = ui.workspace.check();
     let changed = change.is_some();
     match change {
@@ -1774,9 +2006,16 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         }
         None => {}
     }
+    // The next change is made on the model as this one left it.
+    if !asked_about_a_change(ui) {
+        ui.workspace.save_next();
+    }
     // The Validate window follows the file while it is open.
     if changed && ui.validation.is_some() {
-        ui.validation = Some(ui.workspace.validate());
+        ui.validate_again = true;
+    }
+    if ui.validate_again && !ui.workspace.saving() {
+        validate(ui);
     }
 }
 
@@ -2055,7 +2294,7 @@ fn canvas_input(
                 ui.build_error = Some(format!("Connecting {} to {} didn't happen: every side of {full} has a connection already", names(from), names(to)));
             } else {
                 let building = Building::Connect { from: names(from), to: names(to), from_side: from_side.flatten(), to_side: to_side.flatten() };
-                build(ui, building, false);
+                build(ui, building);
             }
         }
     }
@@ -2065,7 +2304,7 @@ fn canvas_input(
     {
         ui.press = None;
         ui.view.commanded(ui.clock.elapsed());
-        save_move(ui, &scene, &mut transforms, moving, false);
+        save_move(ui, &moving);
     }
     if buttons.just_released(MouseButton::Left)
         && let Some((at, travelled)) = ui.press.take()
@@ -2134,37 +2373,71 @@ fn place_object(scene: &Scene, transforms: &mut Query<&mut Transform>, id: u32, 
     }
 }
 
-/// Saves where the user dragged the object to the model file, which the window then picks up
-/// and rebuilds the model from. While an agent holds the file, or when it changed outside
-/// crabsim, it asks whether to move it anyway, and any other refusal puts the object back and
-/// says why.
-fn save_move(ui: &mut Ui, scene: &Scene, transforms: &mut Query<&mut Transform>, moving: Moving, take_over: bool) {
-    match moved(ui, moving.clone(), take_over) {
-        Ok(()) => {}
-        Err(refusal @ (Refusal::NotEditor(_) | Refusal::ChangedOutside(_))) => ui.confirm_move = Some((moving, refusal)),
-        Err(refusal) => {
-            for (id, from) in moving.all() {
-                ui.view.move_object(id, from);
-                place_object(scene, transforms, id, from);
-            }
-            let name = &ui.view.objects()[moving.id as usize].name;
-            ui.view.show_error(format!("{name} wasn't moved: {refusal}"));
+/// Saves where the user dragged the objects to the model file. The view draws them there already.
+/// While an agent holds the file, or when it changed outside crabsim, it asks whether to move
+/// them anyway, and any other refusal puts them back and says why.
+fn save_move(ui: &mut Ui, moving: &Moving) {
+    let (moves, back) = moving
+        .all()
+        .into_iter()
+        .map(|(id, from)| {
+            let object = &ui.view.objects()[id as usize];
+            let z = ui.workspace.description().position(id).map_or(0.0, |position| position.z);
+            ((object.name.clone(), crabsim::Position { x: object.centre.x, y: object.centre.y, z }), (object.name.clone(), from))
+        })
+        .unzip();
+    let name = ui.view.objects()[moving.id as usize].name.clone();
+    make_move(ui, Moved { name, moves, back }, How::default());
+}
+
+fn make_move(ui: &mut Ui, moved: Moved, how: How) {
+    ui.unsaved_counted += 1;
+    let number = ui.unsaved_counted;
+    ui.unsaved_moves.push((number, moved.clone()));
+    let moves = moved.moves.clone();
+    let work = move |workspace: &mut Workspace| {
+        if how.adopt {
+            workspace.adopt().map_err(Refusal::Invalid)?;
         }
+        workspace.move_instances(&moves, how.take_over)
+    };
+    save_change(ui, &format!("Moving {}", moved.name), how.first, work, move |ui, done| {
+        ui.unsaved_moves.retain(|(unsaved, _)| *unsaved != number);
+        match done {
+            Ok(()) => {}
+            // Drawn where they were let go while it asks.
+            Err(refusal @ (Refusal::NotEditor(_) | Refusal::ChangedOutside(_))) => ui.confirm_move = Some((moved, refusal)),
+            Err(refusal) => {
+                put_back(ui, &moved);
+                ui.build_error = Some(format!("{} wasn't moved: {refusal}", moved.name));
+            }
+        }
+    });
+}
+
+/// Draws objects whose move came to nothing where they were before, but for those moved again
+/// since.
+fn put_back(ui: &mut Ui, moved: &Moved) {
+    draw_at(ui, moved.back.iter().map(|(name, from)| (name.as_str(), *from)).collect());
+    draw_unsaved_moves(ui);
+    // Nothing else says so to the objects' entities.
+    ui.rebuild_scene = true;
+}
+
+/// Draws the objects moved and not saved yet where they were let go, in a view made of the file.
+fn draw_unsaved_moves(ui: &mut Ui) {
+    let asked = ui.confirm_move.iter().map(|(moved, _)| moved.clone());
+    let unsaved: Vec<Moved> = asked.chain(ui.unsaved_moves.iter().map(|(_, moved)| moved.clone())).collect();
+    for moved in &unsaved {
+        draw_at(ui, moved.moves.iter().map(|(name, to)| (name.as_str(), Point { x: to.x, y: to.y })).collect());
     }
 }
 
-/// Saves the dragged object where the view now draws it.
-fn moved(ui: &mut Ui, moving: Moving, take_over: bool) -> Result<(), Refusal> {
-    let moves: Vec<(String, crabsim::Position)> = moving
-        .all()
-        .into_iter()
-        .map(|(id, _)| {
-            let object = &ui.view.objects()[id as usize];
-            let z = ui.workspace.description().position(id).map_or(0.0, |position| position.z);
-            (object.name.clone(), crabsim::Position { x: object.centre.x, y: object.centre.y, z })
-        })
-        .collect();
-    ui.workspace.move_instances(&moves, take_over)
+fn draw_at(ui: &mut Ui, places: HashMap<&str, Point>) {
+    let found: Vec<(u32, Point)> = ui.view.objects().iter().filter_map(|object| Some((object.id, *places.get(object.name.as_str())?))).collect();
+    for (id, centre) in found {
+        ui.view.move_object(id, centre);
+    }
 }
 
 /// Points the Bevy camera so that the view camera's centre sits in the middle of the canvas. The
@@ -2520,8 +2793,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // The next line of a macro that holds window commands.
     let key_request = match key_request {
         Some(request) => Some(request),
-        None if ui.confirm_line.is_none() && ui.confirm_macro.is_none() => match ui.pending_lines.pop_front() {
-            Some(line) => run_line(ui, &session, &line, wall),
+        // Each is read on the model as the one before left it.
+        None if ui.confirm_line.is_none() && ui.confirm_macro.is_none() && !ui.workspace.saving() => match ui.pending_lines.pop_front() {
+            Some(line) => {
+                if std::mem::take(&mut ui.to_group) && !ui.grouping {
+                    ui.workspace.begin_group();
+                    ui.grouping = true;
+                }
+                run_line(ui, &session, &line, wall)
+            }
             None => {
                 // The macro's last line has gone: what follows is its own step of undo again.
                 if std::mem::take(&mut ui.grouping) {
@@ -2533,7 +2813,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         None => None,
     };
     // The open model's history, for the History panel, read again after anything that may change it.
-    if ui.left.open == Some(Place::History) && ui.history.is_none() && ui.workspace.opened().is_some() {
+    // A change being saved holds the locks these reads would wait for, and changes what they say.
+    let being_saved = ui.workspace.being_saved();
+    if ui.left.open == Some(Place::History) && ui.history.is_none() && ui.workspace.opened().is_some() && !being_saved {
         ui.history = Some(ui.workspace.history());
     }
     // The runs, for the Runs tab, and the run or experiment it shows, read again every few seconds
@@ -2610,7 +2892,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // changes and when a tab opens. A claim also ends without the file changing, when its agent's
     // process ends or it times out, which only reading finds out. So while a claim is shown it's
     // read again every few seconds, on frames drawn anyway: an idle window isn't woken for it.
-    if ui.workspace.has_folder() {
+    if ui.workspace.has_folder() && !being_saved {
         let stamp = ui.workspace.editing_file().and_then(|file| stamp_of(&file));
         let claims_shown = matches!(&ui.editors, Some(Ok(editors)) if editors.files.iter().any(|file| file.claim.is_some()));
         let stale = claims_shown && wall.saturating_sub(ui.editors_read) >= CLAIMS_READ_AGAIN;
@@ -2745,18 +3027,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.several_again = false;
         ui.several = (several.clone(), shared);
     }
-    // The class window's values and fields, read again whenever the model changed.
-    if let Some(window) = ui.class_window.as_mut().filter(|window| window.values.is_none()) {
-        let values = ui.workspace.class_attributes(&window.class);
-        if let Ok(values) = &values {
-            let states = crabsim_model::State::of(ui.workspace.built_in_of(&window.class).unwrap_or("Station"));
-            let names = ui.workspace.names_of_class(&window.class);
-            window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
-            ui.workspace.observe(&mut window.forms, serde_json::json!({ "class": window.class }), &window.class);
-            window.unapplied.give_back(values, &mut window.forms);
-        }
-        window.values = Some(values);
-    }
+    read_class_window(ui);
+    read_object_windows(ui);
     let mut connection_asked = None;
     // What has been typed for a description belongs to the connection it was typed for.
     let shown_connection = ui.view.selected_connection();
@@ -2954,26 +3226,15 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         ui.view.commanded(wall);
     }
-    if let Some((moving, refusal)) = ui.confirm_move.clone()
-        && let Some(anyway) = confirm_moving(&ctx, &ui.view.objects()[moving.id as usize].name, &refusal)
+    if let Some((moved, refusal)) = ui.confirm_move.clone()
+        && let Some(anyway) = confirm_moving(&ctx, &moved.name, &refusal)
     {
         ui.confirm_move = None;
         ui.view.commanded(wall);
-        let done = match (anyway, &refusal) {
-            (false, _) => Ok(()),
-            (true, Refusal::ChangedOutside(_)) => ui.workspace.adopt().map_err(Refusal::Invalid).and_then(|()| moved(ui, moving.clone(), false)),
-            (true, _) => moved(ui, moving.clone(), true),
-        };
-        if !anyway || done.is_err() {
-            // Back where they were: the window draws the objects afresh from the view.
-            for (id, from) in moving.all() {
-                ui.view.move_object(id, from);
-            }
-            ui.rebuild_scene = true;
-        }
-        if let Err(refusal) = done {
-            let name = &ui.view.objects()[moving.id as usize].name;
-            ui.view.show_error(format!("{name} wasn't moved: {refusal}"));
+        if anyway {
+            make_move(ui, moved, How::anyway(&refusal));
+        } else {
+            put_back(ui, &moved);
         }
     }
     if let Some(asked) = several_asked {
@@ -2981,9 +3242,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         match asked {
             SeveralAsk::Remove => delete_selected(ui),
             SeveralAsk::MakeClass => ui.asking = Some(Asking { for_what: AskFor::MakeClassFromAll { names }, typed: String::new() }),
-            SeveralAsk::Attach => build(ui, Building::Line { text: format!("attach {}", names.join(", ")), selected: None, at: (0.0, 0.0) }, false),
+            SeveralAsk::Attach => build(ui, Building::Line { text: format!("attach {}", names.join(", ")), selected: None, at: (0.0, 0.0) }),
             SeveralAsk::Set(attribute, value) => {
-                build(ui, Building::SetAttributeOnAll { names, attribute, value }, false);
+                build(ui, Building::SetAttributeOnAll { names, attribute, value });
             }
         }
         ui.view.commanded(wall);
@@ -3002,7 +3263,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ConnectionAsk::Side(at_from, side) => Building::ConnectionSide { from, to, at_from, side },
         };
         ui.view.commanded(wall);
-        build(ui, building, false);
+        build(ui, building);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
     let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some();
@@ -3049,7 +3310,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     place_dragged_class(&ctx, ui, canvas);
     if let Some(building) = library_dialog(&ctx, ui) {
         ui.view.commanded(wall);
-        build(ui, building, false);
+        build(ui, building);
     }
     if let Some(path) = ask_new_model(&ctx, ui) {
         match ui.workspace.new_model(&path) {
@@ -3067,7 +3328,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if let Some((for_what, name)) = ask_name(&ctx, ui) {
         ui.view.commanded(wall);
         let library = for_what.folder().and_then(|folder| ui.workspace.library_at(folder));
-        build(ui, for_what.building(name, library.as_deref()), false);
+        build(ui, for_what.building(name, library.as_deref()));
     }
     if let Some(removal) = confirm_removal(&ctx, ui) {
         let building = match removal {
@@ -3076,21 +3337,18 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             Removal::Class { name, .. } => Building::RemoveClass { name },
         };
         ui.view.commanded(wall);
-        build(ui, building, false);
+        build(ui, building);
     }
     if let Some((building, refusal)) = ui.confirm_building.clone()
         && let Some(anyway) = confirm_building(&ctx, &building, &refusal)
     {
         ui.confirm_building = None;
         if anyway {
-            let outside = matches!(refusal, Refusal::ChangedOutside(_));
-            match if outside { ui.workspace.adopt().map_err(Refusal::Invalid) } else { Ok(()) } {
-                Ok(()) => build(ui, building, !outside),
-                Err(refusal) => ui.view.show_error(format!("{} didn't happen: {refusal}", building.what())),
-            }
+            make_building(ui, building, How::anyway(&refusal));
         }
         ui.view.commanded(wall);
     }
+    placed_and_unsaved(&ctx, ui, canvas);
     hover_tooltip(&ctx, ui, canvas);
     // The window bar along the canvas's foot, while two or more windows are open (issue 336): a
     // window maximized to the canvas stops at its top, so it never hides the bar that reaches the
@@ -3120,7 +3378,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     {
         ui.confirm_line = None;
         if run {
-            build(ui, building, false);
+            build(ui, building);
         }
         ui.view.commanded(wall);
     }
@@ -3198,15 +3456,16 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let changes = ui.view.changes();
             // A scenario's run keeps nothing: the values it ran with aren't the model's.
             if ui.keep_changes && ui.workspace.playing().is_none() {
-                keep_and_reset(ui, changes, false)
+                keep_and_reset(ui, changes, false);
             } else {
                 ui.confirm_reset = Some(ResetAsk::Drop(changes));
-                None
             }
+            None
         }
         other => other,
     };
-    let request = request.or_else(|| confirm_reset(&ctx, ui));
+    // What waited for changes to be saved goes on, one a frame.
+    let request = request.or_else(|| confirm_reset(&ctx, ui)).or_else(|| ui.released.pop_front());
     let request = match request {
         Some(Request::Seed(seed)) => {
             ui.workspace.set_seed(seed);
@@ -3224,7 +3483,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             None
         }
         Some(Request::Validate) => {
-            ui.validation = Some(ui.workspace.validate());
+            validate(ui);
             None
         }
         // Reset uses a model that changed during the run, such as by keeping its changes: a new
@@ -3237,6 +3496,24 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         other => other,
     };
 
+    // A run starts on the model as it is once every change is saved, never on the one before.
+    let request = match request {
+        Some(request) if ui.workspace.saving() && uses_the_model(&request, ui.view.reloads_now()) => {
+            after_saving(ui, move |ui| {
+                if ui.save_refused {
+                    let why = "Nothing was started, since a change asked for before it wasn't made";
+                    ui.build_error = Some(match ui.build_error.take() {
+                        Some(refused) => format!("{refused}. {why}"),
+                        None => why.to_string(),
+                    });
+                } else {
+                    ui.released.push_back(request);
+                }
+            });
+            None
+        }
+        other => other,
+    };
     if let Some(request) = request {
         let locating = matches!(request, Request::LocateStepBack);
         let session = session.0.lock().expect("the session lock is never poisoned");
@@ -3364,13 +3641,33 @@ enum Request {
     Validate,
 }
 
+/// Whether what is asked of the session runs the model, or replaces the session with one on it,
+/// so that it waits for changes being saved. With a run in progress, which keeps its model, only
+/// what ends it does.
+fn uses_the_model(request: &Request, reloads_now: bool) -> bool {
+    match request {
+        Request::Control(Control::Reset) => true,
+        Request::Control(Control::Init | Control::Start | Control::StepForward) | Request::GoTo(_) | Request::RaceTo(_) => reloads_now,
+        _ => false,
+    }
+}
+
 /// Opens the model at `path` in the folder: a new view and session for it. One with problems
 /// opens nothing, and the workspace keeps its problems for the models panel.
 fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
+    // What is being saved is finished first, and one refused is answered before its model goes.
+    ui.workspace.finish_saving();
+    let mut refused = false;
+    while take_saved(ui) {
+        refused |= ui.save_refused || asked_about_a_change(ui);
+    }
+    if refused {
+        return;
+    }
     if ui.workspace.open_model(path) {
         replace_session(ui, session, true, wall);
         if ui.validation.is_some() {
-            ui.validation = Some(ui.workspace.validate());
+            validate(ui);
         }
     } else {
         say_unread(ui);
@@ -3451,13 +3748,19 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         .and_then(|()| fresh.set_breakpoints(ui.breakpoints.clone()));
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
+    if new_model {
+        ui.unsaved_moves.clear();
+        ui.unsaved_adds.clear();
+    }
+    draw_unsaved_moves(ui);
     ui.pending = None;
     ui.several_again = true;
     if new_model {
         ui.several_names.clear();
         ui.windows.forget_everything_typed();
+        ui.windows_read = 0;
     } else {
-        ui.windows.forget_values();
+        ui.windows.outdate();
     }
     ui.seed_text = ui.workspace.seed().to_string();
     ui.period_text = format_time(ui.workspace.measuring_period());
@@ -3467,20 +3770,14 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.class_selected = None;
         ui.class_window = None;
     } else {
-        if let Some((class, _)) = ui.class_selected.take() {
-            // The same model, changed: the class's values are read again, if it's still there.
-            let values = ui.workspace.class_attributes(&class);
-            ui.class_selected = values.is_ok().then_some((class, values));
-        }
+        ui.class_selected = ui.class_selected.take().filter(|class| ui.workspace.built_in_of(class).is_some());
         // A class gone, as by undoing what added it, takes its window with it.
         // One whose chain of classes is broken is still there, to be mended.
         let model = ui.workspace.model();
         let gone = ui.class_window.as_ref().is_some_and(|window| ui.workspace.built_in_of(&window.class).is_none() && model.class(&window.class).is_none());
         ui.class_window.take_if(|_| gone);
         if let Some(window) = ui.class_window.as_mut() {
-            if let Some(Ok(values)) = window.values.take() {
-                window.unapplied.hold(values, std::mem::take(&mut window.forms));
-            }
+            window.to_read = true;
             window.refused = None;
         }
     }
@@ -3492,23 +3789,16 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     }
 }
 
-/// Asks before a model chosen replaces a run in progress. Returns the model once confirmed.
-fn keep_and_reset(ui: &mut Ui, changes: Vec<Change>, take_over: bool) -> Option<Request> {
-    match ui.workspace.keep_changes(&changes, take_over) {
-        Ok(()) => {
-            // Noticing the saved file now lets Reset use it, rather than the model it began with.
-            ui.workspace.check();
-            Some(Request::Control(Control::Reset))
-        }
-        Err(refusal @ Refusal::NotEditor(_)) if !take_over => {
-            ui.confirm_reset = Some(ResetAsk::Keep(changes, refusal));
-            None
-        }
-        Err(refusal) => {
-            ui.view.show_error(format!("The changes weren't kept, so nothing was reset: {refusal}"));
-            None
-        }
-    }
+/// Saves the changes made during the run to the model file, and resets once they are.
+fn keep_and_reset(ui: &mut Ui, changes: Vec<Change>, take_over: bool) {
+    let kept = changes.clone();
+    // The window notices the saved file before it resets, so Reset uses it rather than the model
+    // the run began with.
+    save_change(ui, "Keeping the changes", take_over, move |workspace| workspace.keep_changes(&kept, take_over), move |ui, done| match done {
+        Ok(()) => ui.released.push_back(Request::Control(Control::Reset)),
+        Err(refusal @ Refusal::NotEditor(_)) if !take_over => ui.confirm_reset = Some(ResetAsk::Keep(changes, refusal)),
+        Err(refusal) => ui.build_error = Some(format!("The changes weren't kept, so nothing was reset: {refusal}")),
+    });
 }
 
 /// Asks before a Reset that drops changes, naming each, or that keeps them while an agent holds
@@ -3546,7 +3836,10 @@ fn confirm_reset(ctx: &egui::Context, ui: &mut Ui) -> Option<Request> {
     match (go, asking) {
         (false, _) => None,
         (true, ResetAsk::Drop(_)) => Some(Request::Control(Control::Reset)),
-        (true, ResetAsk::Keep(changes, _)) => keep_and_reset(ui, changes, true),
+        (true, ResetAsk::Keep(changes, _)) => {
+            keep_and_reset(ui, changes, true);
+            None
+        }
     }
 }
 
@@ -3848,8 +4141,7 @@ const RESET_FIRST: &str = "Reset first to change the model";
 
 /// Shows the class's window, with its values in the inspector, and nothing else selected.
 fn show_class(ui: &mut Ui, class: String) {
-    let values = ui.workspace.class_attributes(&class);
-    ui.class_selected = Some((class.clone(), values));
+    ui.class_selected = Some(class.clone());
     ui.class_window = Some(ClassWindow::new(class, None));
     ui.view.select(None);
 }
@@ -3885,7 +4177,7 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
     let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &ui.tree.newest, drafts: &drafts, opened: &ui.tree.opened };
     let rows = libraries::rows(&contents, &ui.tree.folds);
     let files_open = ui.code.windows.keys();
-    let selected = ui.class_selected.as_ref().map(|(class, _)| class.as_str());
+    let selected = ui.class_selected.as_deref();
 
     let mut asked = None;
     panel.spacing_mut().item_spacing.y = 0.0;
@@ -4262,8 +4554,8 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
         LibraryAsk::Drag(dragged) => return ui.dragging = Some(dragged),
         LibraryAsk::OpenFile(key) => return open_code(ui, key, None),
         LibraryAsk::Open(class) => show_class(ui, class),
-        LibraryAsk::Drop(dragged, to) if dragged.folder => build(ui, Building::MoveFolder { folder: dragged.path, to }, false),
-        LibraryAsk::Drop(dragged, to) => build(ui, Building::RenameClass { name: dragged.path, to }, false),
+        LibraryAsk::Drop(dragged, to) if dragged.folder => build(ui, Building::MoveFolder { folder: dragged.path, to }),
+        LibraryAsk::Drop(dragged, to) => build(ui, Building::RenameClass { name: dragged.path, to }),
         LibraryAsk::Derive(parent) => {
             // Beside a parent of the model's own, else at the model's top.
             let folder = if ui.workspace.library_words(&parent).is_none() { folder_of(&parent).map(str::to_string) } else { None };
@@ -4278,13 +4570,13 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
             ui.asking = Some(Asking { for_what: AskFor::RenameClass { name }, typed });
         }
         LibraryAsk::Remove(name) => remove_class_asking(ui, name),
-        LibraryAsk::CopyIntoModel(class) => build(ui, Building::CopyIntoModel { class }, false),
+        LibraryAsk::CopyIntoModel(class) => build(ui, Building::CopyIntoModel { class }),
         LibraryAsk::NewFolder(inside) => ui.asking = Some(Asking { for_what: AskFor::NewFolder { inside }, typed: String::new() }),
         LibraryAsk::RenameFolder(folder) => {
             let typed = own_name(&folder).to_string();
             ui.asking = Some(Asking { for_what: AskFor::RenameFolder { folder }, typed });
         }
-        LibraryAsk::RemoveFolder(folder) => build(ui, Building::RemoveFolder { folder }, false),
+        LibraryAsk::RemoveFolder(folder) => build(ui, Building::RemoveFolder { folder }),
         LibraryAsk::Upgrade(library, from, to) => ask_to_use(ui, library, Some(from), to),
         LibraryAsk::Installed => ui.library_dialog = Some(LibraryDialog::installed(&ui.workspace, None)),
         LibraryAsk::EditLibrary(path) => {
@@ -4339,7 +4631,7 @@ fn ask_to_use(ui: &mut Ui, library: String, from: Option<u32>, to: u32) {
         Some(from) => Some(LibraryDialog::Upgrade { library, from, to }),
         None => {
             ui.library_dialog = None;
-            return build(ui, Building::UseLibrary { library, from, to, versions: BTreeMap::new() }, false);
+            return build(ui, Building::UseLibrary { library, from, to, versions: BTreeMap::new() });
         }
     };
 }
@@ -4768,7 +5060,8 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
         None => Editing::No,
     };
     let (parent, derived) = libraries::family(ui.workspace.model(), &window.class);
-    if let Some(field) = window.focus.take() {
+    // Once its fields are there to take it.
+    if window.values.is_some() && let Some(field) = window.focus.take() {
         want_focus(ctx, &format!("class {field}"));
     }
     let mut open = true;
@@ -4868,7 +5161,7 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
             return ui.view.commanded(wall);
         }
         ClassWindowAsk::SetParent(parent) => {
-            build(ui, Building::SetParent { name: class, parent }, false);
+            build(ui, Building::SetParent { name: class, parent });
             return ui.view.commanded(wall);
         }
         ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
@@ -4876,24 +5169,27 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
         ClassWindowAsk::CopyIntoModel => return do_in_libraries(ui, LibraryAsk::CopyIntoModel(class), wall),
         ClassWindowAsk::Change(change, take_over) => (change, take_over),
     };
+    let of = class.clone();
     let building = match change.clone() {
         AttributeChange::Set(attribute, value) => Building::SetClassAttribute { class, attribute, value },
         AttributeChange::Restore(attribute) => Building::RestoreClassAttribute { class, attribute },
     };
     ui.view.commanded(wall);
-    match building.apply(&mut ui.workspace, take_over) {
-        Ok(_) => {
-            ui.history = None;
-            if let Some(window) = ui.class_window.as_mut() {
-                window.refused = None;
-                window.unapplied.applied(change.attribute());
+    let (what, made) = (building.what(), building.clone());
+    save_change(ui, &what, false, move |workspace| made.apply(workspace, take_over), move |ui, done| {
+        let window = ui.class_window.as_mut().filter(|window| window.class == of);
+        match (done, window) {
+            (Ok(_), window) => {
+                if let Some(window) = window {
+                    window.refused = None;
+                    window.unapplied.applied(change.attribute());
+                }
+                ui.history = None;
             }
+            (Err(refusal), Some(window)) => window.refused = Some(Refused::new(&change, refusal)),
+            (Err(refusal), None) => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
         }
-        Err(refusal) => match ui.class_window.as_mut() {
-            Some(window) => window.refused = Some(Refused::new(&change, refusal)),
-            None => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
-        },
-    }
+    });
 }
 
 /// The selected instance's name, which can be changed with no run in progress. Returns a new name
@@ -5016,7 +5312,7 @@ fn instance_actions(ui: &mut egui::Ui, editable: bool) -> Option<InstanceAsk> {
 fn remove_class_asking(ui: &mut Ui, name: String) {
     let dependents = ui.workspace.class_dependents(&name);
     if dependents.is_empty() {
-        build(ui, Building::RemoveClass { name }, false);
+        build(ui, Building::RemoveClass { name });
     } else {
         ui.confirm_removal = Some(Removal::Class { name, classes: dependents.classes, instances: dependents.instances });
     }
@@ -5026,17 +5322,17 @@ fn remove_class_asking(ui: &mut Ui, name: String) {
 /// the connections going with it.
 fn delete_selected(ui: &mut Ui) {
     match ui.view.deletion() {
-        Some(Deletion::Connection { from, to }) => build(ui, Building::Disconnect { from, to }, false),
+        Some(Deletion::Connection { from, to }) => build(ui, Building::Disconnect { from, to }),
         Some(deletion @ Deletion::Instance { .. }) if deletion.asks_first() => {
             if let Deletion::Instance { name, connections } = deletion {
                 ui.confirm_removal = Some(Removal::Instance { name, connections });
             }
         }
-        Some(Deletion::Instance { name, .. }) => build(ui, Building::RemoveInstance { name }, false),
+        Some(Deletion::Instance { name, .. }) => build(ui, Building::RemoveInstance { name }),
         Some(Deletion::Instances { names, connections }) if !connections.is_empty() => {
             ui.confirm_removal = Some(Removal::Instances { names, connections });
         }
-        Some(Deletion::Instances { names, .. }) => build(ui, Building::RemoveInstances { names }, false),
+        Some(Deletion::Instances { names, .. }) => build(ui, Building::RemoveInstances { names }),
         None => {}
     }
 }
@@ -5125,11 +5421,36 @@ fn confirm_removal(ctx: &egui::Context, ui: &mut Ui) -> Option<Removal> {
     answer.then_some(removal)
 }
 
-/// Makes a building change. While an agent holds the file, or when it changed outside crabsim, it
-/// asks whether to make it anyway, and any other refusal says why in the banner.
-fn build(ui: &mut Ui, building: Building, take_over: bool) {
-    match building.apply(&mut ui.workspace, take_over) {
-        // The window picks up the saved file next frame and draws the model again.
+/// Makes a building change, saved while the window goes on drawing. While an agent holds the file,
+/// or when it changed outside crabsim, it asks whether to make it anyway, and any other refusal
+/// says why in the banner.
+fn build(ui: &mut Ui, building: Building) {
+    make_building(ui, building, How::default());
+}
+
+fn make_building(ui: &mut Ui, building: Building, how: How) {
+    ui.unsaved_counted += 1;
+    let number = ui.unsaved_counted;
+    if let Building::AddInstance { class, at } = &building {
+        ui.unsaved_adds.push((number, class.clone(), Point { x: at.x, y: at.y }));
+    }
+    let made = building.clone();
+    let work = move |workspace: &mut Workspace| {
+        if how.adopt {
+            workspace.adopt().map_err(Refusal::Invalid)?;
+        }
+        made.apply(workspace, how.take_over)
+    };
+    save_change(ui, &building.what(), how.first, work, move |ui, done| {
+        ui.unsaved_adds.retain(|(unsaved, ..)| *unsaved != number);
+        built(ui, building, done);
+    });
+}
+
+/// What follows a building change saved or refused.
+fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>) {
+    match done {
+        // The window has the saved file, and draws the model again this frame.
         Ok(select) => {
             ui.history = None;
             ui.select_name = select;
@@ -5153,7 +5474,7 @@ fn build(ui: &mut Ui, building: Building, take_over: bool) {
                     {
                         window.class = class;
                     }
-                    ui.class_selected.as_ref().and_then(|(class, _)| moved(class))
+                    ui.class_selected.as_deref().and_then(moved)
                 }
                 _ => None,
             };
@@ -5163,7 +5484,7 @@ fn build(ui: &mut Ui, building: Building, take_over: bool) {
                 window.class = to.clone();
             }
             if let Some(class) = shown {
-                ui.class_selected = Some((class, Err(String::new())));
+                ui.class_selected = Some(class);
                 ui.view.select(None);
             }
         }
@@ -5227,7 +5548,7 @@ fn place_dragged_class(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     let floor = camera.to_world(Point { x: (at.x - canvas.min.x) as f64, y: (at.y - canvas.min.y) as f64 }, size);
     // The view stays where it is, so the next drop lands where it's aimed.
     ui.camera_moved = true;
-    build(ui, Building::AddInstance { class: dragged.path, at: crabsim::Position { x: floor.x, y: floor.y, z: 0.0 } }, false);
+    build(ui, Building::AddInstance { class: dragged.path, at: crabsim::Position { x: floor.x, y: floor.y, z: 0.0 } });
 }
 
 /// Asks for a new model file's name while the dialog is open. Returns the name once confirmed.
@@ -5809,6 +6130,25 @@ fn control_hint(control: Control) -> &'static str {
 /// How wide a problem gets beside the pointer before it wraps.
 const HOVER_WIDTH: f32 = 360.0;
 
+/// Outlines each object placed and not saved yet where it was put, with its class: on a large
+/// model the object itself takes a moment.
+fn placed_and_unsaved(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
+    let Some(camera) = ui.camera.filter(|_| !ui.unsaved_adds.is_empty() && !ui.bottom.maximized()) else { return };
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
+    let on_screen = |x: f64, y: f64| {
+        let at = camera.to_screen(Point { x, y }, size);
+        canvas.min + egui::vec2(at.x as f32, at.y as f32)
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("placed and unsaved"))).with_clip_rect(canvas);
+    for (_, class, at) in &ui.unsaved_adds {
+        let drawn = ui.workspace.size_drawn(class);
+        let (half_x, half_y) = (drawn.length / 2.0, drawn.width / 2.0);
+        let outline = egui::Rect::from_two_pos(on_screen(at.x - half_x, at.y - half_y), on_screen(at.x + half_x, at.y + half_y));
+        painter.rect(outline, 2.0, c32(pal().raised).gamma_multiply(0.6), egui::Stroke::new(1.5, c32(pal().outline)), egui::StrokeKind::Inside);
+        painter.text(outline.center_bottom() + egui::vec2(0.0, 2.0), egui::Align2::CENTER_TOP, own_name(class), egui::FontId::proportional(theme::TEXT_SIZE), c32(pal().text));
+    }
+}
+
 /// The name and state of the object under the pointer on the canvas, beside the pointer, with its
 /// first problem.
 fn hover_tooltip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
@@ -6077,21 +6417,23 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                 }
             }
             WindowAsk::Change(change, take_over) => {
-                let done = match &change {
-                    AttributeChange::Set(attribute, value) => ui.workspace.set_attribute(&name, attribute, value.clone(), take_over),
-                    AttributeChange::Restore(attribute) => ui.workspace.restore(&name, attribute, take_over),
+                let (what, made) = (format!("Changing {} of {name}", change.attribute()), change.clone());
+                let work = move |workspace: &mut Workspace| match &made {
+                    AttributeChange::Set(attribute, value) => workspace.set_attribute(&name, attribute, value.clone(), take_over),
+                    AttributeChange::Restore(attribute) => workspace.restore(&name, attribute, take_over),
                 };
-                if let Some(window) = ui.windows.get_mut(stream) {
-                    match done {
-                        // The window picks up the saved file next frame and rebuilds the model.
-                        Ok(()) => window.applied(&change),
-                        Err(refusal) => window.refuse(&change, refusal),
-                    }
-                }
+                let named = what.clone();
+                save_change(ui, &what, false, work, move |ui, done| match (done, ui.windows.get_mut(stream)) {
+                    // The window has the saved file, and rebuilds the model this frame.
+                    (Ok(()), Some(window)) => window.applied(&change),
+                    (Ok(()), None) => {}
+                    (Err(refusal), Some(window)) => window.refuse(&change, refusal),
+                    (Err(refusal), None) => ui.build_error = Some(format!("{named} didn't happen: {refusal}")),
+                });
             }
-            WindowAsk::SetClass(class) => build(ui, Building::SetClass { name, class }, false),
-            WindowAsk::Rename(to) => build(ui, Building::RenameInstance { name, to }, false),
-            WindowAsk::Line(text) => build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) }, false),
+            WindowAsk::SetClass(class) => build(ui, Building::SetClass { name, class }),
+            WindowAsk::Rename(to) => build(ui, Building::RenameInstance { name, to }),
+            WindowAsk::Line(text) => build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) }),
             WindowAsk::Remove => {
                 ui.view.select(Some(id));
                 delete_selected(ui);
@@ -7409,6 +7751,11 @@ fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>,
 /// back someone else's change or one from outside crabsim, when an agent holds the model, and
 /// always when `always` says so, as for a click on the history. During a run nothing changes.
 fn step_asked(ui: &mut Ui, redo: bool, steps: usize, always: bool) {
+    // The last change is the one to take back, also while it is being saved.
+    if ui.workspace.saving() {
+        after_saving(ui, move |ui| step_asked(ui, redo, steps, always));
+        return;
+    }
     if !ui.view.allows_building() {
         ui.key_note = Some(format!("{RESET_FIRST}. In a run, go back in time instead"));
         return;
@@ -7499,7 +7846,11 @@ fn line_code(ui: &mut egui::Ui, text: &str, names: &[String]) -> Option<String> 
 /// Undoes or redoes, saying what it did on the line at the foot of the canvas. What it touched is
 /// selected once the window has picked up the file.
 fn step_history(ui: &mut Ui, redo: bool, steps: usize, take_over: bool) {
-    let stepped = if redo { ui.workspace.redo(steps, take_over) } else { ui.workspace.undo(steps, take_over) };
+    let work = move |workspace: &mut Workspace| if redo { workspace.redo(steps, take_over) } else { workspace.undo(steps, take_over) };
+    save_change(ui, if redo { "Redo" } else { "Undo" }, false, work, move |ui, stepped| stepped_history(ui, redo, steps, take_over, stepped));
+}
+
+fn stepped_history(ui: &mut Ui, redo: bool, steps: usize, take_over: bool, stepped: Result<Stepped, Refusal>) {
     let done = if redo { "Redone" } else { "Undone" };
     ui.history = None;
     match stepped {
@@ -7515,11 +7866,11 @@ fn step_history(ui: &mut Ui, redo: bool, steps: usize, take_over: bool) {
         Err(Refusal::NotEditor(why)) if !take_over => {
             ui.editors = Some(ui.workspace.editors());
             let held = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.agent_holding(path)).is_some();
-            if held { step_asked(ui, redo, steps, false) } else { ui.view.show_error(format!("{done} nothing: {why}")) }
+            if held { step_asked(ui, redo, steps, false) } else { ui.build_error = Some(format!("{done} nothing: {why}")) }
         }
         Err(Refusal::Nothing(_)) => ui.key_note = Some(if redo { "Nothing to redo" } else { "Nothing to undo" }.to_string()),
-        Err(Refusal::ChangedOutside(_)) => ui.view.show_error("This model file was changed outside crabsim: adopt it first, then undo takes that change back".to_string()),
-        Err(refusal) => ui.view.show_error(format!("{done} nothing: {refusal}")),
+        Err(Refusal::ChangedOutside(_)) => ui.build_error = Some("This model file was changed outside crabsim: adopt it first, then undo takes that change back".to_string()),
+        Err(refusal) => ui.build_error = Some(format!("{done} nothing: {refusal}")),
     }
 }
 
@@ -8470,10 +8821,10 @@ fn focus_if_wanted(ui: &egui::Ui, field: &egui::Response, key: &str) {
 fn delete_what_is_selected(ui: &mut Ui) {
     match (&ui.class_selected, ui.view.selected(), ui.view.selected_connection()) {
         // A built-in class stays: its values are restored one by one.
-        (Some((class, _)), None, None) if crabsim_model::BUILT_IN_CLASSES.contains(&class.as_str()) => {}
+        (Some(class), None, None) if crabsim_model::BUILT_IN_CLASSES.contains(&class.as_str()) => {}
         // A library's class goes only from this model's draft of the library, once it has one.
-        (Some((class, _)), None, None) if ui.workspace.library_at(class).is_some_and(|library| !ui.workspace.drafts().contains(&library) && !ui.tree.opened.contains(&library)) => {}
-        (Some((class, _)), None, None) if ui.view.allows_building() => {
+        (Some(class), None, None) if ui.workspace.library_at(class).is_some_and(|library| !ui.workspace.drafts().contains(&library) && !ui.tree.opened.contains(&library)) => {}
+        (Some(class), None, None) if ui.view.allows_building() => {
             let class = class.clone();
             remove_class_asking(ui, class);
         }
@@ -8529,16 +8880,84 @@ fn selected_targets(ui: &Ui) -> Option<Vec<String>> {
     if let Some(id) = ui.view.selected() {
         return Some(edit_targets(ui, id));
     }
-    let (class, _) = ui.class_selected.as_ref()?;
-    let values = ui.workspace.class_attributes(class).ok()?;
-    Some(values.into_iter().map(|view| view.attribute).collect())
+    let class = ui.class_selected.as_ref()?;
+    let names = |values: &[AttributeView]| values.iter().map(|view| view.attribute.clone()).collect();
+    // Its window has read them, unless it is closed or opened just now.
+    match ui.class_window.as_ref().filter(|window| window.class == *class).and_then(|window| window.values.as_ref()) {
+        Some(Ok(values)) => Some(names(values)),
+        _ => ui.workspace.class_attributes(class).ok().as_deref().map(names),
+    }
+}
+
+/// Reads the class window's values and fields, again whenever the model changed, away from the
+/// drawing thread: an MU class's work plan can have tens of thousands of steps. What the window
+/// showed stays until then, and what was typed and not applied for longer.
+fn read_class_window(ui: &mut Ui) {
+    let Some(window) = ui.class_window.as_mut().filter(|window| window.to_read) else { return };
+    window.to_read = false;
+    ui.reads_counted += 1;
+    let (number, class) = (ui.reads_counted, window.class.clone());
+    window.read = number;
+    let work = move |workspace: &Workspace| {
+        let values = workspace.class_attributes(&class)?;
+        let states = crabsim_model::State::of(workspace.built_in_of(&class).unwrap_or("Station"));
+        let names = workspace.names_of_class(&class);
+        let mut forms: HashMap<String, Form> = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
+        workspace.observe(&mut forms, serde_json::json!({ "class": class }), &class);
+        Ok((values, forms))
+    };
+    read_behind(ui, work, move |ui, came: Result<_, String>| {
+        // Not one read again since, nor of another class.
+        let Some(window) = ui.class_window.as_mut().filter(|window| window.read == number) else { return };
+        let typed = std::mem::take(&mut window.forms);
+        window.values = Some(match came {
+            Ok((values, forms)) => {
+                if let Some(Ok(before)) = window.values.take() {
+                    window.unapplied.hold(before, typed);
+                }
+                window.forms = forms;
+                window.unapplied.give_back(&values, &mut window.forms);
+                Ok(values)
+            }
+            Err(why) => Err(why),
+        });
+    });
+}
+
+/// Reads the values of the open object windows again after the model changed, all at once and away
+/// from the drawing thread. A window just opened reads its own as it is drawn.
+fn read_object_windows(ui: &mut Ui) {
+    let object = |stream: u64| {
+        let object = &ui.view.objects()[ui.view.id_of_stream(stream)? as usize];
+        let built_in = ui.workspace.class_of(&object.name).and_then(|class| ui.workspace.built_in_of(class)).unwrap_or(help::built_in(object.kind));
+        Some((stream, object.name.clone(), built_in))
+    };
+    let outdated: Vec<(u64, String, &'static str)> = ui.windows.take_outdated().into_iter().filter_map(object).collect();
+    if outdated.is_empty() {
+        return;
+    }
+    ui.reads_counted += 1;
+    let number = ui.reads_counted;
+    ui.windows_read = number;
+    let work = move |workspace: &Workspace| -> Vec<(u64, ReadValues)> { outdated.iter().map(|(stream, name, built_in)| (*stream, ReadValues::of(workspace, name, built_in))).collect() };
+    read_behind(ui, work, move |ui, read| {
+        // The model may have changed again since, or another may have opened.
+        if ui.windows_read != number {
+            return;
+        }
+        for (stream, values) in read {
+            if let Some(window) = ui.windows.get_mut(stream) {
+                window.take(values);
+            }
+        }
+    });
 }
 
 /// Puts the keyboard on a field of what is selected when no instance is: a connection's in its
 /// window, or a class's in the class window, opening it.
 fn want_field(ctx: &egui::Context, ui: &mut Ui, field: &str) {
     match &ui.class_selected {
-        Some((class, _)) if ui.view.selected_connection().is_none() => ui.class_window = Some(ClassWindow::new(class.clone(), Some(field.to_string()))),
+        Some(class) if ui.view.selected_connection().is_none() => ui.class_window = Some(ClassWindow::new(class.clone(), Some(field.to_string()))),
         _ => want_focus(ctx, field),
     }
 }
@@ -8939,6 +9358,11 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
         }
         return None;
     }
+    // A line may name what the change before it made, so it waits for that to be saved.
+    if ui.workspace.saving() {
+        ui.pending_lines.push_back(line.to_string());
+        return None;
+    }
     let selected = ui.view.selected().map(|id| ui.view.objects()[id as usize].name.clone());
     let at = ui.camera.map_or((0.0, 0.0), |camera| (camera.centre.x, camera.centre.y));
     // An agent's macro shows its commands the first time it runs.
@@ -8980,7 +9404,7 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
                     None
                 }
                 WindowCommand::Validate => {
-                    ui.validation = Some(ui.workspace.validate());
+                    validate(ui);
                     None
                 }
             };
@@ -8988,10 +9412,8 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
         Ok(Parsed::Changes(planned)) => planned,
         Ok(Parsed::Sequence(lines)) => {
             // One a frame, so each window command gets its turn, and all of them one step of undo.
-            if !ui.grouping {
-                ui.workspace.begin_group();
-                ui.grouping = true;
-            }
+            // Their group begins with the first, once what is being saved now is.
+            ui.to_group = true;
             ui.pending_lines.extend(lines);
             return None;
         }
@@ -9036,7 +9458,7 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
     let building = Building::Line { text: line.to_string(), selected, at };
     let removing: Vec<String> = planned.iter().filter(|command| command.removes).map(|command| command.command.clone()).collect();
     if removing.is_empty() {
-        build(ui, building, false);
+        build(ui, building);
     } else {
         ui.confirm_line = Some((building, removing));
     }
@@ -9840,10 +10262,16 @@ fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built
     }
 }
 
+/// How long a change is being saved before the window says so: a shorter wait needs no words.
+const SAYS_SAVING: Duration = Duration::from_millis(400);
+
 /// The line at the foot of the canvas: an open prompt with what it could become, the visual
 /// selection, a count being typed, or what the last key did. It sits above the window bar while
 /// that shows, as `canvas` is then the room above the bar.
 fn key_line(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
+    if let Some(left) = ui.workspace.saving_for().and_then(|waited| SAYS_SAVING.checked_sub(waited)) {
+        ctx.request_repaint_after(left);
+    }
     let recording = ui.recording.as_ref().map_or(String::new(), |(name, lines)| format!("recording @{name} ({} line{})   ", lines.len(), plural(lines.len())));
     let line = if let Some((kind, text)) = ui.keys.prompt() {
         let candidates = prompt_candidates(ui, kind, text);
@@ -9859,6 +10287,8 @@ fn key_line(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
         "-- VISUAL --   motions add what they land on, x takes one out, d deletes, Esc ends".to_string()
     } else if let Some(count) = ui.keys.count() {
         count.to_string()
+    } else if let Some(waited) = ui.workspace.saving_for().filter(|_| !asked_about_a_change(ui)) && waited >= SAYS_SAVING {
+        "Saving\u{2026}".to_string()
     } else if let Some(note) = &ui.key_note {
         note.clone()
     } else if !recording.is_empty() {
@@ -10352,7 +10782,7 @@ fn canvas_menu(ctx: &egui::Context, ui: &mut Ui) {
         ui.canvas_menu = None;
     }
     if let Some(text) = attach_line {
-        build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) }, false);
+        build(ui, Building::Line { text, selected: None, at: (0.0, 0.0) });
     }
 }
 
@@ -10400,13 +10830,19 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     let foot = canvas_with_bar(ui).map_or(screen.max.y, |canvas| canvas.max.y - crabsim_ui::window_bar::HEIGHT);
     let below = egui::Rect::from_min_max(egui::pos2(screen.min.x, at.y), egui::pos2(screen.max.x, foot));
     egui::Window::new(title).id(egui::Id::new("validation")).default_pos(at).constrain_to(below).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
-        Err(error) => {
+        Validation::Checking => {
+            window.horizontal(|row| {
+                spinner(row);
+                row.label("Checking the model\u{2026}");
+            });
+        }
+        Validation::Found(Err(error)) => {
             window.colored_label(c32(pal().problem), error);
         }
-        Ok(issues) if issues.is_empty() => {
+        Validation::Found(Ok(issues)) if issues.is_empty() => {
             window.label("No problems and no warnings.");
         }
-        Ok(issues) => {
+        Validation::Found(Ok(issues)) => {
             let warnings = issues.iter().filter(|issue| issue.warning).count();
             let scenarios = issues.iter().filter(|issue| !issue.warning && issue.of_a_scenario()).count();
             let problems = issues.len() - warnings - scenarios;
@@ -11059,9 +11495,19 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             }
         }
         ChatAsk::AnswerCard(at, answer, comment) => {
-            // Refused, the card says why and keeps what was typed.
-            if ui.workspace.answer_card(at, answer, Some(&comment)).is_ok() {
-                ui.chat.comments.remove(&at);
+            // One answer at a time: a second press while the first is being saved is the same one.
+            if ui.chat.answering.is_none()
+                && let Ok(answered) = ui.workspace.card_answer(at, answer, Some(&comment))
+            {
+                ui.chat.answering = Some(at);
+                let saved = answered.clone();
+                save_change(ui, "The answer in the chat", false, move |workspace| workspace.save_card_answer(&saved), move |ui, done| {
+                    ui.chat.answering = None;
+                    // Refused, the card says why and keeps what was typed.
+                    if ui.workspace.card_answered(&answered, done).is_ok() {
+                        ui.chat.comments.remove(&at);
+                    }
+                });
             }
         }
         // Agents from the registry and their logins (spec issue 174, PR 3).
@@ -13018,6 +13464,7 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
         dock.separator();
         match ui.bottom.open() {
             DockTab::MustDo => {
+                work_out_facts(ui);
                 let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
                 let status = ui.status.as_ref().map(|(status, _)| status);
                 ui.status_tab.problems = ui.workspace.problem_count();
@@ -14887,6 +15334,7 @@ pub(crate) mod tests {
     /// `status_in_dock` of `waiting_status` as it would be drawn, with Press selected.
     fn status_frame(root: &mut egui::Ui, status: &Result<Status, String>, model: &crabsim_model::Model, state: &mut StatusTab) -> Option<StatusAsk> {
         let press = ["Press".to_string()];
+        state.facts = crabsim_ui::scenarios::Facts::worked_out(model, Some("a hash"));
         status_in_dock(root, must_do::Open { path: Some("line.json"), status: Some(status), model, hash: Some("a hash"), names: &press, selected: &press }, state)
     }
 

@@ -23,6 +23,7 @@ use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
 use crate::behind::{Answer, Behind};
 use crate::playing::{known_as, Playing, Run};
+use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
@@ -293,6 +294,7 @@ fn made_a_class(added: Value, name: &str, instances: Vec<&str>, moved: &[Attribu
 }
 
 /// What the workspace knows about the open model file as it last read it.
+#[derive(Clone)]
 struct Read {
     stamp: Option<Stamp>,
     hash: String,
@@ -353,6 +355,18 @@ pub struct Workspace {
     runs: std::collections::HashMap<String, RunProgress>,
     /// What is asked of the catalogue away from the drawing thread.
     behind: Behind,
+    /// The changes being saved away from it.
+    pub(crate) saving: Saving,
+}
+
+/// The user's answer to the request on a card in the chat.
+#[derive(Debug, Clone)]
+pub struct CardAnswer {
+    pub at: usize,
+    path: String,
+    request: String,
+    answer: crabsim_chat::Answer,
+    comment: Option<String>,
 }
 
 /// What came of a question asked away from the drawing thread.
@@ -362,6 +376,10 @@ pub enum Came {
     Status(Result<Status, String>),
     /// What a press on Run gave, and where the open model stands after it, or why it was refused.
     Ran(Result<(RunGiven, Status), String>),
+    /// What is wrong with the open model, as `Workspace::validate` gives it.
+    Validated(Result<Vec<Issue>, String>),
+    /// What `Workspace::read_behind` read.
+    Read(crate::saving::Answer),
 }
 
 #[derive(Default)]
@@ -432,7 +450,22 @@ impl Workspace {
     /// As `open`, with the catalogue's settings given, such as another crabsim home for tests.
     pub fn open_with(settings: Settings) -> Workspace {
         let models = settings.models.clone();
-        let mut workspace = Workspace {
+        let mut workspace = Workspace::without_a_folder();
+        match Catalogue::open(settings) {
+            Ok(catalogue) => {
+                workspace.catalogue = Some(std::sync::Arc::new(catalogue));
+                workspace.refresh();
+            }
+            Err(error) if error.kind == ErrorKind::FolderInUse => {
+                workspace.banner = Some("Another crabsim window has this models folder open. Open a copy of the folder to work on a variant.".into());
+            }
+            Err(error) => workspace.banner = Some(format!("The models folder {} can't be opened: {error}", models.display())),
+        }
+        workspace
+    }
+
+    fn without_a_folder() -> Workspace {
+        Workspace {
             catalogue: None,
             banner: None,
             models: Vec::new(),
@@ -456,18 +489,38 @@ impl Workspace {
             rust_wish: RustWish::default(),
             runs: std::collections::HashMap::new(),
             behind: Behind::default(),
-        };
-        match Catalogue::open(settings) {
-            Ok(catalogue) => {
-                workspace.catalogue = Some(std::sync::Arc::new(catalogue));
-                workspace.refresh();
-            }
-            Err(error) if error.kind == ErrorKind::FolderInUse => {
-                workspace.banner = Some("Another crabsim window has this models folder open. Open a copy of the folder to work on a variant.".into());
-            }
-            Err(error) => workspace.banner = Some(format!("The models folder {} can't be opened: {error}", models.display())),
+            saving: Saving::default(),
         }
-        workspace
+    }
+
+    /// A workspace of its own for one change to the open model, on the same folder and with the
+    /// model as the file has it now, to be made away from the drawing thread (`save_behind`).
+    pub(crate) fn desk(&self) -> Workspace {
+        let (description, model, flaws) = match &self.pending {
+            Some(loaded) => (&loaded.description, &loaded.model, &loaded.flaws),
+            None => (&self.description, &self.model, &self.flaws),
+        };
+        Workspace {
+            catalogue: self.catalogue.clone(),
+            description: description.clone(),
+            model: model.clone(),
+            flaws: flaws.clone(),
+            opened: self.opened.clone(),
+            read: self.read.clone(),
+            ..Workspace::without_a_folder()
+        }
+    }
+
+    /// Has the open file from now on as `desk` read it after its change.
+    pub(crate) fn take_from(&mut self, desk: Workspace) {
+        self.read = desk.read;
+        self.unread = desk.unread;
+        self.pending = desk.pending.or(self.pending.take());
+        self.not_renamed.extend(desk.not_renamed);
+    }
+
+    pub(crate) fn waker(&self) -> Option<Waker> {
+        self.behind.waker.clone()
     }
 
     /// The workspace on `models`, as `open`, but a folder that doesn't exist yet is made first
@@ -530,10 +583,12 @@ impl Workspace {
     /// opened: why is kept for the window to show, and the model open before stays. Returns
     /// whether it opened.
     pub fn open_model(&mut self, path: &str) -> bool {
+        self.finish_saving();
         let Some((loaded, read)) = self.load(path) else { return false };
         self.opened = Some(path.to_string());
         self.read = Some(read);
         self.pending = None;
+        self.change_taken_in();
         self.unread = None;
         self.playing = None;
         self.use_loaded(loaded);
@@ -592,6 +647,16 @@ impl Workspace {
             }
             Err(problems) => Err(first(problems)),
         })
+    }
+
+    /// How large the window draws an instance of `class`, from one the model has, or as
+    /// a class of its kind starts.
+    pub fn size_drawn(&self, class: &str) -> Dimensions {
+        let like = self.model.instances.iter().position(|instance| instance.class == class);
+        match like.map(|id| id as u32).filter(|&id| id < self.description.object_count()) {
+            Some(id) => self.description.dimensions(id),
+            None => Dimensions::default_for(self.built_in_of(class).and_then(crate::help::kind_of).unwrap_or(ObjectKind::Station)),
+        }
     }
 
     /// The scenario runs play, none for the model as it is.
@@ -730,6 +795,12 @@ impl Workspace {
                     came.push(Came::Ran(ran.map(|ran| (RunGiven::from_json(&ran), self.status_of(&ran["status"])))));
                 }
                 Answer::Ran { .. } => {}
+                Answer::Validated { asked, found } => {
+                    if self.behind.validating.take_if(|validating| *validating == asked).is_some() {
+                        came.push(Came::Validated(found.map(|found| self.issues_of(&found))));
+                    }
+                }
+                Answer::Read(read) => came.push(Came::Read(read)),
                 Answer::Requests(read) => {
                     self.behind.requests = false;
                     if let Some(chat) = self.chat.as_mut() {
@@ -772,10 +843,7 @@ impl Workspace {
             input["clashes"] = json!(clashes);
         }
         catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
-        // The chat's card shows it, and its agent is given it if the chat hosts the agent.
-        if let Some(chat) = self.chat.as_mut() {
-            chat.conversation_mut().answered_elsewhere(&path);
-        }
+        self.tell_the_chat();
         Ok(())
     }
 
@@ -814,11 +882,17 @@ impl Workspace {
             }
             Err(error) => return Err(DraftRefusal::Refused(refusal_of(error))),
         }
-        // The chat's card for the request is revised, and its agent told if the chat hosts it.
-        if let Some(chat) = self.chat.as_mut() {
-            chat.conversation_mut().answered_elsewhere(&path);
-        }
+        self.tell_the_chat();
         Ok(())
+    }
+
+    /// Has the chat show a request of the open model answered or revised in the window, and give
+    /// it to its agent if it hosts it. An answer saved away from the drawing thread doesn't
+    /// reach the chat by itself, so the window says it here.
+    pub fn tell_the_chat(&mut self) {
+        if let (Some(chat), Some(path)) = (self.chat.as_mut(), self.opened.as_deref()) {
+            chat.conversation_mut().answered_elsewhere(path);
+        }
     }
 
     /// Adds a line of the user's own, agreed at once (`add_expectations`). `take_over` makes the
@@ -998,8 +1072,15 @@ impl Workspace {
     /// Whether the open model file changed since it was last read: cheap when it didn't, since it
     /// compares the file's size and modified time first. A different model, which may have
     /// problems, waits in `pending` until the window uses it with `apply_pending`. Each change is
-    /// reported once.
+    /// reported once. While a change is being saved the file isn't looked at: what it did to it
+    /// is reported once it was taken in (`saved`).
     pub fn check(&mut self) -> Option<ModelChange> {
+        if let Some(change) = self.change_taken_in() {
+            return Some(change);
+        }
+        if self.being_saved() {
+            return None;
+        }
         let path = self.opened.clone()?;
         let file = self.watched_file()?;
         let stamp = stamp_of(&file);
@@ -1284,6 +1365,7 @@ impl Workspace {
     /// Copies the model file at `from` to `to`, `.json` added if it lacks it, and lists it. The
     /// model open stays open. Returns the copy's path. A file already there is refused.
     pub fn duplicate_model(&mut self, from: &str, to: &str) -> Result<String, Refusal> {
+        self.finish_saving();
         let to = with_json(to);
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         catalogue.call("copy_model", json!({ "from": from, "to": to })).map_err(|error| Refusal::Invalid(error.to_string()))?;
@@ -1315,7 +1397,27 @@ impl Workspace {
     pub fn validate(&self) -> Result<Vec<Issue>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let validated = catalogue.call("validate_model", json!({ "path": path })).map_err(|error| error.to_string())?;
+        Ok(self.issues_of(&validate(catalogue, path)?))
+    }
+
+    /// As `validate`, away from the drawing thread, answered by `came`: on a large model it takes
+    /// a few hundred milliseconds, after each change while its window is open.
+    pub fn ask_validation(&mut self) {
+        if let (Some(path), Some(catalogue)) = (self.opened.clone(), &self.catalogue) {
+            self.behind.ask_validation(catalogue, move |catalogue| validate(catalogue, &path));
+        }
+    }
+
+    /// Reads something of the open model by `work` away from the drawing thread, answered by
+    /// `came`. `work` is given a workspace of its own with the model as the file has it now.
+    /// Unlike a change (`save_behind`) it waits for nothing, and nothing waits for it.
+    pub fn read_behind(&mut self, work: impl FnOnce(&Workspace) -> crate::saving::Answer + Send + 'static) {
+        let Some(catalogue) = &self.catalogue else { return };
+        let desk = self.desk();
+        self.behind.ask(catalogue, move |_| Answer::Read(work(&desk)));
+    }
+
+    fn issues_of(&self, validated: &Value) -> Vec<Issue> {
         let issues = |key: &str, warning: bool| -> Vec<Issue> {
             let found = validated[key].as_array().into_iter().flatten();
             found.map(|found| Issue::new(warning, found["pointer"].as_str().unwrap_or_default(), found["name"].as_str(), found["message"].as_str().unwrap_or_default(), self.latest())).collect()
@@ -1332,7 +1434,7 @@ impl Workspace {
                 issue.connection = issue.connection.and_then(|(from, to)| Some((drawn(from)?, drawn(to)?)));
             }
         }
-        Ok(found)
+        found
     }
 
     /// The macros in the models folder, through `list_macros`.
@@ -2309,6 +2411,7 @@ impl Workspace {
     /// Makes a change to the open model file by `call`, past an agent's claim with `take_over`,
     /// keeping the lines a rename couldn't be carried into for the window to say.
     fn changing(&mut self, take_over: bool, call: impl FnOnce(&Catalogue) -> Result<Value, crabsim_catalogue::OperationError>) -> Result<(), Refusal> {
+        self.finish_saving();
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         catalogue.set_take_over(take_over);
         let changed = call(catalogue);
@@ -2342,6 +2445,7 @@ impl Workspace {
     }
 
     fn step(&mut self, operation: &str, field: &str, steps: usize, take_over: bool) -> Result<Stepped, Refusal> {
+        self.finish_saving();
         let path = self.opened.clone().ok_or(Refusal::NoModel)?;
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         catalogue.set_take_over(take_over);
@@ -2386,6 +2490,7 @@ impl Workspace {
     /// still as `shown`, which is what the user decided on. Otherwise nothing is done, and the
     /// refusal holds the state now and what changed. Gives the state after.
     pub fn act(&mut self, shown: &Editors, action: EditAction) -> Result<Editors, ActRefusal> {
+        self.finish_saving();
         // Taking and releasing are for the open model. The rest need none open.
         let opened = self.opened.clone();
         let path = match &action {
@@ -2427,6 +2532,7 @@ impl Workspace {
 
     /// Accepts the open model file as it is, so crabsim and agents may change it again.
     pub fn adopt(&mut self) -> Result<(), String> {
+        self.finish_saving();
         let path = self.opened.clone().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         catalogue.call("adopt_model", json!({ "path": path })).map_err(|error| error.to_string())?;
@@ -2514,6 +2620,11 @@ pub fn template(class: &str) -> Option<Value> {
 /// Where the model file at `path` stands, whole.
 fn read_status(catalogue: &Catalogue, path: &str) -> Result<Value, String> {
     catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())
+}
+
+/// What is wrong with the model file at `path`.
+fn validate(catalogue: &Catalogue, path: &str) -> Result<Value, String> {
+    catalogue.call("validate_model", json!({ "path": path })).map_err(|error| error.to_string())
 }
 
 /// Runs these scenarios of the model file at `path`, with where it stands then, whole.
@@ -2924,23 +3035,45 @@ impl Workspace {
         self.runs.get(run).filter(|progress| progress.state != UNKNOWN)
     }
 
-    /// Answers the request on the chat's card at `at`, through `answer_request` as the user: the
+    /// Answers the request on the chat card at `at` as the user, through `answer_request`. The
     /// card shows the answer, which goes to the agent with the next `sync_requests`, or why
     /// crabsim refused it, the card still waiting.
     pub fn answer_card(&mut self, at: usize, answer: crabsim_chat::Answer, comment: Option<&str>) -> Result<(), String> {
+        self.finish_saving();
+        let answered = self.card_answer(at, answer, comment)?;
+        let done = self.save_card_answer(&answered);
+        self.card_answered(&answered, done)
+    }
+
+    /// The user's answer on the chat card at `at`, for `save_card_answer`, also away from the
+    /// drawing thread, and then `card_answered`.
+    pub fn card_answer(&self, at: usize, answer: crabsim_chat::Answer, comment: Option<&str>) -> Result<CardAnswer, String> {
+        let chat = self.chat.as_ref().ok_or("the chat isn't open")?;
+        let card = chat.conversation().card(at).ok_or("there is no request there")?;
+        let comment = comment.map(str::trim).filter(|comment| !comment.is_empty()).map(str::to_string);
+        Ok(CardAnswer { at, path: card.path.clone(), request: card.id.clone(), answer, comment })
+    }
+
+    /// Answers the request in its model file.
+    pub fn save_card_answer(&self, answered: &CardAnswer) -> Result<(), String> {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let chat = self.chat.as_mut().ok_or("the chat isn't open")?;
-        let card = chat.conversation().card(at).ok_or("there is no request there")?.clone();
-        let comment = comment.map(str::trim).filter(|comment| !comment.is_empty());
-        let mut input = json!({ "path": card.path, "request": card.id, "answer": answer.name() });
-        if let Some(comment) = comment {
+        let mut input = json!({ "path": answered.path, "request": answered.request, "answer": answered.answer.name() });
+        if let Some(comment) = &answered.comment {
             input["comment"] = json!(comment);
         }
-        match catalogue.call("answer_request", input) {
-            Ok(_) => chat.conversation_mut().card_answered(at, answer, comment.map(str::to_string)),
-            Err(error) => {
-                chat.conversation_mut().card_refused(at, error.message.clone());
-                Err(error.message)
+        catalogue.call("answer_request", input).map(drop).map_err(|error| error.message)
+    }
+
+    /// Has the card show its answer, or why crabsim refused it.
+    pub fn card_answered(&mut self, answered: &CardAnswer, done: Result<(), String>) -> Result<(), String> {
+        let chat = self.chat.as_mut().ok_or("the chat isn't open")?;
+        // The chat may have been started again meanwhile, with other cards.
+        chat.conversation().card(answered.at).filter(|card| card.path == answered.path && card.id == answered.request).ok_or("there is no request there")?;
+        match done {
+            Ok(()) => chat.conversation_mut().card_answered(answered.at, answered.answer, answered.comment.clone()),
+            Err(why) => {
+                chat.conversation_mut().card_refused(answered.at, why.clone());
+                Err(why)
             }
         }
     }

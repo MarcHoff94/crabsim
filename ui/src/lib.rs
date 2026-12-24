@@ -33,6 +33,7 @@ pub mod rail;
 pub mod performance;
 pub mod playing;
 pub mod runs;
+pub mod saving;
 pub mod scenarios;
 pub mod shared_libraries;
 pub mod status;

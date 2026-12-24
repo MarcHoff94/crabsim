@@ -170,7 +170,7 @@ fn beside_a_row_stands_what_it_reaches_and_what_that_has_in_the_model() {
     let scenario = &model.scenarios[0];
     let mut look = |changed: ChangedValue| {
         let rows = [scenario.changes.clone(), vec![changed]].concat();
-        facts.look(&model, scenario, &rows, rows.len() - 1).map(|beside| beside.says)
+        facts.look(&model, scenario, &rows, rows.len() - 1).unwrap().map(|beside| beside.says)
     };
     assert_eq!(look(row("Production station except M05", "availability", "94%").unwrap()).unwrap(), "2 stations, 97% in the model");
     assert_eq!(look(row("M04, Oven", "breakdowns", "off").unwrap()).unwrap(), "2 stations");
@@ -228,4 +228,22 @@ fn a_row_is_saved_through_the_catalogue_and_undone() {
     assert_eq!((issue.scenario.as_deref(), issue.warning), (Some("A bad month"), false));
     drop(workspace);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The window works its facts out away from the drawing thread, so for a moment after a change it
+/// has those of the version before: of a model whose objects can be others, by their places.
+#[test]
+fn facts_older_than_the_model_say_only_what_they_said() {
+    let before = model();
+    let mut facts = Facts::worked_out(&before, Some("a hash"));
+    let mut now = before.clone();
+    now.instances.push(crabsim_model::Instance { name: "M06".to_string(), ..now.instances[1].clone() });
+    now.scenarios[0].changes[0].except = Default::default();
+    facts.outdated = !facts.is_of(Some("another hash"));
+    assert!(facts.outdated);
+    let (old, new) = (&before.scenarios[0], &now.scenarios[0]);
+    assert_eq!(facts.look(&now, old, &old.changes, 0).unwrap().unwrap().says, "2 stations, 97% in the model", "a row as it was");
+    assert_eq!(facts.look(&now, new, &new.changes, 0), None, "a new one waits");
+    let mut facts = Facts::worked_out(&now, Some("another hash"));
+    assert!(facts.look(&now, new, &new.changes, 0).unwrap().unwrap().says.starts_with("4 stations"));
 }

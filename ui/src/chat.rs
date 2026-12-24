@@ -27,6 +27,8 @@ pub struct ChatPanel {
     /// What the user is typing on each request card waiting for an answer, by the card's place in
     /// the conversation: what to change, or why they decline.
     pub comments: std::collections::HashMap<usize, String>,
+    /// The card whose answer is being saved.
+    pub answering: Option<usize>,
     /// The chips the user took off the next message: the open model's name or an object's.
     taken_off: std::collections::HashSet<String>,
     /// The agent's messages with the open model's objects linked.

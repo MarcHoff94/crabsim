@@ -1301,6 +1301,8 @@ pub struct StatusTab {
     pub folded: HashSet<String>,
     /// What rows are read and looked at with, for the model as it is.
     pub facts: Facts,
+    /// The hash of the model file whose facts are being worked out.
+    pub facts_asked: Option<String>,
     /// Rows, groups and requests unfolded, by key.
     pub unfolded: HashSet<String>,
     /// What the last action did, or why it was refused: `say` sets it.

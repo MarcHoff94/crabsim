@@ -74,7 +74,7 @@ impl LastRead {
         kept.truncate(KEPT);
     }
 
-    /// Keeps `text`, which `model` was just saved as.
+    /// Keeps `text`, just saved, with `model`, which must be just what reading it gives.
     pub(crate) fn keep_saved(&self, text: &str, model: Model, hash: &str) {
         #[cfg(debug_assertions)]
         if model.libraries.is_empty() {

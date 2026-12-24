@@ -133,7 +133,8 @@ pub fn fixed_library_form(mut file: Value) -> String {
 }
 
 /// What saving a model gives when only its folders changed: `saved`, the text of its last save,
-/// with `folders`, those it keeps, in place of its own. Writing a large model whole takes tens of
+/// with `folders` in place of its own: those a save keeps, sorted and each once, without the ones
+/// that classes' paths name. Writing a large model whole takes tens of
 /// milliseconds. `None` when `saved` isn't a save's.
 pub fn saved_with_folders(saved: &str, folders: &[String]) -> Option<String> {
     // A line that starts so is a key of the file itself: deeper ones are indented further, and a

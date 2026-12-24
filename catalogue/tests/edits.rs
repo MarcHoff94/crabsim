@@ -280,6 +280,32 @@ fn a_folder_alone_leaves_the_rest_of_the_file_as_it_was() {
 }
 
 #[test]
+fn what_a_save_leaves_out_or_sorts_is_never_taken_for_the_users_change() {
+    let place = Place::new("edits-kept");
+    let user = Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap();
+    // A save leaves out `runs_by_itself` at its default, which is false where something breaks
+    // down, and sorts `turns`.
+    let user_changes = |operation: &str, mut input: Value| {
+        input["path"] = json!("line.json");
+        user.set_take_over(true);
+        user.call(operation, input.clone()).unwrap_or_else(|error| panic!("{operation} {input}: {error}"));
+        user.set_take_over(false);
+    };
+    user_changes("set_instance_values", json!({ "values": [{ "name": "Work", "attribute": "failures", "value": [{ "name": "Wear", "availability": 0.9, "repair_time": { "constant": "60" } }] }] }));
+    place.ok("read_model", json!({ "path": "line.json" }));
+    place.ok("add_request", json!({ "path": "line.json", "reason": "one more", "scenarios": [{ "name": "Extra", "runs_by_itself": false }] }));
+    user_changes("add_classes", json!({ "classes": [{ "name": "Turning", "parent": "CrossConveyor", "attributes": { "turns": ["left", "front"] } }] }));
+    user_changes("add_folder", json!({ "folder": "Spare" }));
+    user_changes("add_instances", json!({ "instances": [{ "name": "Store", "class": "Buffer" }] }));
+    user_changes("remove_classes", json!({ "names": ["Spare"] }));
+    user_changes("move_instances", json!({ "moves": [{ "name": "Store", "position": { "x": 3, "y": 4 } }] }));
+    assert_eq!(place.problems(), 0);
+    let saved = place.saved();
+    assert_eq!(saved["requests"][0]["scenarios"][0], json!({ "name": "Extra" }));
+    assert!(saved["requests"][0].get("thread").is_none(), "{}", saved["requests"]);
+}
+
+#[test]
 fn copying_a_librarys_class_names_the_classes_it_also_copied() {
     let folder = TempFolder::new("edits-library");
     let home = TempFolder::new("edits-library-home");

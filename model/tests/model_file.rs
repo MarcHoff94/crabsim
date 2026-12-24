@@ -2176,19 +2176,6 @@ fn an_indexing_table_loads_and_unloads_at_places_it_has() {
 }
 
 #[test]
-fn a_model_in_its_saved_form_is_what_its_save_reads_back_as() {
-    let text = r#"{"format_version":4,"classes":[{"name":"Cells/Mill","parent":"Station"}],"folders":["Spare","Cells","Cells/Late"],"instances":[
-        {"name":"In","class":"Source","attributes":{"interval":"10"}},{"name":"Mill","class":"Cells/Mill"},{"name":"Out","class":"Drain"}],"connections":[
-        {"from":"Mill","to":"Out","exit":1,"entrance":1},{"from":"In","to":"Mill","exit":1,"entrance":1}]}"#;
-    let model = crabsim_model::load(text).unwrap();
-    let saved = model.save();
-    let form = model.clone().in_saved_form();
-    assert_ne!(form, model);
-    assert_eq!(form, crabsim_model::load(&saved).unwrap());
-    assert_eq!(form.save(), saved);
-}
-
-#[test]
 fn a_save_takes_other_folders_without_being_written_again() {
     // The description looks like the lines that are searched for, inside a text and further in.
     let text = r#"{"format_version":4,"description":"\n  \"folders\": [\n  \"instances\":","classes":[{"name":"Mill","parent":"Station"}],"instances":[

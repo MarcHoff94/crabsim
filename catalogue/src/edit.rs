@@ -2376,11 +2376,18 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
                 scenario_problems = model.scenario_problems();
             }
             let next = crate::agreeing::next_step(catalogue, &model);
-            let model = model.in_saved_form();
             let spliced = start.from.as_ref().filter(|_| applied.json.is_none()).and_then(|from| from.saved_with_folders(&model.folders));
             debug_assert!(spliced.as_ref().is_none_or(|spliced| *spliced == model.save()), "a save with other folders is the save of the model with them");
-            let edited = spliced.unwrap_or_else(|| model.save());
-            saved = Some(model);
+            let edited = match spliced {
+                // The model read from the last save, with the folders this one has, is what
+                // reading this one gives. After any other change it needn't be: a save leaves out
+                // values that equal their default and sorts some lists.
+                Some(edited) => {
+                    saved = Some(model);
+                    edited
+                }
+                None => model.save(),
+            };
             (edited, next, Vec::new())
         }
         Err(problems) => {
@@ -2562,7 +2569,9 @@ fn folders_alone(start: &Start, changes: &[(String, Change)], user: bool, agent:
     if *draft.classes() != classes {
         return None;
     }
-    crabsim_model::load_with_libraries(&draft.model.to_string(), places).ok().map(|names| names.folders)
+    // Read back from a save, so they are the folders a save keeps.
+    let names = crabsim_model::load_with_libraries(&draft.model.to_string(), places).ok()?;
+    crabsim_model::load_with_libraries(&names.save(), places).ok().map(|names| names.folders)
 }
 
 /// `apply_to`, each change with how a refusal names it.

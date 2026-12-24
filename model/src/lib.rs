@@ -1542,24 +1542,6 @@ impl Model {
         write::write(&model)
     }
 
-    /// The model as reading its save gives it: every instance with its stream, only the folders a
-    /// save keeps, and the connections in a save's order.
-    pub fn in_saved_form(mut self) -> Model {
-        self.assign_streams();
-        self.folders = self.kept_folders().into_iter().map(str::to_string).collect();
-        let mut connections = std::mem::take(&mut self.connections);
-        {
-            let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(self.instances.len());
-            for (index, instance) in self.instances.iter().enumerate() {
-                places.entry(&instance.name).or_insert(index);
-            }
-            let place = |name: &str| places.get(name).copied().unwrap_or(usize::MAX);
-            connections.sort_by_key(|connection| (place(&connection.from), connection.exit, place(&connection.to), connection.entrance));
-        }
-        self.connections = connections;
-        self
-    }
-
     /// Gives every instance without a stream one more than the highest stream in the model, in
     /// file order, starting from 0 if none has one. So a file from before streams numbers its
     /// instances by place, which is how their random numbers were drawn then, and a new instance

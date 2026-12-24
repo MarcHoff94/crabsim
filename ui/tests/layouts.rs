@@ -294,8 +294,10 @@ fn a_change_beside_the_window_shows_and_a_dxf_saved_again_in_cad_too() {
     desk.until("the change by hand", |layouts| layouts.on_canvas().first().is_some_and(|drawing| drawing.strength == 0.3));
     // The canvas goes on showing the file as it was until the new one is read.
     let number = desk.layouts.on_canvas()[0].ready.number;
+    assert!(desk.layouts.take_read_anew() && !desk.layouts.take_read_anew(), "the Validate window looks again, once");
     std::fs::copy(dxf("hall_r2000.dxf"), desk.folder.join("models/layouts/drawings/hall_r2018.dxf")).unwrap();
     desk.until("the new file", |layouts| layouts.on_canvas()[0].ready.number != number);
+    assert!(desk.layouts.take_read_anew());
     // Broken by hand, it says so, and is mended by itself.
     std::fs::write(desk.folder.join("models/layouts/drawings/hall_r2018.dxf"), "oops").unwrap();
     desk.until("broken", |layouts| matches!(layouts.standing("hall_r2018.dxf"), Some(Standing::Failed(_))));

@@ -2087,8 +2087,9 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     if !asked_about_a_change(ui) {
         ui.workspace.save_next();
     }
-    // The Validate window follows the file while it is open.
-    if changed && ui.validation.is_some() {
+    // The Validate window follows the file while it is open, and the layout the model stands in.
+    let layout_changed = ui.layouts.take_read_anew();
+    if (changed || layout_changed) && ui.validation.is_some() {
         ui.validate_again = true;
     }
     if ui.validate_again && !ui.workspace.saving() {

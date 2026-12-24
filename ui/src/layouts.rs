@@ -268,6 +268,8 @@ pub struct Layouts {
     /// The scale as it is being typed, by file.
     pub scale_typed: Option<(String, String)>,
     revision: u64,
+    /// A layout's file or a drawing was read since `take_read_anew`.
+    read_anew: bool,
 }
 
 impl Layouts {
@@ -420,6 +422,7 @@ impl Layouts {
                 };
                 self.loaded.insert(known, Loaded { read, shown: layout.clone(), asked: layout, stamp, unsaved: 0, edits });
                 self.revision += 1;
+                self.read_anew = true;
             }
         }
     }
@@ -446,7 +449,14 @@ impl Layouts {
         self.files.want(&wanted, waker);
         if self.files.take_in() {
             self.revision += 1;
+            self.read_anew = true;
         }
+    }
+
+    /// Whether a layout or a drawing was read since the last call: what is wrong with a model
+    /// depends on them too, though its own file stays as it is.
+    pub fn take_read_anew(&mut self) -> bool {
+        std::mem::take(&mut self.read_anew)
     }
 
     // ---------- What the canvas shows ----------

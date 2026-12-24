@@ -166,7 +166,7 @@ fn a_runs_results_show_its_settings_verdicts_and_every_objects_figures_and_are_k
     assert_eq!(headings, ["Drains", "Stations", "Sources"]);
     let press = &run.table("Stations").unwrap().rows[0];
     assert_eq!(press.0, "Press");
-    let busy = run.table("Stations").unwrap().columns.iter().position(|column| column.figure == "working_share").unwrap();
+    let busy = run.table("Stations").unwrap().columns.iter().position(|column| column.figure() == "working_share").unwrap();
     let busy = press.1[busy].expect("a busy share");
     assert!((busy.mean - 0.8).abs() < 0.05 && busy.ci95.is_some(), "{busy:?}");
 

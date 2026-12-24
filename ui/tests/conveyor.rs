@@ -171,15 +171,13 @@ fn the_object_window_and_the_statistics_window_show_a_conveyors_figures() {
 
     let inspection = watched.view.inspection().unwrap();
     let rows = inspection.statistics_rows();
-    let value = |label: &str| rows.iter().find(|(name, _)| *name == label).unwrap_or_else(|| panic!("no {label} in {rows:?}")).1.clone();
-    assert_eq!(value("Mean crossing"), "00:00:20");
-    assert_eq!(value("  partly blocked"), "0.0 %");
-    let parts = ["  start taken", "  room at its start", "  partly blocked"].map(value);
+    let value = |label: &str| rows.iter().find(|row| row.name() == label).unwrap_or_else(|| panic!("no {label} in {rows:?}")).value.clone();
+    assert_eq!(value("mean_crossing_time_s"), "00:00:20");
+    assert_eq!(value("working_partly_blocked_share"), "0.0 %");
+    let parts = ["working_full_share", "working_not_full_share", "working_partly_blocked_share"].map(value);
     assert!(parts.iter().all(|part| part.ends_with('%')), "{parts:?}");
     let details = inspection.details.clone().unwrap();
     assert!(!crabsim_ui::view::fill_bars(details.fill.as_ref().unwrap()).is_empty(), "its fill histogram, as a Buffer's");
-    let figures: Vec<&str> = inspection.key_figures().iter().map(|(name, _)| *name).collect();
-    assert_eq!(figures, ["Busy, full", "Blocked", "Crossing"]);
 
     watched.view.set_statistics_open(true);
     watched.details();

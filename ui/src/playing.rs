@@ -139,9 +139,9 @@ pub struct Last {
 pub struct FigureLine {
     /// The object it is about, for a link, none for a class or the model.
     pub object: Option<u32>,
-    /// Such as "Finished seats" or "Every Production station".
+    /// Such as "Finished seats" or "every Production station".
     pub subject: String,
-    /// Such as "throughput".
+    /// Such as "throughput_per_hour".
     pub figure: String,
     pub live: Live,
     pub last: Last,
@@ -149,23 +149,18 @@ pub struct FigureLine {
 
 fn subject_words(check: &Check) -> String {
     use crabsim_model::expect::Aggregate;
-    let name = check.named().unwrap_or("The model");
+    let name = check.named().unwrap_or("model");
     match check.aggregate {
         Aggregate::One => name.to_string(),
-        Aggregate::Every => format!("Every {name}"),
-        Aggregate::Mean => format!("{name} on average"),
+        Aggregate::Every => format!("every {name}"),
+        Aggregate::Mean => format!("mean {name}"),
     }
 }
 
-/// The figure's name without its unit, which its value says: "throughput" for
-/// `throughput_per_hour`.
+/// The figure's name as the line writes it, such as `throughput_per_hour`, or `entering_mu.class`
+/// for one about each MU entering.
 fn figure_words(check: &Check) -> String {
-    if check.is_needed() {
-        return "how many are needed".to_string();
-    }
-    let name = if check.about_entering() { format!("each MU's {}", check.entering_read()) } else { check.figure.name().to_string() };
-    let name = name.strip_suffix("_per_hour").or_else(|| name.strip_suffix("_s")).unwrap_or(&name);
-    name.replace('_', " ").replace("mus", "MUs")
+    if check.about_entering() { format!("entering_mu.{}", check.entering_read()) } else { check.figure.name().to_string() }
 }
 
 /// A value as Results words it: "49.91/h" as "49.91 an hour".

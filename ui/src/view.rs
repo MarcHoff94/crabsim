@@ -2,7 +2,9 @@
 //! the window draws and which controls it offers. Bevy and egui only draw what it says.
 
 use crate::camera::Camera;
+use crate::figures;
 use crate::flaws::{why_placeholder, Flaws};
+use crabsim::figures::Figure;
 pub use crabsim::time::{format_time, format_time_exact, parse_time};
 use crate::marks::Marks;
 pub use crate::marks::{Intervention, Mark};
@@ -567,16 +569,8 @@ pub struct Details {
     pub plan: Option<crabsim::PlanCounts>,
     /// A cross conveyor's switching time and MUs out by side.
     pub cross: Option<crabsim::CrossStatistics>,
-}
-
-/// The statistics row for the MUs that left a cross conveyor by `side`.
-fn out_by(side: Side) -> &'static str {
-    match side {
-        Side::Front => "Out at the front",
-        Side::Back => "Out at the back",
-        Side::Left => "Out at the left",
-        Side::Right => "Out at the right",
-    }
+    /// An Indexing table's cycles and dwells.
+    pub table: Option<crabsim::report::TableFigures>,
 }
 
 /// A fill histogram's median as the inspector and the statistics window say it: one number while bars are 1 MU
@@ -632,196 +626,121 @@ impl Inspection {
             .failure_profiles
             .iter()
             .map(|profile| {
-                let share = if measured == 0 { "–".to_string() } else { format!("{:.1} %", profile.time_failed.as_millis() as f64 * 100.0 / measured as f64) };
+                let share = if measured == 0 { "–".to_string() } else { figures::share(profile.time_failed.as_millis() as f64 / measured as f64) };
                 let failing = if profile.failing_since.is_some() { ", failing now" } else { "" };
                 let basis = match profile.time_basis {
                     crabsim::TimeBasis::Simulation => "",
                     crabsim::TimeBasis::Working => " on working time",
                     crabsim::TimeBasis::Processing => " on processing time",
                 };
-                let available = profile.availability().map_or(String::new(), |availability| format!(", {:.1} % available{basis}", availability * 100.0));
-                (profile.name.clone(), format!("{} failures, {share} failed{available}{failing}", profile.failures))
+                let available = profile.availability().map_or(String::new(), |availability| format!(", availability {}{basis}", figures::share(availability)));
+                (profile.name.clone(), format!("failures {}, failed_share {share}{available}{failing}", profile.failures))
             })
             .collect()
     }
 
-    /// The object's statistics as the inspector's rows, only those that can vary for its type: a
-    /// Source only makes MUs and waits to pass them on, and a Drain only takes them in, so their
-    /// shares of time would always read 0% or 100%. None until a full state has arrived.
-    pub fn statistics_rows(&self) -> Vec<(&'static str, String)> {
+    /// The object's statistics as its window's rows, in the order of `figures::shown`, only those
+    /// that can vary for its type and say something: a Station's busy time in parts only with a
+    /// capacity above 1, and what seldom happens once it has. None until a full state has arrived.
+    pub fn statistics_rows(&self) -> Vec<StatisticsRow> {
         let Some(details) = &self.details else { return Vec::new() };
+        let mut rows = Vec::new();
+        for &figure in figures::shown(self.kind) {
+            if let Some(value) = self.shown_text(figure, details) {
+                rows.push(StatisticsRow { figure: Some(figure), value });
+            }
+            // How often it was paused, which isn't a figure of the vocabulary.
+            if figure == Figure::Failures && self.shows_interruptions(details) {
+                rows.push(StatisticsRow { figure: None, value: details.statistics.pauses.to_string() });
+            }
+        }
+        rows
+    }
+
+    /// Every object can be interrupted, but only a Station often is, so another's interruptions
+    /// show only once there have been some.
+    fn shows_interruptions(&self, details: &Details) -> bool {
+        self.kind == ObjectKind::Station || details.statistics.failures > 0 || details.statistics.pauses > 0
+    }
+
+    /// A figure's value in its row, `None` where it has no row.
+    fn shown_text(&self, figure: Figure, details: &Details) -> Option<String> {
+        use Figure::*;
         let statistics = &details.statistics;
         let measured = statistics.measured_time();
-        let share = |time: SimTime| match measured.as_millis() {
-            0 => "–".to_string(),
-            total => format!("{:.1} %", time.as_millis() as f64 * 100.0 / total as f64),
+        let share = |time: SimTime| {
+            Some(match measured.as_millis() {
+                0 => "–".to_string(),
+                total => figures::share(time.as_millis() as f64 / total as f64),
+            })
         };
-        let lead_time = statistics.lead_time_mean().map(|mean| ("Mean lead time", format_time_exact(mean)));
-        // Every object can be interrupted, but a Source, Buffer or Drain seldom is, so its
-        // interruptions show only once there have been some.
-        let interrupted = statistics.failures > 0 || statistics.pauses > 0;
-        let mut interruption_rows = vec![
-            ("Failed", share(statistics.time_failed)),
-            ("Paused", share(statistics.time_paused)),
-            ("Failures", statistics.failures.to_string()),
-            ("Pauses", statistics.pauses.to_string()),
-        ];
-        if let Some(availability) = statistics.achieved_availability() {
-            interruption_rows.push(("Availability", format!("{:.1} %", availability * 100.0)));
-        }
-        let unless_never = |rows: Vec<(&'static str, String)>| if interrupted { rows } else { Vec::new() };
-        // Only an object a conveyor hands MUs to is ever receiving.
-        let receiving: Vec<(&'static str, String)> =
-            if statistics.time_receiving > SimTime::ZERO { vec![("Receiving", share(statistics.time_receiving))] } else { Vec::new() };
-        match self.kind {
-            ObjectKind::Source => {
-                let mut rows = vec![("MUs out", statistics.mus_out.to_string()), ("Blocked", share(statistics.time_blocked))];
-                rows.extend(unless_never(interruption_rows));
-                rows
-            }
-            ObjectKind::Drain => {
-                let throughput = statistics.mus_per_hour().map_or_else(|| "–".to_string(), |per_hour| format!("{per_hour:.1} an hour"));
-                let mut rows: Vec<_> = [("MUs in", statistics.mus_in.to_string()), ("Throughput", throughput)].into_iter().chain(lead_time).collect();
-                rows.extend(receiving);
-                rows.extend(unless_never(interruption_rows));
-                rows
-            }
-            // Busy splits into three parts that add up to it, as a Station's with capacity, and
-            // it shows how full it was, as a Buffer does, and how long MUs took to cross it.
-            ObjectKind::Conveyor => {
-                let mut rows = vec![
-                    ("MUs in", statistics.mus_in.to_string()),
-                    ("MUs out", statistics.mus_out.to_string()),
-                    ("Busy", share(statistics.time_busy)),
-                    ("  start taken", share(statistics.time_busy_full())),
-                    ("  room at its start", share(statistics.time_busy_not_full)),
-                    ("  partly blocked", share(statistics.time_busy_partly_blocked)),
-                    ("Blocked", share(statistics.time_blocked)),
-                    ("Empty", share(statistics.time_idle)),
-                    ("Most MUs", statistics.max_contents.to_string()),
-                ];
-                if let Some(mean) = statistics.average_contents() {
-                    rows.push(("Mean MUs", format!("{mean:.1}")));
-                }
-                if let Some(fill) = &details.fill {
-                    rows.push(("Median MUs", median_text(fill)));
-                }
-                if let Some(belt) = &details.belt {
-                    let taken = belt.mean_share_taken(measured).map_or_else(|| "–".to_string(), |taken| format!("{:.1} %", taken * 100.0));
-                    rows.push(("Length taken", taken));
-                    rows.push(("Most length taken", format!("{:.1} %", belt.max_share_taken() * 100.0)));
-                    rows.push(("Mean crossing", belt.crossing_mean().map_or_else(|| "–".to_string(), format_time_exact)));
-                    rows.push(("Longest crossing", format_time_exact(belt.crossing_max)));
-                }
-                rows.extend(unless_never(interruption_rows));
-                rows
-            }
-            // One MU at a time: busy is all full, switching and releasing part of it.
-            ObjectKind::CrossConveyor => {
-                let mut rows = vec![("MUs in", statistics.mus_in.to_string()), ("MUs out", statistics.mus_out.to_string()), ("Busy", share(statistics.time_busy))];
-                if let Some(cross) = &details.cross {
-                    rows.push(("  switching", share(cross.time_switching)));
-                }
-                rows.extend([("Blocked", share(statistics.time_blocked)), ("Idle", share(statistics.time_idle))]);
-                // How many left by each side, for the sides any left by.
-                if let Some(cross) = &details.cross {
-                    for side in Side::ALL {
-                        let out = cross.mus_out[side.index()];
-                        if out > 0 {
-                            rows.push((out_by(side), out.to_string()));
-                        }
-                    }
-                }
-                if let Some(belt) = &details.belt {
-                    rows.push(("Mean crossing", belt.crossing_mean().map_or_else(|| "–".to_string(), format_time_exact)));
-                }
-                rows.extend(unless_never(interruption_rows));
-                rows
-            }
-            // A Buffer does no work, so it shows how full it was instead.
-            ObjectKind::Buffer => {
-                let mut rows = vec![
-                    ("MUs in", statistics.mus_in.to_string()),
-                    ("MUs out", statistics.mus_out.to_string()),
-                    ("Holding", share(statistics.time_busy)),
-                    ("Blocked", share(statistics.time_blocked)),
-                    ("Empty", share(statistics.time_idle)),
-                    ("Most MUs", statistics.max_contents.to_string()),
-                ];
-                if let Some(fill) = &details.fill {
-                    rows.push(("Fewest MUs", fill.lowest.to_string()));
-                }
-                if let Some(mean) = statistics.average_contents() {
-                    rows.push(("Mean MUs", format!("{mean:.1}")));
-                }
-                if let Some(fill) = &details.fill {
-                    rows.push(("Median MUs", median_text(fill)));
-                }
-                if details.limited {
-                    rows.push(("Full", share(statistics.time_full)));
-                }
-                rows.extend(receiving);
-                rows.extend(unless_never(interruption_rows));
-                rows
-            }
-            ObjectKind::Station => {
-                let mut rows = vec![
-                    ("MUs in", statistics.mus_in.to_string()),
-                    ("MUs out", statistics.mus_out.to_string()),
-                    ("Busy", share(statistics.time_busy)),
-                ];
-                // With capacity, busy splits into three parts that add up to it.
-                if details.capacity > 1 {
-                    rows.extend([
-                        ("  every place in work", share(statistics.time_busy_full())),
-                        ("  with free places", share(statistics.time_busy_not_full)),
-                        ("  partly blocked", share(statistics.time_busy_partly_blocked)),
-                    ]);
-                }
-                // Only a Station with a load or unload time ever loads or unloads (ADR 0034).
-                if statistics.time_loading > SimTime::ZERO {
-                    rows.push(("Loading", share(statistics.time_loading)));
-                }
-                if statistics.time_unloading > SimTime::ZERO {
-                    rows.push(("Unloading", share(statistics.time_unloading)));
-                }
-                rows.extend([("Blocked", share(statistics.time_blocked)), ("Idle", share(statistics.time_idle))]);
-                rows.extend(receiving);
-                // Only a Station that worked on MUs with somewhere to go counts them.
-                if let Some(plan) = details.plan.filter(|plan| plan.on_plan + plan.off_plan > 0) {
-                    rows.extend([("On plan", plan.on_plan.to_string()), ("Off plan", plan.off_plan.to_string())]);
-                }
-                rows.extend(interruption_rows);
-                rows
-            }
+        let some = |time: SimTime| (time > SimTime::ZERO).then(|| share(time)).flatten();
+        let time = |time: Option<SimTime>| time.map_or_else(|| "–".to_string(), format_time_exact);
+        // Only an object with room for several is ever busy with places free.
+        let parts = self.kind == ObjectKind::Conveyor || details.capacity > 1;
+        let plan = details.plan.filter(|plan| plan.on_plan + plan.off_plan > 0);
+        let out_by = |side: Side| details.cross.as_ref().map(|cross| cross.mus_out[side.index()]).filter(|&out| out > 0).map(|out| out.to_string());
+        match figure {
+            MusIn => Some(statistics.mus_in.to_string()),
+            MusOut => Some(statistics.mus_out.to_string()),
+            WorkingShare => share(statistics.time_busy),
+            WorkingFullShare => parts.then(|| share(statistics.time_busy_full())).flatten(),
+            WorkingNotFullShare => parts.then(|| share(statistics.time_busy_not_full)).flatten(),
+            WorkingPartlyBlockedShare => parts.then(|| share(statistics.time_busy_partly_blocked)).flatten(),
+            SwitchingShare => details.cross.as_ref().and_then(|cross| share(cross.time_switching)),
+            BlockedShare => share(statistics.time_blocked),
+            IdleShare => share(statistics.time_idle),
+            // Only an object a conveyor hands MUs to is ever receiving, and only a Station with a
+            // load or unload time ever loads or unloads (ADR 0034).
+            ReceivingShare => some(statistics.time_receiving),
+            LoadingShare => some(statistics.time_loading),
+            UnloadingShare => some(statistics.time_unloading),
+            MeanCycleTime => details.table.as_ref().map(|table| time(table.mean_cycle())),
+            MeanDwellTime => details.table.as_ref().map(|table| time(table.mean_dwell())),
+            // Only a Station that worked on MUs with somewhere to go counts them.
+            MusOnPlan => plan.map(|plan| plan.on_plan.to_string()),
+            MusOffPlan => plan.map(|plan| plan.off_plan.to_string()),
+            ThroughputPerHour => Some(statistics.mus_per_hour().map_or_else(|| "–".to_string(), |per_hour| figures::value_text(figure, per_hour))),
+            MeanLeadTime => statistics.lead_time_mean().map(format_time_exact),
+            MaxMus => Some(statistics.max_contents.to_string()),
+            MinMus => details.fill.as_ref().map(|fill| fill.lowest.to_string()),
+            MeanMus => statistics.average_contents().map(|mean| figures::value_text(figure, mean)),
+            MedianMus => details.fill.as_ref().map(median_text),
+            FullShare => details.limited.then(|| share(statistics.time_full)).flatten(),
+            MeanLengthTakenShare => details.belt.as_ref().map(|belt| belt.mean_share_taken(measured).map_or_else(|| "–".to_string(), figures::share)),
+            MaxLengthTakenShare => details.belt.as_ref().map(|belt| figures::share(belt.max_share_taken())),
+            MeanCrossingTime => details.belt.as_ref().map(|belt| time(belt.crossing_mean())),
+            MaxCrossingTime => details.belt.as_ref().map(|belt| format_time_exact(belt.crossing_max)),
+            MusOutFront => out_by(Side::Front),
+            MusOutBack => out_by(Side::Back),
+            MusOutLeft => out_by(Side::Left),
+            MusOutRight => out_by(Side::Right),
+            FailedShare | PausedShare | Failures | Availability if !self.shows_interruptions(details) => None,
+            FailedShare => share(statistics.time_failed),
+            PausedShare => share(statistics.time_paused),
+            Failures => Some(statistics.failures.to_string()),
+            Availability => statistics.achieved_availability().map(figures::share),
+            _ => None,
         }
     }
 }
 
-impl Inspection {
-    /// The three figures the docked panel's summary shows, by type: a Station's Busy, Blocked and
-    /// Idle, with Busy full instead of Busy when it has a capacity above 1; a Buffer's mean and
-    /// most MUs and its Full, or Empty with no limit; a Source's MUs out and Blocked; a Drain's
-    /// MUs in, throughput and lead time. Empty until a full state has arrived.
-    pub fn key_figures(&self) -> Vec<(&'static str, String)> {
-        let rows = self.statistics_rows();
-        let find = |label: &str| rows.iter().find(|(name, _)| *name == label).map(|(_, value)| value.clone());
-        let pick = |wanted: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
-            wanted.iter().filter_map(|&(shown, label)| find(label).map(|value| (shown, value))).collect()
-        };
-        let Some(details) = &self.details else { return Vec::new() };
-        match self.kind {
-            ObjectKind::Station if details.capacity > 1 => {
-                pick(&[("Busy, full", "  every place in work"), ("Blocked", "Blocked"), ("Idle", "Idle")])
-            }
-            ObjectKind::Station => pick(&[("Busy", "Busy"), ("Blocked", "Blocked"), ("Idle", "Idle")]),
-            ObjectKind::Buffer if details.limited => pick(&[("Mean MUs", "Mean MUs"), ("Most MUs", "Most MUs"), ("Full", "Full")]),
-            ObjectKind::Buffer => pick(&[("Mean MUs", "Mean MUs"), ("Most MUs", "Most MUs"), ("Empty", "Empty")]),
-            ObjectKind::Source => pick(&[("MUs out", "MUs out"), ("Blocked", "Blocked")]),
-            ObjectKind::Drain => pick(&[("Throughput", "Throughput"), ("Lead time", "Mean lead time")]),
-            ObjectKind::Conveyor => pick(&[("Busy, full", "  start taken"), ("Blocked", "Blocked"), ("Crossing", "Mean crossing")]),
-            ObjectKind::CrossConveyor => pick(&[("Busy", "Busy"), ("Blocked", "Blocked"), ("Crossing", "Mean crossing")]),
-        }
+/// A row of an object window's statistics: a figure, or how often the object was paused, with its
+/// value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatisticsRow {
+    pub figure: Option<Figure>,
+    pub value: String,
+}
+
+impl StatisticsRow {
+    /// What it's called: a figure by its one name.
+    pub fn name(&self) -> &'static str {
+        self.figure.map_or("Pauses", Figure::name)
+    }
+
+    pub fn hover(&self) -> String {
+        self.figure.map_or_else(|| "How often it was paused.".to_string(), figures::meaning)
     }
 }
 
@@ -850,13 +769,9 @@ pub struct Change {
 }
 
 impl Change {
-    /// Such as "Station 2's process time, 00:00:20".
+    /// Such as "Station 2's process_time, 00:00:20".
     pub fn describe(&self) -> String {
-        let attribute = match self.attribute {
-            "process_time" => "process time",
-            other => other,
-        };
-        format!("{}'s {attribute}, {}", self.name, format_time_exact(self.value))
+        format!("{}'s {}, {}", self.name, self.attribute, format_time_exact(self.value))
     }
 }
 
@@ -2280,6 +2195,7 @@ impl ViewState {
             failure_profiles: object.failure_profiles.clone(),
             plan: object.plan,
             cross: object.cross.as_deref().copied(),
+            table: object.table.as_ref().map(|table| table.figures),
         })
     }
 
@@ -2301,28 +2217,11 @@ impl ViewState {
     /// `None` for an object without it, such as a share before any time was measured.
     pub fn live_figure(&self, figure: &str) -> Option<Vec<Option<f64>>> {
         let state = self.details.as_ref().filter(|state| state.initialised)?;
+        let figure = Figure::named(figure)?;
         let mut values = vec![None; self.objects.len()];
         for object in &state.objects {
-            let statistics = &object.statistics;
-            let measured = statistics.measured_time().as_millis() as f64;
-            let share = |time: SimTime| (measured > 0.0).then(|| time.as_millis() as f64 / measured);
-            let value = match figure {
-                "working_share" => share(statistics.time_busy),
-                "working_full_share" => share(statistics.time_busy_full()),
-                "working_not_full_share" => share(statistics.time_busy_not_full),
-                "working_partly_blocked_share" => share(statistics.time_busy_partly_blocked),
-                "blocked_share" => share(statistics.time_blocked),
-                "idle_share" => share(statistics.time_idle),
-                "failed_share" => share(statistics.time_failed),
-                "receiving_share" => share(statistics.time_receiving),
-                "loading_share" => share(statistics.time_loading),
-                "unloading_share" => share(statistics.time_unloading),
-                "mus_in" => Some(statistics.mus_in as f64),
-                "mus_out" => Some(statistics.mus_out as f64),
-                _ => None,
-            };
             if let Some(slot) = values.get_mut(object.id as usize) {
-                *slot = value;
+                *slot = figure.value(object);
             }
         }
         Some(values)

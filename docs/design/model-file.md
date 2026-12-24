@@ -15,6 +15,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
   "$schema": "./model-file.schema.json",
   "format_version": 5,
   "description": "A line with two branches",
+  "layout": { "name": "hall 3" },
   "enums": { "Colour": ["red", "blue"] },
   "classes": [ ... ],
   "instances": [ ... ],
@@ -27,6 +28,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 - `$schema` is optional: where the JSON Schema is, so an editor checks the file as it's typed. crabsim keeps it when saving and otherwise ignores it.
 - `format_version` is required, and is 5. Versions 2 to 4 are read too, the requests, expectations and stages of versions 2 and 3 converted (see "Requests and agreeing" and "Scenarios"), and saved as version 5 on their next change. Version 4 wrote shares as numbers and the types of MU attributes in lower case (`int`, `text`), which version 5 still reads (see "Types"). A file that leaves it out has that one problem, not one for every line written before scenarios. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
 - `description` is optional, for the model as a whole.
+- `layout` is optional: the layout the model stands in, a file of its own, by its `name`, with the `position` and `rotation_degrees` it lies at in the model (ADR 0046, see `layout-file.md`). It changes no result.
 - `enums` is optional: the user's own enums, each a name with its words (ADR 0044, see "Types" below).
 - `classes` is optional.
 - `folders` is optional: folders the model keeps that no class's path names, such as a new folder still empty, each a path, `["Welding/Robots"]` (ADR 0040, see "Folders and paths" below). Saving lists only those, sorted.

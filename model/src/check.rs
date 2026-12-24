@@ -14,6 +14,7 @@ use std::collections::{HashMap, VecDeque};
 
 pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     let mut checker = Checker { model, broken, problems: crate::types::enum_problems(&model.enums, &broken.enums), by_name: HashMap::new(), in_library: false };
+    checker.problems.extend(model.layout_problems());
     checker.class_names();
     checker.folders();
     for index in 0..model.classes.len() {

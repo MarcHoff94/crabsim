@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "crabsim layout file",
+  "description": "A crabsim layout file, `layouts/<name>.json` (ADR 0046): where a line has to fit, which models name in their `layout`. Several models can stand in one, and it changes no result.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.",
+      "type": "string"
+    },
+    "layout_version": {
+      "description": "The layout file format's version, 1. It also tells a layout from a model.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "enum": [
+        1
+      ]
+    },
+    "description": {
+      "description": "What the layout is of.",
+      "type": "string"
+    },
+    "drawings": {
+      "description": "The CAD files shown under the models that stand in the layout, the first drawn lowest.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DrawingFile"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "layout_version"
+  ],
+  "$defs": {
+    "DrawingFile": {
+      "description": "A drawing, a CAD file shown at its real size. crabsim checks nothing against it.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The DXF file's name in `layouts/drawings/`, such as `hall 3.dxf`. A layout shows a file once.",
+          "type": "string",
+          "pattern": "^[^\\s/\\\\:*?\"<>|\\x00-\\x1f][^/\\\\:*?\"<>|\\x00-\\x1f]*\\.[dD][xX][fF]$"
+        },
+        "unit": {
+          "description": "The unit the drawing's coordinates are in. Left out, it is the one the DXF names, so give it only where the DXF names none or a wrong one.",
+          "type": "string",
+          "enum": [
+            "mm",
+            "cm",
+            "dm",
+            "m",
+            "km",
+            "in",
+            "ft"
+          ]
+        },
+        "scale": {
+          "description": "The scale it is drawn at, such as `1:100`, where 1 on the drawing is 100 in the hall. `1:1` if left out, as CAD drawings nearly always are.",
+          "type": "string",
+          "pattern": "^\\s*(\\d+\\.?\\d*|\\.\\d+)\\s*:\\s*(\\d+\\.?\\d*|\\.\\d+)\\s*$"
+        },
+        "base_point": {
+          "description": "The point of the drawing that lies at `position` and that it turns about, in the drawing's own coordinates and unit: for a site plan far from its zero, its lower left corner. Its zero if left out.",
+          "$ref": "#/$defs/DrawingPointFile"
+        },
+        "position": {
+          "description": "Where the base point lies in the layout, in metres. The layout's zero if left out.",
+          "$ref": "#/$defs/PointFile"
+        },
+        "rotation_degrees": {
+          "description": "How far the drawing is turned about its base point, counter-clockwise. 0 if left out.",
+          "$ref": "#/$defs/Degrees"
+        },
+        "strength": {
+          "description": "How strongly it is drawn, from 0% to 100%, such as \"40%\". 100% if left out.",
+          "$ref": "#/$defs/StrengthFile"
+        },
+        "layers_off": {
+          "description": "The layers switched off, by their names in the DXF.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LayerName"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "DrawingPointFile": {
+      "description": "A point of a drawing, in its own coordinates and unit, as the CAD program shows it.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number",
+          "format": "double"
+        },
+        "y": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "PointFile": {
+      "description": "A point seen from above, in metres.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/AnyMetres"
+        },
+        "y": {
+          "$ref": "#/$defs/AnyMetres"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "AnyMetres": {
+      "description": "A distance, which may be below 0, written as any length.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(m|cm|mm|km)?\\s*$"
+        }
+      ]
+    },
+    "Degrees": {
+      "description": "An angle: a number of degrees, or text with its unit, ° or deg, such as \"90°\". Saved as a number of degrees.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*[-+]?(\\d+\\.?\\d*|\\.\\d+)\\s*(°|deg)?\\s*$"
+        }
+      ]
+    },
+    "StrengthFile": {
+      "description": "A share from 0% to 100%, such as \"40%\". A number, 0.4, is read too.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*\\+?0*(100(\\.0*)?|\\d{1,2}(\\.\\d*)?|\\.\\d+)\\s*%\\s*$"
+        },
+        {
+          "type": "number",
+          "format": "double",
+          "minimum": 0,
+          "maximum": 1
+        }
+      ]
+    },
+    "LayerName": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

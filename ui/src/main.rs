@@ -28,6 +28,7 @@ use bevy::{
 };
 use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiSchedule, egui, input::egui_wants_any_pointer_input};
 use clap::Parser;
+use crabsim::figures::Figure;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
 use crabsim_ui::camera::Camera as ViewCamera;
 use crabsim_ui::logo;
@@ -52,6 +53,7 @@ use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
 use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
 use crabsim_ui::value_types::{Drawn, Part};
 use pick_field::{name_and_type, part_field, pick_field, type_tag, PickField};
+use crabsim_ui::figures;
 use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -6467,10 +6469,24 @@ fn object_window_title(window: &mut egui::Ui, name: &str, built_in: Option<&str>
     });
     if let Some(built_in) = built_in.filter(|_| inspector.explained) {
         window.label(egui::RichText::new(help::about(built_in)).weak());
+        window.add_space(4.0);
+        window.label(egui::RichText::new("Its figures, by the name they have everywhere").strong());
+        egui::ScrollArea::vertical().id_salt("its figures").max_height(FIGURES_HEIGHT).show(window, |list| {
+            egui::Grid::new("its figures").num_columns(2).spacing([12.0, 2.0]).show(list, |grid| {
+                for figure in figures::of_object(built_in) {
+                    figure_name(grid, figure.name(), false).on_hover_text(figures::meaning(figure));
+                    grid.label(egui::RichText::new(figures::says(figure)).weak());
+                    grid.end_row();
+                }
+            });
+        });
     }
     window.separator();
     close
 }
+
+/// How tall the list of an object's figures under its window's ? gets before it scrolls.
+const FIGURES_HEIGHT: f32 = 180.0;
 
 /// What an object is, as its window says it: its class from the model file and the built-in class
 /// that is made from.
@@ -6718,9 +6734,9 @@ fn object_window_contents(
         };
         section.label(egui::RichText::new(format!("Since {}", format_time(details.statistics_since))).weak());
         egui::Grid::new("statistics").num_columns(2).spacing([12.0, 2.0]).striped(true).show(section, |grid| {
-            for (label, value) in inspection.statistics_rows() {
-                grid.label(label);
-                grid.label(value);
+            for row in inspection.statistics_rows() {
+                figure_name(grid, row.name(), row.figure.is_some_and(figures::is_part)).on_hover_text(row.hover());
+                grid.label(row.value);
                 grid.end_row();
             }
             for (name, value) in inspection.failure_profile_rows() {
@@ -7022,9 +7038,53 @@ fn confirm_taking(ctx: &egui::Context, claim: &Claim) -> Option<bool> {
     answer
 }
 
+/// A figure's name in the first column of an object window's statistics, set in where it is part of
+/// the one above it.
+fn figure_name(ui: &mut egui::Ui, name: &str, part: bool) -> egui::Response {
+    ui.horizontal(|row| {
+        if part {
+            row.add_space(10.0);
+        }
+        row.label(name)
+    })
+    .inner
+}
+
+/// A column's header for a figure: its name over a few lines, in the colour of the state it is a
+/// share of, and on hover what it means.
+fn figure_header(ui: &mut egui::Ui, figure: Figure) -> egui::Response {
+    let text = egui::RichText::new(figures::header(figure));
+    let text = match shade_of_figure(figure) {
+        Some(shade) => text.color(shade_colour32(shade)),
+        None => text,
+    };
+    ui.label(text).on_hover_text(figures::meaning(figure))
+}
+
+/// The colour of the state a figure is a share of, as the canvas draws it.
+fn shade_of_figure(figure: Figure) -> Option<Shade> {
+    match figure {
+        Figure::WorkingShare | Figure::WorkingFullShare => Some(Shade::Busy),
+        Figure::BlockedShare => Some(Shade::Blocked),
+        Figure::IdleShare => Some(Shade::Idle),
+        Figure::ReceivingShare => Some(Shade::Receiving),
+        Figure::LoadingShare => Some(Shade::Loading),
+        Figure::UnloadingShare => Some(Shade::Unloading),
+        _ => None,
+    }
+}
+
+/// The header of a column that adds two figures: the time an object was failed or paused.
+fn interrupted_header(ui: &mut egui::Ui) -> egui::Response {
+    ui.label(egui::RichText::new("Interrupted").color(shade_colour32(Shade::Failed))).on_hover_text(INTERRUPTED)
+}
+
+/// What Interrupted adds up in the Results tab.
+const INTERRUPTED: &str = "Failed, stopped or paused: failed_share and paused_share together.";
+
 /// A share from 0 to 1 as the Results tab writes it.
 fn percent(share: f64) -> String {
-    format!("{:.1} %", share * 100.0)
+    figures::share(share)
 }
 
 /// A share as its mean over measuring periods, plus or minus half its 95% interval.
@@ -7042,7 +7102,7 @@ fn next_in_line(ui: &mut egui::Ui, next: &[(String, f64)], mut pick: impl FnMut(
         return;
     }
     ui.horizontal_wrapped(|row| {
-        row.label("Next in line:").on_hover_text("The objects busy and full or interrupted most after it. The closer they are, the less sure it is which one holds the model back.");
+        row.label("Next in line:").on_hover_text("The objects with the most full_or_interrupted_share after it. The closer they are, the less sure it is which one holds the model back.");
         for (at, (name, share)) in next.iter().enumerate() {
             pick(row, name);
             row.label(format!("{}{}", percent(*share), if at + 1 < next.len() { "," } else { "" }));
@@ -7275,8 +7335,8 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     ui.label(egui::RichText::new("Drains").strong());
     egui::Grid::new("drains").num_columns(3).spacing([10.0, 2.0]).striped(true).show(ui, |grid| {
         grid.label("");
-        grid.label("Throughput").on_hover_text("MUs an hour, from the first one in up to now");
-        grid.label("Lead time").on_hover_text("How long an MU spends in the model on average, from leaving its Source to entering the Drain");
+        figure_header(grid, Figure::ThroughputPerHour);
+        figure_header(grid, Figure::MeanLeadTime);
         grid.end_row();
         for drain in &results.drains {
             pick(grid, drain.id, &drain.name, &mut chosen);
@@ -7332,20 +7392,20 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
             };
             ui.horizontal(|row| {
                 pick_by_name(row, &likely.instance);
-                row.label(format!("busy and full or interrupted {}", percent(likely.full_or_interrupted_share)));
+                row.label(format!("full_or_interrupted_share {}", percent(likely.full_or_interrupted_share)));
             });
             next_in_line(ui, likely.ranking.get(1..).unwrap_or_default(), &mut pick_by_name);
             if let Some(runner_up) = &results.too_close {
                 ui.colored_label(
                     c32(pal().note),
-                    format!("Too close to call: {} and {runner_up} can't be told apart yet, since their busy-or-interrupted intervals overlap.", likely.instance),
+                    format!("Too close to call: {} and {runner_up} can't be told apart yet, since the intervals of their full_or_interrupted_share overlap.", likely.instance),
                 );
             }
             for (name, blocked) in &likely.upstream {
-                ui.label(format!("Upstream {name}: blocked {}", percent(*blocked)));
+                ui.label(format!("Upstream {name}: {} {}", Figure::BlockedShare.name(), percent(*blocked)));
             }
             for (name, idle) in &likely.downstream {
-                ui.label(format!("Downstream {name}: idle {}", percent(*idle)));
+                ui.label(format!("Downstream {name}: {} {}", Figure::IdleShare.name(), percent(*idle)));
             }
             ui.label(egui::RichText::new(MAKE_SURE).weak());
         }
@@ -7379,30 +7439,31 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
                 *sort = SortBy::Model;
             }
             let columns = [
-                (SortBy::Busy, "Busy", Shade::Busy, "Working on an MU. Click to sort"),
-                (SortBy::Full, "Full", Shade::Busy, "Working with every place in work, which the likely bottleneck counts. Click to sort"),
-                (SortBy::Blocked, "Blocked", Shade::Blocked, "Holding a finished MU no successor can take, with nothing in work. Click to sort"),
-                (SortBy::Idle, "Idle", Shade::Idle, "Waiting for an MU. Click to sort"),
-                (SortBy::Failed, "Interrupted", Shade::Failed, "Interrupted: failed, stopped or paused. Click to sort"),
+                (SortBy::Busy, Some(Figure::WorkingShare)),
+                (SortBy::Full, Some(Figure::WorkingFullShare)),
+                (SortBy::Blocked, Some(Figure::BlockedShare)),
+                (SortBy::Idle, Some(Figure::IdleShare)),
+                (SortBy::Failed, None),
             ];
-            for (by, label, shade, hint) in columns.into_iter().filter(|&(by, ..)| full || by != SortBy::Full) {
+            for (by, figure) in columns.into_iter().filter(|&(by, _)| full || by != SortBy::Full) {
+                let label = figure.map_or_else(|| "Interrupted".to_string(), figures::header);
+                let hint = figure.map_or_else(|| INTERRUPTED.to_string(), figures::meaning);
+                let shade = figure.and_then(shade_of_figure).unwrap_or(Shade::Failed);
                 let text = egui::RichText::new(label).color(shade_colour32(shade));
-                if grid.selectable_label(*sort == by, text).on_hover_text(hint).clicked() {
+                if grid.selectable_label(*sort == by, text).on_hover_text(format!("{hint} Click to sort")).clicked() {
                     *sort = by;
                 }
             }
             if receiving {
-                grid.label(egui::RichText::new("Receiving").color(shade_colour32(Shade::Receiving)))
-                    .on_hover_text("A place reserved for an MU a conveyor or a Station unloading is handing over, with nothing else going on");
+                figure_header(grid, Figure::ReceivingShare);
             }
             if handling {
-                grid.label(egui::RichText::new("Loading").color(shade_colour32(Shade::Loading))).on_hover_text("Taking an MU in, for its load time, before its work");
-                grid.label(egui::RichText::new("Unloading").color(shade_colour32(Shade::Unloading)))
-                    .on_hover_text("Handing a finished MU over to the successor that took it, for its unload time");
+                figure_header(grid, Figure::LoadingShare);
+                figure_header(grid, Figure::UnloadingShare);
             }
             if plans {
-                grid.label("On plan").on_hover_text("MUs it worked on because their work plan's step or their detour named it");
-                grid.label("Off plan").on_hover_text("MUs with somewhere else to go that it worked on all the same: a sign of a routing mistake");
+                figure_header(grid, Figure::MusOnPlan);
+                figure_header(grid, Figure::MusOffPlan);
             }
             grid.end_row();
             for station in stations {
@@ -7444,10 +7505,9 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
         ui.label(egui::RichText::new("Buffers").strong()).on_hover_text("How full each Buffer was, weighted by time");
         egui::Grid::new("buffers").num_columns(5).spacing([8.0, 2.0]).striped(true).show(ui, |grid| {
             grid.label("Buffer");
-            grid.label("Mean").on_hover_text("MUs held on average over time");
-            grid.label("Median").on_hover_text("Half the time it held this many or fewer: exact while the histogram's bars are 1 MU wide");
-            grid.label("Most").on_hover_text("The most MUs it held");
-            grid.label("Full").on_hover_text("The share of time it held as many as its capacity. A Buffer with no limit is never full");
+            for figure in [Figure::MeanMus, Figure::MedianMus, Figure::MaxMus, Figure::FullShare] {
+                figure_header(grid, figure);
+            }
             grid.end_row();
             for buffer in &results.buffers {
                 pick(grid, buffer.id, &buffer.name, &mut chosen);
@@ -7465,15 +7525,13 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
         egui::ScrollArea::horizontal().id_salt("conveyors").show(ui, |ui| {
             egui::Grid::new("conveyors").num_columns(9).spacing([6.0, 2.0]).striped(true).show(ui, |grid| {
                 grid.label("Conveyor");
-                grid.label(egui::RichText::new("Busy").color(shade_colour32(Shade::Busy))).on_hover_text("Moving at least one MU");
-                grid.label(egui::RichText::new("Full").color(shade_colour32(Shade::Busy)))
-                    .on_hover_text("Moving MUs with its start taken, so that no MU could enter, which the likely bottleneck counts");
-                grid.label(egui::RichText::new("Blocked").color(shade_colour32(Shade::Blocked))).on_hover_text("Holding MUs, none of which moves");
-                grid.label(egui::RichText::new("Interrupted").color(shade_colour32(Shade::Failed))).on_hover_text("Failed, stopped or paused");
-                grid.label("Mean MUs").on_hover_text("MUs on it on average over time");
-                grid.label("Length").on_hover_text("The share of its length its MUs took on average, by their whole footprints");
-                grid.label("Crossing").on_hover_text("The mean time from an MU's booking point crossing its start to crossing its end");
-                grid.label("Longest").on_hover_text("The longest crossing, including the MU on it longest now");
+                for figure in [Figure::WorkingShare, Figure::WorkingFullShare, Figure::BlockedShare] {
+                    figure_header(grid, figure);
+                }
+                interrupted_header(grid);
+                for figure in [Figure::MeanMus, Figure::MeanLengthTakenShare, Figure::MeanCrossingTime, Figure::MaxCrossingTime] {
+                    figure_header(grid, figure);
+                }
                 grid.end_row();
                 for conveyor in &results.conveyors {
                     pick(grid, conveyor.id, &conveyor.name, &mut chosen);
@@ -7506,14 +7564,17 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
         egui::ScrollArea::horizontal().id_salt("crosses").show(ui, |ui| {
             egui::Grid::new("crosses").num_columns(6 + sides.len()).spacing([6.0, 2.0]).striped(true).show(ui, |grid| {
                 grid.label("Cross conveyor");
-                grid.label(egui::RichText::new("Busy").color(shade_colour32(Shade::Busy)))
-                    .on_hover_text("An MU on it or partly over it, switching or releasing: all of it full, as it takes one MU at a time, which the likely bottleneck counts");
-                grid.label("Switching").on_hover_text("An MU standing at its centre to turn, or releasing after a turned one: part of busy");
-                grid.label(egui::RichText::new("Blocked").color(shade_colour32(Shade::Blocked))).on_hover_text("Its MU waiting at the side it leaves by");
-                grid.label(egui::RichText::new("Idle").color(shade_colour32(Shade::Idle))).on_hover_text("Empty and ready for the next MU");
-                grid.label(egui::RichText::new("Interrupted").color(shade_colour32(Shade::Failed))).on_hover_text("Failed, stopped or paused");
-                for &side in &sides {
-                    grid.label(format!("Out {}", side_label(side).to_lowercase())).on_hover_text("MUs that left by this side");
+                for figure in [Figure::WorkingShare, Figure::SwitchingShare, Figure::BlockedShare, Figure::IdleShare] {
+                    figure_header(grid, figure);
+                }
+                interrupted_header(grid);
+                for side in &sides {
+                    figure_header(grid, match side {
+                        Side::Front => Figure::MusOutFront,
+                        Side::Back => Figure::MusOutBack,
+                        Side::Left => Figure::MusOutLeft,
+                        Side::Right => Figure::MusOutRight,
+                    });
                 }
                 grid.end_row();
                 for cross in &results.crosses {
@@ -10563,7 +10624,7 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
         };
         let offered = || {
             let attributes = crabsim_ui::attributes::weighable().map(|name| (Weigh::Attribute(name), "attribute"));
-            let figures = crabsim_ui::paths::FIGURES.iter().filter(|_| live).map(|(name, _)| (Weigh::Figure(name), "of the run so far"));
+            let figures = crabsim_ui::paths::FIGURES.into_iter().filter(|_| live).map(|name| (Weigh::Figure(name), Figure::named(name).map_or("of the run so far", figures::says)));
             std::iter::once((Weigh::Connections, "each counts one")).chain(attributes).chain(figures).collect::<Vec<_>>()
         };
         let value = key(&paths.weigh);
@@ -13183,14 +13244,14 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
         ui.label(egui::RichText::new("Likely bottleneck").strong()).on_hover_text(crabsim_catalogue::bottleneck::RULE);
         ui.horizontal(|row| {
             pick(row, &likely.instance, &mut chosen);
-            row.label(format!("busy and full or interrupted {}", percent(likely.full_or_interrupted)));
+            row.label(format!("full_or_interrupted_share {}", percent(likely.full_or_interrupted)));
         });
         next_in_line(ui, &likely.next, |row, name| pick(row, name, &mut chosen));
         for (name, blocked) in &likely.upstream {
-            ui.label(format!("Upstream {name}: blocked {}", percent(*blocked)));
+            ui.label(format!("Upstream {name}: {} {}", Figure::BlockedShare.name(), percent(*blocked)));
         }
         for (name, idle) in &likely.downstream {
-            ui.label(format!("Downstream {name}: idle {}", percent(*idle)));
+            ui.label(format!("Downstream {name}: {} {}", Figure::IdleShare.name(), percent(*idle)));
         }
         ui.label(egui::RichText::new(MAKE_SURE).weak());
         ui.add_space(8.0);
@@ -13213,16 +13274,13 @@ fn stored_table(ui: &mut egui::Ui, table: &crabsim_ui::stored::KindTable, pick: 
         egui::Grid::new(("stored table", table.heading)).num_columns(table.columns.len() + 1).spacing([10.0, 2.0]).striped(true).show(ui, |grid| {
             grid.label("");
             for column in &table.columns {
-                let header = grid.label(column.header);
-                if !column.hover.is_empty() {
-                    header.on_hover_text(column.hover);
-                }
+                figure_header(grid, column.0);
             }
             grid.end_row();
             for (name, figures) in &table.rows {
                 pick(grid, name, chosen);
                 for (column, figure) in table.columns.iter().zip(figures) {
-                    grid.label(figure.map_or_else(|| "–".to_string(), |figure| figure.text(column.unit)));
+                    grid.label(figure.map_or_else(|| "–".to_string(), |figure| figure.text(column.unit())));
                 }
                 grid.end_row();
             }

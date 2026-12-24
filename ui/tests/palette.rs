@@ -86,9 +86,9 @@ fn results_come_first_the_bottleneck_and_each_drain_and_station_and_show_them_in
     let id = objects.iter().find(|placed| placed.name == likely.as_str()).unwrap().id;
     assert_eq!(all[0].action, Action::Results(id), "choosing it selects it and shows the Results");
     let drain = &all[ranked(&all, "throughput")[0]];
-    assert_eq!((drain.title.as_str(), drain.kind), ("Throughput of Drain", Kind::Result));
+    assert_eq!((drain.title.as_str(), drain.kind), ("throughput_per_hour of Drain", Kind::Result));
     assert!(drain.detail.ends_with("an hour"), "{}", drain.detail);
-    let busy = &all[ranked(&all, "busy share of station 1")[0]];
+    let busy = &all[ranked(&all, "working_share of station 1")[0]];
     assert!(busy.detail.ends_with('%'), "{}", busy.detail);
 }
 

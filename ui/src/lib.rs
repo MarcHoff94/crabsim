@@ -13,6 +13,7 @@ pub mod dock;
 pub mod editing;
 pub mod entry_rows;
 pub mod fetch;
+pub mod figures;
 pub mod flaws;
 pub mod groups;
 pub mod help;

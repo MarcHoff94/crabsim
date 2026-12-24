@@ -148,27 +148,27 @@ const DRAIN: u32 = 13;
 fn statistics_labels(watched: &mut Watched, id: u32) -> Vec<&'static str> {
     watched.view.select(Some(id));
     watched.details();
-    watched.view.inspection().unwrap().statistics_rows().into_iter().map(|(label, _)| label).collect()
+    watched.view.inspection().unwrap().statistics_rows().iter().map(|row| row.name()).collect()
 }
 
 #[test]
 fn each_type_shows_only_the_statistics_that_can_vary_for_it() {
     let mut watched = halted_at(600, STATION_1);
-    assert_eq!(statistics_labels(&mut watched, SOURCE), ["MUs out", "Blocked"]);
+    assert_eq!(statistics_labels(&mut watched, SOURCE), ["mus_out", "blocked_share"]);
     assert_eq!(
         statistics_labels(&mut watched, STATION_1),
-        ["MUs in", "MUs out", "Busy", "Blocked", "Idle", "Failed", "Paused", "Failures", "Pauses", "Availability"]
+        ["mus_in", "mus_out", "working_share", "blocked_share", "idle_share", "failed_share", "paused_share", "failures", "Pauses", "availability"]
     );
-    assert_eq!(statistics_labels(&mut watched, DRAIN), ["MUs in", "Throughput", "Mean lead time"]);
+    assert_eq!(statistics_labels(&mut watched, DRAIN), ["mus_in", "throughput_per_hour", "mean_lead_time_s"]);
     let rows = watched.view.inspection().unwrap().statistics_rows();
-    assert!(rows[1].1.ends_with(" an hour"), "{:?}", rows[1]);
+    assert!(rows[1].value.ends_with(" an hour"), "{:?}", rows[1]);
 }
 
 #[test]
 fn a_source_buffer_or_drain_shows_its_interruptions_once_it_has_had_some() {
     let mut watched = halted_at(600, STATION_1);
     intervene(&mut watched, SOURCE, Intervention::Pause);
-    assert_eq!(statistics_labels(&mut watched, SOURCE), ["MUs out", "Blocked", "Failed", "Paused", "Failures", "Pauses", "Availability"]);
+    assert_eq!(statistics_labels(&mut watched, SOURCE), ["mus_out", "blocked_share", "failed_share", "paused_share", "failures", "Pauses", "availability"]);
     assert_eq!(watched.view.inspection().unwrap().state, "Interrupted");
 }
 
@@ -196,7 +196,7 @@ fn the_changes_reset_would_keep_are_each_stations_last_process_time_that_differs
     intervene(&mut watched, STATION_1, Intervention::SetProcessTime(secs(25)));
     intervene(&mut watched, STATION_1, Intervention::Pause);
     let described: Vec<String> = watched.view.changes().iter().map(|change| change.describe()).collect();
-    assert_eq!(described, ["Station 1's process time, 00:00:25", "Station 2's process time, 00:00:30"]);
+    assert_eq!(described, ["Station 1's process_time, 00:00:25", "Station 2's process_time, 00:00:30"]);
 
     // Station 2 set back to what it was configured with is no change at all.
     let configured = {

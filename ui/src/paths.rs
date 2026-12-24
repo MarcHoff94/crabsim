@@ -18,23 +18,15 @@ pub enum Weigh {
     Figure(&'static str),
 }
 
-/// The live run's figures routes can be weighed by, with their labels.
-pub const FIGURES: [(&str, &str); 6] = [
-    ("working_share", "Busy share"),
-    ("blocked_share", "Blocked share"),
-    ("idle_share", "Idle share"),
-    ("failed_share", "Failed share"),
-    ("mus_in", "MUs in"),
-    ("mus_out", "MUs out"),
-];
+/// The live run's figures routes can be weighed by, those every object has.
+pub const FIGURES: [&str; 6] = ["working_share", "blocked_share", "idle_share", "failed_share", "mus_in", "mus_out"];
 
 impl Weigh {
     /// How the window names it.
     pub fn label(&self) -> &'static str {
         match self {
             Weigh::Connections => "Connections",
-            Weigh::Attribute(name) => name,
-            Weigh::Figure(name) => FIGURES.iter().find(|(n, _)| n == name).map_or("?", |(_, label)| label),
+            Weigh::Attribute(name) | Weigh::Figure(name) => name,
         }
     }
 

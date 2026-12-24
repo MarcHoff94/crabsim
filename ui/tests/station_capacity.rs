@@ -48,17 +48,20 @@ fn the_inspector_splits_a_station_with_capacitys_busy_time_into_three() {
     let inspection = watched.view.inspection().unwrap();
     assert_eq!(inspection.state, "Busy", "MU 4 is in work while MU 3 waits: work outranks blocking");
     let rows = inspection.statistics_rows();
-    let names: Vec<&str> = rows.iter().map(|(label, _)| *label).collect();
+    let names: Vec<&str> = rows.iter().map(|row| row.name()).collect();
     assert_eq!(
         names,
-        ["MUs in", "MUs out", "Busy", "  every place in work", "  with free places", "  partly blocked", "Blocked", "Idle", "Failed", "Paused", "Failures", "Pauses", "Availability"]
+        [
+            "mus_in", "mus_out", "working_share", "working_full_share", "working_not_full_share", "working_partly_blocked_share", "blocked_share", "idle_share",
+            "failed_share", "paused_share", "failures", "Pauses", "availability"
+        ]
     );
-    let value = |label: &str| rows.iter().find(|(name, _)| *name == label).unwrap().1.clone();
-    assert_eq!(value("Busy"), "83.3 %");
-    assert_eq!(value("  every place in work"), "33.3 %");
-    assert_eq!(value("  with free places"), "0.0 %");
-    assert_eq!(value("  partly blocked"), "50.0 %");
-    assert_eq!(value("Blocked"), "16.7 %");
+    let value = |label: &str| rows.iter().find(|row| row.name() == label).unwrap().value.clone();
+    assert_eq!(value("working_share"), "83.3 %");
+    assert_eq!(value("working_full_share"), "33.3 %");
+    assert_eq!(value("working_not_full_share"), "0.0 %");
+    assert_eq!(value("working_partly_blocked_share"), "50.0 %");
+    assert_eq!(value("blocked_share"), "16.7 %");
 }
 
 #[test]

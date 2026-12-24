@@ -59,6 +59,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
     let place = Place::new("edits-every");
     let given: Vec<String> = ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"].map(String::from).to_vec();
     place.agent.give_operations(&given);
+    place.folder.write("layouts/hall 3.json", "{ \"layout_version\": 1 }");
     let path = json!("line.json");
     // In order, each with whether it leaves the model valid: a Buffer's capacity of 0 is a
     // problem, saved as it is, and 4 mends it.
@@ -74,6 +75,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("disconnect", json!({ "path": path, "connections": [{ "from": "In", "to": "Spare 2" }, { "from": "Spare 2", "to": "Out" }] }), true),
         ("remove_instances", json!({ "path": path, "names": ["Spare 2"] }), true),
         ("set_model_description", json!({ "path": path, "description": "A line" }), true),
+        ("use_layout", json!({ "path": path, "layout": "hall 3", "position": { "x": 4, "y": 2.5 } }), true),
         ("add_folder", json!({ "path": path, "folder": "Cells" }), true),
         ("add_classes", json!({ "path": path, "classes": [{ "name": "Cells/Lathe", "parent": "Cells/Mill" }, { "name": "Cells/Mill", "parent": "Station" }] }), true),
         ("set_class_values", json!({ "path": path, "values": [{ "name": "Cells/Mill", "attribute": "process_time", "value": "10" }] }), true),

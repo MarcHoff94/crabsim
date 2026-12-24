@@ -472,6 +472,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         "write_model",
         json!({ "path": "line.json", "text": text, "overwrite": true }),
     );
+    setup.folder.write("layouts/hall 3.json", "{ \"layout_version\": 1 }");
     let agent = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
     let path = json!("line.json");
     // In the order they are called, each with whether an agent calls it.
@@ -518,6 +519,10 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         ("disconnect", json!({ "path": path, "connections": [{ "from": "Spare 2", "to": "Out" }] }), Works, false),
         ("remove_instances", json!({ "path": path, "names": ["Spare 2"] }), Works, false),
         ("set_model_description", json!({ "path": path, "description": "x" }), Works, false),
+        ("use_layout", json!({ "path": path, "layout": "hall 3" }), Works, false),
+        // Of a layout's path alone, so a model's is refused as no layout.
+        ("get_layouts", json!({ "path": path }), NotForProblems, false),
+        ("set_layout", json!({ "path": path }), NotForProblems, false),
         ("add_folder", json!({ "path": path, "folder": "Cells" }), Works, false),
         ("add_classes", json!({ "path": path, "classes": [{ "name": "Cells/Mill", "parent": "Station" }, { "name": "Cells/Lathe", "parent": "Cells/Mill" }] }), Works, false),
         ("set_class_values", json!({ "path": path, "values": [{ "name": "Cells/Mill", "attribute": "process_time", "value": "10" }] }), Works, false),

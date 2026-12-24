@@ -66,7 +66,7 @@ fn class_name(kind: ObjectKind) -> &'static str {
 
 impl Operation for ListFigures {
     const NAME: &'static str = "list_figures";
-    const DESCRIPTION: &'static str = "Lists the vocabulary of figures (ADR 0030): everything crabsim measures about an object, the model or an MU, each with its meaning, unit, the built-in classes it is a figure of and the time scopes it can be read over. The same names are the results store's statistics and what an expectation names, such as `every Press.working_share since start >= 60%`. Give `of` for one built-in class's, `model` for the model's, `MU class` for an MU class's, its MUs in the run, or `MU` for an MU's, which rules and code read.";
+    const DESCRIPTION: &'static str = "Lists the vocabulary of figures (ADR 0030): everything crabsim measures about an object, the model or an MU, each with its meaning, unit, the built-in classes it is a figure of and the time scopes it can be read over. The results store and expectations use the same names, such as `every Press.working_share since start >= 60%`.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ListFiguresInput;
     type Output = ListFiguresOutput;

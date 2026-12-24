@@ -43,6 +43,7 @@ mod folder;
 mod graph;
 mod history;
 mod jobs;
+mod layouts;
 mod libraries;
 mod mcp_servers;
 mod mcp_trial;
@@ -62,6 +63,7 @@ mod validated;
 mod wrong_types;
 
 pub use crate::edits::{change_operations, recorded_call, word_call};
+pub use crate::layouts::word_layout_call;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};

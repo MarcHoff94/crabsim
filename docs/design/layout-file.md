@@ -1,6 +1,6 @@
 # The layout file
 
-A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a file of its own that models name, so variants of a line can stand in the same one, and a run never reads it. This page describes the file, version 1, and a model's `layout`. For now a layout holds its drawings; the hall comes with PR L4. Which operations change layouts, and the claims and history around them, belong to the catalogue (PR L2).
+A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a file of its own that models name, so variants of a line can stand in the same one, and a run never reads it. This page describes the file, version 1, and a model's `layout`. For now a layout holds its drawings; the hall comes with PR L4. The operations on layouts are below (PR L2).
 
 ## Where layouts are
 
@@ -65,6 +65,18 @@ What depends on the folder is a warning, never a problem, since neither stops a 
 
 - **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the models folder, which `Model::warnings` doesn't know.
 - **A drawing whose DXF isn't there:** `Layout::warnings`, at the drawing's `file`.
+
+## Operations
+
+A layout is a file like a model's to every operation that takes a path: `claim_model`, `release_model`, `copy_model`, `delete_model`, `undo_model`, `redo_model`, `get_history`, `adopt_model`, `validate_model`, and the user's `take_model` and `revoke_claim` take `layouts/hall 3.json`. So one editor changes a layout at a time, and its changes have a history and can be taken back, exactly as with a model (ADR 0011, ADR 0017). Three operations are its own (`catalogue/src/layouts.rs`):
+
+- **`get_layouts { path? }`** gives every layout, or one: its `name`, `path`, `file_hash` and `description`, its `drawings` as `set_layout` takes them, the models that stand in it (`used_by`), its problems and warnings, and `changed_outside` when it must be adopted first. `files` are the DXF files in `layouts/drawings/`.
+- **`set_layout { path, description?, drawings?, remove_drawings?, expected_hash? }`** makes the layout or changes it. A drawing is named by its `file`: one the layout shows already keeps what is left out, and another is added on top. All of a call applies or none, and unlike a model a layout is never saved with problems. With `from`, a DXF is copied into `layouts/drawings/` first: an agent's from its drafts folder, the user's from anywhere. Another file of that name is replaced only with `replace: true`, since other layouts may show it. A DWG is refused, saying to save it as DXF.
+- **`use_layout { path, layout, position?, rotation_degrees?, expected_hash? }`** has a model stand in a layout that is there, or with `""` in none. It is a change of the model, like any change operation. The place stays when left out, and starts at 0 for another layout.
+
+A layout models stand in isn't deleted: the refusal names them. No operation renames one (copy it, have its models use the copy, delete it), changes the order of its drawings or deletes a DXF. Connecting a model to another layout doesn't outdate its scenarios' checks, since no run reads a layout. Changing a layout changes it for every model that stands in it, and agents may do so while no agreed layout rule uses it (ADR 0046).
+
+**What they cost:** nothing in a run. `get_layouts` reads every model file in the folder to say who stands in what, about 100 ms for ten models of 1.7 MB (`what_layouts_cost_beside_large_models_and_drawings`, a debug build in the container, 2026-12-24), so a front-end that draws calls it away from its drawing thread, as it does `set_layout` with `from`, which copies the DXF.
 
 ## The JSON Schema
 

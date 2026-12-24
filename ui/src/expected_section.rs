@@ -100,26 +100,27 @@ fn scenario(ui: &mut egui::Ui, shown: &Shown, running: bool) -> Option<Ask> {
         return asked;
     }
     let Some(block) = &shown.block else { return asked };
-    ui.horizontal_wrapped(|row| {
-        let checking = shown.starting || !block.running.is_empty();
-        if checking {
-            row.weak("Checking\u{2026}");
-        } else if block.run.is_none() {
-            row.weak("Not checked yet");
-        } else if !block.current {
-            row.weak("The last check is of the model before a change").on_hover_text(&block.summary);
-        } else if running {
-            return;
-        } else {
-            row.weak(crabsim_ui::status::capitalised(&block.summary));
-        }
-        if !checking && (block.run.is_none() || !block.current) {
-            let run = row.add_enabled(block.problems.is_empty(), egui::Button::new("Run").small());
-            if run.on_hover_text(format!("Run the check of \"{}\"", block.name)).on_disabled_hover_text(block.problems.join("\n")).clicked() {
-                asked = Some(Ask::Run(block.name.clone()));
+    let checking = shown.starting || !block.running.is_empty();
+    // Beside a run's own values a check that is up to date has nothing to add.
+    if checking || block.run.is_none() || !block.current || !running {
+        ui.horizontal_wrapped(|row| {
+            if checking {
+                row.weak("Checking\u{2026}");
+            } else if block.run.is_none() {
+                row.weak("Not checked yet");
+            } else if !block.current {
+                row.weak("The last check is of the model before a change").on_hover_text(&block.summary);
+            } else {
+                row.weak(crabsim_ui::status::capitalised(&block.summary));
             }
-        }
-    });
+            if !checking && (block.run.is_none() || !block.current) {
+                let run = row.add_enabled(block.problems.is_empty(), egui::Button::new("Run").small());
+                if run.on_hover_text(format!("Run the check of \"{}\"", block.name)).on_disabled_hover_text(block.problems.join("\n")).clicked() {
+                    asked = Some(Ask::Run(block.name.clone()));
+                }
+            }
+        });
+    }
     if let Some(why) = &shown.unread {
         prose_in(ui, &format!("Its figures can't be read: {why}"), ui.visuals().weak_text_color());
     }

@@ -18,7 +18,7 @@ pub struct Figure {
 
 impl Figure {
     /// From a figure as `run_results` gives it: a number, or `{mean, ci95}`.
-    fn of(value: &Value) -> Option<Figure> {
+    pub(crate) fn of(value: &Value) -> Option<Figure> {
         if let Some(number) = value.as_f64() {
             return Some(Figure { mean: number, ci95: None });
         }

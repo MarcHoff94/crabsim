@@ -257,6 +257,10 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
     if let Some(figure) = fields.figure {
         let overs = expecting::overs(&fields.subject, figure, model);
         if overs.len() > 1 {
+            // A menu doesn't wrap by itself, and would widen the window it is in.
+            if row.available_size_before_wrap().x < 165.0 {
+                row.end_row();
+            }
             egui::ComboBox::from_id_salt((salt, "over")).width(140.0).selected_text(expecting::over_in_words(fields.over)).show_ui(row, |menu| {
                 for over in overs {
                     let why_not = fields.why_not_over(over);

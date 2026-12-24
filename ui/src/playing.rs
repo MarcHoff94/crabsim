@@ -8,7 +8,7 @@ use crate::status::{duration_words, ExpectationLine, ScenarioBlock, Status, Tone
 use crate::view::Results;
 use crabsim::figures::Scope;
 use crabsim::{ModelDescription, RunState, SimTime};
-use crabsim_model::expect::{observe, Bound, Check, CheckSubject, Comparison, Observed, Target};
+use crabsim_model::expect::{observe, Bound, Check, CheckSubject, Observed};
 use crabsim_model::scenario::{ChangedValue, Changeable, InScenario};
 use crabsim_model::Model;
 use std::collections::BTreeMap;

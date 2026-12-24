@@ -466,6 +466,9 @@ pub struct Facts {
     warnings: Vec<(String, String)>,
     /// Each version of a scenario's rows looked at, row by row.
     looked: HashMap<String, Vec<Looked>>,
+    /// The model has changed since, and these are of the version before until its own are worked
+    /// out: they still say what they said, and nothing new.
+    pub outdated: bool,
 }
 
 /// What a class's entry gives before its name, so that an object called the same is told apart.
@@ -475,6 +478,16 @@ const CLASS: &str = "class ";
 const LOOKED_KEPT: usize = 256;
 
 impl Facts {
+    /// As `new`, with every row of the file looked at: a few hundred milliseconds on a very large
+    /// model, so the window works it out away from its drawing thread (`Workspace::read_behind`).
+    pub fn worked_out(model: &Model, of: Option<&str>) -> Facts {
+        let mut facts = Facts::new(model, of);
+        for scenario in model.scenarios.iter().filter(|scenario| !scenario.changes.is_empty()) {
+            facts.look(model, scenario, &scenario.changes, 0);
+        }
+        facts
+    }
+
     /// Of `model`, whose file's hash is `of`.
     pub fn new(model: &Model, of: Option<&str>) -> Facts {
         let objects: Vec<String> = model.instances.iter().map(|instance| instance.name.clone()).collect();
@@ -505,7 +518,7 @@ impl Facts {
         bare.expectations.clear();
         bare.requests.clear();
         let warnings = if bare.check().is_empty() { bare.warnings().into_iter().filter(|warning| warning.pointer.starts_with("/scenarios/")).map(|warning| (warning.pointer, warning.message)).collect() } else { Vec::new() };
-        Facts { of: of.map(str::to_string), objects, members, longest_first, offered: Arc::new(offered), offered_after: Arc::new(offered_after), values, warnings, looked: HashMap::new() }
+        Facts { of: of.map(str::to_string), objects, members, longest_first, offered: Arc::new(offered), offered_after: Arc::new(offered_after), values, warnings, looked: HashMap::new(), outdated: false }
     }
 
     /// Whether it is of the model file with this hash.
@@ -559,17 +572,20 @@ impl Facts {
     }
 
     /// Looks at row `place` of `scenario`, whose rows are `rows`, in `model`: worked out once for
-    /// each version of the scenario.
-    pub fn look(&mut self, model: &Model, scenario: &Scenario, rows: &[ChangedValue], place: usize) -> Looked {
+    /// each version of the scenario. `None` for a version these facts are too old to know.
+    pub fn look(&mut self, model: &Model, scenario: &Scenario, rows: &[ChangedValue], place: usize) -> Option<Looked> {
         let key = format!("{}\n{rows:?}", scenario.name);
         if !self.looked.contains_key(&key) {
+            if self.outdated {
+                return None;
+            }
             if self.looked.len() >= LOOKED_KEPT {
                 self.looked.clear();
             }
             let looked = self.look_at(model, scenario, rows);
             self.looked.insert(key.clone(), looked);
         }
-        self.looked[&key][place].clone()
+        Some(self.looked[&key][place].clone())
     }
 
     /// Looks at each of `rows` at once, in one run through the model.

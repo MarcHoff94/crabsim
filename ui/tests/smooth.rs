@@ -1,9 +1,10 @@
 //! The window has to stay smooth on a large model too: what a change made in it costs the drawing
-//! thread, the change itself and picking the saved file up. No window.
+//! thread, which is not the change itself, and what the change costs away from it. No window.
 
-use crabsim::Position;
+use crabsim::{Position, WallClock};
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::workspace::{ModelChange, Workspace};
+use crabsim_ui::view::ViewState;
+use crabsim_ui::workspace::{ModelChange, Refusal, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -71,6 +72,74 @@ fn a_change_on_a_large_model_reads_it_no_more_than_it_must() {
         assert!(folder_added_and_removed / 2.0 < 3.0 * read, "a folder reads the whole file several times over");
         assert!(moved < 8.0 * read, "a move reads the whole file many times over");
         assert!(attributes < read, "an object's values read the whole file again");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// What the window does for a change on its drawing thread: hand it over, look in each frame
+/// whether it is saved, take it in and draw the model anew. The change itself is made beside it.
+#[test]
+fn a_change_on_a_large_model_costs_the_drawing_thread_a_frame_or_two() {
+    let folder = folder_with_a_long_plan("smooth-behind");
+    let text = std::fs::read_to_string(folder.join("line.json")).unwrap();
+    let read = least(|| drop(crabsim_model::load(&text).unwrap()));
+    let mut workspace = Workspace::open(&folder);
+    assert!(workspace.open_model("line.json"));
+    let first = workspace.model().instances[0].name.clone();
+    let mut worst = [f64::MAX; 3];
+    let mut whole = f64::MAX;
+    for n in 0..4 {
+        let to = Position { x: f64::from(n) + 1.0, y: 0.0, z: 0.0 };
+        let name = first.clone();
+        let from = Instant::now();
+        let timed = |what: &mut dyn FnMut()| {
+            let from = Instant::now();
+            what();
+            from.elapsed().as_secs_f64() * 1000.0
+        };
+        let asked = timed(&mut || {
+            let name = name.clone();
+            workspace.save_behind("Moving", move |workspace| Box::new(workspace.move_instance(&name, to, false)));
+            workspace.save_next();
+        });
+        let mut frame = 0.0_f64;
+        let mut saved = None;
+        while saved.is_none() {
+            // A frame that finds nothing new: what the window asks of the workspace in each.
+            let mut change = None;
+            let took = timed(&mut || {
+                saved = workspace.saved();
+                if saved.is_none() {
+                    change = workspace.check();
+                }
+            });
+            assert_eq!(change, None, "the file isn't looked at while it is being written");
+            if saved.is_none() {
+                frame = frame.max(took);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        saved.unwrap().unwrap().downcast::<Result<(), Refusal>>().unwrap().unwrap();
+        let taken_in = timed(&mut || {
+            picked_up(&mut workspace);
+            let session = workspace.session(WallClock::new());
+            session.sync().unwrap();
+            let mut view = ViewState::new(workspace.description());
+            view.set_shapes(workspace.shapes());
+            view.set_exit_lists(workspace.exit_lists());
+            view.set_end_fits(workspace.end_fits());
+        });
+        whole = whole.min(from.elapsed().as_secs_f64() * 1000.0);
+        for (worst, took) in worst.iter_mut().zip([asked, frame, taken_in]) {
+            *worst = worst.min(took);
+        }
+        assert_eq!(workspace.model().instances[0].position.unwrap().x, to.x);
+    }
+    let [asked, frame, taken_in] = worst;
+    println!("reading the file {read:.0} ms; a move is saved and drawn after {whole:.0} ms, of which the drawing thread hands it over in {asked:.1} ms, looks for it in {frame:.2} ms a frame and takes it in in {taken_in:.1} ms");
+    if !cfg!(debug_assertions) {
+        assert!(asked < read && taken_in < read, "the drawing thread does work that belongs beside it");
+        assert!(frame < read / 10.0, "a frame waits for the change being saved");
     }
     let _ = std::fs::remove_dir_all(&folder);
 }

@@ -182,6 +182,8 @@ pub struct Inspector {
     pub name_text: (String, String),
     /// The instance's attributes as last read from the model file. `None` reads them again.
     pub attributes: Option<Result<Vec<AttributeView>, String>>,
+    /// The model changed since they were read, which they are shown until they are read again.
+    outdated: bool,
     /// The fields for each attribute, by attribute.
     pub forms: HashMap<String, Form>,
     /// Failure profiles not applied when the values were last forgotten.
@@ -202,6 +204,33 @@ pub struct Inspector {
     pub folds: crate::groups::Folds,
 }
 
+/// An instance's attributes as read from the model file, and a form for each: apart from the
+/// window they are for, so they can be read away from the drawing thread.
+#[derive(Debug)]
+pub struct ReadValues {
+    attributes: Result<Vec<AttributeView>, String>,
+    forms: HashMap<String, Form>,
+}
+
+impl ReadValues {
+    pub fn of(workspace: &Workspace, name: &str, built_in: &str) -> ReadValues {
+        let attributes = if workspace.opened().is_some() { workspace.attributes(name) } else { Err("No model file is open".to_string()) };
+        let mut forms = HashMap::new();
+        if let Ok(attributes) = &attributes {
+            let states = crabsim_model::State::of(built_in);
+            let names = workspace.names_of_instance(name);
+            forms = attributes
+                .iter()
+                .map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names)))
+                .collect();
+            if let Some(class) = workspace.class_of(name) {
+                workspace.observe(&mut forms, serde_json::json!({ "instance": name }), class);
+            }
+        }
+        ReadValues { attributes, forms }
+    }
+}
+
 impl Inspector {
     pub fn new(stream: u64) -> Inspector {
         Inspector {
@@ -209,6 +238,7 @@ impl Inspector {
             process_time_text: String::new(),
             name_text: (String::new(), String::new()),
             attributes: None,
+            outdated: false,
             forms: HashMap::new(),
             unapplied: Unapplied::default(),
             refused: None,
@@ -260,20 +290,26 @@ impl Inspector {
         if self.attributes.is_some() {
             return;
         }
-        let read = if workspace.opened().is_some() { workspace.attributes(name) } else { Err("No model file is open".to_string()) };
-        if let Ok(attributes) = &read {
-            let states = crabsim_model::State::of(built_in);
-            let names = workspace.names_of_instance(name);
-            self.forms = attributes
-                .iter()
-                .map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names)))
-                .collect();
-            if let Some(class) = workspace.class_of(name) {
-                workspace.observe(&mut self.forms, serde_json::json!({ "instance": name }), class);
-            }
+        self.take(ReadValues::of(workspace, name, built_in));
+        self.refused = None;
+    }
+
+    /// Has the values read from now on, with what was typed over those before and not applied.
+    pub fn take(&mut self, read: ReadValues) {
+        let typed = std::mem::replace(&mut self.forms, read.forms);
+        if let Some(Ok(before)) = self.attributes.take() {
+            self.unapplied.hold(before, typed);
+        }
+        if let Ok(attributes) = &read.attributes {
             self.unapplied.give_back(attributes, &mut self.forms);
         }
-        self.attributes = Some(read);
+        self.attributes = Some(read.attributes);
+        self.outdated = false;
+    }
+
+    /// The model changed, so the values are to be read again, those shown staying until then.
+    pub fn outdate(&mut self) {
+        self.outdated = self.attributes.is_some();
         self.refused = None;
     }
 
@@ -373,11 +409,16 @@ impl Inspectors {
         self.windows.iter().filter_map(|window| view.id_of_stream(window.stream)).collect()
     }
 
-    /// Every window reads its values again, as after the model changed.
-    pub fn forget_values(&mut self) {
+    /// Every window's values are to be read again, as after the model changed (`take_outdated`).
+    pub fn outdate(&mut self) {
         for window in &mut self.windows {
-            window.forget_values();
+            window.outdate();
         }
+    }
+
+    /// The streams of the windows whose values are to be read again, once.
+    pub fn take_outdated(&mut self) -> Vec<u64> {
+        self.windows.iter_mut().filter_map(|window| std::mem::take(&mut window.outdated).then_some(window.stream)).collect()
     }
 
     /// Every window reads its values afresh, letting go of what was typed, as when another model

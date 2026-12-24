@@ -460,6 +460,8 @@ pub struct Facts {
     /// The names a row's field offers at its start, and after another name.
     offered: Entries,
     offered_after: Entries,
+    /// What an expectation can be about.
+    subjects: Entries,
     /// Each object's built-in class and values.
     values: Vec<Option<(&'static str, Attributes)>>,
     /// The warnings about scenarios, by where they are.
@@ -504,6 +506,8 @@ impl Facts {
         let mut longest_first: Vec<String> = objects.iter().chain(members.keys()).filter(|name| !name.is_empty()).cloned().collect();
         longest_first.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         longest_first.dedup();
+        let counts: Vec<(String, usize)> = classes.iter().map(|name| (name.clone(), members[name].len())).collect();
+        let subjects = Arc::new(crate::expecting::subjects(model, &counts));
         let of_classes = classes.iter().map(|name| {
             let count = members[name].len();
             Entry::shown(format!("{CLASS}{name}"), name.clone(), format!("class, {count} object{}", if count == 1 { "" } else { "s" }))
@@ -518,12 +522,17 @@ impl Facts {
         bare.expectations.clear();
         bare.requests.clear();
         let warnings = if bare.check().is_empty() { bare.warnings().into_iter().filter(|warning| warning.pointer.starts_with("/scenarios/")).map(|warning| (warning.pointer, warning.message)).collect() } else { Vec::new() };
-        Facts { of: of.map(str::to_string), objects, members, longest_first, offered: Arc::new(offered), offered_after: Arc::new(offered_after), values, warnings, looked: HashMap::new(), outdated: false }
+        Facts { of: of.map(str::to_string), objects, members, longest_first, offered: Arc::new(offered), offered_after: Arc::new(offered_after), subjects, values, warnings, looked: HashMap::new(), outdated: false }
     }
 
     /// Whether it is of the model file with this hash.
     pub fn is_of(&self, of: Option<&str>) -> bool {
         of.is_some() && self.of.as_deref() == of
+    }
+
+    /// What an expectation can be about, for its list.
+    pub fn subjects(&self) -> Entries {
+        self.subjects.clone()
     }
 
     fn is_object(&self, name: &str) -> bool {

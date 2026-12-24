@@ -14,6 +14,7 @@ use std::sync::Arc;
 const ROW: f32 = 20.0;
 const ROWS: usize = 12;
 const LIST_WIDTH: f32 = 280.0;
+const WIDEST_LIST: f32 = 460.0;
 
 /// How long the field says that what was typed names nothing, in seconds.
 const SAID_FOR: f64 = 5.0;
@@ -42,11 +43,14 @@ pub struct OpenList {
     /// Whether it was drawn before, and whether it is to scroll to the marked entry.
     drawn: bool,
     follow: bool,
+    /// How many letters its longest entry has, so that it opens wide enough to read each.
+    longest: usize,
 }
 
 impl OpenList {
     pub fn new(picking: Picking) -> OpenList {
-        OpenList { picking, ..OpenList::default() }
+        let longest = (0..picking.len()).filter_map(|row| picking.row(row)).map(|entry| entry.name.chars().count() + entry.says.chars().count()).max().unwrap_or(0);
+        OpenList { picking, longest, ..OpenList::default() }
     }
 
     /// Narrows it to what is typed, its beginning in view.
@@ -182,11 +186,13 @@ pub fn list(ui: &egui::Ui, id: egui::Id, field: egui::Rect, list: &mut OpenList)
     // Opened, it shows what is chosen now; marked by the keys, it follows.
     let opened = !std::mem::replace(&mut list.drawn, true);
     let follow = std::mem::take(&mut list.follow) || opened;
+    // About as wide as its letters are drawn, with room between a name and what it says.
+    let wide = (list.longest as f32 * 7.2 + 36.0).clamp(LIST_WIDTH, WIDEST_LIST);
     let OpenList { picking, offset, .. } = list;
     let mut clicked = None;
     let shown = egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).fade_in(false).show(ui.ctx(), |area| {
         egui::Frame::popup(area.style()).inner_margin(4.0).show(area, |inside| {
-            let width = field.width().max(LIST_WIDTH);
+            let width = field.width().max(wide);
             inside.set_width(width);
             inside.spacing_mut().item_spacing.y = 0.0;
             if picking.is_empty() {

@@ -6,6 +6,7 @@
 //! scenarios, their changed values and lines of their own, runs scenarios and removes requests.
 //! Plain Rust with no egui types, so it is tested without a window.
 
+use crate::expecting::Fields;
 use crate::scenarios::{Facts, RowEdit, ScenarioEdit};
 use crate::shared_libraries::{AcceptedWith, RequestChoices};
 use crabsim_model::ChangedValue;
@@ -1017,19 +1018,9 @@ pub fn check_line(text: &str, model: &crabsim_model::Model) -> Result<(), String
     if text.trim().is_empty() {
         return Err("Type a line, such as `Press.working_share since start >= 60%`".to_string());
     }
-    crabsim_model::expect::Check::parse(text).map_err(|error| format!("At character {}: {}", error.at, error.message))?;
-    // Against the model: its names, figures and states, as a line of it.
-    let mut trial = model.clone();
-    let id = "line-being-typed";
-    let mut line = crabsim_model::Expectation::new(id, text);
-    line.scenarios = trial.scenarios.iter().map(|scenario| scenario.name.clone()).collect();
-    trial.expectations.push(line);
-    let pointer = format!("/expectations/{}", trial.expectations.len() - 1);
-    // Checked as it is held, its libraries' classes linked, which its saved text wouldn't have.
-    match trial.check().iter().find(|problem| problem.pointer.starts_with(&pointer)) {
-        Some(problem) => Err(capitalised(&problem.message)),
-        None => Ok(()),
-    }
+    // Against the model: its names, figures and states. The line alone, since checking the whole
+    // model again for each letter typed takes a good part of a second on a large one.
+    model.read_line(text).map(|_| ()).map_err(|why| capitalised(&why))
 }
 
 /// The lines checked as they were typed, by their text, for the model whose hash they were checked
@@ -1061,6 +1052,8 @@ pub struct LineEdit {
     /// The scenario in whose block it is written.
     pub within: String,
     pub text: String,
+    /// The fields that write the text, none while it is written as text.
+    pub fields: Option<Fields>,
     /// The scenarios it counts in, by name: at least one.
     pub scenarios: Vec<String>,
     pub source: String,
@@ -1070,7 +1063,12 @@ pub struct LineEdit {
 impl LineEdit {
     /// A new line, counting in this scenario to start with.
     pub fn new(scenario: &str) -> LineEdit {
-        LineEdit { within: scenario.to_string(), scenarios: vec![scenario.to_string()], ..LineEdit::default() }
+        LineEdit { within: scenario.to_string(), scenarios: vec![scenario.to_string()], fields: Some(Fields::default()), ..LineEdit::default() }
+    }
+
+    /// Whether anything is typed or chosen in it.
+    pub fn begun(&self) -> bool {
+        !self.text.trim().is_empty() || self.fields.as_ref().is_some_and(Fields::begun)
     }
 
     /// An agreed line as it is, to change in `scenario`'s block.
@@ -1078,6 +1076,7 @@ impl LineEdit {
         LineEdit {
             within: scenario.to_string(),
             text: line.text.clone(),
+            fields: Fields::of(&line.text).ok(),
             scenarios: line.scenarios.iter().map(|inside| inside.scenario.clone()).collect(),
             source: line.source.clone().unwrap_or_default(),
             assumptions: line.assumptions.clone().unwrap_or_default(),
@@ -1118,6 +1117,8 @@ pub struct DraftEdit {
     /// Its text as the window read it when the pencil was pressed.
     pub was: String,
     pub text: String,
+    /// The fields that write the text, none while it is written as text.
+    pub fields: Option<Fields>,
     /// The agent's text, once Save found the agent had revised it since.
     pub revised: Option<String>,
 }
@@ -1399,7 +1400,7 @@ impl StatusTab {
     /// Opens the field for an expectation of the user's own in `scenario`'s block, with the cursor
     /// in it. What was typed in another block moves here.
     pub fn want_line(&mut self, scenario: &str) {
-        let mut line = self.new_line.take().filter(|line| !line.text.trim().is_empty()).unwrap_or_else(|| LineEdit::new(scenario));
+        let mut line = self.new_line.take().filter(LineEdit::begun).unwrap_or_else(|| LineEdit::new(scenario));
         if !line.scenarios.iter().any(|name| name == scenario) {
             line.scenarios.push(scenario.to_string());
         }
@@ -1506,7 +1507,7 @@ impl StatusTab {
 
     /// The pencil on a draft: a field with its text.
     pub fn edit_draft(&mut self, request: &str, draft: &ExpectationLine) {
-        self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), revised: None });
+        self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), fields: Fields::of(&draft.text).ok(), revised: None });
         self.field_wanted = Some(format!("draft {request} {}", draft.id));
     }
 

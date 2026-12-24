@@ -7,7 +7,9 @@ use crabsim::{Position, SimTime};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::State;
 use crabsim::Side;
-use crabsim_ui::attributes::{completions, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
+use crabsim_ui::attributes::{mu_values_summary, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
+use crabsim_ui::pick::{Entries, Entry};
+use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows};
 use crabsim_ui::view::Change;
 use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
@@ -51,6 +53,21 @@ fn open(folder: &Folder) -> Workspace {
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("presses.json"));
     workspace
+}
+
+/// Names as a list offers them, with nothing beside them.
+fn named(names: &[&str]) -> Entries {
+    names.iter().map(|&name| Entry::from(name)).collect::<Vec<_>>().into()
+}
+
+/// What a form's list or menu offers.
+fn offered(form: &Form) -> Vec<&str> {
+    let offers = if form.parts.first().is_some_and(|part| !part.offers.is_empty()) { &form.parts[0].offers } else { &form.choices };
+    offers.iter().map(|entry| entry.name.as_str()).collect()
+}
+
+fn rules(gives: Gives, lines: &[&str]) -> RuleRows {
+    RuleRows::from_lines(gives, lines.iter().copied())
 }
 
 /// An attribute's value and where it comes from.
@@ -283,7 +300,7 @@ fn a_time_field_gives_the_time_typed_or_says_what_is_wrong() {
 #[test]
 fn state_notes_get_a_field_per_state_the_object_can_be_in_and_leave_out_empty_ones() {
     let mut form = Form::state_notes(&[State::Busy, State::Blocked], Some(&json!({ "blocked": "waits for the conveyor" })));
-    let fields: Vec<(&str, &str)> = form.parts.iter().map(|part| (part.label, part.text.as_str())).collect();
+    let fields: Vec<(&str, &str)> = form.parts.iter().map(|part| (part.label.as_str(), part.text.as_str())).collect();
     assert_eq!(fields, [("Busy", ""), ("Blocked", "waits for the conveyor")]);
     assert!(form.matches(Some(&json!({ "blocked": "waits for the conveyor" }))));
     typed(&mut form, &["welding", "  "]);
@@ -342,14 +359,14 @@ fn a_profiles_time_between_failures_goes_round_from_a_value_and_back() {
 fn choosing_a_whole_time_between_failures_hides_the_availability_and_a_shape_shows_it_again() {
     let mut form = Form::new("failure", Some(&json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" } })));
     assert_eq!(form.between, Some(BetweenKind::Exponential), "exponential when the file gives none");
-    let shown = |form: &Form| form.parts.iter().filter(|part| !part.label.is_empty()).map(|part| part.label).collect::<Vec<_>>();
-    assert_eq!(shown(&form), ["available %", "repair time"]);
+    let shown = |form: &Form| form.parts.iter().filter(|part| !part.label.is_empty()).map(|part| part.label.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&form), ["availability", "time"]);
     form.set_between(BetweenKind::Given(RepairKind::Exponential));
-    assert_eq!(shown(&form), ["repair time", "between mean"]);
+    assert_eq!(shown(&form), ["time", "mean"]);
     form.parts[3].text = "8h".into();
     assert_eq!(form.value(), Ok(json!({ "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "exponential": { "mean": "8h" } } })));
     form.set_between(BetweenKind::Erlang);
-    assert_eq!(shown(&form), ["available %", "repair time", "between k"]);
+    assert_eq!(shown(&form), ["availability", "time", "k"]);
     form.parts[3].text = "2".into();
     assert_eq!(form.value(), Ok(json!({ "availability": "90%", "repair_time": { "constant": "00:01:00" }, "time_between_failures": { "erlang": { "k": 2 } } })));
     form.set_between(BetweenKind::Exponential);
@@ -510,7 +527,7 @@ fn a_distribution_reads_as_one_line() {
     assert_eq!(summary(&json!("round_robin")), "round robin");
     assert_eq!(
         summary(&json!({ "weighted": { "by": "process_time", "order": "largest", "rank": "successor", "drains": ["Out"] } })),
-        "weighted: successor by process time, largest first, to Out"
+        "weighted: successor by process_time, largest first, to Out"
     );
 }
 
@@ -551,25 +568,25 @@ fn a_histogram_bar_width_is_a_whole_number_from_1_or_empty_for_automatic() {
 #[test]
 fn a_stations_start_is_one_of_two() {
     let form = Form::new("start", None);
-    assert_eq!(form.options.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Each MU on entry", "Batch, when full"]);
+    assert_eq!(offered(&form), ["individual", "batch"]);
     assert_eq!(form.value(), Ok(json!("individual")), "the default until another is chosen");
     let mut form = Form::new("start", Some(&json!("batch")));
     assert!(form.matches(Some(&json!("batch"))));
     form.parts[0].text = "individual".into();
     assert_eq!(form.value(), Ok(json!("individual")));
-    assert_eq!(summary(&json!("batch")), "batch, when full");
+    assert_eq!(summary(&json!("batch")), "batch");
 }
 
 #[test]
 fn an_exit_strategy_is_one_of_two_and_a_dwelling_time_a_time() {
     let form = Form::new("exit_strategy", None);
-    assert_eq!(form.options.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["First in, first out", "Last in, first out"]);
+    assert_eq!(offered(&form), ["first_in_first_out", "last_in_first_out"]);
     assert_eq!(form.value(), Ok(json!("first_in_first_out")), "the default until another is chosen");
     let mut form = Form::new("exit_strategy", Some(&json!("last_in_first_out")));
     assert!(form.matches(Some(&json!("last_in_first_out"))));
     form.parts[0].text = "first_in_first_out".into();
     assert!(!form.matches(Some(&json!("last_in_first_out"))));
-    assert_eq!(summary(&json!("last_in_first_out")), "last in, first out");
+    assert_eq!(summary(&json!("last_in_first_out")), "last_in_first_out");
     assert_eq!(summary(&json!("unlimited")), "unlimited");
 
     let mut form = Form::new("dwelling_time", Some(&json!("00:00:30")));
@@ -587,7 +604,7 @@ fn a_profiles_time_basis_goes_round_and_simulation_time_is_left_out() {
     ]);
     let mut form = Form::new("failures", Some(&list));
     assert_eq!(form.value(), Ok(list.clone()));
-    form.profiles.as_mut().unwrap()[1].time_basis = "working".into();
+    form.profiles.as_mut().unwrap()[1].time_basis.text = "working".into();
     assert_eq!(form.value().unwrap()[1]["time_basis"], "working");
     form.add_profile();
     assert!(form.value().unwrap()[2].get("time_basis").is_none(), "a new one counts simulation time");
@@ -607,18 +624,20 @@ fn an_mus_footprint_is_metres_above_0_and_its_booking_point_a_share_of_its_lengt
     let mut point = Form::new("booking_point", Some(&json!("50%")));
     point.parts[0].text = "50%".into();
     assert!(point.matches(Some(&json!("50%"))), "nothing waits to be applied");
-    point.parts[0].text = "1".into();
+    point.parts[0].text = "100".into();
     assert!(!point.matches(Some(&json!("50%"))));
     assert_eq!(point.value(), Ok(json!("100%")));
-    point.parts[0].text = "1.5".into();
-    assert!(point.value().unwrap_err().contains("0 at the front to 1 at the rear"));
+    for wrong in ["150", "-1", "rear"] {
+        point.parts[0].text = wrong.into();
+        assert!(point.value().is_err(), "{wrong}");
+    }
 }
 
 #[test]
 fn a_sources_own_mu_values_are_those_typed_and_none_typed_is_none() {
     let mut form = Form::new("mu_values", Some(&json!({ "width": 0.45 })));
     assert_eq!(form.parts.iter().map(|part| part.text.as_str()).collect::<Vec<_>>(), ["", "0.45", ""]);
-    assert_eq!(form.plan.as_ref().map(|plan| plan.rows.len()), Some(0), "no work plan of its own");
+    assert_eq!(form.plan.as_ref().map(|plan| plan.rows().len()), Some(0), "no work plan of its own");
     assert!(form.matches(Some(&json!({ "width": 0.45 }))));
     form.parts[2].text = "0".into();
     assert_eq!(form.value(), Ok(json!({ "width": 0.45, "booking_point": "0%" })));
@@ -628,7 +647,7 @@ fn a_sources_own_mu_values_are_those_typed_and_none_typed_is_none() {
         part.text.clear();
     }
     assert_eq!(form.value(), Ok(Value::Null), "nothing of its own");
-    assert_eq!(summary(&json!({ "length": 1.2, "booking_point": "0%" })), "length 1.2 m, booking point 0%");
+    assert_eq!(mu_values_summary(&json!({ "length": 1.2, "booking_point": "0%" })), "length 1.2 m, booking_point 0%");
 }
 
 #[test]
@@ -636,7 +655,7 @@ fn a_sources_own_work_plan_is_kept_when_its_other_values_change() {
     let plan = json!([{ "at": "Saw", "process_time": "00:00:40" }, { "at": "Out" }]);
     let mut form = Form::new("mu_values", Some(&json!({ "width": 0.45, "work_plan": plan })));
     assert!(form.matches(Some(&json!({ "width": 0.45, "work_plan": plan }))));
-    assert_eq!(form.plan.as_ref().unwrap().rows.len(), 2);
+    assert_eq!(form.plan.as_ref().unwrap().rows().len(), 2);
     form.parts[1].text = "0.5".into();
     // The same time, written short, which the file saves as 00:00:40 again.
     let kept = json!([{ "at": "Saw", "process_time": "0:40" }, { "at": "Out" }]);
@@ -647,15 +666,15 @@ fn a_sources_own_work_plan_is_kept_when_its_other_values_change() {
 fn a_work_plan_is_a_row_per_step_each_with_its_place_and_its_time_or_none() {
     let plan = json!([{ "at": "Saw", "process_time": "0:40" }, { "at": "Mill" }]);
     let mut form = Form::new("work_plan", Some(&plan));
-    let rows = &form.plan.as_ref().unwrap().rows;
-    assert_eq!(rows, &vec![PlanRow { at: "Saw".into(), time: "0:40".into() }, PlanRow { at: "Mill".into(), time: String::new() }]);
+    let rows = form.plan.as_ref().unwrap().rows();
+    assert_eq!(rows, [PlanRow { at: "Saw".into(), time: "0:40".into() }, PlanRow { at: "Mill".into(), time: String::new() }]);
     assert!(form.matches(Some(&plan)));
     assert_eq!(form.value(), Ok(plan.clone()));
 
     let rows = form.plan.as_mut().unwrap();
     rows.add("Out");
     rows.swap_with_next(0);
-    rows.rows[0].time = "1:30".into();
+    rows.row_mut(0).time = "1:30".into();
     assert_eq!(form.value(), Ok(json!([{ "at": "Mill", "process_time": "1:30" }, { "at": "Saw", "process_time": "0:40" }, { "at": "Out" }])));
     assert!(!form.matches(Some(&plan)), "it waits to be applied");
     form.plan.as_mut().unwrap().remove(2);
@@ -670,7 +689,7 @@ fn a_step_needs_a_place_and_a_time_that_reads_as_one() {
     assert!(form.matches(None));
     form.plan.as_mut().unwrap().add("");
     assert!(form.value().unwrap_err().contains("step 1 needs a place"));
-    form.plan.as_mut().unwrap().rows[0] = PlanRow { at: "Saw".into(), time: "soon".into() };
+    form.plan.as_mut().unwrap().set(0, PlanRow { at: "Saw".into(), time: "soon".into() });
     assert!(form.value().unwrap_err().contains("`soon` isn't a time"));
     assert_eq!(summary(&json!([{ "at": "Saw", "process_time": "0:40" }, { "at": "Out" }])), "Saw 0:40, Out");
 }
@@ -679,7 +698,7 @@ fn a_step_needs_a_place_and_a_time_that_reads_as_one() {
 fn a_steps_time_shows_short_to_fit_its_field_and_reads_back_the_same() {
     let saved = json!([{ "at": "Saw", "process_time": "00:00:40" }, { "at": "Mill", "process_time": "01:30:00" }]);
     let form = Form::new("work_plan", Some(&saved));
-    let times: Vec<&str> = form.plan.as_ref().unwrap().rows.iter().map(|row| row.time.as_str()).collect();
+    let times: Vec<&str> = form.plan.as_ref().unwrap().rows().iter().map(|row| row.time.as_str()).collect();
     assert_eq!(times, ["0:40", "01:30:00"], "under an hour as minutes and seconds");
     assert!(form.matches(Some(&saved)), "nothing waits to be applied");
 }
@@ -691,14 +710,14 @@ fn a_sources_own_work_plan_is_its_rows_and_none_takes_the_mu_classes() {
     assert_eq!(form.value(), Ok(json!({ "width": 0.45, "work_plan": [{ "at": "Mill" }] })));
     form.plan.as_mut().unwrap().remove(0);
     assert_eq!(form.value(), Ok(json!({ "width": 0.45 })));
-    assert_eq!(summary(&json!({ "width": 0.45, "work_plan": [{ "at": "Mill" }] })), "width 0.45 m, work plan Mill");
+    assert_eq!(mu_values_summary(&json!({ "width": 0.45, "work_plan": [{ "at": "Mill" }] })), "width 0.45 m, work_plan Mill");
 }
 
 #[test]
 fn a_detour_is_typed_completed_from_the_destinations_and_empty_is_none() {
-    let names = Names { destinations: vec!["Mills".into(), "Rework".into()], ..Names::default() };
+    let names = Names { destinations: named(&["Mills", "Rework"]), ..Names::default() };
     let mut form = Form::for_attribute("detour", None, &[], &names);
-    assert_eq!(form.choices, ["Mills", "Rework"], "what typing completes from");
+    assert_eq!(offered(&form), ["Mills", "Rework"], "what the list offers");
     assert!(form.matches(None));
     assert_eq!(form.value(), Ok(Value::Null), "nothing typed is no detour");
     form.parts[0].text = "Rework".into();
@@ -708,20 +727,11 @@ fn a_detour_is_typed_completed_from_the_destinations_and_empty_is_none() {
 }
 
 #[test]
-fn typing_part_of_a_name_offers_those_beginning_with_it_then_those_containing_it() {
-    let names: Vec<String> = ["Mill 1", "Saw", "Mill 2", "Paint mill", "Out"].iter().map(|name| name.to_string()).collect();
-    assert_eq!(completions(&names, "mil", 8), ["Mill 1", "Mill 2", "Paint mill"], "ignoring case");
-    assert_eq!(completions(&names, "mil", 2), ["Mill 1", "Mill 2"], "at most the limit");
-    assert_eq!(completions(&names, "", 3), ["Mill 1", "Saw", "Mill 2"], "nothing typed offers the first");
-    assert!(completions(&names, "lathe", 8).is_empty());
-}
-
-#[test]
 fn a_cross_conveyors_exits_are_each_sides_names_added_and_removed() {
-    let names = Names { destinations: vec!["Mill".into(), "Paint".into(), "Out".into()], ..Names::default() };
+    let names = Names { destinations: named(&["Mill", "Paint", "Out"]), ..Names::default() };
     let given = json!({ "left": ["Out", "Mill"], "right": ["Gone"] });
     let mut form = Form::for_attribute("exits", Some(&given), &[], &names);
-    assert_eq!(form.choices, names.destinations, "what typing completes from");
+    assert_eq!(form.choices, names.destinations, "what the lists offer");
     let exits = form.exits.as_ref().unwrap();
     assert_eq!(exits.sides.iter().map(|(side, _)| *side).collect::<Vec<_>>(), Side::ALL);
     assert_eq!(exits.listed(Side::Left), "Out, Mill", "in the file's order");
@@ -731,12 +741,8 @@ fn a_cross_conveyors_exits_are_each_sides_names_added_and_removed() {
 
     let exits = form.exits.as_mut().unwrap();
     let front = Side::ALL.iter().position(|&side| side == Side::Front).unwrap();
-    exits.typed[front] = " Paint ".into();
-    assert!(exits.add_typed(front));
-    assert!(exits.typed[front].is_empty(), "the field empties once added");
-    exits.typed[front] = "Paint".into();
-    assert!(!exits.add_typed(front), "already listed");
-    assert!(!exits.add_typed(front), "nothing typed");
+    assert!(exits.add(front, "Paint".into()));
+    assert!(!exits.add(front, "Paint".into()), "already listed");
     let right = Side::ALL.iter().position(|&side| side == Side::Right).unwrap();
     exits.remove(right, 0);
     assert!(!form.matches(Some(&given)));
@@ -761,9 +767,8 @@ fn a_cross_conveyors_switch_and_release_times_are_times() {
 
 #[test]
 fn a_sources_mu_class_is_chosen_from_the_models_mu_classes() {
-    let classes = ["MU".to_string(), "Tote".to_string()];
-    let mut form = Form::for_attribute("mu_class", Some(&json!("MU")), &[], &Names { mu_classes: classes.to_vec(), ..Names::default() });
-    assert_eq!(form.choices, classes);
+    let mut form = Form::for_attribute("mu_class", Some(&json!("MU")), &[], &Names { mu_classes: named(&["MU", "Tote"]), ..Names::default() });
+    assert_eq!(offered(&form), ["MU", "Tote"]);
     assert!(form.matches(Some(&json!("MU"))), "the names offered aren't part of the value");
     form.parts[0].text = "Tote".into();
     assert_eq!(form.value(), Ok(json!("Tote")));
@@ -775,31 +780,31 @@ fn rules_read_back_as_one_line_each_with_their_default_and_none_written_is_refus
     let given = json!({ "rules": ["when class = Frame then to A", "otherwise default"], "default": { "weighted": { "by": "process_time", "order": "smallest", "rank": "route" } } });
     let form = Form::for_attribute("distribution", Some(&given), &[], &with_drains(&["Out"]));
     let choice = form.distribution.clone().unwrap();
-    assert_eq!(choice.rules.as_deref(), Some("when class = Frame then to A\notherwise default"));
+    assert_eq!(choice.rules, Some(rules(Gives::Object, &["when class = Frame then to A", "otherwise default"])));
     assert!(choice.weighted, "the default is what follows");
     assert_eq!(form.value(), Ok(given.clone()));
     assert!(form.matches(Some(&given)));
     // Round robin as their default is left out.
     let mut form = Form::for_attribute("distribution", None, &[], &with_drains(&["Out"]));
-    form.distribution.as_mut().unwrap().rules = Some("otherwise to A\n\n".into());
+    form.distribution.as_mut().unwrap().rules = Some(rules(Gives::Object, &["otherwise to A", ""]));
     assert_eq!(form.value(), Ok(json!({ "rules": ["otherwise to A"] })));
-    form.distribution.as_mut().unwrap().rules = Some("  ".into());
+    form.distribution.as_mut().unwrap().rules = Some(rules(Gives::Object, &["  "]));
     assert!(form.value().is_err());
-    assert_eq!(summary(&given), "rules: when class = Frame then to A and 1 more; else weighted: route by process time, smallest first");
+    assert_eq!(summary(&given), "rules: when class = Frame then to A and 1 more; else weighted: route by process_time, smallest first");
 }
 
 #[test]
 fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_and_shown() {
     let given = json!({ "rules": ["when class = Frame then 30s", "otherwise default"], "default": "00:00:20" });
     let mut form = Form::for_attribute("process_time", Some(&given), &[], &with_drains(&[]));
-    assert_eq!(form.time_rules.as_deref(), Some("when class = Frame then 30s\notherwise default"));
+    assert_eq!(form.time_rules, Some(rules(Gives::Time, &["when class = Frame then 30s", "otherwise default"])));
     assert_eq!(form.parts[0].text, "00:00:20", "the field is its own time");
     assert_eq!(form.value(), Ok(given.clone()));
     assert!(form.matches(Some(&given)));
     // Unticked, one time for every MU; no line written is refused.
     form.time_rules = None;
     assert_eq!(form.value(), Ok(json!("00:00:20")));
-    form.time_rules = Some(" \n".into());
+    form.time_rules = Some(rules(Gives::Time, &[" "]));
     assert!(form.value().is_err());
     let plain = Form::for_attribute("process_time", Some(&json!("00:00:20")), &[], &with_drains(&[]));
     assert_eq!(plain.time_rules, None);
@@ -829,31 +834,32 @@ fn code_reads_as_its_function_and_values() {
 }
 
 #[test]
-fn an_indexing_tables_places_are_one_field_of_times_and_go_round() {
+fn an_indexing_tables_places_are_a_row_each() {
     let places = json!([{ "process_time": "0" }, { "process_time": "40s" }, { "process_time": "0:05" }]);
-    let mut form = crabsim_ui::attributes::Form::new("places", Some(&places));
-    assert_eq!(form.parts[0].text, "0, 40s, 0:05");
+    let mut form = Form::new("places", Some(&places));
     assert_eq!(form.value(), Ok(places.clone()));
-    assert_eq!(crabsim_ui::attributes::summary(&places), "0, 40s, 0:05");
-    form.parts[0].text = "0, soon".into();
-    assert!(form.value().unwrap_err().contains("`soon` isn't a time"));
-    let place = crabsim_ui::attributes::Form::new("unload_place", Some(&json!(3)));
-    assert_eq!(place.value(), Ok(json!(3)));
+    assert_eq!(summary(&places), "0, 40s, 0:05");
+    let rows = form.entries.as_mut().unwrap();
+    rows.add();
+    assert!(form.unfinished(), "a new row has nothing in it yet");
+    form.entries.as_mut().unwrap().rows[3][0].text = "soon".into();
+    let wrong = form.value().unwrap_err();
+    assert!(wrong.contains("place 4") && wrong.contains("`soon` isn't a time"), "{wrong}");
+    form.entries.as_mut().unwrap().remove(3);
+    form.entries.as_mut().unwrap().swap_with_next(0);
+    assert_eq!(form.value(), Ok(json!([{ "process_time": "40s" }, { "process_time": "0" }, { "process_time": "0:05" }])));
+    assert_eq!(Form::new("unload_place", Some(&json!(3))).value(), Ok(json!(3)));
 }
 
 #[test]
-fn a_cross_conveyors_turning_sides_are_one_field_of_sides() {
+fn a_cross_conveyors_turns_are_a_tick_for_each_side() {
     let turns = json!(["left", "right"]);
-    let mut form = crabsim_ui::attributes::Form::new("turns", Some(&turns));
-    assert_eq!(form.parts[0].text, "left, right");
-    assert_eq!(form.value(), Ok(turns.clone()));
-    assert_eq!(crabsim_ui::attributes::summary(&turns), "left, right");
-    form.parts[0].text = "Left, up".into();
-    assert!(form.value().unwrap_err().contains("`up` isn't a side"));
-    form.parts[0].text = "left, left".into();
-    assert!(form.value().unwrap_err().contains("listed twice"));
-    form.parts[0].text = String::new();
+    let mut form = Form::new("turns", Some(&turns));
+    let ticked: Vec<&str> = form.parts.iter().filter(|part| part.text == "true").map(|part| part.label.as_str()).collect();
+    assert_eq!((form.parts.len(), ticked), (Side::ALL.len(), vec!["left", "right"]));
+    assert!(form.matches(Some(&turns)));
+    assert_eq!(summary(&turns), "left, right");
+    form.parts.iter_mut().for_each(|part| part.text = "false".into());
     assert_eq!(form.value(), Ok(json!([])));
-    let time = crabsim_ui::attributes::Form::new("turn_time", Some(&json!("3")));
-    assert_eq!(time.value(), Ok(json!("3")));
+    assert_eq!(Form::new("turn_time", Some(&json!("3"))).value(), Ok(json!("3")));
 }

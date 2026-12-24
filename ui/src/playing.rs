@@ -43,7 +43,7 @@ impl Run {
     }
 
     /// What the scenario changes about object `index` of `model`, the model as its file has it:
-    /// one line for each value, such as "Availability 94% in "A bad month", 97% in the model". `name`
+    /// one line for each value, such as "availability 94% in "A bad month", 97% in the model". `name`
     /// is the scenario's.
     pub fn changes_to(&self, name: &str, model: &Model, index: usize) -> Vec<String> {
         // A later row of the same value wins, so each is said once, as the run has it.
@@ -69,7 +69,7 @@ impl Run {
                     values.dedup();
                     if values.is_empty() { "none".to_string() } else { values.join(" and ") }
                 };
-                let label = crate::status::capitalised(&what.label());
+                let label = what.label();
                 format!("{label} {} in \"{name}\", {} in the model", words(read(&self.inside.model, &what)), words(read(model, &what)))
             })
             .collect()

@@ -158,9 +158,9 @@ fn an_object_window_says_which_of_its_values_come_from_the_scenario() {
     let changes = |workspace: &Workspace, name: &str| workspace.changed_in_play(at(workspace, name));
     assert!(changes(&workspace, "M2").is_empty(), "nothing while the model runs as it is");
     workspace.play(Some(BAD));
-    assert_eq!(changes(&workspace, "M1"), [r#"Availability 80% in "A bad month", 97% in the model"#]);
-    assert_eq!(changes(&workspace, "M2"), [r#"Availability 80% in "A bad month", 97% in the model"#, r#"Process time 45s in "A bad month", 50s in the model"#]);
-    assert_eq!(changes(&workspace, "Belt"), [r#"Speed 0.45 in "A bad month", 0.5 in the model"#]);
+    assert_eq!(changes(&workspace, "M1"), [r#"availability 80% in "A bad month", 97% in the model"#]);
+    assert_eq!(changes(&workspace, "M2"), [r#"availability 80% in "A bad month", 97% in the model"#, r#"process_time 45s in "A bad month", 50s in the model"#]);
+    assert_eq!(changes(&workspace, "Belt"), [r#"speed 0.45 in "A bad month", 0.5 in the model"#]);
     assert!(changes(&workspace, "Out").is_empty());
     workspace.play(Some(WITHOUT));
     assert_eq!(changes(&workspace, "M2"), [r#"No breakdowns in "Without breakdowns""#]);

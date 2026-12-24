@@ -9,6 +9,7 @@ use crabsim::{demo, ObjectKind};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_ui::inspector::{free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
 use crabsim_ui::keys::{Command, Key, Keys};
+use crabsim_ui::rule_rows::{Gives, RuleRows};
 use crabsim_ui::view::ViewState;
 use crabsim_ui::workspace::{Refusal, Workspace};
 use serde_json::json;
@@ -222,8 +223,8 @@ fn what_was_typed_and_not_applied_stays_until_its_own_value_changes() {
     let time = |window: &Inspector| window.forms["process_time"].parts[0].text.clone();
     mill.forms.get_mut("process_time").unwrap().parts[0].text = "0:50".to_string();
     let rule = "when class = Part then Press";
-    let distribution = |window: &mut Inspector| window.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules.clone();
-    mill.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules = Some(rule.to_string());
+    let distribution = |window: &mut Inspector| window.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules.as_ref().map(|rules| rules.lines().unwrap().join("\n"));
+    mill.forms.get_mut("distribution").unwrap().distribution.as_mut().unwrap().rules = Some(RuleRows::from_lines(Gives::Object, [rule]));
 
     workspace.set_attribute("Mill", "capacity", json!(2), false).unwrap();
     again(&mut workspace, &mut mill);

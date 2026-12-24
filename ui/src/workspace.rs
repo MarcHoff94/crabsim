@@ -16,6 +16,9 @@ use crate::editing::{ActRefusal, EditAction, Editors};
 pub use crate::flaws::Issue;
 use crate::flaws::Flaws;
 use crate::history::{Entry, History};
+use crate::attributes::Names;
+use crate::entry_rows::MuField;
+use crate::pick::Entry as Offered;
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
 use crate::behind::{Answer, Behind};
@@ -28,10 +31,11 @@ use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
-use crabsim_model::{Attribute, ClashChoice, LibraryRefused, MeetingChoice, Model, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES};
+use crabsim_model::{own_name, Attribute, ClashChoice, LibraryRefused, MeetingChoice, Model, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// How long the window waits before it reads a file again that isn't JSON, which it may have read
@@ -1414,21 +1418,81 @@ impl Workspace {
     /// Every name a destination can be in the open model (ADR 0025): its own object classes, each
     /// standing for its instances, then its instances, in file order.
     pub fn destinations(&self) -> Vec<String> {
-        let classes = self.model.classes.iter().filter(|class| self.model.destination_members(&class.name).is_some()).map(|class| class.name.clone());
-        classes.chain(self.model.instances.iter().map(|instance| instance.name.clone())).collect()
+        self.object_classes().map(|(class, _)| class.to_string()).chain(self.model.instances.iter().map(|instance| instance.name.clone())).collect()
     }
 
-    /// The names the inspector's forms offer: Drains, MU classes and destinations.
-    pub fn names(&self) -> crate::attributes::Names {
-        let mu_classes = self.mu_classes();
-        crate::attributes::Names {
-            drains: self.drains(),
-            mu_class_labels: self.names_apart(&mu_classes),
-            mu_classes,
-            destinations: self.destinations(),
-            functions: self.code_functions(),
-            instances: self.model.instances.iter().map(|instance| instance.name.clone()).collect(),
+    /// The model's own object classes that stand for objects, each with how many.
+    fn object_classes(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.model.classes.iter().filter_map(|class| Some((class.name.as_str(), self.model.destination_members(&class.name)?.len())))
+    }
+
+    /// The open model's instances, each with its class.
+    pub fn instance_entries(&self) -> Vec<Offered> {
+        self.model.instances.iter().map(|instance| Offered::new(instance.name.clone(), own_name(&instance.class))).collect()
+    }
+
+    /// The open model's MU classes, each shown by its own name, or as much of its path as tells it
+    /// apart.
+    pub fn mu_class_entries(&self) -> Vec<Offered> {
+        let classes = self.mu_classes();
+        let apart = self.names_apart(&classes);
+        classes.into_iter().zip(apart).map(|(class, name)| Offered::shown(class, name, "")).collect()
+    }
+
+    /// The names forms offer, for no object or class in particular: Drains, MU classes,
+    /// destinations, instances and functions.
+    pub fn names(&self) -> Names {
+        let instances = self.instance_entries();
+        let classes = self.object_classes().map(|(class, count)| Offered::new(class, format!("class, {count} object{}", if count == 1 { "" } else { "s" })));
+        let destinations = classes.chain(instances.iter().cloned()).collect();
+        let mut known: Vec<MuField> = Vec::new();
+        for class in self.model.mu_classes() {
+            let fresh: Vec<MuField> = self.mu_fields(class).into_iter().filter(|field| !known.iter().any(|known| known.name == field.name)).collect();
+            known.extend(fresh);
         }
+        let instances = Arc::new(instances);
+        Names {
+            built_in: String::new(),
+            drains: self.drains(),
+            mu_classes: Arc::new(self.mu_class_entries()),
+            destinations: Arc::new(destinations),
+            functions: self.code_functions(),
+            successors: instances.clone(),
+            instances,
+            mu_attributes: Vec::new(),
+            known_attributes: Arc::new(known),
+            enums: Arc::new(self.model.enums.iter().map(|own| (own.name.clone(), own.words.clone())).collect()),
+        }
+    }
+
+    /// The names an instance's fields offer: a rule only what it passes MUs to, and a Source the
+    /// attributes of the MUs it makes.
+    pub fn names_of_instance(&self, name: &str) -> Names {
+        let names = self.class_of(name).map_or_else(|| self.names(), |class| self.names_of_class(class));
+        let passes_to = self.model.successors(name);
+        // One not connected yet is offered every instance, as its class is.
+        let successors = if passes_to.is_empty() { names.successors.clone() } else { Arc::new(passes_to.iter().filter_map(|to| names.instances.iter().find(|entry| entry.name == **to).cloned()).collect()) };
+        let makes = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index)).and_then(|resolved| resolved.attributes.mu_class);
+        Names { successors, mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
+    }
+
+    /// The names a class's fields offer, an MU class's too: a rule every instance.
+    pub fn names_of_class(&self, class: &str) -> Names {
+        let makes = self.model.resolve_class(class).and_then(|resolved| resolved.attributes.mu_class);
+        let built_in = self.built_in_of(class).unwrap_or_default().to_string();
+        Names { built_in, mu_attributes: makes.map_or_else(Vec::new, |class| self.mu_fields(&class)), ..self.names() }
+    }
+
+    /// The attributes MUs of an MU class have, as fields for their values.
+    fn mu_fields(&self, class: &str) -> Vec<MuField> {
+        let field = |attribute: &crabsim_model::MuAttribute| {
+            let words = match &attribute.kind {
+                crabsim_model::Type::Enum(name) => self.model.enum_words(name).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            MuField { name: attribute.name.clone(), kind: attribute.kind.clone(), words, default: self.model.default_of(attribute).written() }
+        };
+        self.model.mu_attributes_of(class).iter().map(field).collect()
     }
 
     /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the

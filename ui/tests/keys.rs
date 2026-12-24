@@ -149,11 +149,11 @@ fn an_address_is_an_attribute_or_an_object_and_an_attribute() {
     assert_eq!(address("proc"), Address { object: None, attribute: "proc" });
     assert_eq!(address("Station 3.proc"), Address { object: Some("Station 3"), attribute: "proc" });
     assert_eq!(address("Line 1.2.proc"), Address { object: Some("Line 1.2"), attribute: "proc" }, "split at the last dot");
-    assert!(attribute_matches("proc", "process_time", "Process time"));
-    assert!(attribute_matches("ProcessTime", "process_time", "Process time"));
-    assert!(attribute_matches("name", "name", "Name"));
-    assert!(!attribute_matches("fail", "process_time", "Process time"));
-    assert!(!attribute_matches("", "process_time", "Process time"));
+    assert!(attribute_matches("proc", "process_time"));
+    assert!(attribute_matches("ProcessTime", "process_time"));
+    assert!(attribute_matches("name", "name"));
+    assert!(!attribute_matches("fail", "process_time"));
+    assert!(!attribute_matches("", "process_time"));
 }
 
 #[test]

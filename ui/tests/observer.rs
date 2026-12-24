@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 fn functions() -> Vec<CodeFunction> {
     vec![
-        CodeFunction::from_listed("lines.down_or_up", &["group: text".into(), "change: Change<Bool>".into()]).observing(Some("Change<Bool>")),
+        CodeFunction::from_listed("lines.down_or_up", &["group: String".into(), "change: Change<Bool>".into()]).observing(Some("Change<Bool>")),
         CodeFunction::from_listed("lines.count", &["change: Change<Int>".into()]).observing(Some("Change<Int>")),
-        CodeFunction::from_listed("lines.route", &["n: int".into()]),
+        CodeFunction::from_listed("lines.route", &["n: Int".into()]),
     ]
 }
 
@@ -62,7 +62,7 @@ fn changing_a_class_row_saves_it_as_the_objects_own_in_its_place() {
     let rows = [json!({ "attribute": "failed", "value": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "applies": "inherited", "class": "Seat station" })];
     let mut table = ObserverTable::from_rows(&rows);
     table.observable = station();
-    table.declare(&functions(), &[]);
+    table.declare(&functions(), &Default::default());
     let row = &mut table.rows[0];
     row.code.parameters[0].text = "F07".into();
     assert!(row.waiting());
@@ -78,7 +78,7 @@ fn a_row_is_offered_only_the_functions_its_attribute_fits_and_adds_only_what_no_
     let rows = [json!({ "attribute": "failed", "value": { "function": "lines.down_or_up", "with": { "group": "F03" } }, "applies": "inherited", "class": "Seat station" })];
     let mut table = ObserverTable::from_rows(&rows);
     table.observable = station();
-    table.declare(&functions(), &[]);
+    table.declare(&functions(), &Default::default());
     let offered: Vec<&str> = table.rows[0].code.functions.iter().map(|function| function.function.as_str()).collect();
     assert_eq!(offered, ["lines.down_or_up"], "a row on `failed` takes a Change<Bool>");
     assert_eq!(table.rows[0].code.parameters.len(), 1, "the change isn't a field: the call gives it, not `with`");
@@ -176,7 +176,7 @@ fn an_object_windows_table_shows_its_classes_rows_and_its_own() {
     // An MU class observes its declared attributes.
     let part = table_of(&workspace, json!({ "class": "Part" }), "Part");
     let observable: Vec<(&str, &str)> = part.observable.iter().map(|observable| (observable.attribute.as_str(), observable.change.as_str())).collect();
-    assert_eq!(observable, [("quality", "Change<Text>"), ("order", "Change<Int>")], "in the order it declares them");
+    assert_eq!(observable, [("quality", "Change<String>"), ("order", "Change<Int>")], "in the order it declares them");
 }
 
 #[test]

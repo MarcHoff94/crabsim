@@ -395,12 +395,12 @@ pub fn matches(names: &[&str], text: &str) -> Vec<usize> {
     found
 }
 
-/// Whether an attribute is meant by `typed`: part of its name in a file or of its label, ignoring
-/// case, spaces and underscores, such as `proc` or `Process time` for `process_time`.
-pub fn attribute_matches(typed: &str, name: &str, label: &str) -> bool {
+/// Whether an attribute is meant by `typed`: part of its name in a file, ignoring case,
+/// spaces and underscores, such as `proc` or `Process time` for `process_time`.
+pub fn attribute_matches(typed: &str, name: &str) -> bool {
     let plain = |text: &str| text.to_lowercase().replace([' ', '_'], "");
     let typed = plain(typed);
-    !typed.is_empty() && (plain(name).contains(&typed) || plain(label).contains(&typed))
+    !typed.is_empty() && plain(name).contains(&typed)
 }
 
 /// What an `e` prompt's text names: `proc` for an attribute of the selected object, or

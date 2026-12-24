@@ -2568,7 +2568,7 @@ impl ViewState {
             Intervention::Resume => "Resume".to_string(),
             Intervention::Stop => "Stop".to_string(),
             Intervention::EndStop => "End of stop".to_string(),
-            Intervention::SetProcessTime(time) => format!("Process time {}", format_time_exact(time)),
+            Intervention::SetProcessTime(time) => format!("process_time {}", format_time_exact(time)),
         };
         let name = self.objects.get(mark.object as usize).map_or("an unknown object", |object| object.name.as_str());
         format!("{what} on {name}")

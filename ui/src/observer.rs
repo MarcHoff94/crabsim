@@ -8,6 +8,7 @@
 
 use crate::attributes::{CodeFunction, HookForm};
 use crate::inspector::AttributeChange;
+use crate::pick::Entries;
 use crabsim_model::Applies;
 use serde_json::{json, Value};
 
@@ -145,8 +146,8 @@ pub struct ObserverTable {
     /// The functions the models folder's modules declare, each row offered those that observe
     /// its attribute's type.
     pub functions: Vec<CodeFunction>,
-    /// The model's instances, which a parameter of type object names.
-    pub objects: Vec<String>,
+    /// The model's instances, which a parameter of type Object names.
+    pub objects: Entries,
     /// A row being added, until it is saved or given up.
     pub adding: Option<NewRow>,
 }
@@ -160,9 +161,9 @@ impl ObserverTable {
     }
 
     /// Gives the functions to choose from and the instances a parameter names.
-    pub fn declare(&mut self, functions: &[CodeFunction], objects: &[String]) {
+    pub fn declare(&mut self, functions: &[CodeFunction], objects: &Entries) {
         self.functions = functions.to_vec();
-        self.objects = objects.to_vec();
+        self.objects = objects.clone();
         let rows = std::mem::take(&mut self.rows);
         self.set_rows(rows);
     }

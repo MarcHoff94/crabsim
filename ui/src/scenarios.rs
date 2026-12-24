@@ -4,11 +4,13 @@
 //! many objects it reaches and what they have in the model. Whether a row is sound is asked of
 //! `crabsim-model`, on the scenario with the row as typed. Plain Rust with no egui types.
 
+use crate::pick::{Entries, Entry, Picking};
 use crabsim::SimTime;
 use crabsim_model::scenario::{ChangedValue, Changeable, Except, NewValue, Scenario};
 use crabsim_model::{Attributes, Capacity, Failures, Model};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 // ---------- Its settings ----------
 
@@ -85,15 +87,6 @@ pub enum Kind {
     Class,
 }
 
-/// A name offered while a row's objects are typed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Suggestion {
-    pub name: String,
-    pub kind: Kind,
-    /// Beside it in the list, such as "class, 28 objects".
-    pub says: String,
-}
-
 /// Every object, as a row says it.
 pub const ALL_OBJECTS: &str = "all objects";
 const EXCEPT: &str = "except";
@@ -159,9 +152,9 @@ impl What {
         What { attribute, profile: None }
     }
 
-    /// Such as "process time" or "availability of Motor".
+    /// Such as "process_time" or "availability of Motor".
     pub fn label(&self) -> String {
-        let name = self.attribute.name().replace('_', " ").replace("mus", "MUs");
+        let name = self.attribute.name().to_string();
         match &self.profile {
             Some(profile) => format!("{name} of {profile}"),
             None => name,
@@ -371,43 +364,31 @@ impl RowEdit {
 
     /// Whether a name is being typed that isn't one of the model's yet, which Enter completes.
     pub fn completes(&self, facts: &Facts) -> bool {
-        !self.typing(facts).1.is_empty() && !self.suggestions(facts, 1).is_empty() && !matches!(self.which(facts), Err(Unclear::Both(_)))
+        !self.typing(facts).1.is_empty() && !self.suggestions(facts).is_empty() && !matches!(self.which(facts), Err(Unclear::Both(_)))
     }
 
-    /// The names that complete what is typed, at most `limit`: classes first, since a row is
-    /// mostly for many objects. None once a name is whole and it is clear what it stands for.
-    pub fn suggestions(&self, facts: &Facts, limit: usize) -> Vec<Suggestion> {
+    /// The names that complete what is typed, classes first, since a row is mostly for many
+    /// objects: all of them while nothing is typed. None once a name is whole and it is clear what
+    /// it stands for.
+    pub fn suggestions(&self, facts: &Facts) -> Picking {
         let (at, typed) = self.typing(facts);
         let (object, class) = (facts.is_object(&typed), facts.is_class(&typed));
         if (object || class) && !(object && class && !self.meant.contains_key(&typed)) {
-            return Vec::new();
+            return Picking::default();
         }
-        let mut offered: Vec<Suggestion> = Vec::new();
-        if at == 0 && ALL_OBJECTS.starts_with(&typed.to_lowercase()) {
-            offered.push(Suggestion { name: ALL_OBJECTS.to_string(), kind: Kind::Class, says: String::new() });
-        }
-        let classes = crate::attributes::completions(&facts.classes, &typed, limit).into_iter().map(|name| {
-            let count = facts.members.get(name).map_or(0, Vec::len);
-            Suggestion { name: name.to_string(), kind: Kind::Class, says: format!("class, {count} object{}", if count == 1 { "" } else { "s" }) }
-        });
-        let objects = crate::attributes::completions(&facts.objects, &typed, limit).into_iter().map(|name| Suggestion { name: name.to_string(), kind: Kind::Object, says: "object".to_string() });
-        // Where both fill the list, half of it is objects.
-        let (classes, objects): (Vec<Suggestion>, Vec<Suggestion>) = (classes.collect(), objects.collect());
-        let left = limit.saturating_sub(offered.len());
-        let of_classes = classes.len().min(left.saturating_sub(objects.len().min(left / 2)));
-        offered.extend(classes.into_iter().take(of_classes));
-        offered.extend(objects.into_iter().take(left - of_classes));
-        offered
+        // `every object` stands alone, so it is offered first and only at the start.
+        Picking::narrowed_to(if at == 0 { facts.offered.clone() } else { facts.offered_after.clone() }, &typed)
     }
 
     /// Takes a suggestion in place of the name being typed.
-    pub fn complete(&mut self, suggestion: &Suggestion, facts: &Facts) {
+    pub fn complete(&mut self, suggestion: &Entry, facts: &Facts) {
+        let kind = if suggestion.value.starts_with(CLASS) { Kind::Class } else { Kind::Object };
         let (at, _) = self.typing(facts);
         let before = &self.objects[..at];
         let space = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
         self.objects = format!("{before}{space}{}", suggestion.name);
         if suggestion.name != ALL_OBJECTS {
-            self.meant.insert(suggestion.name.clone(), suggestion.kind);
+            self.meant.insert(suggestion.name.clone(), kind);
         }
     }
 
@@ -472,12 +453,13 @@ pub struct Facts {
     /// The hash of the model file it is of.
     of: Option<String>,
     objects: Vec<String>,
-    /// Its classes of objects, crabsim's own too, those with objects.
-    classes: Vec<String>,
     /// Every class's objects, by index.
     members: HashMap<String, Vec<usize>>,
     /// Every name, the longest first.
     longest_first: Vec<String>,
+    /// The names a row's field offers at its start, and after another name.
+    offered: Entries,
+    offered_after: Entries,
     /// Each object's built-in class and values.
     values: Vec<Option<(&'static str, Attributes)>>,
     /// The warnings about scenarios, by where they are.
@@ -485,6 +467,9 @@ pub struct Facts {
     /// Each version of a scenario's rows looked at, row by row.
     looked: HashMap<String, Vec<Looked>>,
 }
+
+/// What a class's entry gives before its name, so that an object called the same is told apart.
+const CLASS: &str = "class ";
 
 /// The most versions of rows `Facts` keeps before it looks afresh.
 const LOOKED_KEPT: usize = 256;
@@ -506,6 +491,13 @@ impl Facts {
         let mut longest_first: Vec<String> = objects.iter().chain(members.keys()).filter(|name| !name.is_empty()).cloned().collect();
         longest_first.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         longest_first.dedup();
+        let of_classes = classes.iter().map(|name| {
+            let count = members[name].len();
+            Entry::shown(format!("{CLASS}{name}"), name.clone(), format!("class, {count} object{}", if count == 1 { "" } else { "s" }))
+        });
+        let of_objects = model.instances.iter().map(|instance| Entry::new(instance.name.clone(), crabsim_model::own_name(&instance.class)));
+        let offered_after: Vec<Entry> = of_classes.chain(of_objects).collect();
+        let offered = std::iter::once(Entry::shown(format!("{CLASS}{ALL_OBJECTS}"), ALL_OBJECTS, "")).chain(offered_after.iter().cloned()).collect();
         let values = (0..objects.len()).map(|index| model.resolve(index).map(|resolved| (resolved.built_in, resolved.attributes))).collect();
         // Without its expectations: whether those can be met takes seconds on a very large model,
         // and is `get_status`'s to say.
@@ -513,7 +505,7 @@ impl Facts {
         bare.expectations.clear();
         bare.requests.clear();
         let warnings = if bare.check().is_empty() { bare.warnings().into_iter().filter(|warning| warning.pointer.starts_with("/scenarios/")).map(|warning| (warning.pointer, warning.message)).collect() } else { Vec::new() };
-        Facts { of: of.map(str::to_string), objects, classes, members, longest_first, values, warnings, looked: HashMap::new() }
+        Facts { of: of.map(str::to_string), objects, members, longest_first, offered: Arc::new(offered), offered_after: Arc::new(offered_after), values, warnings, looked: HashMap::new() }
     }
 
     /// Whether it is of the model file with this hash.

@@ -14,6 +14,7 @@
 //! left drag on an object moves it, saved to the model file when let go.
 
 mod must_do;
+mod pick_field;
 
 use must_do::{status_in_dock, StatusAsk};
 use bevy::{
@@ -45,7 +46,12 @@ use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Openin
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
-use crabsim_ui::attributes::{label as attribute_label, BetweenKind, Form, RepairKind};
+use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
+use crabsim_ui::entry_rows::{EntryRows, Of};
+use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
+use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
+use crabsim_ui::value_types::{Drawn, Part};
+use pick_field::{name_and_type, part_field, pick_field, type_tag, PickField};
 use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
@@ -1473,7 +1479,7 @@ impl Building {
             Building::SetParent { name, parent } => format!("Deriving {} from {}", own_name(name), own_name(parent)),
             Building::RemoveInstance { name } => format!("Removing {name}"),
             Building::RemoveInstances { names } => format!("Removing {} objects", names.len()),
-            Building::SetAttributeOnAll { names, attribute, .. } => format!("Setting the {} of {} objects", attribute_label(attribute).to_lowercase(), names.len()),
+            Building::SetAttributeOnAll { names, attribute, .. } => format!("Setting the {} of {} objects", attribute, names.len()),
             Building::MakeClassFromAll { name, .. } => format!("Making the class {}", own_name(name)),
             Building::Connect { from, to, .. } => format!("Connecting {from} to {to}"),
             Building::ConnectionSide { from, to, .. } => format!("Moving the connection from {from} to {to} to another side"),
@@ -1485,8 +1491,8 @@ impl Building {
             Building::RenameClass { name, to } => renaming("class", name, to),
             Building::RemoveClass { name } => format!("Removing the class {}", own_name(name)),
             Building::MakeClass { name, .. } => format!("Making the class {}", own_name(name)),
-            Building::SetClassAttribute { class, attribute, .. } => format!("Setting {}'s {}", own_name(class), attribute_label(attribute).to_lowercase()),
-            Building::RestoreClassAttribute { class, attribute } => format!("Restoring {}'s {}", own_name(class), attribute_label(attribute).to_lowercase()),
+            Building::SetClassAttribute { class, attribute, .. } => format!("Setting {}'s {}", own_name(class), attribute),
+            Building::RestoreClassAttribute { class, attribute } => format!("Restoring {}'s {}", own_name(class), attribute),
             Building::AddFolder { folder } => format!("Adding the folder {}", own_name(folder)),
             Building::RemoveFolder { folder } => format!("Removing the folder {}", own_name(folder)),
             Building::MoveFolder { folder, to } => renaming("folder", folder, to),
@@ -2720,9 +2726,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if several.len() > 1 && (ui.several.0 != several || ui.several_again) {
         let selected: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
         let shared = shared_values(&ui.workspace, &selected);
-        let names = ui.workspace.names();
+        let names = selected.first().and_then(|first| ui.workspace.class_of(first)).map_or_else(|| ui.workspace.names(), |class| ui.workspace.names_of_class(class));
         let typed = std::mem::take(&mut ui.several_forms);
-        ui.several_forms = shared.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names))).collect();
+        ui.several_forms = shared.iter().map(|view| {
+            let form = Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names);
+            (view.attribute.clone(), if view.value.is_none() { form.differing() } else { form })
+        }).collect();
         // The same ones read again, as after a value was applied to all of them, keep the rest.
         if ui.several_names == selected {
             ui.several_unapplied.hold(std::mem::take(&mut ui.several.1), typed);
@@ -2740,7 +2749,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         let values = ui.workspace.class_attributes(&window.class);
         if let Ok(values) = &values {
             let states = crabsim_model::State::of(ui.workspace.built_in_of(&window.class).unwrap_or("Station"));
-            let names = ui.workspace.names();
+            let names = ui.workspace.names_of_class(&window.class);
             window.forms = values.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), states, &names))).collect();
             ui.workspace.observe(&mut window.forms, serde_json::json!({ "class": window.class }), &window.class);
             window.unapplied.give_back(values, &mut window.forms);
@@ -3777,7 +3786,7 @@ fn several_view(
                 }
                 if view.attribute == "failures" {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                    name_and_type(ui, &view.attribute, &form.label);
                     ui.label(egui::RichText::new("Change each one's failure profiles in its own window, or all at once with add failure on the : line.").weak());
                     continue;
                 }
@@ -3785,26 +3794,18 @@ fn several_view(
                 // for all of them in their class's.
                 if view.attribute == "on_change" {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                    name_and_type(ui, &view.attribute, &form.label);
                     ui.label(egui::RichText::new("Change each one's rows in its own window, or all of theirs in their class's window.").weak());
                     continue;
                 }
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                let mut commit = false;
-                if !form.options.is_empty() {
-                    option_field(ui, form, &view.attribute);
+                ui.horizontal(|row| name_and_type(row, &view.attribute, &form.label));
+                // What goes by an object's own neighbours or steps is changed at each one.
+                if form.parts.is_empty() || form.plan.is_some() {
+                    ui.label(egui::RichText::new("Change it in each one's own window, or for all of them in their class's window.").weak());
+                    continue;
                 }
-                if !form.choices.is_empty() {
-                    choice_field(ui, form, &view.attribute);
-                }
-                egui::Grid::new(("several", &view.attribute)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
-                    for part in form.parts.iter_mut().filter(|part| form.options.is_empty() && form.choices.is_empty() && (!part.label.is_empty() || form.repair.is_none())) {
-                        grid.label(part.label);
-                        commit |= grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)).lost_focus();
-                        grid.end_row();
-                    }
-                });
+                let commit = form_fields(ui, form, (0.6, None, 30.0), &format!("several {}", view.attribute));
                 if form.matches(view.value.as_ref()) {
                     if folds.shows_apply(&view.attribute) {
                         nothing_to_apply(ui, "Apply to all");
@@ -6340,7 +6341,7 @@ fn object_window_contents(
                 // The process time in force shows once, here, with the configured one only if it differs.
                 if let Some(text) = inspection.details.as_ref().and_then(Details::process_time_text) {
                     section.horizontal(|row| {
-                        row.label("Process time");
+                        row.label("process_time");
                         row.label(egui::RichText::new(text).strong());
                     });
                 }
@@ -6467,24 +6468,19 @@ fn placeholder_contents(window: &mut egui::Ui, stream: u64, inspector: &mut Insp
     asked
 }
 
-/// A menu of the model's classes that `offers` takes, giving the one chosen.
+/// A list of the model's classes that `offers` takes, giving the one chosen.
 fn class_choice(row: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, classes: &[ClassEntry], editable: bool, offers: impl Fn(&ClassEntry) -> bool) -> Option<String> {
-    let mut chosen = None;
+    let field = PickField { value: "", shown: "", hint: "Choose a class", hover: "Type to narrow the list", width: 200.0, focus: None };
     row.add_enabled_ui(editable, |row| {
-        egui::ComboBox::from_id_salt(salt).selected_text("Choose a class").show_ui(row, |menu| {
-            for entry in classes.iter().filter(|entry| offers(entry)) {
+        pick_field(row, salt, &field, || {
+            let entry = |entry: &ClassEntry| {
                 let shown = if entry.built_in { help::in_words(&entry.name) } else { own_name(&entry.name) };
-                menu.horizontal(|line| {
-                    line.add_space(TREE_INDENT * entry.depth as f32);
-                    if line.selectable_label(false, shown).on_hover_text(&entry.name).clicked() {
-                        chosen = Some(entry.name.clone());
-                        line.close();
-                    }
-                });
-            }
-        });
-    });
-    chosen
+                Offered::shown(entry.name.clone(), shown, if shown == entry.name { "" } else { &entry.name })
+            };
+            Arc::new(classes.iter().filter(|entry| offers(entry)).map(entry).collect())
+        })
+    })
+    .inner
 }
 
 fn plural(count: usize) -> &'static str {
@@ -7561,100 +7557,318 @@ fn confirm_step(ctx: &egui::Context, ask: &StepAsk) -> Option<bool> {
     answer
 }
 
-/// A value that is one of a few, as a menu of them. Where the fields differ between several
-/// objects, it shows none chosen.
-fn option_field(ui: &mut egui::Ui, form: &mut Form, attribute: &str) {
-    let options = form.options;
-    let chosen = options.iter().find(|(name, _)| form.parts[0].text == *name).map_or("", |(_, label)| label);
-    egui::ComboBox::from_id_salt(("option", attribute)).selected_text(chosen).show_ui(ui, |menu| {
-        for (name, label) in options {
-            if menu.selectable_label(form.parts[0].text == *name, *label).clicked() {
-                form.parts[0].text = name.to_string();
-            }
-        }
-    });
-}
-
-/// A value that is one of the model's names, such as a Source's MU class, as a menu of them.
-/// Where the fields differ between several objects, it shows none chosen.
-fn choice_field(ui: &mut egui::Ui, form: &mut Form, attribute: &str) {
-    // An empty choice is none, such as no detour.
-    let shown = |form: &Form, name: &str| if name.is_empty() { "None".to_string() } else { form.choice_label(name).to_string() };
-    egui::ComboBox::from_id_salt(("choice", attribute)).selected_text(shown(form, &form.parts[0].text)).show_ui(ui, |menu| {
-        egui::ScrollArea::vertical().max_height(240.0).show(menu, |menu| {
-            for name in form.choices.clone() {
-                let choice = menu.selectable_label(form.parts[0].text == name, shown(form, &name));
-                // Its path, where its label isn't already it.
-                let choice = if form.choice_label(&name) == name { choice } else { choice.on_hover_text(&name) };
-                if choice.clicked() {
-                    form.parts[0].text = name;
-                }
-            }
-        });
-    });
-}
-
-/// A work plan as a row per step: its place, chosen from the model's `places`, its process time,
-/// empty for the Station's own, Up, Down and Remove, then Add step. Returns whether to apply it
-/// now, as when a place is chosen, a time left or a row moved.
-fn plan_fields(ui: &mut egui::Ui, rows: &mut crabsim_ui::attributes::PlanRows, places: &[String], salt: &str) -> bool {
+/// The fields of one attribute, each fitting its type (ADR 0044). `limits` are the conveyor's
+/// width, min_radius and max_incline, which its path is checked against. Returns whether to apply
+/// what they hold now, as when a field is left or something is picked.
+fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f64), key: &str) -> bool {
+    if form.profiles.is_some() {
+        return profile_fields(ui, form, key);
+    }
+    if let Some(rows) = form.path.as_mut() {
+        return path_fields(ui, rows, limits, key);
+    }
+    if let Some(choice) = form.distribution.as_mut() {
+        return distribution_fields(ui, choice, key);
+    }
+    if let Some(hook) = form.hook.as_mut() {
+        return hook_fields(ui, hook, key);
+    }
+    if let Some(exits) = form.exits.as_mut() {
+        return exit_fields(ui, exits, &form.choices, key);
+    }
+    if let Some(rows) = form.entries.as_mut() {
+        return entry_fields(ui, rows, key);
+    }
     let mut commit = false;
-    let mut action = None;
-    let count = rows.rows.len();
-    if count == 0 {
-        ui.label(egui::RichText::new("No steps: its MUs go nowhere in particular.").weak());
+    if form.attribute == "process_time" {
+        commit |= time_rules_field(ui, form, key);
     }
-    egui::Grid::new((salt, "steps")).num_columns(4).min_col_width(0.0).spacing([4.0, 2.0]).show(ui, |grid| {
-        for (index, row) in rows.rows.iter_mut().enumerate() {
-            grid.push_id((salt, "step", index), |line| {
-                line.label(egui::RichText::new(format!("{}", index + 1)).weak());
-            });
-            commit |= place_field(
-                grid,
-                &mut row.at,
-                places,
-                (salt, "place", index),
-                110.0,
-                "place",
-                "Where the MU goes for this step: an instance, or a class standing for any of its instances. Type to find one",
-                (index == 0).then_some(salt),
-            );
-            commit |= grid
-                .add_sized([64.0, 18.0], egui::TextEdit::singleline(&mut row.time).hint_text("own time"))
-                .on_hover_text("How long a Station this step names works on the MU, such as 0:40. Empty is the Station's own process time")
-                .lost_focus();
-            // In one cell, close together, so a row fits the docked inspector's width.
-            grid.horizontal(|buttons| {
-                buttons.spacing_mut().item_spacing.x = 2.0;
-                if buttons.add_enabled(index > 0, egui::Button::new("Up").small()).on_hover_text("Move this step one earlier").clicked() {
-                    action = Some(RowAction::Down(index - 1));
-                }
-                if buttons.add_enabled(index + 1 < count, egui::Button::new("Down").small()).on_hover_text("Move this step one later").clicked() {
-                    action = Some(RowAction::Down(index));
-                }
-                if buttons.add(egui::Button::new("Remove").small()).on_hover_text("Take this step out of the plan").clicked() {
-                    action = Some(RowAction::Remove(index));
-                }
-            });
-            grid.end_row();
+    match form.parts.as_mut_slice() {
+        [] => {}
+        [only] if only.label.is_empty() => {
+            let width = if only.drawn() == Drawn::Text { 120.0 } else { 180.0 };
+            ui.horizontal(|row| commit |= part_field(row, only, width, (key, "field"), Some(key)));
         }
-    });
-    match action {
-        Some(RowAction::Down(index)) => rows.swap_with_next(index),
-        Some(RowAction::Remove(index)) => rows.remove(index),
-        _ => {}
+        sides if form.attribute == "turns" => {
+            ui.horizontal_wrapped(|row| {
+                for side in sides {
+                    let mut turns = side.text == "true";
+                    if row.checkbox(&mut turns, &side.label).on_hover_text(format!("MUs leaving by its {} turn there", side.label)).changed() {
+                        side.text = turns.to_string();
+                        commit = true;
+                    }
+                }
+            });
+        }
+        parts => {
+            let typed = form.attribute != "state_notes";
+            commit |= named_fields(ui, parts.iter_mut(), key, typed, Some(key));
+        }
     }
-    commit |= action.is_some();
-    if ui.small_button("Add step").on_hover_text("Another step after the last: choose its place").clicked() {
-        rows.add("");
+    // A Source's own MU values end with its own work plan, empty for its MU class's.
+    if let Some(rows) = form.plan.as_mut() {
+        if form.attribute == "mu_values" {
+            ui.horizontal(|row| {
+                row.label("work_plan");
+                row.label(egui::RichText::new("of its own, none for its MU class's").weak().small());
+            });
+        }
+        commit |= plan_fields(ui, rows, &form.choices, key);
     }
     commit
 }
 
-/// A cross conveyor's exits: for each side, the names it lists, each with Remove, and a field to
-/// add one, completed from the model's `places`. An MU whose next destination a side lists turns
+/// Fields under each other, each with its name in the model file and, when `typed`, its type.
+/// Those without a name aren't used now and don't show. `focus` is what the window's wish to give
+/// a field the keyboard calls the first.
+fn named_fields<'a>(ui: &mut egui::Ui, parts: impl Iterator<Item = &'a mut Part>, key: &str, typed: bool, focus: Option<&str>) -> bool {
+    let mut commit = false;
+    egui::Grid::new(("fields", key)).num_columns(3).spacing([8.0, 2.0]).show(ui, |grid| {
+        for (place, part) in parts.enumerate().filter(|(_, part)| !part.label.is_empty()) {
+            grid.label(&part.label);
+            grid.horizontal(|row| {
+                let width = if part.drawn() == Drawn::Text { 100.0 } else { 130.0 };
+                commit |= part_field(row, part, width, (key, "field", place), focus.filter(|_| place == 0));
+            });
+            if typed {
+                type_tag(grid, &type_name(&part.kind));
+            }
+            grid.end_row();
+        }
+    });
+    commit
+}
+
+/// A field's type as its tag says it. An MU attribute's `type` is one of the types.
+fn type_name(kind: &crabsim_model::Type) -> String {
+    let name = kind.to_string();
+    if name == "type" { "Type".to_string() } else { name }
+}
+
+/// A list of entries, such as an Assembly station's parts: each entry's fields, Up, Down and
+/// Remove, then Add. Returns whether to apply them now.
+fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
+    let mut commit = false;
+    let mut action = None;
+    let count = entries.rows.len();
+    let of = entries.of;
+    if count == 0 {
+        ui.label(egui::RichText::new(of.none()).weak());
+    }
+    for place in 0..count {
+        ui.horizontal(|row| {
+            row.label(egui::RichText::new(format!("{} {}", of.entry(), place + 1)).weak());
+            // A place is its time alone, on the same line.
+            if of == Of::Places {
+                commit |= part_field(row, &mut entries.rows[place][0], 80.0, (key, "place", place), (place == 0).then_some(key));
+            }
+            action = action.take().or(row_buttons(row, place, count, of.entry()));
+        });
+        if of != Of::Places {
+            let mut left = false;
+            ui.indent((key, "entry", place), |fields| {
+                left = named_fields(fields, entries.rows[place].iter_mut(), &format!("{key} {place}"), true, (place == 0).then_some(key));
+            });
+            if left {
+                entries.follow(place);
+                commit = true;
+            }
+        }
+    }
+    match action {
+        Some(RowAction::Down(place)) => entries.swap_with_next(place),
+        Some(RowAction::Remove(place)) => entries.remove(place),
+        _ => {}
+    }
+    commit |= action.is_some();
+    let add = ui.small_button(format!("Add {}", of.entry()));
+    if count == 0 {
+        focus_if_wanted(ui, &add, key);
+    }
+    if add.clicked() {
+        entries.add();
+        // One added waits for its values, also when the click left a field.
+        commit = false;
+    }
+    commit
+}
+
+/// Up, Down and Remove for the row at `index` of `count`, close together so a row fits the docked
+/// inspector's width.
+fn row_buttons(ui: &mut egui::Ui, index: usize, count: usize, what: &str) -> Option<RowAction> {
+    let mut action = None;
+    ui.horizontal(|buttons| {
+        buttons.spacing_mut().item_spacing.x = 2.0;
+        if buttons.add_enabled(index > 0, egui::Button::new("Up").small()).on_hover_text(format!("Move this {what} one earlier")).clicked() {
+            action = Some(RowAction::Down(index - 1));
+        }
+        if buttons.add_enabled(index + 1 < count, egui::Button::new("Down").small()).on_hover_text(format!("Move this {what} one later")).clicked() {
+            action = Some(RowAction::Down(index));
+        }
+        if buttons.add(egui::Button::new("\u{d7}").small()).on_hover_text(format!("Remove this {what}")).clicked() {
+            action = Some(RowAction::Remove(index));
+        }
+    });
+    action
+}
+
+/// The most steps a work plan shows without scrolling on its own, how high it then is, and how
+/// high a step is.
+const STEPS_SHOWN: usize = 30;
+const PLAN_HEIGHT: f32 = 420.0;
+const STEP_HEIGHT: f32 = 24.0;
+
+/// A work plan as a row per step: its place, picked from the model's `places`, its process time,
+/// empty for the Station's own, Up, Down and Remove, then Add step. A plan may have thousands of
+/// steps: only those in view are drawn. Returns whether to apply it now, as when a place is
+/// picked, a time left or a row moved.
+fn plan_fields(ui: &mut egui::Ui, plan: &mut crabsim_ui::attributes::PlanRows, places: &Entries, key: &str) -> bool {
+    let mut commit = false;
+    let mut action = None;
+    let count = plan.rows().len();
+    if count == 0 {
+        ui.label(egui::RichText::new("No steps: its MUs go nowhere in particular.").weak());
+    }
+    // As wide as the last number, so the places stand in a column.
+    let digits = 8.0 * count.to_string().len() as f32;
+    let mut draw = |ui: &mut egui::Ui, index: usize| {
+        let mut row = plan.rows()[index].clone();
+        ui.horizontal(|line| {
+            line.set_height(STEP_HEIGHT - 4.0);
+            line.add_sized([digits, 18.0], egui::Label::new(egui::RichText::new(format!("{}", index + 1)).weak()));
+            let field = PickField {
+                value: &row.at,
+                shown: &row.at,
+                hint: "place",
+                hover: "Where the MU goes: an object, or a class standing for any of its objects. Type to narrow the list",
+                width: 130.0,
+                focus: (index == 0).then_some(key),
+            };
+            let picked = pick_field(line, (key, "place", index), &field, || places.clone());
+            commit |= picked.is_some();
+            if let Some(place) = picked {
+                row.at = place;
+            }
+            let time = line
+                .add_sized([64.0, 18.0], egui::TextEdit::singleline(&mut row.time).hint_text("own time"))
+                .on_hover_text("How long a Station this step names works on the MU, such as 0:40. Empty is the Station's own process_time");
+            commit |= left(&time);
+            action = action.take().or(row_buttons(line, index, count, "step"));
+        });
+        plan.set(index, row);
+    };
+    if count <= STEPS_SHOWN {
+        (0..count).for_each(|index| draw(ui, index));
+    } else {
+        let spacing = ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical().id_salt((key, "steps")).max_height(PLAN_HEIGHT).auto_shrink([false, true]).show_rows(ui, STEP_HEIGHT - spacing, count, |rows, range| {
+            range.for_each(|index| draw(rows, index));
+        });
+    }
+    match action {
+        Some(RowAction::Down(index)) => plan.swap_with_next(index),
+        Some(RowAction::Remove(index)) => plan.remove(index),
+        _ => {}
+    }
+    commit |= action.is_some();
+    let add = ui.small_button("Add step").on_hover_text("Another step after the last: pick its place");
+    if count == 0 {
+        focus_if_wanted(ui, &add, key);
+    }
+    if add.clicked() {
+        plan.add("");
+        commit = false;
+    }
+    commit
+}
+
+/// When/then lines as rows (ADR 0030, ADR 0044): an MU class and the object it goes to or the
+/// time it takes, each picked or typed, any other line as text, or the whole as text. Returns
+/// whether to apply them now.
+fn rule_fields(ui: &mut egui::Ui, rules: &mut RuleRows, classes: &Entries, objects: &Entries, key: &str) -> bool {
+    let mut commit = false;
+    let mut action = None;
+    if let Some(text) = rules.text.as_mut() {
+        ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+        if ui.small_button("Edit as rows").on_hover_text("Back to an MU class and what it gets in each row").clicked() {
+            rules.as_rows();
+        }
+        return false;
+    }
+    let (count, gives) = (rules.rows.len(), rules.gives);
+    for (place, rule) in rules.rows.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|row| {
+            match rule {
+                RuleRow::Class { class, then } => {
+                    let shown = shown_as(classes, class);
+                    let field = PickField { value: class, shown, hint: "MU class", hover: "MUs of this class and of those derived from it. Type to narrow the list", width: 110.0, focus: None };
+                    if let Some(picked) = pick_field(row, (key, "class", place), &field, || classes.clone()) {
+                        *class = picked;
+                        commit = true;
+                    }
+                    match gives {
+                        Gives::Object => {
+                            row.label("to");
+                            let shown = if then.as_str() == DEFAULT { AS_BELOW } else { then.as_str() };
+                            let field = PickField { value: then, shown, hint: "object", hover: "An object this one passes MUs to, or what is chosen below. Type to narrow the list", width: 110.0, focus: None };
+                            let picked = pick_field(row, (key, "then", place), &field, || {
+                                Arc::new(objects.iter().cloned().chain([Offered::shown(DEFAULT, AS_BELOW, "what is chosen below")]).collect())
+                            });
+                            if let Some(picked) = picked {
+                                *then = picked;
+                                commit = true;
+                            }
+                        }
+                        Gives::Time => {
+                            row.label("takes");
+                            let field = row.add(egui::TextEdit::singleline(then).hint_text("such as 45s").desired_width(70.0));
+                            commit |= left(&field.on_hover_text("How long it is worked on, or `default` for the Station's own time"));
+                        }
+                    }
+                }
+                RuleRow::Text(line) => {
+                    let width = (row.available_width() - 96.0).max(140.0);
+                    let field = row.add(egui::TextEdit::singleline(line).font(egui::TextStyle::Monospace).desired_width(width));
+                    commit |= left(&field.on_hover_text(line.as_str()));
+                }
+            }
+            action = action.take().or(row_buttons(row, place, count, "rule"));
+        });
+    }
+    match action {
+        Some(RowAction::Down(place)) => rules.swap_with_next(place),
+        Some(RowAction::Remove(place)) => rules.remove(place),
+        _ => {}
+    }
+    commit |= action.is_some();
+    ui.horizontal(|row| {
+        let hint = match gives {
+            Gives::Object => "Another MU class and the object it goes to",
+            Gives::Time => "Another MU class and how long it takes",
+        };
+        if row.small_button("Add an MU class").on_hover_text(hint).clicked() {
+            rules.add_class();
+            commit = false;
+        }
+        if row.small_button("Add a line").on_hover_text("Any other when/then line, such as `when mu.colour = red and time > 14:00 then ...`").clicked() {
+            rules.add_text();
+            commit = false;
+        }
+        if count > 0 && row.small_button("Edit as text").on_hover_text("Every rule as a line of text, read from the top").clicked() {
+            rules.as_text();
+            commit = false;
+        }
+    });
+    commit && !rules.unfinished()
+}
+
+/// What a rule's list calls going where the strategy below it says.
+const AS_BELOW: &str = "as below";
+
+/// A cross conveyor's exits: for each side, the names it lists, each with Remove, and a list to
+/// add one of the model's `places`. An MU whose next destination a side lists turns
 /// there. Returns whether to apply them now, as when a name is added or removed.
-fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists, places: &[String], salt: &str) -> bool {
+fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists, places: &Entries, salt: &str) -> bool {
     let mut commit = false;
     let about = ui.label(egui::RichText::new("MUs going to a destination a side lists leave by it, turning at the centre; others go straight across.").weak().small());
     // Opened at this field, it is scrolled to.
@@ -7676,70 +7890,14 @@ fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists,
                 exits.remove(place, index);
                 commit = true;
             }
-            let hint = "A destination this side takes: an instance, or a class standing for any of its instances. Type to find one, then Enter";
-            if place_field(inside, &mut exits.typed[place], places, (salt, "add exit", place), 140.0, "add a destination", hint, None) {
-                commit |= exits.add_typed(place);
+            let hover = "A destination this side takes: an object, or a class standing for any of its objects. Type to narrow the list";
+            let field = PickField { value: "", shown: "", hint: "add a destination", hover, width: 160.0, focus: None };
+            if let Some(destination) = pick_field(inside, (salt, "add exit", place), &field, || places.clone()) {
+                commit |= exits.add(place, destination);
             }
         });
     }
     commit
-}
-
-/// How many names a place field suggests at once.
-const SUGGESTIONS: usize = 8;
-
-/// A field for one of the model's names, such as a step's place, with the names that complete
-/// what is typed in a list under it, so a model of thousands of objects needs no list of all of
-/// them. A suggestion clicked takes its place, and Enter takes the first suggestion when what was
-/// typed is no name. Returns whether the name was given now: a suggestion clicked, or the field
-/// left. An empty field gives none.
-#[allow(clippy::too_many_arguments)]
-fn place_field(ui: &mut egui::Ui, text: &mut String, names: &[String], salt: impl std::hash::Hash + std::fmt::Debug, width: f32, hint: &str, hover: &str, focus: Option<&str>) -> bool {
-    let id = ui.make_persistent_id(salt);
-    let field = ui.add_sized([width, 18.0], egui::TextEdit::singleline(text).hint_text(hint)).on_hover_text(hover);
-    // Given the keyboard when a window opens at this field.
-    if let Some(key) = focus {
-        focus_if_wanted(ui, &field, key);
-    }
-    let mut open = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-    if field.gained_focus() || field.changed() {
-        open = true;
-    }
-    let mut given = false;
-    let mut over_list = false;
-    let suggestions: Vec<&str> = if open { crabsim_ui::attributes::completions(names, text, SUGGESTIONS) } else { Vec::new() };
-    if open {
-        let shown = egui::Area::new(id.with("suggestions")).order(egui::Order::Foreground).fixed_pos(field.rect.left_bottom()).show(ui.ctx(), |area| {
-            egui::Frame::popup(area.style()).show(area, |list| {
-                list.set_min_width(field.rect.width().max(140.0));
-                if suggestions.is_empty() {
-                    list.label(egui::RichText::new("No instance or class is called that").weak());
-                }
-                for &name in &suggestions {
-                    if list.selectable_label(name == text.as_str(), name).clicked() {
-                        *text = name.to_string();
-                        given = true;
-                        open = false;
-                    }
-                }
-            });
-        });
-        over_list = shown.response.contains_pointer();
-    }
-    // Left by a click on the list, the click picks the name; left otherwise, what was typed is it.
-    if field.lost_focus() && !over_list {
-        if ui.input(|input| input.key_pressed(egui::Key::Enter)) && !names.iter().any(|name| name == text.trim())
-            && let Some(&first) = suggestions.first() {
-                *text = first.to_string();
-            }
-        given = true;
-        open = false;
-    }
-    if !field.has_focus() && !over_list && ui.input(|input| input.pointer.any_pressed()) {
-        open = false;
-    }
-    ui.data_mut(|data| data.insert_temp(id, open));
-    given
 }
 
 /// The failure profiles' fields: each one's name, how its repair time is spread and its values,
@@ -7764,51 +7922,55 @@ fn profile_fields(ui: &mut egui::Ui, form: &mut Form, salt: &str) -> bool {
                     remove = Some(place);
                 }
             });
-            let chosen = crabsim_ui::attributes::TIME_BASES.iter().find(|(name, _)| *name == profile.time_basis).map_or("Simulation time", |(_, label)| label);
-            egui::ComboBox::from_id_salt(("basis", salt, place)).selected_text(chosen).show_ui(ui, |menu| {
-                for (name, label) in crabsim_ui::attributes::TIME_BASES {
-                    if menu.selectable_label(profile.time_basis == name, label).clicked() {
-                        profile.time_basis = name.to_string();
-                    }
-                }
-            })
-            .response
-            .on_hover_text("What counts down to its next failure: all time, all time but paused, or only time busy, which only a Station or Source has");
+            let key = format!("{salt} {place}");
             let kind = profile.form.repair.unwrap_or(RepairKind::Constant);
-            ui.horizontal(|row| {
-                row.label("Repair");
-                egui::ComboBox::from_id_salt(("repair", salt, place)).selected_text(kind.name()).show_ui(row, |menu| {
-                    for choice in RepairKind::ALL {
-                        if menu.selectable_label(kind == choice, choice.name()).clicked() && kind != choice {
-                            profile.form.set_repair(choice);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("How a repair's time is spread");
-            });
             let between = profile.form.between.unwrap_or(BetweenKind::Exponential);
-            ui.horizontal(|row| {
-                row.label("Between failures");
-                egui::ComboBox::from_id_salt(("between", salt, place)).selected_text(between.label()).show_ui(row, |menu| {
-                    for choice in BetweenKind::ALL {
-                        if menu.selectable_label(between == choice, choice.label()).clicked() && between != choice {
-                            profile.form.set_between(choice);
-                        }
+            let (mut repair, mut spread) = (kind, between);
+            egui::Grid::new(("profile", &key)).num_columns(3).spacing([8.0, 2.0]).show(ui, |grid| {
+                let time_basis = &mut profile.time_basis;
+                grid.label(&time_basis.label).on_hover_text("What counts down to its next failure. Only a Station or Source has time busy");
+                commit |= part_field(grid, time_basis, 130.0, (&key, "basis"), None);
+                type_tag(grid, &type_name(&time_basis.kind));
+                grid.end_row();
+                let [availability, first, second, third, fourth] = profile.form.parts.as_mut_slice() else { return };
+                let field = |grid: &mut egui::Ui, part: &mut Part, place: usize, indented: bool| {
+                    if part.label.is_empty() {
+                        return false;
                     }
-                })
-                .response
-                .on_hover_text(
-                    "How the time from a repair to the next failure is spread: exponential, constant or Erlang with the availability's mean, or given whole",
-                );
-            });
-            egui::Grid::new(("profile", salt, place)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
-                for part in profile.form.parts.iter_mut().filter(|part| !part.label.is_empty()) {
-                    grid.label(part.label);
-                    commit |= left(&grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0)));
+                    grid.label(if indented { format!("    {}", part.label) } else { part.label.clone() });
+                    let left = grid.horizontal(|row| part_field(row, part, 100.0, (&key, "part", place), None)).inner;
+                    type_tag(grid, &type_name(&part.kind));
                     grid.end_row();
-                }
+                    left
+                };
+                commit |= field(grid, availability, 0, false);
+                grid.label("repair_time").on_hover_text("How long a repair takes, and how that is spread");
+                egui::ComboBox::from_id_salt(("repair", &key)).width(130.0).selected_text(kind.name()).show_ui(grid, |menu| {
+                    for choice in RepairKind::ALL {
+                        menu.selectable_value(&mut repair, choice, choice.name());
+                    }
+                });
+                grid.end_row();
+                commit |= field(grid, first, 1, true);
+                commit |= field(grid, second, 2, true);
+                grid.label("time_between_failures")
+                    .on_hover_text("How the time to the next failure is spread: exponential, constant or Erlang with the availability's mean, or given whole");
+                egui::ComboBox::from_id_salt(("between", &key)).width(130.0).selected_text(between.label()).show_ui(grid, |menu| {
+                    for choice in BetweenKind::ALL {
+                        menu.selectable_value(&mut spread, choice, choice.label());
+                    }
+                });
+                grid.end_row();
+                commit |= field(grid, third, 3, true);
+                commit |= field(grid, fourth, 4, true);
             });
+            // Another spread waits for its values.
+            if repair != kind {
+                profile.form.set_repair(repair);
+            }
+            if spread != between {
+                profile.form.set_between(spread);
+            }
         });
         ui.add_space(4.0);
     }
@@ -7925,16 +8087,18 @@ fn attributes_section(
                     if let Some(table) = forms.get(&view.attribute).and_then(|form| form.observer.as_ref())
                         && !table.rows.is_empty()
                     {
-                        ui.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                        ui.label(egui::RichText::new(&view.attribute).strong());
                         observer_rows_shown(ui, table, breaks.as_deref_mut());
                         continue;
                     }
                     problem_lines(ui, &of_attribute(&view.attribute));
                     let Some(value) = &view.value else { continue };
                     ui.horizontal_wrapped(|row| {
-                        row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
-                        let line = if view.attribute == "on_change" { crabsim_ui::observer::summary(value) } else { crabsim_ui::attributes::summary(value) };
-                        row.label(line);
+                        match forms.get(&view.attribute) {
+                            Some(form) => name_and_type(row, &view.attribute, &form.label),
+                            None => drop(row.label(egui::RichText::new(&view.attribute).strong())),
+                        }
+                        row.label(crabsim_ui::groups::value_words(&view.attribute, value));
                     });
                 }
                 return;
@@ -7951,7 +8115,10 @@ fn attributes_section(
                     ValueFrom::NotSet => "not set".to_string(),
                 };
                 ui.horizontal(|row| {
-                    row.label(egui::RichText::new(attribute_label(&view.attribute)).strong());
+                    match forms.get(&view.attribute) {
+                        Some(form) => name_and_type(row, &view.attribute, &form.label),
+                        None => drop(row.label(egui::RichText::new(&view.attribute).strong())),
+                    }
                     let from = row.label(egui::RichText::new(&from).weak().small());
                     if let ValueFrom::Class(class) = &view.from
                         && own_name(class) != class
@@ -7967,85 +8134,16 @@ fn attributes_section(
                     }
                 });
                 let Some(form) = forms.get_mut(&view.attribute) else { continue };
+                let key = format!("{salt}{}", view.attribute);
                 let mut commit = false;
-                ui.scope(|fields| {
-                    if form.profiles.is_some() {
-                        commit |= profile_fields(fields, form, &format!("{salt}{}", view.attribute));
-                        return;
+                if let Some(table) = form.observer.as_mut() {
+                    if let Some(change) = observer_fields(ui, table, breaks.as_deref_mut(), &key) {
+                        asked = Some((change, false));
                     }
-                    if let Some(rows) = form.path.as_mut() {
-                        commit |= path_fields(fields, rows, limits, &format!("{salt}{}", view.attribute));
-                        return;
-                    }
-                    if let Some(choice) = form.distribution.as_mut() {
-                        commit |= distribution_fields(fields, choice, &format!("{salt}{}", view.attribute));
-                        return;
-                    }
-                    if let Some(hook) = form.hook.as_mut() {
-                        commit |= hook_fields(fields, hook, &format!("{salt}{}", view.attribute));
-                        return;
-                    }
-                    if let Some(table) = form.observer.as_mut() {
-                        if let Some(change) = observer_fields(fields, table, breaks.as_deref_mut(), &format!("{salt}{}", view.attribute)) {
-                            asked = Some((change, false));
-                        }
-                        return;
-                    }
-                    if let Some(exits) = form.exits.as_mut() {
-                        commit |= exit_fields(fields, exits, &form.choices, &format!("{salt}{}", view.attribute));
-                        return;
-                    }
-                    // Typed, with the names that complete it, empty for none.
-                    if view.attribute == "detour" {
-                        let hint = "Where its MUs go before carrying on with their plan: an instance, or a class standing for any of its instances. Empty for none";
-                        let key = format!("{salt}{}", view.attribute);
-                        commit |= place_field(fields, &mut form.parts[0].text, &form.choices, (salt, "detour"), 160.0, "none", hint, Some(&key));
-                        return;
-                    }
-                    if view.attribute == "work_plan"
-                        && let Some(rows) = form.plan.as_mut()
-                    {
-                        commit |= plan_fields(fields, rows, &form.choices, &format!("{salt}{}", view.attribute));
-                        return;
-                    }
-                    if !form.options.is_empty() {
-                        option_field(fields, form, &view.attribute);
-                        return;
-                    }
-                    if !form.choices.is_empty() && form.plan.is_none() {
-                        choice_field(fields, form, &view.attribute);
-                        return;
-                    }
-                    // A Station's process time by MU, its own time below.
-                    if view.attribute == "process_time" {
-                        time_rules_field(fields, &mut form.time_rules);
-                    }
-                    if let Some(kind) = form.repair {
-                        egui::ComboBox::from_id_salt(("repair", &view.attribute)).selected_text(kind.name()).show_ui(fields, |menu| {
-                            for choice in RepairKind::ALL {
-                                if menu.selectable_label(kind == choice, choice.name()).clicked() && kind != choice {
-                                    form.set_repair(choice);
-                                }
-                            }
-                        });
-                    }
-                    egui::Grid::new(("fields", &view.attribute)).num_columns(2).spacing([8.0, 2.0]).show(fields, |grid| {
-                        for (place, part) in form.parts.iter_mut().filter(|part| !part.label.is_empty() || form.repair.is_none()).enumerate() {
-                            grid.label(part.label);
-                            let field = grid.add(egui::TextEdit::singleline(&mut part.text).desired_width(120.0));
-                            if place == 0 {
-                                focus_if_wanted(grid, &field, &format!("{salt}{}", view.attribute));
-                            }
-                            commit |= field.lost_focus();
-                            grid.end_row();
-                        }
-                    });
-                    // A Source's own MU values end with its own work plan, empty for its MU class's.
-                    if let Some(rows) = form.plan.as_mut() {
-                        fields.label(egui::RichText::new("Own work plan, none for its MU class's").weak().small());
-                        commit |= plan_fields(fields, rows, &form.choices, &format!("{salt}{}", view.attribute));
-                    }
-                });
+                } else {
+                    commit = ui.scope(|fields| form_fields(fields, form, limits, &key)).inner;
+                }
+                form.look(view.value.as_ref());
                 let applying = ui.cursor().top();
                 if form.matches(view.value.as_ref()) {
                     if folds.shows_apply(&view.attribute) {
@@ -8054,36 +8152,39 @@ fn attributes_section(
                 } else {
                     folds.show_apply(&view.attribute);
                     unapplied.typed_again(&view.attribute);
-                    match form.value() {
+                    match form.is_none() {
                         // Failures at 100 %: none, so whatever was set here comes off.
-                        Ok(serde_json::Value::Null) if view.from == ValueFrom::Instance => {
-                            let hover = if view.attribute == "failures" { "Takes its own failures off, so it never fails" } else { "Takes its own values off, so it has its class's" };
+                        Ok(true) if view.from == ValueFrom::Instance || view.attribute != "failures" => {
+                            let hover = match (&view.from, view.attribute.as_str()) {
+                                (ValueFrom::Instance, "failures") => "Takes its own failures off, so it never fails",
+                                (ValueFrom::Instance, _) => "Takes its own values off, so it has its class's",
+                                _ => "Takes its values off, so it has its parent's",
+                            };
                             let apply = ui.small_button("Apply").on_hover_text(hover);
                             if commit || apply.clicked() {
                                 asked = Some((AttributeChange::Restore(view.attribute.clone()), false));
                             }
                         }
-                        Ok(serde_json::Value::Null) if view.attribute != "failures" => {
-                            let apply = ui.small_button("Apply").on_hover_text("Takes its values off, so it has its parent's");
-                            if commit || apply.clicked() {
-                                asked = Some((AttributeChange::Restore(view.attribute.clone()), false));
-                            }
-                        }
-                        Ok(serde_json::Value::Null) => {
+                        Ok(true) => {
                             ui.colored_label(
                                 c32(pal().problem),
                                 "Its class gives it failures, and a model file can't take them off one instance. Change the class, or give this one its own class.",
                             );
                         }
                         // A path breaking its conveyor's limits says so on its rows, and isn't saved.
-                        Ok(_) if form.path.as_ref().is_some_and(|rows| rows.problems(limits.0, limits.1, limits.2).iter().any(|found| !found.is_empty())) => {
+                        Ok(false) if form.path.as_ref().is_some_and(|rows| rows.problems(limits.0, limits.1, limits.2).iter().any(|found| !found.is_empty())) => {
                             ui.label(egui::RichText::new("Change the segments marked first.").weak());
                         }
-                        Ok(value) => {
+                        Ok(false) => {
                             let apply = ui.small_button("Apply").on_hover_text("Saves it to the model file, cutting its inheritance");
-                            if commit || apply.clicked() {
+                            if (commit || apply.clicked())
+                                && let Ok(value) = form.value()
+                            {
                                 asked = Some((AttributeChange::Set(view.attribute.clone(), value), false));
                             }
+                        }
+                        Err(missing) if form.unfinished() => {
+                            ui.label(egui::RichText::new(crabsim_ui::status::capitalised(&missing)).weak());
                         }
                         Err(problem) => {
                             ui.colored_label(c32(pal().problem), problem);
@@ -8375,40 +8476,34 @@ fn select_and_follow(ui: &mut Ui, id: u32) {
     }
 }
 
-/// What the `e` prompt can reach on the object at `id`: before Init or after Reset its name and
-/// every attribute, during a run what an intervention changes. By name and label.
-fn edit_targets(ui: &Ui, id: u32) -> Vec<(String, String)> {
+/// What the `e` prompt can reach on the object at `id`, by name: before Init or after Reset its
+/// name and every attribute, during a run what an intervention changes.
+fn edit_targets(ui: &Ui, id: u32) -> Vec<String> {
     let object = &ui.view.objects()[id as usize];
     if ui.view.reloads_now() {
         // In the order an object window shows them: the attributes, then the name in Actions,
         // so Enter goes to the first field drawn.
-        let mut targets: Vec<(String, String)> = match ui.workspace.attributes(&object.name) {
-            Ok(values) => values.iter().map(|view| (view.attribute.clone(), attribute_label(&view.attribute).to_string())).collect(),
-            Err(_) => Vec::new(),
-        };
-        targets.push(("name".to_string(), "Name".to_string()));
-        return targets;
+        let attributes = ui.workspace.attributes(&object.name).unwrap_or_default();
+        return attributes.into_iter().map(|view| view.attribute).chain(["name".to_string()]).collect();
     }
     if object.kind == crabsim::ObjectKind::Station {
-        return [("process_time", "Process time"), ("pause", "Pause"), ("stop", "Stop")]
-            .map(|(name, label)| (name.to_string(), label.to_string()))
-            .to_vec();
+        return ["process_time", "pause", "stop"].map(str::to_string).to_vec();
     }
     // Every other object can be paused and stopped too.
     if ui.view.inspection_of(id).is_some_and(|inspection| inspection.interventions.is_some()) {
-        return [("pause", "Pause"), ("stop", "Stop")].map(|(name, label)| (name.to_string(), label.to_string())).to_vec();
+        return ["pause", "stop"].map(str::to_string).to_vec();
     }
     Vec::new()
 }
 
 /// What the `e` prompt can reach: the selected object's values, or the selected class's.
-fn selected_targets(ui: &Ui) -> Option<Vec<(String, String)>> {
+fn selected_targets(ui: &Ui) -> Option<Vec<String>> {
     if let Some(id) = ui.view.selected() {
         return Some(edit_targets(ui, id));
     }
     let (class, _) = ui.class_selected.as_ref()?;
     let values = ui.workspace.class_attributes(class).ok()?;
-    Some(values.iter().map(|view| (view.attribute.clone(), attribute_label(&view.attribute).to_string())).collect())
+    Some(values.into_iter().map(|view| view.attribute).collect())
 }
 
 /// Puts the keyboard on a field of what is selected when no instance is: a connection's in its
@@ -8456,8 +8551,8 @@ fn prompt_candidates(ui: &Ui, kind: PromptKind, text: &str) -> Vec<String> {
             let prefix = address.object.map_or(String::new(), |object| format!("{object}."));
             targets
                 .iter()
-                .filter(|(name, label)| address.attribute.is_empty() || crabsim_ui::keys::attribute_matches(address.attribute, name, label))
-                .map(|(name, _)| format!("{prefix}{name}"))
+                .filter(|name| address.attribute.is_empty() || crabsim_ui::keys::attribute_matches(address.attribute, name))
+                .map(|name| format!("{prefix}{name}"))
                 .collect()
         }
     }
@@ -8485,8 +8580,8 @@ fn answer_edit(ctx: &egui::Context, ui: &mut Ui, text: &str) {
         ui.key_note = Some("Select an object first, or type its name and a dot, such as Station 3.proc".to_string());
         return;
     };
-    match targets.iter().find(|(name, label)| crabsim_ui::keys::attribute_matches(address.attribute, name, label)) {
-        Some((name, _)) => match ui.view.selected() {
+    match targets.iter().find(|name| crabsim_ui::keys::attribute_matches(address.attribute, name)) {
+        Some(name) => match ui.view.selected() {
             Some(id) => {
                 let name = name.clone();
                 open_window_at(ctx, ui, id, &name);
@@ -8687,7 +8782,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         Command::Edit if ui.view.selected().is_some() && ui.view.selected_connection().is_none() => {
             let id = ui.view.selected().expect("an instance is selected");
             match edit_targets(ui, id).first() {
-                Some((field, _)) => {
+                Some(field) => {
                     let field = field.clone();
                     open_window_at(ctx, ui, id, &field);
                 }
@@ -8698,9 +8793,9 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             let field = if ui.view.selected_connection().is_some() {
                 Some("description".to_string())
             } else if let Some(id) = ui.view.selected() {
-                edit_targets(ui, id).first().map(|(name, _)| name.clone())
+                edit_targets(ui, id).first().cloned()
             } else {
-                selected_targets(ui).and_then(|targets| targets.first().map(|(name, _)| name.clone()))
+                selected_targets(ui).and_then(|targets| targets.first().cloned())
             };
             match field {
                 Some(field) => want_field(ctx, ui, &field),
@@ -9996,29 +10091,30 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
-fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, mu_classes: &[(String, String)]) {
+fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, workspace: &Workspace) {
     ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in an object's window.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
     ui.horizontal(|row| {
         row.label("Weigh by");
-        let weigh = egui::ComboBox::from_id_salt("paths weigh").selected_text(paths.weigh.label()).show_ui(row, |menu| {
-            menu.selectable_value(&mut paths.weigh, Weigh::Connections, "Connections").on_hover_text("Each connection counts one");
-            menu.separator();
-            for (name, label) in crabsim_ui::paths::ATTRIBUTES {
-                menu.selectable_value(&mut paths.weigh, Weigh::Attribute(name), label).on_hover_text("Each object's value, resolved through inheritance");
-            }
-            menu.separator();
-            for (name, label) in crabsim_ui::paths::FIGURES {
-                menu.add_enabled_ui(live, |menu| {
-                    menu.selectable_value(&mut paths.weigh, Weigh::Figure(name), label);
-                })
-                .response
-                .on_hover_text("The run so far, at shown time")
-                .on_disabled_hover_text("A figure of the run, after Init");
-            }
-        });
-        focus_if_wanted(row, &weigh.response, "tab");
+        // Told apart by what it is, since a figure may have an attribute's name.
+        let key = |weigh: &Weigh| match weigh {
+            Weigh::Connections => String::new(),
+            Weigh::Attribute(name) => format!("attribute {name}"),
+            Weigh::Figure(name) => format!("figure {name}"),
+        };
+        let offered = || {
+            let attributes = crabsim_ui::attributes::weighable().map(|name| (Weigh::Attribute(name), "attribute"));
+            let figures = crabsim_ui::paths::FIGURES.iter().filter(|_| live).map(|(name, _)| (Weigh::Figure(name), "of the run so far"));
+            std::iter::once((Weigh::Connections, "each counts one")).chain(attributes).chain(figures).collect::<Vec<_>>()
+        };
+        let value = key(&paths.weigh);
+        let hover = if live { "An attribute of each object, or a figure of the run so far. Type to narrow the list" } else { "An attribute of each object, and after Init a figure of the run too. Type to narrow the list" };
+        let field = PickField { value: &value, shown: paths.weigh.label(), hint: "", hover, width: 160.0, focus: Some("tab") };
+        let picked = pick_field(row, "paths weigh", &field, || Arc::new(offered().iter().map(|(weigh, says)| Offered::shown(key(weigh), weigh.label(), *says)).collect()));
+        if let Some((weigh, _)) = picked.and_then(|picked| offered().into_iter().find(|(weigh, _)| key(weigh) == picked)) {
+            paths.weigh = weigh;
+        }
     });
     if matches!(paths.weigh, Weigh::Figure(_)) && !live {
         paths.weigh = Weigh::Connections;
@@ -10026,28 +10122,25 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
     ui.add_space(6.0);
     ui.checkbox(&mut paths.route_on, egui::RichText::new("Route").strong()).on_hover_text("Highlight a route from one object to another");
     if paths.route_on {
-        let name = |id: Option<u32>| id.and_then(|id| objects.get(id as usize)).map_or("choose…".to_string(), |object| object.name.clone());
+        let name = |id: Option<u32>| id.and_then(|id| objects.get(id as usize)).map_or("", |object| object.name.as_str());
         egui::Grid::new("paths ends").num_columns(2).show(ui, |grid| {
             for (label, end) in [("From", &mut paths.from), ("To", &mut paths.to)] {
                 grid.label(label);
-                egui::ComboBox::from_id_salt(("paths end", label)).selected_text(name(*end)).width(160.0).show_ui(grid, |menu| {
-                    for object in objects {
-                        menu.selectable_value(end, Some(object.id), &object.name);
-                    }
-                });
+                let field = PickField { value: name(*end), shown: name(*end), hint: "object", hover: "Type to narrow the list", width: 180.0, focus: None };
+                if let Some(picked) = pick_field(grid, ("paths end", label), &field, || Arc::new(workspace.instance_entries())) {
+                    *end = objects.iter().find(|object| object.name == picked).map(|object| object.id);
+                }
                 grid.end_row();
             }
             grid.label("MU class");
-            let shown = paths.mu_class.as_ref().map_or("a Source's, or any", |chosen| mu_classes.iter().find(|(class, _)| class == chosen).map_or(chosen, |(_, label)| label));
-            egui::ComboBox::from_id_salt("paths mu class").selected_text(shown).width(160.0).show_ui(grid, |menu| {
-                menu.selectable_value(&mut paths.mu_class, None, "A Source's, or any")
-                    .on_hover_text("From a Source, the routes its MUs can take; from anywhere else, every route");
-                for (class, label) in mu_classes {
-                    menu.selectable_value(&mut paths.mu_class, Some(class.clone()), label).on_hover_text("Only the routes this class's MUs can take, as the rules decide");
-                }
-            })
-            .response
-            .on_hover_text("Follow the rules for one MU class: steps that only the run decides are dashed");
+            let any = "a Source's, or any";
+            let shown = paths.mu_class.as_deref().map_or(any, own_name);
+            let hover = "Follow the rules for one MU class: steps only the run decides are dashed. Without one, a Source's own MUs, or every route";
+            let field = PickField { value: paths.mu_class.as_deref().unwrap_or_default(), shown, hint: "", hover, width: 180.0, focus: None };
+            let picked = pick_field(grid, "paths mu class", &field, || Arc::new(std::iter::once(Offered::shown("", any, "")).chain(workspace.mu_class_entries()).collect()));
+            if let Some(class) = picked {
+                paths.mu_class = Some(class).filter(|class| !class.is_empty());
+            }
             grid.end_row();
         });
         if paths.weigh != Weigh::Connections {
@@ -10320,21 +10413,21 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     clicked
 }
 
-/// A Station's process time by MU (ADR 0030): a Rules box, ticked for a text area of when/then
-/// lines, one a line, the field below being the Station's own time.
-fn time_rules_field(ui: &mut egui::Ui, rules: &mut Option<String>) {
-    let mut ruled = rules.is_some();
+/// A Station's process time by MU (ADR 0030): a Rules box, ticked for rows of an MU class and its
+/// time, the field below being the Station's own time. Returns whether to apply them now.
+fn time_rules_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
+    let mut ruled = form.time_rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
-        .on_hover_text("When/then lines read in order as an MU enters, the first that holds giving its time, such as `when class = Frame then 30s`. A work plan step's own time wins")
+        .on_hover_text("A time for each MU class, or by any when/then line, the first that holds giving it. A work plan step's own time wins")
         .changed()
     {
-        *rules = ruled.then(|| "otherwise default".to_string());
+        form.set_time_rules(ruled);
     }
-    if let Some(rules) = rules.as_mut() {
-        ui.add(egui::TextEdit::multiline(rules).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-        ui.label(egui::RichText::new("else its own time").weak().small());
-    }
+    let Some(rules) = form.time_rules.as_mut() else { return false };
+    let commit = rule_fields(ui, rules, &form.mu_classes, &Entries::default(), key);
+    ui.label(egui::RichText::new("else its own time").weak().small());
+    commit
 }
 
 /// A distribution strategy's choices: Round robin or Weighted, and for Weighted what it weighs,
@@ -10359,13 +10452,13 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
         commit |= hook_fields(ui, code, salt);
         ui.horizontal(|row| {
             row.label("asked");
-            let shown = code.asked_on_entry.as_deref().map_or("when it wants to leave".to_string(), |point| format!("on entry, at its {}", point.replace('_', " ")));
+            let shown = code.asked_on_entry.as_deref().map_or("when it wants to leave".to_string(), |point| format!("on entry, at its {point}"));
             egui::ComboBox::from_id_salt(("asked", salt)).selected_text(shown).show_ui(row, |menu| {
                 if menu.selectable_label(code.asked_on_entry.is_none(), "when it wants to leave").clicked() {
                     code.asked_on_entry = None;
                 }
-                for (name, label) in crabsim_ui::attributes::TRIGGER_POINTS {
-                    if menu.selectable_label(code.asked_on_entry.as_deref() == Some(name), format!("on entry, at its {}", label.to_lowercase())).clicked() {
+                for name in crabsim_ui::attributes::TRIGGER_POINTS {
+                    if menu.selectable_label(code.asked_on_entry.as_deref() == Some(name), format!("on entry, at its {name}")).clicked() {
                         code.asked_on_entry = Some(name.to_string());
                     }
                 }
@@ -10378,13 +10471,17 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
     let mut ruled = choice.rules.is_some();
     if ui
         .checkbox(&mut ruled, "Rules")
-        .on_hover_text("When/then lines read in order, the first that holds deciding, such as `when class = Frame then smallest working_share`. What's below decides otherwise")
+        .on_hover_text("Where each MU class goes, or any when/then line, the first that holds deciding. What's below decides otherwise")
         .changed()
     {
-        choice.rules = ruled.then(|| "otherwise default".to_string());
+        choice.rules = ruled.then(|| {
+            let mut rules = RuleRows::from_lines(Gives::Object, []);
+            rules.add_class();
+            rules
+        });
     }
     if let Some(rules) = choice.rules.as_mut() {
-        ui.add(egui::TextEdit::multiline(rules).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+        commit |= rule_fields(ui, rules, &choice.mu_classes, &choice.successors, salt);
         ui.label(egui::RichText::new("else").weak().small());
     }
     ui.checkbox(&mut choice.by_destination, "By destination").on_hover_text(
@@ -10404,14 +10501,11 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
     }
     egui::Grid::new(("distribution", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
         grid.label("by");
-        let label = crabsim_ui::attributes::WEIGHABLE.iter().find(|(name, _)| *name == choice.by).map_or("?", |(_, label)| label);
-        egui::ComboBox::from_id_salt(("weigh by", salt)).selected_text(label).show_ui(grid, |menu| {
-            for (name, label) in crabsim_ui::attributes::WEIGHABLE {
-                if menu.selectable_label(choice.by == name, label).clicked() {
-                    choice.by = name.to_string();
-                }
-            }
-        });
+        let field = PickField { value: &choice.by, shown: &choice.by, hint: "", hover: "The attribute each object weighs by", width: 140.0, focus: None };
+        let picked = pick_field(grid, ("weigh by", salt), &field, || Arc::new(crabsim_ui::attributes::weighable().map(Offered::from).to_vec()));
+        if let Some(by) = picked {
+            choice.by = by;
+        }
         grid.end_row();
         grid.label("first");
         grid.horizontal(|row| {
@@ -10443,31 +10537,23 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
     let mut commit = false;
     let known = hook.functions.iter().any(|function| function.function == hook.function);
     let none = if hook.optional { "none" } else { "choose a function" };
-    let shown = match () {
-        _ if !hook.is_set() => none.to_string(),
-        _ if known => hook.function.clone(),
-        _ => format!("{} (not in code/)", hook.function),
+    let shown = if known || !hook.is_set() { hook.function.clone() } else { format!("{} (not in code/)", hook.function) };
+    let field = PickField {
+        value: &hook.function,
+        shown: &shown,
+        hint: none,
+        hover: "The function it calls, `<module>.<function>`, of the modules in the models folder's code/. Type to narrow the list",
+        width: 220.0,
+        focus: Some(salt),
     };
-    let mut chosen = None;
-    let combo = egui::ComboBox::from_id_salt(("function", salt)).selected_text(shown).width(220.0).show_ui(ui, |menu| {
-        if hook.optional && menu.selectable_label(!hook.is_set(), none).clicked() {
-            chosen = Some(String::new());
-        }
-        for function in &hook.functions {
-            let label = if function.parameters.is_empty() {
-                function.function.clone()
-            } else {
-                format!("{} ({})", function.function, function.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", "))
-            };
-            if menu.selectable_label(function.function == hook.function, label).clicked() {
-                chosen = Some(function.function.clone());
-            }
-        }
-        if hook.functions.is_empty() {
-            menu.label(egui::RichText::new("No code module in the models folder's code/ declares a function").weak());
-        }
+    let chosen = pick_field(ui, ("function", salt), &field, || {
+        let none = hook.optional.then(|| Offered::shown("", none, "calls nothing"));
+        let takes = |function: &crabsim_ui::attributes::CodeFunction| function.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", ");
+        Arc::new(none.into_iter().chain(hook.functions.iter().map(|function| Offered::new(function.function.clone(), takes(function)))).collect())
     });
-    combo.response.on_hover_text("The function of a code module it calls, `<module>.<function>`, from the modules built into the models folder's code/");
+    if hook.functions.is_empty() {
+        ui.label(egui::RichText::new("No code module in the models folder's code/ declares a function").weak().small());
+    }
     if let Some(function) = chosen {
         hook.choose(&function);
         // A function without parameters is complete as chosen.
@@ -10478,35 +10564,20 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
     }
     if !hook.parameters.is_empty() {
         egui::Grid::new(("parameters", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
-            let objects = hook.objects.clone();
             for (place, parameter) in hook.parameters.iter_mut().enumerate() {
                 let kind = if parameter.ty.is_empty() { "not declared".to_string() } else { parameter.ty.clone() };
                 grid.label(&parameter.name).on_hover_text(format!("A parameter of the function, of type {kind}"));
+                // Drawn as every other field of its type.
+                let mut part = Part::new("", parameter.kind().unwrap_or(crabsim_model::Type::String), None);
+                part.text = std::mem::take(&mut parameter.text);
+                if matches!(part.kind, crabsim_model::Type::Object(_)) {
+                    part.offers = hook.objects.clone();
+                }
                 grid.horizontal(|row| {
-                    match parameter.ty.as_str() {
-                        "bool" => {
-                            let mut on = matches!(parameter.text.trim(), "true" | "yes");
-                            if row.checkbox(&mut on, "").changed() {
-                                parameter.text = on.to_string();
-                                commit = true;
-                            }
-                        }
-                        "object" => {
-                            let hover = "An instance of the model, by its name";
-                            commit |= place_field(row, &mut parameter.text, &objects, (salt, "parameter", place), 140.0, "instance", hover, None);
-                        }
-                        _ => {
-                            let hint = match parameter.ty.as_str() {
-                                "int" => "whole number",
-                                "float" => "number",
-                                "time" => "time, such as 45s",
-                                _ => "",
-                            };
-                            commit |= row.add(egui::TextEdit::singleline(&mut parameter.text).hint_text(hint).desired_width(140.0)).lost_focus();
-                        }
-                    }
-                    row.label(egui::RichText::new(&kind).weak().small());
+                    commit |= part_field(row, &mut part, 140.0, (salt, "parameter", place), None);
+                    type_tag(row, &kind);
                 });
+                parameter.text = part.text;
                 grid.end_row();
             }
         });
@@ -10514,8 +10585,8 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
     if let Some(at) = hook.at.as_mut() {
         ui.horizontal(|row| {
             row.label("at").on_hover_text("Where the MU is when it's called: on a conveyor, as its front, booking point or rear crosses; between objects without one, all are the one instant");
-            for (ticked, (_, label)) in at.iter_mut().zip(crabsim_ui::attributes::TRIGGER_POINTS) {
-                commit |= row.checkbox(ticked, label).changed();
+            for (ticked, name) in at.iter_mut().zip(crabsim_ui::attributes::TRIGGER_POINTS) {
+                commit |= row.checkbox(ticked, name).changed();
             }
         });
     }
@@ -10632,19 +10703,12 @@ fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::Observer
             }
         });
     } else {
-        let addable: Vec<(String, String)> = table.addable().into_iter().map(|observable| (observable.attribute.clone(), observable.change.clone())).collect();
-        if !addable.is_empty() {
-            let mut chosen = None;
-            egui::ComboBox::from_id_salt(("observe", salt)).selected_text("Add a row").width(140.0).show_ui(ui, |menu| {
-                for (attribute, change) in &addable {
-                    let label = egui::RichText::new(format!("{attribute}  {change}"));
-                    if menu.selectable_label(false, label).clicked() {
-                        chosen = Some(attribute.clone());
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Observe another attribute: its function is called at every change of it");
+        if !table.addable().is_empty() {
+            let hover = "Another attribute to observe, its function called at every change of it. Type to narrow the list";
+            let field = PickField { value: "", shown: "", hint: "Add a row", hover, width: 180.0, focus: None };
+            let chosen = pick_field(ui, ("observe", salt), &field, || {
+                Arc::new(table.addable().into_iter().map(|observable| Offered::new(observable.attribute.clone(), observable.change.clone())).collect())
+            });
             if let Some(attribute) = chosen {
                 table.add(&attribute);
             }
@@ -13280,16 +13344,13 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     });
     if ui.paths_open {
         let mut open = true;
-        let mu_classes = ui.workspace.mu_classes();
-        let labels = ui.workspace.names_apart(&mu_classes);
-        let mu_classes: Vec<(String, String)> = mu_classes.into_iter().zip(labels).collect();
         let live = ui.view.live_figure("mus_in").is_some();
         let id = egui::Id::new("paths window");
         let window = egui::Window::new("Paths").id(id).default_pos(bar.response.rect.left_bottom() + egui::vec2(0.0, 6.0)).default_width(300.0).collapsible(false);
         above_the_bar(ctx, window, id, canvas_with_bar(ui))
             .open(&mut open)
             .show(ctx, |window| {
-                egui::ScrollArea::vertical().show(window, |window| paths_tab(window, &mut ui.paths, ui.view.objects(), live, &mu_classes));
+                egui::ScrollArea::vertical().show(window, |window| paths_tab(window, &mut ui.paths, ui.view.objects(), live, &ui.workspace));
             });
         ui.paths_open = open;
     }
@@ -13297,7 +13358,7 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
 
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// A context with crabsim's fonts and look, as every pass gives its own.
     /// The rail and the left panel at its widest, as the window draws them beside the chat.
     fn left_column(root: &mut egui::Ui) {
@@ -14278,7 +14339,7 @@ mod tests {
     }
 
     /// Everything drawn in one frame's output, its texts joined.
-    fn drawn_text(output: &egui::FullOutput) -> String {
+    pub(crate) fn drawn_text(output: &egui::FullOutput) -> String {
         output.shapes.iter().filter_map(|clipped| match &clipped.shape {
             egui::epaint::Shape::Text(text) => Some(text.galley.job.text.as_str()),
             _ => None,
@@ -14905,6 +14966,73 @@ mod tests {
             .collect();
         assert!(missing.is_empty(), "the font lacks {missing:?}");
     }
+
+    /// Measures what an object window and an MU class's window cost: made when it opens, and drawn
+    /// each frame with every group open, over every object of a model. On demand:
+    /// `CRABSIM_MEASURE=<model file> cargo test -p crabsim-ui --profile ui -- --ignored --nocapture what_the_fields_cost`.
+    #[test]
+    #[ignore = "a measurement, on demand"]
+    fn what_the_fields_cost() {
+        let file = std::path::PathBuf::from(std::env::var("CRABSIM_MEASURE").expect("a model file in CRABSIM_MEASURE"));
+        let mut workspace = crabsim_ui::workspace::Workspace::open(file.parent().unwrap());
+        assert!(workspace.open_model(file.file_name().unwrap().to_str().unwrap()));
+        let ms = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1e3;
+        let said = |what: &str, mut took: Vec<(f64, String)>| {
+            if took.is_empty() {
+                return;
+            }
+            took.sort_by(|a, b| a.0.total_cmp(&b.0));
+            println!("{what}: {} measured, median {:.2} ms, 95 % {:.2} ms, most {:.2} ms ({})", took.len(), took[took.len() / 2].0, took[took.len() * 95 / 100].0, took[took.len() - 1].0, took[took.len() - 1].1);
+        };
+        let ctx = styled();
+        let drawn = |name: &str, built_in: &str, attributes: Result<Vec<AttributeView>, String>, mut forms: HashMap<String, Form>| {
+            let mut folds = Folds::default();
+            for (group, _) in crabsim_ui::groups::grouped(attributes.as_ref().unwrap(), built_in) {
+                if !folds.is_open(group) {
+                    folds.toggle(group);
+                }
+            }
+            let mut unapplied = Unapplied::default();
+            let mut frames = Vec::new();
+            for _ in 0..12 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 900.0));
+                let started = std::time::Instant::now();
+                let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |panel| {
+                        egui::ScrollArea::vertical().show(panel, |inside| {
+                            attributes_section(inside, &attributes, &mut forms, (built_in, &mut folds), None, &[], (None, &mut unapplied), name, None);
+                        });
+                    });
+                });
+                frames.push(ms(started));
+            }
+            frames.sort_by(f64::total_cmp);
+            frames[frames.len() / 2]
+        };
+        let (mut made, mut frames) = (Vec::new(), Vec::new());
+        let objects: Vec<String> = workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
+        // Some 200 of them, evenly, in a large model.
+        for name in objects.iter().step_by(objects.len().div_ceil(200)) {
+            let built_in = workspace.built_in_of(workspace.class_of(name).unwrap()).unwrap().to_string();
+            let mut window = crabsim_ui::inspector::Inspector::new(0);
+            let started = std::time::Instant::now();
+            window.read(&workspace, name, &built_in);
+            made.push((ms(started), name.clone()));
+            frames.push((drawn(name, &built_in, window.attributes.clone().unwrap(), std::mem::take(&mut window.forms)), name.clone()));
+        }
+        said("an object's window made", made);
+        said("an object's window drawn", frames);
+        let (mut made, mut frames) = (Vec::new(), Vec::new());
+        for class in workspace.model().classes.iter().map(|class| class.name.clone()).collect::<Vec<_>>() {
+            let Some(built_in) = workspace.built_in_of(&class).map(|built_in| built_in.to_string()) else { continue };
+            let started = std::time::Instant::now();
+            let attributes = workspace.class_attributes(&class);
+            let names = workspace.names_of_class(&class);
+            let forms = attributes.as_ref().unwrap().iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), crabsim_model::State::of(&built_in), &names))).collect();
+            made.push((ms(started), class.clone()));
+            frames.push((drawn(&class, &built_in, attributes, forms), class));
+        }
+        said("a class's window made", made);
+        said("a class's window drawn", frames);
+    }
 }
-
-

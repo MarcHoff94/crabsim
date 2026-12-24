@@ -531,6 +531,9 @@ fn main() {
         .add_systems(PerformanceWindowPass, performance_window_pass)
         .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
         .run();
+    // The window is gone, and its chat with it: an agent that doesn't end by itself is ended
+    // before crabsim's threads end.
+    crabsim_chat::wait_for_ended_agents();
 }
 
 /// The schedule the chat's own window's egui context runs in, as bevy_egui's `two_windows` example

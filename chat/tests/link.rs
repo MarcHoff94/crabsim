@@ -2,7 +2,7 @@
 //! folder and ended with the chat, the session recorded as the fake agent replays it, and the fake
 //! agent's own checks.
 
-use crabsim_chat::{AgentCommand, Chat, FakeAgent, Operations, Phase, Recording, Sent, Setup};
+use crabsim_chat::{AgentCommand, Chat, FakeAgent, Operations, Phase, Recording, Sent, Setup, wait_for_ended_agents};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -136,6 +136,7 @@ fn dropping_the_chat_ends_the_agent() {
     until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
     let started = Instant::now();
     drop(chat);
+    wait_for_ended_agents();
     assert!(started.elapsed() < Duration::from_secs(2), "it ended on its stdin closing, not by being killed");
     let _ = std::fs::remove_dir_all(&models);
 }

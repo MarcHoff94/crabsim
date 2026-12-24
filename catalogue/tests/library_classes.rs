@@ -121,7 +121,7 @@ fn a_library_s_class_changes_in_the_model_s_draft_only_with_the_grant() {
     assert_eq!(set["valid"], true, "{set}");
     assert_eq!(place.draft()["classes"][0]["attributes"]["process_time"], "00:00:03");
     let resolved = ok(&user, "get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" } }));
-    assert_eq!(resolved["attributes"][0], json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines"], "value": "00:00:03", "from": "class", "class": "conveyors/Belt" }), "{resolved}");
+    assert_eq!(resolved["attributes"][0], json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "function"], "value": "00:00:03", "from": "class", "class": "conveyors/Belt" }), "{resolved}");
     // The version itself stays as it was.
     let version: Value = serde_json::from_str(&place.home.read("libraries/conveyors/v1/library.json")).unwrap();
     assert_eq!(version["classes"][0]["attributes"]["process_time"], "00:00:04");

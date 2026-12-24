@@ -75,7 +75,7 @@ impl SyntaxKind {
             SyntaxKind::WorkPlan
         } else if ["/interval", "/process_time", "/load_time", "/unload_time", "/index_time", "/dwelling_time", "/switch_time", "/release_time", "/turn_time"].iter().any(|end| pointer.ends_with(end)) {
             SyntaxKind::Time
-        } else if pointer.starts_with("/enums") || pointer.contains("/mu_attributes") || pointer.contains("/mu_values") {
+        } else if pointer.starts_with("/enums") || pointer.contains("/own_attributes") || pointer.contains("/mu_attributes") || pointer.contains("/mu_values") {
             SyntaxKind::Types
         } else {
             return None;
@@ -311,8 +311,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ]),
         ),
         SyntaxKind::Types => (
-            "The types of values (ADR 0044): every attribute has one, the same in every model, which get_attributes gives with its value, and an MU attribute the one its class declares. A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, an object that isn't there or a number out of range, is saved, and a problem.",
-            "\"<attribute>\": <a value of its type>; an MU attribute: \"mu_attributes\": {\"<name>\": {\"type\": \"<Int, Float, Bool, Time, String or an enum>\"[, \"default\": <value>]}}",
+            "The types of values (ADR 0044): every attribute has one, the same in every model, which get_attributes gives with its value, and an attribute of the user's own the one its class declares. A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, an object that isn't there or a number out of range, is saved, and a problem.",
+            "\"<attribute>\": <a value of its type>; an attribute of one's own, on a class: \"own_attributes\": {\"<name>\": {\"type\": \"<Int, Float, Bool, String, Time, Length, Speed, Share, Angle, Object, Object<class> or an enum>\"[, \"default\": <value>]}}",
             vec![
                 example(r#"{"process_time": "90s"}"#, "a Time, as text (kind `time`)"),
                 example(r#"{"length": "600 mm"}"#, "a Length: a number in metres, or text with its unit, m, cm, mm or km"),
@@ -324,13 +324,13 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example(r#"{"direction": "backward"}"#, "one of crabsim's own enums, Direction: one of its words, which get_attributes lists"),
                 example(r#"{"detour": "Press B"}"#, "an Object, by its name, or a class standing for any of its objects"),
                 example(r#"{"mu_class": "Frame"}"#, "a Class<MU>: an MU class, by its name"),
-                example(r#"{"mu_attributes": {"order": {"type": "Int", "default": 1}, "colour": {"type": "Colour"}}}"#, "on an MU class: an Int, and an enum of the user's own, whose default is its first word"),
+                example(r#"{"own_attributes": {"order": {"type": "Int", "default": 1}, "colour": {"type": "Colour"}}}"#, "on an MU class: an Int, and an enum of the user's own, whose default is its first word"),
                 example(r#"{"mu_values": {"colour": "blue", "order": 7}}"#, "on a Source: values of the types its MU class declares"),
             ],
             notes(&[
                 "An enum is a fixed list of words, defined once for the model in the file's `enums`, `{\"Colour\": [\"red\", \"blue\"]}`, with set_enums, and then a type by its name. Prefer one to a String wherever the words are known: a word it doesn't have is refused, and a line comparing with one is a problem. A library's is named with the library in front, `robots/Colour`.",
-                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it, but not in code, which reads a word as text and has to be changed too. A word a value still has can't go, and an enum that is an MU attribute's type can't be removed.",
-                "To give an MU attribute another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
+                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it, but not in code, which reads a word as text and has to be changed too. A word a value still has can't go, and an enum that is an attribute's type can't be removed.",
+                "To give an attribute of one's own another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
                 "The type says what comes out, however it is given. get_attributes' `given_by` names what else than a fixed value an attribute takes: `lines` (kinds `process_time_rules`, `distribution_rules`), a code module's `function`, or a `strategy` of crabsim's own.",
                 "A list is `List<…>` and a group of fields `{field: type, …}`. `Int or unlimited` takes the word `\"unlimited\"` too.",
                 "A scenario's changed value has its attribute's type, or for a Time, a Length or a Speed a relative one, `\"+10%\"`.",

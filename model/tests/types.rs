@@ -112,7 +112,10 @@ fn nothing_in_a_valid_file_is_of_a_wrong_type() {
         for (class, given) in classes.chain(instances) {
             let built_in = &model.resolve_class(class).unwrap().built_in;
             for (name, value) in given["attributes"].as_object().into_iter().flatten() {
-                let attribute = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).unwrap();
+                let Some(attribute) = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name || (name == "mu_attributes" && *attribute == Attribute::OwnAttributes)) else {
+                    assert_eq!(model.wrong_own_value(name, value), None, "{}.{name} = {value}", given["name"]);
+                    continue;
+                };
                 looked_at.insert(attribute.name());
                 assert_eq!(model.wrong_types(attribute, built_in, value), [], "{}.{name} = {value}", given["name"]);
             }
@@ -127,7 +130,7 @@ fn a_wrong_value_of_an_attribute_the_model_declares_is_found() {
     let wrong = |attribute: Attribute, built_in: &str, value: Value| -> Vec<String> { model.wrong_types(attribute, built_in, &value).iter().map(|wrong| format!("{}: {}", wrong.pointer, wrong.message)).collect() };
     assert_eq!(wrong(Attribute::MuValues, "Source", json!({ "colour": "red", "length": "600 mm" })), Vec::<String>::new());
     assert_eq!(wrong(Attribute::MuValues, "Source", json!({ "colour": "gren", "size": "big", "gone": 1 })), ["/colour: \"gren\" is not a Colour (red, blue or green): did you mean `green`?", "/size: \"big\" is not an Int: write a whole number, such as 4"]);
-    assert_eq!(wrong(Attribute::MuAttributes, "MU", json!({ "colour": { "type": "Colour", "default": 3 } })).len(), 1);
+    assert_eq!(wrong(Attribute::OwnAttributes, "MU", json!({ "colour": { "type": "Colour", "default": 3 } })).len(), 1);
     assert_eq!(wrong(Attribute::Unload, "DisassemblyStation", json!([{ "where": { "attribute": "size", "equals": true }, "exit": 1 }])).len(), 1);
 }
 
@@ -241,7 +244,7 @@ fn a_type_is_named_in_any_case_and_saved_as_crabsim_writes_it() {
     let mut file = coloured();
     file["classes"][0]["attributes"]["mu_attributes"] = json!({ "colour": { "type": "colour" }, "size": { "type": "int" }, "note": { "type": "text" }, "baked": { "type": "TIME" } });
     let saved: Value = serde_json::from_str(&load(&file.to_string()).unwrap().save()).unwrap();
-    assert_eq!(saved["classes"][0]["attributes"]["mu_attributes"], json!({ "colour": { "type": "Colour" }, "size": { "type": "Int" }, "note": { "type": "String" }, "baked": { "type": "Time" } }));
+    assert_eq!(saved["classes"][0]["attributes"]["own_attributes"], json!({ "colour": { "type": "Colour" }, "size": { "type": "Int" }, "note": { "type": "String" }, "baked": { "type": "Time" } }));
 }
 
 #[test]
@@ -272,8 +275,11 @@ fn a_type_the_model_does_not_have_is_a_problem() {
     };
     let at = "/classes/0/attributes/mu_attributes/size/type";
     assert_found(&of_type(json!("Color")), at, "there is no type `Color`: did you mean `Colour`?");
-    assert_found(&of_type(json!("Length")), at, "an MU attribute can't be a Length yet");
-    assert_found(&of_type(json!("Side")), at, "an MU attribute can't be a Side yet");
+    assert_found(&of_type(json!("Table")), at, "an attribute of your own can't be a Table yet");
+    assert_found(&of_type(json!("Function")), at, "an attribute of your own can't be a Function yet");
+    assert_found(&of_type(json!("Side")), at, "an attribute of your own can't be a Side yet");
+    assert_found(&of_type(json!("Object<Statoin>")), at, "there is no class `Statoin`: did you mean `Station`?");
+    assert_found(&of_type(json!("Object<Part>")), at, "`Part` is an MU class, not a class of objects");
     assert_found(&of_type(json!(3)), at, "3");
 }
 
@@ -549,6 +555,6 @@ fn a_word_is_renamed_in_the_rules_a_distribution_falls_back_on() {
 fn a_value_that_may_be_given_in_several_ways_says_how_its_one_type_is_written() {
     let wrong = |attribute: Attribute, value: Value| Model::default().wrong_types(attribute, "Station", &value).remove(0).message;
     assert!(wrong(Attribute::ProcessTime, json!("soon")).starts_with("\"soon\" is not a Time: write it as text, such as \"300s\""));
-    assert!(wrong(Attribute::ProcessTime, json!(20)).ends_with(", or {rules, default}"));
+    assert!(wrong(Attribute::ProcessTime, json!(20)).ends_with(", or {rules, code, default}"));
     assert_eq!(wrong(Attribute::Distribution, json!(3)), "3 should be \"round_robin\" or {weighted, by_destination, rules, code, default, asked_on_entry}");
 }

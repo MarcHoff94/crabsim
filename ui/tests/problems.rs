@@ -477,7 +477,7 @@ fn an_agents_changes_show_as_they_land_whether_or_not_they_have_problems() {
 #[test]
 fn a_module_built_mends_the_model_without_its_file_changing() {
     let folder = Folder::new("module");
-    let coded = LINE.replace(r#""class":"Station","position":{"x":5,"y":0},"attributes":{"process_time":"8"}"#, r#""class":"Station","position":{"x":5,"y":0},"attributes":{"process_time":"8","on_exit":{"code":{"function":"routing.shortest_queue"}}}"#);
+    let coded = LINE.replace(r#""class":"Station","position":{"x":5,"y":0},"attributes":{"process_time":"8"}"#, r#""class":"Station","position":{"x":5,"y":0},"attributes":{"process_time":"8","distribution":{"code":{"function":"routing.shortest_queue"}}}"#);
     folder.save("line.json", &coded);
     let mut workspace = folder.open("line.json");
     let missing = problems(&workspace);

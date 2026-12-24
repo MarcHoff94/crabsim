@@ -52,7 +52,8 @@ struct Object {
     /// The least time an MU spends in it before it can be in the next object: a Station's
     /// shortest process time, a Buffer's dwelling time, a conveyor's crossing.
     least: f64,
-    /// A Station's longest time working on one MU, its own or a work plan step's.
+    /// A Station's longest time working on one MU, its own or a work plan step's: `None` when code
+    /// answers it.
     work_most: Option<SimTime>,
     /// It has a failure profile, so it can fail in a run with randomness.
     can_fail: bool,
@@ -238,8 +239,11 @@ impl<'a> Analysis<'a> {
                         let shortest = times().min().expect("one at least");
                         let longest = times().max().expect("one at least");
                         object.holds = Some(capacity);
+                        // Code can answer any time (ADR 0044), so nothing bounds it but a plan's own.
+                        let by_code = has.process_time_code.is_some();
+                        let shortest = if by_code { SimTime::ZERO } else { shortest };
                         object.least = shortest.as_secs_f64();
-                        object.work_most = Some(longest);
+                        object.work_most = (!by_code).then_some(longest);
                         if shortest > SimTime::ZERO {
                             object.pace = Some((capacity, shortest.as_secs_f64()));
                             object.why = if capacity == 1 { format!("1 MU at a time, {} each", short(shortest)) } else { format!("{capacity} MUs at a time, {} each", short(shortest)) };
@@ -564,7 +568,7 @@ impl<'a> Analysis<'a> {
                     high(rate, format!("at most {} MUs can enter {name} in {measured}, {}, {}", flow.most, crate::expect::written(Unit::PerHour, rate), self.limited(&flow)));
                 }
             }
-            Figure::WorkingShare if it.built_in == "Station" => {
+            Figure::WorkingShare if it.built_in == "Station" && it.work_most.is_some() => {
                 let work_most = it.work_most.unwrap_or(SimTime::ZERO);
                 let (taken, why) = entering();
                 // Those it holds as the stretch begins are worked on in it too.

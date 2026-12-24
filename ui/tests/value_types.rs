@@ -155,7 +155,7 @@ fn whole(attribute: &str, built_in: &str, value: Value) -> Form {
 fn parts_unload_and_mu_attributes_are_rows_that_go_round() {
     whole("parts", "AssemblyStation", json!([{ "entrance": 2, "count": 4 }, { "class": "Door", "count": "mu.doors", "process_time": "0:20", "match": "colour" }]));
     whole("unload", "DisassemblyStation", json!([{ "class": "Door", "count": "up to 3", "exit": 2 }, { "where": { "attribute": "colour", "equals": "red" }, "exit": 1 }, { "where": { "attribute": "doors", "equals": 4 }, "count": 1, "exit": 1 }]));
-    let mut form = whole("mu_attributes", "MU", json!({ "doors": { "type": "Int", "default": 2 }, "colour": { "type": "Colour", "default": "blue" }, "order": { "type": "String" } }));
+    let mut form = whole("own_attributes", "MU", json!({ "doors": { "type": "Int", "default": 2 }, "colour": { "type": "Colour", "default": "blue" }, "order": { "type": "String" } }));
     // Another type gives its default a field of that type, and what doesn't read as one goes.
     let rows = form.entries.as_mut().unwrap();
     rows.rows[0][1].text = "Colour".into();

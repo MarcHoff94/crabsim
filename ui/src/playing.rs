@@ -163,7 +163,7 @@ fn figure_words(check: &Check) -> String {
     if check.is_needed() {
         return "how many are needed".to_string();
     }
-    let name = if check.about_entering() { format!("each MU's {}", check.entering_read()) } else { check.figure.name().to_string() };
+    let name = if check.about_entering() { format!("each MU's {}", check.read_name()) } else { check.figure.name().to_string() };
     let name = name.strip_suffix("_per_hour").or_else(|| name.strip_suffix("_s")).unwrap_or(&name);
     name.replace('_', " ").replace("mus", "MUs")
 }

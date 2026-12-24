@@ -25,6 +25,27 @@ fn folder(name: &str) -> PathBuf {
     folder
 }
 
+/// Makes the folder's module one as it was built with the interface's `addition`, 1 or 2: it
+/// declares its functions with that addition, `1.1|` rather than `1.3|`, and not what they give
+/// back.
+fn built_before(folder: &std::path::Path, addition: u8) {
+    let wasm = folder.join("code/routing.wasm");
+    let mut bytes = std::fs::read(&wasm).unwrap();
+    let mut functions = 0;
+    let mut at = 0;
+    while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.3|") {
+        let start = at + found;
+        let end = start + bytes[start..].iter().position(|byte| *byte == b'\n').expect("a declaration ends its line");
+        bytes[start + 2] = b'0' + addition;
+        let gives = start + bytes[start..end].windows(2).position(|window| window == b"->").expect("it says what it gives back");
+        bytes[gives..end].fill(b' ');
+        functions += 1;
+        at = end;
+    }
+    assert!(functions > 0, "the module declares its functions with addition 3");
+    std::fs::write(wasm, bytes).unwrap();
+}
+
 fn messages(problems: &[crabsim_model::Problem]) -> Vec<String> {
     problems.iter().map(ToString::to_string).collect()
 }
@@ -428,19 +449,7 @@ fn an_observers_call_is_worded_as_its_attribute_is_written() {
 #[test]
 fn a_module_built_before_observers_cant_be_an_observers() {
     let folder = folder("old-module");
-    // The module as one built before observers' rows declares its functions: `1.1|` rather than
-    // `1.3|`.
-    let bytes = std::fs::read(folder.join("code/routing.wasm")).unwrap();
-    let old: Vec<u8> = String::from_utf8_lossy(&bytes).contains("1.3|").then(|| {
-        let mut bytes = bytes.clone();
-        let mut at = 0;
-        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.3|") {
-            bytes[at + found..at + found + 4].copy_from_slice(b"1.1|");
-            at += found + 4;
-        }
-        bytes
-    }).expect("the module declares its functions with addition 3");
-    std::fs::write(folder.join("code/routing.wasm"), old).unwrap();
+    built_before(&folder, 1);
     let mut file = every_nth();
     file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch" } });
     let model = load(&file.to_string()).unwrap();

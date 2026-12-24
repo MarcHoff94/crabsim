@@ -90,7 +90,7 @@ impl Model {
             destinations: ids.destination_names(),
             rules,
             times,
-            attributes: self.mu_attribute_table(),
+            attributes: self.attribute_table(),
             classes_by_kinds: self
                 .mu_classes()
                 .into_iter()

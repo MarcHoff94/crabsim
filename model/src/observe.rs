@@ -5,8 +5,8 @@
 //!
 //! An object's attributes are read-only ones, `state` as a whole, each state it can be in as a
 //! yes/no (`failed`, `blocked`, …, a stop by hand reading as failed) and `mus`, the MUs it holds,
-//! and those a run can change, a Station's `process_time`. An MU class's are the attributes it
-//! declares. Rows add up along the classes: an instance or a derived class gets every row above it
+//! and those a run can change, a Station's `process_time` and the attributes of the user's own its
+//! classes declare (ADR 0044). An MU class's are the attributes it declares. Rows add up along the classes: an instance or a derived class gets every row above it
 //! and adds its own, its row on an attribute replacing the one above and `"off"` switching it off.
 
 use crate::{AttributeTable, CodeCall, Model, Problem, State, Type};
@@ -78,21 +78,18 @@ pub fn read_only_problem(name: &str) -> Option<String> {
     Some(format!("`{name}` is read-only: {what} changes as the run goes, so a file never sets it. To act on its changes, observe it with a row of `on_change`, such as \"on_change\": {{\"{name}\": {{\"function\": \"<module>.<function>\", \"with\": {{}}}}}}"))
 }
 
-/// What an observer is on: an object of a built-in class, or each MU of an MU class with its
-/// declared attributes and their types.
-pub(crate) enum Observes<'a> {
-    Object { built_in: &'a str },
+/// What an observer is on: an object of a built-in class, or each MU of an MU class, with the
+/// attributes its classes declare and their types.
+pub(crate) enum Observes {
+    Object { built_in: &'static str, own: Vec<(String, Type)> },
     Mus { attributes: Vec<(String, Type)> },
 }
 
-impl Observes<'static> {
+impl Observes {
     /// What an observer on a resolved class or instance is on.
-    pub(crate) fn of(resolved: &crate::Resolved) -> Observes<'static> {
-        if resolved.built_in == crate::BUILT_IN_MU_CLASS {
-            Observes::Mus { attributes: resolved.attributes.mu_attributes.iter().flatten().map(|attribute| (attribute.name.clone(), attribute.kind.clone())).collect() }
-        } else {
-            Observes::Object { built_in: resolved.built_in }
-        }
+    pub(crate) fn of(resolved: &crate::Resolved) -> Observes {
+        let own = resolved.own.iter().map(|own| (own.name.clone(), own.kind.clone())).collect();
+        if resolved.built_in == crate::BUILT_IN_MU_CLASS { Observes::Mus { attributes: own } } else { Observes::Object { built_in: resolved.built_in, own } }
     }
 }
 
@@ -107,8 +104,8 @@ pub enum Observable {
     Mus,
     /// A Station's `process_time`.
     ProcessTime,
-    /// An MU's attribute, of its declared type.
-    MuAttribute { name: String, kind: Type },
+    /// An attribute of the user's own, an object's or an MU's, of its declared type.
+    Own { name: String, kind: Type },
 }
 
 impl Observable {
@@ -120,8 +117,10 @@ impl Observable {
             Observable::Mus => Type::Int,
             Observable::ProcessTime => Type::Time,
             // An enum's word is given as text: code knows none of a model's enums.
-            Observable::MuAttribute { kind: Type::Enum(_), .. } => Type::String,
-            Observable::MuAttribute { kind, .. } => kind.clone(),
+            Observable::Own { kind: Type::Enum(_), .. } => Type::String,
+            // Code knows none of its classes either: an object is any object there.
+            Observable::Own { kind: Type::Object(_), .. } => Type::Object(None),
+            Observable::Own { kind, .. } => kind.clone(),
         }
     }
 
@@ -132,7 +131,7 @@ impl Observable {
             Observable::Is(state) => Observed::Is(crate::rules::state_name(*state).expect("every state has a name")),
             Observable::Mus => Observed::Mus,
             Observable::ProcessTime => Observed::ProcessTime,
-            Observable::MuAttribute { name, .. } => Observed::Attribute(table.id(name).expect("a declared attribute has an id")),
+            Observable::Own { name, .. } => Observed::Attribute(table.id(name).expect("a declared attribute has an id")),
         }
     }
 }
@@ -154,9 +153,9 @@ pub fn object_attributes(built_in: &str) -> Vec<String> {
 }
 
 /// The attribute `name` on what a row is on, or why it can't be observed there.
-pub(crate) fn observable(observes: &Observes<'_>, name: &str) -> Result<Observable, String> {
+pub(crate) fn observable(observes: &Observes, name: &str) -> Result<Observable, String> {
     match observes {
-        Observes::Object { built_in } => {
+        Observes::Object { built_in, own } => {
             let article = crate::article(built_in);
             match name {
                 STATE => return Ok(Observable::State),
@@ -177,11 +176,15 @@ pub(crate) fn observable(observes: &Observes<'_>, name: &str) -> Result<Observab
             if let Some(attribute) = crate::Attribute::ALL.into_iter().find(|attribute| attribute.name() == name && attribute.applies_to(built_in)) {
                 return Err(format!("`{}` can't change during a run yet, so it can't be observed: {article} {built_in} observes {}", attribute.name(), object_attributes(built_in).join(", ")));
             }
-            let known = object_attributes(built_in);
+            if let Some((_, kind)) = own.iter().find(|(declared, _)| declared == name) {
+                return Ok(Observable::Own { name: name.to_string(), kind: kind.clone() });
+            }
+            let mut known = object_attributes(built_in);
+            known.extend(own.iter().map(|(name, _)| name.clone()));
             Err(format!("{article} {built_in} has no attribute `{name}` to observe: it observes {}{}", known.join(", "), crate::suggest::did_you_mean(name, known.iter().map(String::as_str))))
         }
         Observes::Mus { attributes } => match attributes.iter().find(|(declared, _)| declared == name) {
-            Some((_, kind)) => Ok(Observable::MuAttribute { name: name.to_string(), kind: kind.clone() }),
+            Some((_, kind)) => Ok(Observable::Own { name: name.to_string(), kind: kind.clone() }),
             None => {
                 let declared = if attributes.is_empty() { "it declares none".to_string() } else { format!("it has {}", attributes.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")) };
                 let state = if is_read_only(name) { format!(": `{name}` is an object's, and an MU class observes its MUs' attributes") } else { String::new() };
@@ -291,7 +294,7 @@ impl Model {
         let Some(resolved) = self.resolve_class(class) else { return Vec::new() };
         let observes = Observes::of(&resolved);
         let names: Vec<String> = match &observes {
-            Observes::Object { built_in } => object_attributes(built_in),
+            Observes::Object { built_in, own } => object_attributes(built_in).into_iter().chain(own.iter().map(|(name, _)| name.clone())).collect(),
             Observes::Mus { attributes } => attributes.iter().map(|(name, _)| name.clone()).collect(),
         };
         names.into_iter().filter_map(|name| observable(&observes, &name).ok().map(|found| (name, found.change_type()))).collect()
@@ -309,12 +312,12 @@ impl Model {
     /// class `class`, for a breakpoint at one row's calls; none when it can't be observed there.
     pub fn observed(&self, class: &str, attribute: &str) -> Option<Observed> {
         let resolved = self.resolve_class(class)?;
-        observable(&Observes::of(&resolved), attribute).ok().map(|found| found.observed(&self.mu_attribute_table()))
+        observable(&Observes::of(&resolved), attribute).ok().map(|found| found.observed(&self.attribute_table()))
     }
 
     /// What an instance or class at `owner` (`/instances/<i>` or `/classes/<i>`) observes, its
     /// rows as written, the rows of the classes above it, and its name.
-    fn observers_written(&self) -> Vec<(String, &str, Observes<'static>, &ChangeHook, Vec<AppliedRow>)> {
+    fn observers_written(&self) -> Vec<(String, &str, Observes, &ChangeHook, Vec<AppliedRow>)> {
         let mut written = Vec::new();
         for (index, class) in self.classes.iter().enumerate() {
             let Some(own) = &class.attributes.on_change else { continue };
@@ -327,8 +330,8 @@ impl Model {
         }
         for (index, instance) in self.instances.iter().enumerate() {
             let Some(own) = &instance.attributes.on_change else { continue };
-            let Some((chain, built_in)) = self.chain(&instance.class) else { continue };
-            written.push((format!("/instances/{index}"), instance.name.as_str(), Observes::Object { built_in }, own, applied(&chain, None)));
+            let (Some((chain, _)), Some(resolved)) = (self.chain(&instance.class), self.resolve(index)) else { continue };
+            written.push((format!("/instances/{index}"), instance.name.as_str(), Observes::of(&resolved), own, applied(&chain, None)));
         }
         written
     }
@@ -367,7 +370,7 @@ impl Model {
     /// Every row of `hook`, written at `owner` (`/instances/<i>` or `/classes/<i>`) on what
     /// `observes` says, that calls code: its pointer (the row, which is the call), the call, and
     /// the type of `Change<T>` its attribute gives, if the attribute fits.
-    pub(crate) fn observer_calls<'h>(owner: &str, hook: &'h ChangeHook, observes: &Observes<'_>) -> Vec<(String, &'h CodeCall, Option<Type>)> {
+    pub(crate) fn observer_calls<'h>(owner: &str, hook: &'h ChangeHook, observes: &Observes) -> Vec<(String, &'h CodeCall, Option<Type>)> {
         hook.rows
             .iter()
             .filter_map(|row| match &row.call {
@@ -379,8 +382,8 @@ impl Model {
 
     /// An observer as the engine runs it, its rows checked (`observer_problems`), each bound to
     /// its function by `bind`.
-    pub(crate) fn engine_observer(&self, rows: &ChangeHook, observes: &Observes<'_>, bind: &mut dyn FnMut(&CodeCall) -> u32) -> crabsim::Observer {
-        let table = self.mu_attribute_table();
+    pub(crate) fn engine_observer(&self, rows: &ChangeHook, observes: &Observes, bind: &mut dyn FnMut(&CodeCall) -> u32) -> crabsim::Observer {
+        let table = self.attribute_table();
         crabsim::Observer::new(rows.rows.iter().filter_map(|row| {
             let RowCall::Code(call) = &row.call else { return None };
             let attribute = observable(observes, &row.attribute).expect("checked: every row fits").observed(&table);

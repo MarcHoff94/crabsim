@@ -137,7 +137,7 @@ impl Changeable {
             _ if Attribute::ALL.iter().any(|attribute| attribute.name() == name) => format!("a scenario can't change `{name}`: it changes {}", names()),
             _ => match crate::suggest::closest(name, Changeable::ALL.map(Changeable::name)) {
                 Some(close) => format!("there is no attribute `{name}`: did you mean `{close}`?"),
-                None => format!("there is no attribute `{name}`: a scenario changes {}", names()),
+                None => format!("there is no attribute `{name}` a scenario can change, not yet one of your own (`own_attributes`): a scenario changes {}", names()),
             },
         })
     }
@@ -667,6 +667,9 @@ impl Model {
                 {
                     wrong.push((format!("/objects/{place}"), format!("`{name}` has no {}", change.breakdowns_text())));
                 }
+            } else if let (Changeable::Of(Attribute::ProcessTime), NewValue::Relative(_), Some(code)) = (attribute, &change.value, &resolved.attributes.process_time_code) {
+                let at = place.map_or_else(String::new, |place| format!("/objects/{place}"));
+                wrong.push((at, format!("`{name}`'s process time comes from the code function `{}`, which a value in percent can't change: write a time", code.function)));
             } else {
                 change_attribute(&mut self.instances[index].attributes, &resolved.attributes, change);
                 changed.push(index);
@@ -763,6 +766,7 @@ fn change_attribute(own: &mut Attributes, has: &Attributes, change: &ChangedValu
             own.process_time = time(has.process_time);
             // A fixed time is every MU's, as setting it in the model is. A relative one is each
             // line's too.
+            own.process_time_code = None;
             own.process_time_rules = match change.value {
                 NewValue::Relative(by) => has.process_time_rules.as_ref().map(|lines| lines.iter().map(|line| scaled_line(line, by)).collect()),
                 _ => None,

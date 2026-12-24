@@ -5,7 +5,7 @@
 use crate::{CodeCall, DistributionStrategy, Model, Problem, escape};
 use crabsim::hooks::{Hook, ObjectHooks, Triggers};
 use crabsim::{ModelDescription, TriggerPoint, Type};
-use crabsim_code::{Binding, Code, Library, Options};
+use crabsim_code::{BindProblem, Binding, Code, Gives, Library, Options, Signature};
 use crate::observe::{self, Observes};
 use std::collections::HashMap;
 use std::path::Path;
@@ -41,9 +41,76 @@ pub fn library_wasm(library: &str, version: u32) -> String {
     format!("{}/v{version}.wasm", library_folder(library))
 }
 
+/// Where a model names a code function, which says what it has to give back (ADR 0044): the type
+/// `Function` of an attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeUse {
+    OnEntry,
+    OnExit,
+    Distribution,
+    ProcessTime,
+    OnChange,
+    /// A hook of the model, before or after Init or Reset.
+    Lifecycle,
+}
+
+impl CodeUse {
+    /// What its function gives back.
+    pub fn wants(self) -> Gives {
+        match self {
+            CodeUse::OnEntry | CodeUse::OnExit | CodeUse::OnChange | CodeUse::Lifecycle => Gives::Nothing,
+            CodeUse::Distribution => Gives::Answer,
+            CodeUse::ProcessTime => Gives::Value(Type::Time),
+        }
+    }
+
+    /// Why `function`, `<module>.<function>`, declared as `signature`, can't be named here by what
+    /// it gives back. One of a module built before functions said so (`GIVES_ADDITION`) is taken
+    /// as it always was, but for a process time, which older modules had none of.
+    pub fn gives_problem(self, function: &str, signature: &Signature) -> Option<String> {
+        let module = function.split_once('.').map_or(function, |(module, _)| module);
+        let wants = self.wants();
+        if signature.gives == wants || (signature.gives == Gives::Unknown && self != CodeUse::ProcessTime) {
+            return None;
+        }
+        let needs = match self {
+            CodeUse::OnEntry => "a function on entry acts and gives back nothing",
+            CodeUse::OnExit => "a function on exit acts and gives back nothing",
+            CodeUse::OnChange => "an observer's function acts and gives back nothing",
+            CodeUse::Lifecycle => "a function of the model's own acts and gives back nothing",
+            CodeUse::Distribution => "a distribution needs an Answer, such as `-> Answer`",
+            CodeUse::ProcessTime => "a process time needs a Time, such as `-> Time`",
+        };
+        Some(match &signature.gives {
+            Gives::Unknown => format!("what `{function}` gives back is unknown, as code module `{module}` was built before functions said so: build it again (build_code); {needs}"),
+            Gives::Nothing => format!("`{function}` gives back nothing: {needs}"),
+            Gives::Answer => format!("`{function}` gives back an Answer: {needs}"),
+            Gives::Value(ty) => format!("`{function}` gives back {}: {needs}", crate::types::with_article(ty)),
+        })
+    }
+}
+
+/// The values given for a function's parameters as the code host reads them: a length, speed,
+/// share or angle written with its unit, such as `"3 m/min"` or `"97%"`, as a number of its own
+/// unit, the others as they are.
+pub fn values_as_read(library: &Library, function: &str, with: &serde_json::Map<String, serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    let signature = function.split_once('.').and_then(|(module, function)| library.module(module)?.function(function));
+    let mut with = with.clone();
+    for parameter in signature.into_iter().flat_map(|signature| &signature.parameters) {
+        if let (Type::Length | Type::Speed | Type::Share | Type::Angle, Some(value)) = (&parameter.ty, with.get_mut(&parameter.name))
+            && value.is_string()
+            && let Some(number) = crate::types::read_number(&parameter.ty, value)
+        {
+            *value = number.into();
+        }
+    }
+    with
+}
+
 /// A call of code in the file, where it is and whose it is.
 struct Named<'m> {
     call: &'m CodeCall,
+    used: CodeUse,
     /// Its pointer, up to and including `code`.
     pointer: String,
     name: Option<String>,
@@ -86,13 +153,13 @@ impl Model {
             let owner = format!("/instances/{index}");
             push_calls(&mut calls, &instance.attributes, &owner, &instance.name);
             if let Some(hook) = &instance.attributes.on_change {
-                let observes = self.chain(&instance.class).map(|(_, built_in)| Observes::Object { built_in });
+                let observes = self.resolve(index).map(|resolved| Observes::of(&resolved));
                 push_rows(&mut calls, &owner, &instance.name, hook, observes.as_ref());
             }
         }
         for (key, _, call) in self.hooks.each() {
             if let Some(call) = call {
-                calls.push(Named { call, pointer: format!("/hooks/{key}/code"), name: None, observes: None });
+                calls.push(Named { call, used: CodeUse::Lifecycle, pointer: format!("/hooks/{key}/code"), name: None, observes: None });
             }
         }
         calls
@@ -177,6 +244,7 @@ impl Model {
         let mut problems = Vec::new();
         for named in self.code_calls() {
             let module = named.call.function.split_once('.').and_then(|(module, function)| Some((library.module(module)?, function)));
+            let found_before = problems.len();
             let at_function = |message: String| Problem { pointer: format!("{}/function", named.pointer), name: named.name.clone(), message };
             match (&named.observes, module) {
                 // A module built before observers' rows would misread an observer's call (ADR 0038).
@@ -205,7 +273,13 @@ impl Model {
                 }
                 _ => {}
             }
-            if let Err(found) = library.bind(&named.call.function, &named.call.with, &|name| ids.get(name).copied()) {
+            // What a function takes is said first: with that wrong, it is the wrong function anyway.
+            if problems.len() == found_before
+                && let Some(message) = module.and_then(|(module, function)| named.used.gives_problem(&named.call.function, module.function(function)?))
+            {
+                problems.push(at_function(message));
+            }
+            if let Err(found) = bind_call(library, named.call, &ids) {
                 for problem in found {
                     let pointer = match &problem.parameter {
                         Some(parameter) if named.call.with.contains_key(parameter) => format!("{}/with/{}", named.pointer, escape(parameter)),
@@ -247,7 +321,7 @@ impl Model {
         let mut bind = |call: &CodeCall| -> u32 {
             let key = format!("{}{}", call.function, serde_json::Value::Object(call.with.clone()));
             *functions.entry(key).or_insert_with(|| {
-                bindings.push(library.bind(&call.function, &call.with, &|name| ids.get(name).copied()).expect("checked above"));
+                bindings.push(bind_call(&library, call, &ids).expect("checked above"));
                 bindings.len() as u32 - 1
             })
         };
@@ -267,8 +341,9 @@ impl Model {
                 hooks.distribution = Some(bind(&code.code));
                 hooks.distribution_on_entry = code.asked_on_entry;
             }
+            hooks.process_time = attributes.process_time_code.as_ref().map(&mut bind);
             if let Some(on_change) = &attributes.on_change {
-                let observer = self.engine_observer(on_change, &Observes::Object { built_in: resolved.built_in }, &mut bind);
+                let observer = self.engine_observer(on_change, &Observes::of(&resolved), &mut bind);
                 hooks.on_change = Some(description.add_observer(observer));
             }
             if hooks != ObjectHooks::default() {
@@ -294,9 +369,7 @@ impl Model {
                 description.set_lifecycle_hook(moment, Some(function));
             }
         }
-        let table = self.mu_attribute_table();
-        description.set_texts(table.texts);
-        let options = Options { mu_classes, attributes: table.names, ..options };
+        let options = Options { mu_classes, attributes: self.attribute_table().names, ..options };
         let code = Code::new(library, bindings, &description, options).map_err(|message| vec![Problem { pointer: String::new(), name: None, message }])?;
         description.set_hooks(Box::new(code));
         Ok(description)
@@ -313,22 +386,32 @@ impl Model {
     }
 }
 
+/// A call's function with its values.
+fn bind_call(library: &Library, call: &CodeCall, ids: &HashMap<&str, u32>) -> Result<Binding, Vec<BindProblem>> {
+    library.bind(&call.function, &values_as_read(library, &call.function, &call.with), &|name| ids.get(name).copied())
+}
+
 /// The calls of code an owner's own hooks make, its observer aside.
 fn push_calls<'m>(calls: &mut Vec<Named<'m>>, attributes: &'m crate::Attributes, owner: &str, name: &str) {
-    for (key, hook) in [("on_entry", &attributes.on_entry), ("on_exit", &attributes.on_exit)] {
-        if let Some(hook) = hook {
-            calls.push(Named { call: &hook.code, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()), observes: None });
-        }
+    let mut push = |call: &'m CodeCall, used: CodeUse, key: &str| calls.push(Named { call, used, pointer: format!("{owner}/attributes/{key}/code"), name: Some(name.to_string()), observes: None });
+    if let Some(hook) = &attributes.on_entry {
+        push(&hook.code, CodeUse::OnEntry, "on_entry");
+    }
+    if let Some(hook) = &attributes.on_exit {
+        push(&hook.code, CodeUse::OnExit, "on_exit");
     }
     if let Some(DistributionStrategy::Code(code)) = &attributes.distribution {
-        calls.push(Named { call: &code.code, pointer: format!("{owner}/attributes/distribution/code"), name: Some(name.to_string()), observes: None });
+        push(&code.code, CodeUse::Distribution, "distribution");
+    }
+    if let Some(code) = &attributes.process_time_code {
+        push(code, CodeUse::ProcessTime, "process_time");
     }
 }
 
 /// The calls an owner's observer's rows make, on what it observes when its chain is sound.
-fn push_rows<'m>(calls: &mut Vec<Named<'m>>, owner: &str, name: &str, hook: &'m crate::ChangeHook, observes: Option<&Observes<'_>>) {
+fn push_rows<'m>(calls: &mut Vec<Named<'m>>, owner: &str, name: &str, hook: &'m crate::ChangeHook, observes: Option<&Observes>) {
     let Some(observes) = observes else { return };
     for (pointer, call, change) in Model::observer_calls(owner, hook, observes) {
-        calls.push(Named { call, pointer, name: Some(name.to_string()), observes: Some(change) });
+        calls.push(Named { call, used: CodeUse::OnChange, pointer, name: Some(name.to_string()), observes: Some(change) });
     }
 }

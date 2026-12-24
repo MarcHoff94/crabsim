@@ -85,7 +85,7 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
         "places" | "load_place" | "unload_place" | "index_time" => Group::Places,
         "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "mu_class" | "mu_values" | "dwelling_time"
         | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time"
-        | "mu_attributes" => Group::Work,
+        | "own_attributes" => Group::Work,
         "distribution" | "detour" | "exits" | "work_plan" => Group::Routing,
         "failures" => Group::Failures,
         "path" | "width" | "length" | "dimensions" | "min_radius" | "max_incline" | "booking_point" => Group::Size,
@@ -157,7 +157,7 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
         // An observer by its function and what it watches (ADR 0038).
         "on_change" => Some(crate::observer::summary(value)),
         "mu_values" => Some(crate::attributes::mu_values_summary(value)),
-        "mu_attributes" => value.as_object().map(|declared| {
+        "own_attributes" => value.as_object().map(|declared| {
             let words = |(name, declared): (&String, &Value)| match declared.get("default") {
                 Some(default) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::attributes::summary(default)),
                 None => format!("{name} {}", declared["type"].as_str().unwrap_or("?")),

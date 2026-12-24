@@ -134,7 +134,7 @@ fn every_attribute_given_a_value_of_a_wrong_type_is_refused_by_every_operation_a
 }
 
 const LINE: &str = r#"{"format_version":5,"enums":{"Colour":["red","blue"]},"classes":[
-  {"name":"Part","parent":"MU","attributes":{"mu_attributes":{"colour":{"type":"Colour"},"order":{"type":"Int"}}}}],"instances":[
+  {"name":"Part","parent":"MU","attributes":{"own_attributes":{"colour":{"type":"Colour"},"order":{"type":"Int"}}}}],"instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10","mu_class":"Part","mu_values":{"colour":"blue"}}},
   {"name":"Work","class":"Station","position":{"x":3,"y":0},"attributes":{"process_time":{"rules":["when mu.colour = blue then 30s","otherwise default"],"default":"20s"}}},
   {"name":"Out","class":"Drain","position":{"x":6,"y":0}}],"connections":[
@@ -190,9 +190,9 @@ fn a_value_of_an_mu_attribute_has_the_type_its_class_declares() {
     }
     // Another type leaves the values given of the old one wrong, unless the same call sets them.
     let declared = json!({ "colour": { "type": "Int" }, "order": { "type": "Int" } });
-    let refused = setup.err("set_class_values", json!({ "path": "line.json", "values": [{ "name": "Part", "attribute": "mu_attributes", "value": declared }] }));
+    let refused = setup.err("set_class_values", json!({ "path": "line.json", "values": [{ "name": "Part", "attribute": "own_attributes", "value": declared }] }));
     assert_eq!(refused["problems"][0]["pointer"], "/instances/0/attributes/mu_values/colour", "{refused}");
-    setup.ok("run_commands", json!({ "path": "line.json", "commands": format!("set Part.mu_attributes {declared}; set In.mu_values {{\"colour\": 3}}") }));
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": format!("set Part.own_attributes {declared}; set In.mu_values {{\"colour\": 3}}") }));
     assert_eq!(saved(&setup)["instances"][0]["attributes"]["mu_values"]["colour"], 3);
 }
 
@@ -263,7 +263,7 @@ fn enums_are_defined_given_other_words_renamed_and_removed() {
     assert_eq!(output["valid"], true, "{output}");
     let now = saved(&setup);
     assert_eq!(now["enums"], json!({ "Paint": ["red", "navy", "black"] }));
-    assert_eq!(now["classes"][0]["attributes"]["mu_attributes"]["colour"]["type"], "Paint");
+    assert_eq!(now["classes"][0]["attributes"]["own_attributes"]["colour"]["type"], "Paint");
     assert_eq!(now["instances"][0]["attributes"]["mu_values"]["colour"], "navy");
     assert_eq!(now["instances"][1]["attributes"]["process_time"]["rules"][0], "when mu.colour = navy then 30s");
     assert_eq!(now["expectations"][0]["text"], "Work.entering_mu.colour = navy");
@@ -293,7 +293,7 @@ fn an_agent_reads_an_attributes_type_its_ways_and_its_words() {
     let attribute = |got: &Value, name: &str| got["attributes"].as_array().unwrap().iter().find(|found| found["attribute"] == name).unwrap_or_else(|| panic!("no {name}: {got}")).clone();
     let work = of(json!({ "instance": "Work" }), true);
     let time = attribute(&work, "process_time");
-    assert_eq!((&time["type"], &time["given_by"]), (&json!("Time"), &json!(["lines"])));
+    assert_eq!((&time["type"], &time["given_by"]), (&json!("Time"), &json!(["lines", "function"])));
     assert_eq!(attribute(&work, "start")["words"], json!(["individual", "batch"]));
     assert_eq!(attribute(&work, "detour")["type"], "Object");
     assert!(attribute(&work, "failures")["type"].as_str().unwrap().starts_with("List<{name: String, stream: Int, time_basis: TimeBasis, availability: Share"));
@@ -309,7 +309,7 @@ fn an_agent_reads_an_attributes_type_its_ways_and_its_words() {
 fn a_library_s_draft_defines_enums_and_takes_no_value_of_a_wrong_type() {
     let (folder, home) = (TempFolder::new("wrong-types-library"), TempFolder::new("wrong-types-library-home"));
     let robots = json!({ "format_version": 2, "name": "robots", "version": 1, "enums": { "Colour": ["red", "blue"] }, "classes": [
-        { "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": "Colour" } } } },
+        { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "colour": { "type": "Colour" } } } },
         { "name": "Cell", "parent": "Station" }
     ] });
     home.write("libraries/robots/v1/library.json", &robots.to_string());

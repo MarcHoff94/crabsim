@@ -62,7 +62,8 @@ fn the_schema_has_every_attribute_and_no_others() {
     let schema = schema();
     let mut in_schema: Vec<&str> =
         schema["$defs"]["AttributesFile"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-    let mut known: Vec<&str> = Attribute::ALL.iter().map(|attribute| attribute.name()).collect();
+    // What files before ADR 0044 call `own_attributes` is still read.
+    let mut known: Vec<&str> = Attribute::ALL.iter().map(|attribute| attribute.name()).chain(["mu_attributes"]).collect();
     in_schema.sort();
     known.sort();
     assert_eq!(in_schema, known);
@@ -73,7 +74,7 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
     let base = || valid_files().remove(1);
     let mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
         ("an unknown field", Box::new(|file| file["seed"] = json!(3))),
-        ("an unknown attribute", Box::new(|file| file["classes"][0]["attributes"]["proces_time"] = json!("10"))),
+        ("an unknown attribute", Box::new(|file| file["classes"][0]["attributes"]["proces_time"] = json!({ "rules": [], "default": "10" }))),
         ("a null instead of leaving a field out", Box::new(|file| file["description"] = Value::Null)),
         ("another format version", Box::new(|file| file["format_version"] = json!(1))),
         ("successors on an instance", Box::new(|file| file["instances"][5]["successors"] = json!(["Out"]))),
@@ -158,7 +159,7 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a share as text without its sign", Box::new(|file| file["instances"][1]["attributes"]["failures"][0]["availability"] = json!("0.97"))),
         ("an availability of 100%", Box::new(|file| file["instances"][1]["attributes"]["failures"][0]["availability"] = json!("100%"))),
         ("a booking point beyond the rear in percent", Box::new(|file| file["classes"][0]["attributes"]["booking_point"] = json!("101%"))),
-        ("a type that is no name", Box::new(|file| file["classes"][0]["attributes"]["mu_attributes"]["layers"]["type"] = json!("a number"))),
+        ("a type that is no name", Box::new(|file| file["classes"][0]["attributes"]["own_attributes"]["layers"]["type"] = json!("a number"))),
     ];
     for (what, change) in typed_mistakes {
         let mut file = typed();

@@ -1,12 +1,12 @@
 //! Attributes that are a list of entries, each a few fields: an Assembly station's `parts`, a
-//! Disassembly station's `unload`, an MU class's `mu_attributes` and an Indexing table's `places`.
+//! Disassembly station's `unload`, an class's `own_attributes` and an Indexing table's `places`.
 //! An entry's fields are named as in the model file, each fitting its type. Plain Rust with no
 //! egui types, so it is tested without a window.
 
 use crate::attributes::Names;
 use crate::pick::{Entries, Entry};
 use crate::value_types::Part;
-use crabsim_model::types::MU_ATTRIBUTE_TYPES;
+use crabsim_model::types::OWN_ATTRIBUTE_TYPES;
 use crabsim_model::{Type, BUILT_IN_MU_CLASS};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ impl MuField {
     }
 }
 
-/// A field of an MU attribute's type, an enum with its words.
+/// A field of the type of an attribute of one's own, an enum with its words.
 fn of_type(label: impl Into<String>, kind: &Type, words: &[String], value: Option<&Value>) -> Part {
     let part = Part::new(label, kind.clone(), value);
     if words.is_empty() { part } else { part.offering(&Arc::new(words.iter().map(|word| Entry::from(word.as_str())).collect())) }
@@ -48,7 +48,7 @@ impl Of {
         Some(match name {
             "parts" => Of::Parts,
             "unload" => Of::Unload,
-            "mu_attributes" => Of::MuAttributes,
+            "own_attributes" => Of::MuAttributes,
             "places" => Of::Places,
             _ => return None,
         })
@@ -137,7 +137,7 @@ impl EntryRows {
     }
 
     fn declared(&self, name: &str, declared: &Value) -> Vec<Part> {
-        let types = MU_ATTRIBUTE_TYPES.into_iter().map(Entry::from).chain(self.enums.iter().map(|(name, words)| Entry::new(name.clone(), words.join(", "))));
+        let types = OWN_ATTRIBUTE_TYPES.into_iter().map(Entry::from).chain(self.enums.iter().map(|(name, words)| Entry::new(name.clone(), words.join(", "))));
         // A menu, as a type is one of a few.
         let mut kind = Part::new("type", Type::Enum("type".into()), declared.get("type")).offering(&Arc::new(types.collect()));
         if kind.is_empty() {

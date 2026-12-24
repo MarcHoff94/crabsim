@@ -2993,7 +2993,7 @@ pub struct GetAttributesOutput {
     pub chain: Vec<String>,
     /// Every attribute its built-in class has, in a fixed order.
     pub attributes: Vec<AttributeValue>,
-    /// For an MU class, the words of each enum its `mu_attributes` have as their type.
+    /// The words of each enum its attributes of its own have as their type.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub enums: std::collections::BTreeMap<String, Vec<String>>,
     /// An instance's stream, which with a run's seed gives its random numbers.
@@ -3240,10 +3240,8 @@ impl Operation for GetAttributes {
             chain,
             attributes,
             enums: resolved
-                .attributes
-                .mu_attributes
+                .own
                 .iter()
-                .flatten()
                 .filter_map(|attribute| match &attribute.kind {
                     crabsim_model::Type::Enum(name) => Some((name.clone(), model.enum_words(name)?)),
                     _ => None,

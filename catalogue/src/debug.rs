@@ -781,7 +781,7 @@ impl Shared {
             "process_time" => crabsim::Observed::ProcessTime,
             _ => match State::from_name(name) {
                 Some(found) => crabsim::Observed::Is(state(found)),
-                None => crabsim::Observed::Attribute(model.mu_attribute_table().id(name).ok_or_else(|| OperationError::invalid_input(format!("`{name}` is no attribute an observer's row observes")))?),
+                None => crabsim::Observed::Attribute(model.attribute_table().id(name).ok_or_else(|| OperationError::invalid_input(format!("`{name}` is no attribute an observer's row observes")))?),
             },
         })
     }
@@ -1061,7 +1061,7 @@ impl Runner {
         let code = code_of(&mut copy)?;
         let binding = code
             .library()
-            .bind(&function, &with, &|name| model.instances.iter().position(|instance| instance.name == name).map(|id| id as u32))
+            .bind(&function, &crabsim_model::values_as_read(code.library(), &function, &with), &|name| model.instances.iter().position(|instance| instance.name == name).map(|id| id as u32))
             .map_err(|problems| {
                 OperationError::invalid_input(
                     problems

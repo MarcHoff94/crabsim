@@ -247,7 +247,7 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a module's name in capitals", Box::new(|file| file["code"] = json!(["Robots"]))),
         ("a move without its end", Box::new(|file| { file["moves"][0].as_object_mut().unwrap().remove("to"); })),
         ("a move with a field it doesn't have", Box::new(|file| file["moves"][0]["at"] = json!("1"))),
-        ("an unknown attribute", Box::new(|file| file["classes"][1]["attributes"]["proces_time"] = json!("10"))),
+        ("an unknown attribute", Box::new(|file| file["classes"][1]["attributes"]["proces_time"] = json!({ "default": "10" }))),
     ];
     for (what, change) in mistakes {
         let mut file = robots();

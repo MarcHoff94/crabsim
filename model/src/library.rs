@@ -64,11 +64,17 @@ pub struct Move {
 /// Reads a library file and returns the library, or every problem in it at once, each with a JSON
 /// Pointer into the file. Never panics.
 pub fn load_library(text: &str) -> Result<Library, Vec<Problem>> {
-    let (library, mut problems, broken) = crate::read::read_library(text);
+    let (mut library, mut problems, broken) = crate::read::read_library(text);
+    let mut model = library.as_model();
+    model.write_own_values_by_type();
+    library.classes = model.classes;
     // A library never refines a built-in, so the reader's word on a refinement with a parent is
     // said the library's way below.
     problems.retain(|problem| !library.classes.iter().any(|class| problem.message == crate::read::refinement_with_parent(&class.name)));
     problems.extend(library.problems(&broken));
+    for problem in &mut problems {
+        problem.pointer = crate::in_older_file(&problem.pointer, &broken.older_names);
+    }
     problems.sort_by_key(|problem| crate::order(&problem.pointer));
     if problems.is_empty() { Ok(library) } else { Err(problems) }
 }
@@ -138,25 +144,33 @@ impl Library {
                 );
             }
         }
-        // The enums its MU attributes are of are its own or named with a library it builds on in
-        // front, whose words a model using both checks.
+        // The types its classes' own attributes are of are its own, or named with a library it builds
+        // on in front, whose words and classes a model using both checks.
         let model = self.as_model();
         for (index, class) in self.classes.iter().enumerate() {
-            for attribute in class.attributes.mu_attributes.iter().flatten() {
-                let pointer = format!("/classes/{index}/attributes/mu_attributes/{}", crate::escape(&attribute.name));
-                let library = match &attribute.kind {
-                    crate::Type::Enum(name) => name.split_once(crate::PATH_SEPARATOR),
+            let built_in = model.chain(&class.name).map(|(_, built_in)| built_in);
+            for attribute in class.attributes.own_attributes.iter().flatten() {
+                let pointer = format!("/classes/{index}/attributes/own_attributes/{}", crate::escape(&attribute.name));
+                if let Some(message) = crate::carrying::name_problem(&attribute.name, built_in) {
+                    problem(pointer, Some(&class.name), message);
+                    continue;
+                }
+                let named = match &attribute.kind {
+                    crate::Type::Enum(name) => Some((name, "enum")),
+                    // A folder of its own may be in front of its own class.
+                    crate::Type::Object(Some(name)) if model.class(name).is_none() => Some((name, "class")),
                     _ => None,
                 };
-                if let Some((library, name)) = library {
+                if let Some((library, name, what)) = named.and_then(|(name, what)| name.split_once(crate::PATH_SEPARATOR).map(|(library, name)| (library, name, what))) {
                     if library == self.name {
-                        problem(format!("{pointer}/type"), Some(&class.name), format!("a library names its own enums without its name in front: `{name}`"));
+                        let whose = if what == "enum" { "enums" } else { "classes" };
+                        problem(format!("{pointer}/type"), Some(&class.name), format!("a library names its own {whose} without its name in front: `{name}`"));
                     } else if !self.libraries.iter().any(|(known, _)| known == library) {
-                        problem(format!("{pointer}/type"), Some(&class.name), format!("this library doesn't build on a library `{library}`, whose enum `{name}` this names: add it to `libraries`"));
+                        problem(format!("{pointer}/type"), Some(&class.name), format!("this library doesn't build on a library `{library}`, whose {what} `{name}` this names: add it to `libraries`"));
                     }
-                } else if let Some(message) = model.unknown_enum(&attribute.kind) {
+                } else if let Some(message) = model.unknown_type(&attribute.kind) {
                     problem(format!("{pointer}/type"), Some(&class.name), message);
-                } else if let Some(message) = attribute.default.as_ref().and_then(|value| model.mu_value_problem(value, &attribute.kind)) {
+                } else if let Some(message) = attribute.default.as_ref().and_then(|value| model.unfit_value(value, &attribute.kind)) {
                     problem(format!("{pointer}/default"), Some(&class.name), message);
                 }
             }

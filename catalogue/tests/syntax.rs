@@ -117,7 +117,7 @@ fn every_value_it_gives_as_an_example_of_a_type_is_of_its_attributes_type() {
             assert_eq!(model.wrong_types(attribute, built_in, value), [], "{text} ({means})");
             names.push(name.clone());
             // The next one gives values of what this one declares.
-            if attribute == Attribute::MuAttributes {
+            if attribute == Attribute::OwnAttributes {
                 let file = json!({ "format_version": 5, "enums": { "Colour": ["red", "blue"] }, "classes": [{ "name": "Part", "parent": "MU", "attributes": given }], "instances": [], "connections": [] });
                 model = crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{text}: {problems:?}"));
             }
@@ -135,7 +135,7 @@ fn every_observer_it_gives_as_an_example_is_valid_on_an_object_an_instance_or_an
         // others about a Station's own.
         let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
         if means.starts_with("on an MU class") {
-            model["classes"][0]["attributes"]["mu_attributes"] = json!({ "quality": { "type": "String", "default": "good" } });
+            model["classes"][0]["attributes"]["own_attributes"] = json!({ "quality": { "type": "String", "default": "good" } });
             model["classes"][0]["attributes"]["on_change"] = rows;
             model["instances"][0]["attributes"]["mu_values"] = json!({ "quality": "scrap" });
         } else if means.starts_with("on an instance") {

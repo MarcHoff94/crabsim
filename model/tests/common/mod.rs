@@ -155,20 +155,30 @@ pub fn valid_files() -> Vec<Value> {
             { "from": "Return", "to": "Assembly", "exit": 1, "entrance": 3 }
         ]
     });
-    // Version 5's own forms: enums, shares as percentages and measures with a unit (ADR 0044).
+    // Version 5's own forms: enums, shares as percentages, measures with a unit, attributes of the
+    // user's own on objects and process times by code (ADR 0044).
     let typed = json!({
         "format_version": 5,
         "enums": { "Size": ["small", "big"], "Colour": ["red", "light blue"] },
         "classes": [{ "name": "Tote", "parent": "MU", "attributes": { "length": "60 cm", "width": 0.4, "booking_point": "25%",
-            "mu_attributes": { "size": { "type": "Size" }, "colour": { "type": "Colour", "default": "light blue" }, "layers": { "type": "Int" }, "note": { "type": "String" } } } }],
+            "own_attributes": { "size": { "type": "Size" }, "colour": { "type": "Colour", "default": "light blue" }, "layers": { "type": "Int" }, "note": { "type": "String" }, "weight": { "type": "Float", "default": 2.5 } } } },
+            { "name": "Press", "parent": "Station", "attributes": { "process_time": { "rules": ["when this.tool_wear >= 80% or mu.weight > this.most_weight then 20s"], "default": "4" },
+                "own_attributes": { "tool_wear": { "type": "Share", "default": "5%" }, "most_weight": { "type": "Float", "default": 10 }, "spare": { "type": "Object<Press>" }, "checked": { "type": "Bool" }, "every": { "type": "Time", "default": "0:30" },
+                    "reach": { "type": "Length", "default": "80 cm" }, "feed": { "type": "Speed", "default": "3 m/min" }, "tilt": { "type": "Angle", "default": "90°" }, "feeds": { "type": "Object", "default": "Belt" }, "holds": { "type": "Colour" } } } },
+            { "name": "Big press", "parent": "Press", "attributes": { "own_attributes": { "strokes": { "type": "Int" } }, "most_weight": 20, "every": "1min" } }],
         "instances": [
             { "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Tote", "mu_values": { "length": "600 mm", "booking_point": "0%", "size": "big" } } },
             { "name": "Belt", "class": "Conveyor", "attributes": { "path": [{ "straight": "600 mm" }, { "arc": { "radius": "2 m", "angle": "90°", "rise": "0.1 m" } }], "speed": "30 m/min", "gap": "5 cm", "max_incline": "10 deg",
                 "failures": [{ "name": "Jam", "availability": "97.3%", "repair_time": { "constant": "60" } }] } },
+            { "name": "Press 1", "class": "Press", "attributes": { "process_time": { "code": { "function": "presses.time_for", "with": { "slower": "10%" } }, "default": "4" }, "tool_wear": "12.5%", "spare": "Press 2", "checked": true } },
+            { "name": "Press 2", "class": "Big press", "attributes": { "strokes": 3, "holds": "light blue" } },
             { "name": "Mill", "class": "Station", "attributes": { "process_time": { "rules": ["when mu.colour = light blue then 5s"], "default": "3" }, "dimensions": { "length": "2 m", "width": "80 cm", "height": 1, "rotation_degrees": "90°" } } },
             { "name": "Out", "class": "Drain" }
         ],
-        "connections": [{ "from": "In", "to": "Belt", "exit": 1, "entrance": 1 }, { "from": "Belt", "to": "Mill", "exit": 1, "entrance": 1 }, { "from": "Mill", "to": "Out", "exit": 1, "entrance": 1 }]
+        "connections": [{ "from": "In", "to": "Belt", "exit": 1, "entrance": 1 }, { "from": "Belt", "to": "Mill", "exit": 1, "entrance": 1 }, { "from": "Mill", "to": "Press 1", "exit": 1, "entrance": 1 },
+            { "from": "Press 1", "to": "Press 2", "exit": 1, "entrance": 1 }, { "from": "Press 2", "to": "Out", "exit": 1, "entrance": 1 }],
+        "expectations": [{ "id": "worn", "text": "every Press.tool_wear now <= 80%", "scenarios": ["Normal"] }, { "id": "spare", "text": "Press 1.spare now = Press 2", "scenarios": ["Normal"] }],
+        "scenarios": [{ "name": "Normal" }]
     });
     vec![demo, everything, cross, code, older, folders, joining, typed]
 }

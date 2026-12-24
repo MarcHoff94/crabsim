@@ -52,7 +52,7 @@ pub(crate) const ATTRIBUTES: [&str; 48] = [
     "capacity",
     "start",
     "limit",
-    "mu_attributes",
+    "own_attributes",
     "main",
     "parts",
     "parts_time",
@@ -96,11 +96,13 @@ pub(crate) const ATTRIBUTES: [&str; 48] = [
 ];
 /// A distribution or a process time by rules.
 pub(crate) const RULES: [&str; 2] = ["rules", "default"];
+/// A process time by code.
+pub(crate) const CODE_TIME: [&str; 2] = ["code", "default"];
 pub(crate) const FAILURES: [&str; 6] = ["name", "stream", "time_basis", "availability", "repair_time", "time_between_failures"];
 /// The parameters of every shape of time distribution, each shape having some of them.
 const TIME_PARAMETERS: [&str; 5] = ["min", "max", "mean", "std", "k"];
 pub(crate) const CARRIER: [&str; 3] = ["x", "y", "z"];
-pub(crate) const MU_ATTRIBUTE: [&str; 2] = ["type", "default"];
+pub(crate) const OWN_ATTRIBUTE: [&str; 2] = ["type", "default"];
 /// An Assembly station's main MU, by one of these.
 pub(crate) const CHOOSE: [&str; 2] = ["entrance", "class"];
 pub(crate) const PART: [&str; 5] = ["entrance", "class", "count", "process_time", "match"];
@@ -324,12 +326,16 @@ fn request(value: &mut Value) {
 
 fn attributes(value: &mut Value) {
     within(value, &ATTRIBUTES, |key, value| match key {
-        "process_time" => leaf(value, &RULES),
+        "process_time" => within(value, if value.get("code").is_some() { &CODE_TIME } else { &RULES }, |key, value| {
+            if key == "code" {
+                leaf(value, &CODE_CALL);
+            }
+        }),
         // One profile alone is an object, as older files write it.
         "failures" if value.is_object() => failures(value),
         "failures" => each(value, failures),
         "capacity" => leaf(value, &CARRIER),
-        "mu_attributes" => rows(value, |declared| leaf(declared, &MU_ATTRIBUTE)),
+        "own_attributes" => rows(value, |declared| leaf(declared, &OWN_ATTRIBUTE)),
         "main" => leaf(value, &CHOOSE),
         "parts" => each(value, |part| leaf(part, &PART)),
         "unload" => each(value, |line| {

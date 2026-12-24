@@ -296,6 +296,9 @@ impl Model {
                 }
             }
         }
+        if let Some(code) = &resolved.attributes.process_time_code {
+            return Err(format!("{class}'s process time comes from the code function `{}`, which only a run asks", code.function));
+        }
         for text in resolved.attributes.process_time_rules.iter().flatten() {
             let Ok(line) = TimeLine::parse(text) else { continue };
             let holds = if line.when.is_empty() {

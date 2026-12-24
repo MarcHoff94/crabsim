@@ -286,7 +286,7 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
         },
         aggregate: check.aggregate,
         // What a line about each entering MU reads: its figure, an attribute's name or its load.
-        figure: if check.on_entry() { check.entering_read() } else { check.figure.name().into() },
+        figure: if check.on_entry() { check.read_name() } else { check.figure.name().into() },
         scope: check.scope_text(),
         comparison: check.comparison,
         value: check.value_text().to_string(),

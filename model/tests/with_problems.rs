@@ -32,12 +32,17 @@ fn turned_round(value: &Value, key: &str) -> Value {
         Value::Object(fields) => {
             let turned = fields.iter().map(|(key, value)| (key.clone(), if key == "with" { value.clone() } else { turned_round(value, key) }));
             let mut turned: Vec<(String, Value)> = turned.collect();
-            if key == "mu_values" {
+            if key == "attributes" {
+                // An attribute of the user's own keeps its place among those after crabsim's.
+                let (mut known, own): (Vec<_>, Vec<_>) = turned.into_iter().partition(|(key, _)| key == "mu_attributes" || crabsim_model::Attribute::ALL.iter().any(|attribute| attribute.name() == key));
+                known.reverse();
+                turned = own.into_iter().chain(known).collect();
+            } else if key == "mu_values" {
                 // Only the values every MU has: the MU class's own attributes follow in their order.
                 let (mut known, own): (Vec<_>, Vec<_>) = turned.into_iter().partition(|(key, _)| ["length", "width", "booking_point", "work_plan"].contains(&key.as_str()));
                 known.reverse();
                 turned = own.into_iter().chain(known).collect();
-            } else if !["on_change", "libraries", "uses", "mu_attributes", "versions", "enums"].contains(&key) {
+            } else if !["on_change", "libraries", "uses", "mu_attributes", "own_attributes", "versions", "enums"].contains(&key) {
                 turned.reverse();
             }
             Value::Object(turned.into_iter().collect())

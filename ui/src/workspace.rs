@@ -1183,7 +1183,10 @@ impl Workspace {
     /// Every attribute the instance's built-in class has, with its value and where it comes
     /// from, as `get_attributes` gives them.
     pub fn attributes(&self, instance: &str) -> Result<Vec<AttributeView>, String> {
-        self.attributes_of(json!({ "instance": instance }))
+        let mut values = self.attributes_of(json!({ "instance": instance }))?;
+        // Attributes of one's own are declared on classes alone (ADR 0044).
+        values.retain(|view| view.attribute != crabsim_model::Attribute::OwnAttributes.name());
+        Ok(values)
     }
 
     /// Every attribute a class gives its instances, with its value and where it comes from: the
@@ -1617,7 +1620,7 @@ impl Workspace {
 
     /// The attributes MUs of an MU class have, as fields for their values.
     fn mu_fields(&self, class: &str) -> Vec<MuField> {
-        let field = |attribute: &crabsim_model::MuAttribute| {
+        let field = |attribute: &crabsim_model::OwnAttribute| {
             let words = match &attribute.kind {
                 crabsim_model::Type::Enum(name) => self.model.enum_words(name).unwrap_or_default(),
                 _ => Vec::new(),

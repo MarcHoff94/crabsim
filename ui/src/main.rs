@@ -15531,7 +15531,7 @@ pub(crate) mod tests {
             ("mu_values", json!({ "length": 1.2, "work_plan": [{ "at": "Paint booth 1" }] })),
             ("parts", json!([{ "class": "Frame", "count": "mu.doors", "process_time": "0:20", "match": "colour" }])),
             ("unload", json!([{ "where": { "attribute": "colour", "equals": "red" }, "exit": 1 }])),
-            ("mu_attributes", json!({ "a_rather_long_name": { "type": "String", "default": "a rather long text" } })),
+            ("own_attributes", json!({ "a_rather_long_name": { "type": "String", "default": "a rather long text" } })),
             ("places", json!([{ "process_time": "0:20" }, { "process_time": "0" }])),
             ("failures", json!([{ "name": "Robot", "stream": 0, "availability": "97%", "repair_time": { "normal": { "mean": "0:05:00", "std": "0:01:00" } }, "time_between_failures": { "uniform": { "min": "1h", "max": "2h" } } }])),
             ("exits", json!({ "left": ["Paint booth 1"] })),

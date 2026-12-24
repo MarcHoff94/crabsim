@@ -363,7 +363,7 @@ Anything about a class or instance that a user can set, such as a process time, 
 _Avoid_: Parameter
 
 **Own attribute**:
-An attribute the user declares on a class, with a type and a starting value, such as `Tool wear`. On an MU class it is an MU attribute. Lines, code and tables read it, and code may change it during a run (ADR 0044).
+An attribute the user declares on a class, with a type and a starting value, such as `Tool wear`. On an MU class it is an MU attribute. Written `own_attributes` in a model file. Lines, code and tables read it, and code may change it during a run (ADR 0044).
 _Avoid_: Custom attribute, user-defined attribute, variable
 
 **Class**:

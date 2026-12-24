@@ -5,7 +5,7 @@
 //!
 //! A run knows none of this: types are looked at as a file is read or changed.
 
-use crate::{Attribute, Model, MuValue, Problem, BUILT_IN_MU_CLASS};
+use crate::{Attribute, Model, OwnValue, Problem, BUILT_IN_MU_CLASS};
 use crabsim::Type;
 use serde_json::Value;
 
@@ -78,7 +78,7 @@ pub struct Enum {
     /// Letters, digits and `_`, starting with a letter; for a library's enum in a model, the
     /// library's name in the model in front, `conveyors/Colour`.
     pub name: String,
-    /// Its words, in the order written, the first being what an MU attribute of it has by default.
+    /// Its words, in the order written, the first being what an own attribute of it has by default.
     pub words: Vec<String>,
     /// The library it comes from, by its name in the model, as [`crate::Class::library`].
     pub library: Option<String>,
@@ -219,50 +219,56 @@ impl Model {
         }
     }
 
-    /// The value an MU attribute has unless a Source or code gives another: its `default`, or its
-    /// type's: 0, false, 0 s, no text or an enum's first word.
-    pub fn default_of(&self, attribute: &crate::MuAttribute) -> MuValue {
+    /// The value an attribute of the user's own starts with unless an instance, a Source or code gives
+    /// another: its `default`, or its type's: 0, false, 0 s, no text, no object or an enum's first
+    /// word.
+    pub fn default_of(&self, attribute: &crate::OwnAttribute) -> OwnValue {
         let given = attribute.default.as_ref().and_then(|value| crate::coerce(value, &attribute.kind));
         given.unwrap_or_else(|| match &attribute.kind {
-            Type::Enum(name) => MuValue::Text(self.enum_named(name).and_then(|found| found.words.first().cloned()).unwrap_or_default()),
-            kind => MuValue::default_of(kind),
+            Type::Enum(name) => OwnValue::Text(self.enum_named(name).and_then(|found| found.words.first().cloned()).unwrap_or_default()),
+            kind => OwnValue::default_of(kind),
         })
     }
 
     /// Why `value` isn't a value of type `kind`, `None` when it is: `"green" is not a Colour
     /// (red or blue)`. An enum the model doesn't have, which is a problem of its own, takes any word.
-    pub fn mu_value_problem(&self, value: &MuValue, kind: &Type) -> Option<String> {
-        let written = crate::write::mu_value(value);
+    pub fn own_value_problem(&self, value: &OwnValue, kind: &Type) -> Option<String> {
+        let written = crate::write::own_value(value);
         if let Type::Enum(name) = kind {
             let words = &self.enum_named(name)?.words;
             return match value {
-                MuValue::Text(word) if words.is_empty() || words.contains(word) => None,
-                MuValue::Text(word) => Some(format!("{written} is not {} ({}){}", with_article(kind), listed(words), crate::suggest::did_you_mean(word, words.iter().map(String::as_str)))),
+                OwnValue::Text(word) if words.is_empty() || words.contains(word) => None,
+                OwnValue::Text(word) => Some(format!("{written} is not {} ({}){}", with_article(kind), listed(words), crate::suggest::did_you_mean(word, words.iter().map(String::as_str)))),
                 _ => Some(format!("{written} is not {} ({})", with_article(kind), listed(words))),
             };
         }
         crate::coerce(value, kind).is_none().then(|| not_a(kind, &written))
     }
 
+    /// What to say of a value that isn't one of type `kind`, with an enum's words.
+    pub(crate) fn own_not_a(&self, kind: &Type, value: &Value) -> String {
+        match kind {
+            Type::Enum(name) => match self.enum_named(name) {
+                Some(found) => format!("{value} is not {} ({})", with_article(kind), listed(&found.words)),
+                None => not_a(kind, value),
+            },
+            _ => not_a(kind, value),
+        }
+    }
+
     /// Everything of the wrong type in `value`, given for `attribute` of a class or instance of
     /// the built-in class `built_in`, each below the value. Empty for a value of the right type,
     /// also one that doesn't fit yet: an object that isn't there, a number out of range (ADR 0041).
-    /// Values the model declares the type of, an MU attribute's, are held against that; the
+    /// Values the model declares the type of, an own attribute's, are held against that; the
     /// parameters of code are checked with the code (`Model::code_problems`).
     pub fn wrong_types(&self, attribute: Attribute, built_in: &str, value: &Value) -> Vec<WrongType> {
         let mut wrong = attribute.value_type(built_in).written.wrong(value);
-        let table = self.mu_attribute_table();
+        let table = self.attribute_table();
         let mut own = |pointer: String, kind: Option<&Type>, value: &Value| {
-            let given = match value {
-                Value::Number(number) => number.as_f64().map(MuValue::Number),
-                Value::Bool(answer) => Some(MuValue::Bool(*answer)),
-                Value::String(text) => Some(MuValue::Text(text.clone())),
-                _ => None,
-            };
-            let message = match (kind, given) {
+            let message = match (kind, own_value(value)) {
                 (None, _) => None,
-                (Some(kind), Some(given)) => self.mu_value_problem(&given, kind),
-                (Some(kind), None) => Some(not_a(kind, value)),
+                (Some(kind), Some(given)) => self.own_value_problem(&given, kind),
+                (Some(kind), None) => Some(self.own_not_a(kind, value)),
             };
             wrong.extend(message.map(|message| WrongType { pointer, message }));
         };
@@ -272,9 +278,9 @@ impl Model {
                     own(format!("/{}", crate::escape(name)), table.kind(name), value);
                 }
             }
-            Attribute::MuAttributes => {
+            Attribute::OwnAttributes => {
                 for (name, declared) in value.as_object().into_iter().flatten() {
-                    let kind = declared.get("type").and_then(Value::as_str).and_then(|name| self.mu_attribute_type(name).ok());
+                    let kind = declared.get("type").and_then(Value::as_str).and_then(|name| self.own_attribute_type(name).ok());
                     if let Some(default) = declared.get("default") {
                         own(format!("/{}/default", crate::escape(name)), kind.as_ref(), default);
                     }
@@ -294,33 +300,54 @@ impl Model {
         wrong
     }
 
-    /// The type an MU attribute's `type` names, or why it can't have it.
-    pub fn mu_attribute_type(&self, name: &str) -> Result<Type, String> {
-        let enums: Vec<&str> = self.enums.iter().map(|found| found.name.as_str()).collect();
-        let kind = mu_attribute_type(name, &enums)?;
-        self.unknown_enum(&kind).map_or(Ok(kind), Err)
+    /// What is wrong with the type of `value`, given for the attribute of the user's own `name`, as
+    /// [`Model::wrong_types`] says it for a built-in one: nothing for one no class declares, which is
+    /// a problem of its own, or an object that isn't there yet.
+    pub fn wrong_own_value(&self, name: &str, value: &Value) -> Option<String> {
+        let table = self.attribute_table();
+        let kind = table.kind(name)?;
+        match own_value(value) {
+            Some(given) => self.own_value_problem(&given, kind),
+            None => Some(self.own_not_a(kind, value)),
+        }
     }
 
-    /// Why an MU attribute can't be of this type, when it is an enum the model doesn't have.
-    pub(crate) fn unknown_enum(&self, kind: &Type) -> Option<String> {
+    /// The type an own attribute's `type` names, or why it can't have it.
+    pub fn own_attribute_type(&self, name: &str) -> Result<Type, String> {
+        let enums: Vec<&str> = self.enums.iter().map(|found| found.name.as_str()).collect();
+        let kind = own_attribute_type(name, &enums)?;
+        self.unknown_type(&kind).map_or(Ok(kind), Err)
+    }
+
+    /// Why an own attribute can't be of this type, when it is an enum or names a class of objects
+    /// the model doesn't have.
+    pub(crate) fn unknown_type(&self, kind: &Type) -> Option<String> {
+        if let Type::Object(Some(class)) = kind {
+            let known = || crate::BUILT_IN_OBJECT_CLASSES.into_iter().chain(self.classes.iter().map(|class| class.name.as_str()).filter(|class| !self.is_mu_class(class)));
+            return if self.is_mu_class(class) {
+                Some(format!("`{class}` is an MU class, not a class of objects"))
+            } else {
+                (!known().any(|known| known == class)).then(|| format!("there is no class `{class}`{}", crate::suggest::did_you_mean(class, known())))
+            };
+        }
         let Type::Enum(name) = kind else { return None };
         if self.enum_named(name).is_some() {
             return None;
         }
-        let known: Vec<&str> = MU_ATTRIBUTE_TYPES.into_iter().chain(self.enums.iter().map(|found| found.name.as_str())).collect();
+        let known: Vec<&str> = OWN_ATTRIBUTE_TYPES.into_iter().chain(self.enums.iter().map(|found| found.name.as_str())).collect();
         let guess = crate::suggest::did_you_mean(name, known.iter().copied());
         if !guess.is_empty() {
             return Some(format!("there is no type `{name}`{guess}"));
         }
-        Some(format!("there is no type `{name}`: an MU attribute is an {}, or an enum defined in `enums`, such as \"enums\": {{\"Colour\": [\"red\", \"blue\"]}}", listed(&MU_ATTRIBUTE_TYPES)))
+        Some(format!("there is no type `{name}`: an attribute of your own is an {}, or an enum defined in `enums`, such as \"enums\": {{\"Colour\": [\"red\", \"blue\"]}}", listed(&OWN_ATTRIBUTE_TYPES)))
     }
 
-    /// Gives an enum another name in the model, and every MU attribute of it.
+    /// Gives an enum another name in the model, and every own attribute of it.
     pub(crate) fn rename_enum(&mut self, from: &str, to: &str) {
         for found in self.enums.iter_mut().filter(|found| found.name == from) {
             found.name = to.to_string();
         }
-        for attribute in self.classes.iter_mut().flat_map(|class| class.attributes.mu_attributes.iter_mut().flatten()) {
+        for attribute in self.classes.iter_mut().flat_map(|class| class.attributes.own_attributes.iter_mut().flatten()) {
             if attribute.kind == Type::Enum(from.to_string()) {
                 attribute.kind = Type::Enum(to.to_string());
             }
@@ -328,21 +355,33 @@ impl Model {
     }
 }
 
-/// The types an MU attribute can have besides the user's enums.
-pub const MU_ATTRIBUTE_TYPES: [&str; 5] = ["Int", "Float", "Bool", "Time", "String"];
+/// The types an attribute of the user's own can have besides the user's enums, and `Object<...>` of
+/// one class: every type that is a single value, but for a function or a class.
+pub const OWN_ATTRIBUTE_TYPES: [&str; 10] = ["Int", "Float", "Bool", "Time", "Length", "Speed", "Share", "Angle", "String", "Object"];
 
-/// The type an MU attribute's `type` names, in any case, a name that is no type taken as an enum
+/// The type an own attribute's `type` names, in any case, a name that is no type taken as an enum
 /// of that name, or as the one of `enums` it is in another case: whether the model has it is
 /// checked once its libraries are linked.
-pub(crate) fn mu_attribute_type(name: &str, enums: &[&str]) -> Result<Type, String> {
+pub(crate) fn own_attribute_type(name: &str, enums: &[&str]) -> Result<Type, String> {
     let known = |name: &str| enums.iter().find(|known| **known == name).or_else(|| enums.iter().find(|known| known.eq_ignore_ascii_case(name))).map(|known| known.to_string());
     // An enum's name, with its library's in front when it is one's.
     let is_enum = |name: &str| crate::rules::is_name(name.rsplit(crate::PATH_SEPARATOR).next().unwrap_or(name));
     match Type::read(name, &|name| known(name).or_else(|| is_enum(name).then(|| name.to_string()))) {
-        Some(kind @ (Type::Int | Type::Float | Type::Bool | Type::Time | Type::String)) => Ok(kind),
+        Some(kind @ (Type::Int | Type::Float | Type::Bool | Type::Time | Type::Length | Type::Speed | Type::Share | Type::Angle | Type::String | Type::Object(_))) => Ok(kind),
         Some(Type::Enum(own)) if own_enum_words(&own).is_none() => Ok(Type::Enum(own)),
-        Some(kind) => Err(format!("an MU attribute can't be {} yet: use {} or an enum of your own", with_article(&kind), listed(&MU_ATTRIBUTE_TYPES))),
-        None => Err(format!("`{name}` is not a type: use {} or the name of an enum in `enums`", listed(&MU_ATTRIBUTE_TYPES))),
+        Some(kind) => Err(format!("an attribute of your own can't be {} yet: use {} or an enum of your own", with_article(&kind), listed(&OWN_ATTRIBUTE_TYPES))),
+        None => Err(format!("`{name}` is not a type: use {} or the name of an enum in `enums`", listed(&OWN_ATTRIBUTE_TYPES))),
+    }
+}
+
+/// A value of a file as one an own attribute may have, whatever its type: a number, true or false,
+/// or text. None for a list or a group of fields.
+pub(crate) fn own_value(value: &Value) -> Option<OwnValue> {
+    match value {
+        Value::Number(number) => number.as_f64().map(OwnValue::Number),
+        Value::Bool(answer) => Some(OwnValue::Bool(*answer)),
+        Value::String(text) => Some(OwnValue::Text(text.clone())),
+        _ => None,
     }
 }
 
@@ -507,7 +546,7 @@ impl Attribute {
             WorkPlan => work_plan(),
             Path => path(),
             Failures => list(failures()),
-            MuAttributes => ValueType::Fields(Vec::new(), Some(Box::new(fields([("type", one(Type::String)), ("default", ValueType::Declared("its type"))])))),
+            OwnAttributes => ValueType::Fields(Vec::new(), Some(Box::new(fields([("type", one(Type::String)), ("default", ValueType::Declared("its type"))])))),
             Main => fields([("entrance", one(Type::Int)), ("class", mu_class())]),
             Parts => list(fields([
                 ("entrance", one(Type::Int)),
@@ -539,8 +578,9 @@ impl Attribute {
         };
         match self {
             ProcessTime => {
-                let lines = fields([("rules", list(one(Type::String))), ("default", time())]);
-                AttributeType { gives: time(), ways: &[Way::Lines], written: ValueType::OneOf(vec![time(), lines]) }
+                // By lines or by code, each with the Station's own time.
+                let by_mu = fields([("rules", list(one(Type::String))), ("code", call()), ("default", time())]);
+                AttributeType { gives: time(), ways: &[Way::Lines, Way::Function], written: ValueType::OneOf(vec![time(), by_mu]) }
             }
             Distribution => AttributeType { gives: one(Type::Object(None)), ways: &[Way::Strategy, Way::Lines, Way::Function], written },
             // One profile alone is read as a list of one.

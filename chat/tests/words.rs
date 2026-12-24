@@ -54,3 +54,13 @@ fn a_change_operation_is_worded_as_the_change_history_words_it() {
     let drafted = json!({ "path": "line.json", "file": "connections.json" });
     assert_eq!(words::details("connect", &drafted), ["path: line.json", "file: connections.json"]);
 }
+
+#[test]
+fn a_layouts_change_names_its_drawings_and_what_is_set() {
+    let input = json!({ "path": "layouts/hall 3.json", "remove_drawings": ["old.dxf"], "drawings": [{ "file": "hall.dxf", "from": "hall.dxf", "strength": "40%" }] });
+    assert_eq!(words::line("set_layout", &input, Some(true)), "Changed layouts/hall 3.json: remove the drawing old.dxf; set the drawing hall.dxf from=hall.dxf strength=40%");
+    assert_eq!(words::details("set_layout", &input), ["remove the drawing old.dxf", "set the drawing hall.dxf from=hall.dxf strength=40%"]);
+    assert_eq!(words::line("get_layouts", &json!({}), Some(true)), "Read the layouts");
+    let used = json!({ "path": "line.json", "layout": "hall 3", "position": { "x": 4, "y": 2.5 } });
+    assert_eq!(words::line("use_layout", &used, Some(true)), "Changed line.json: stand in the layout hall 3 at 4 2.5");
+}

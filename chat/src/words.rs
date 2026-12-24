@@ -23,6 +23,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
     }
     match operation {
         "edit_model" | "run_commands" => (format!("Change {path}"), format!("Changed {path}")),
+        "set_layout" => (format!("Change {path}"), format!("Changed {path}")),
         "write_model" => (format!("Write {path}"), format!("Wrote {path}")),
         "copy_model" => (format!("Copy {} to {}", text(input, "from"), text(input, "to")), format!("Copied {} to {}", text(input, "from"), text(input, "to"))),
         "delete_model" => (format!("Delete {path}"), format!("Deleted {path}")),
@@ -54,6 +55,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             same(format!("Read {target}'s values in {path}"))
         }
         "validate_model" => same(format!("Validated {}", input["path"].as_str().unwrap_or("a model"))),
+        "get_layouts" => same(match input["path"].as_str() {
+            Some(path) => format!("Read {path}"),
+            None => "Read the layouts".to_string(),
+        }),
         "list_models" => same("Listed the models".to_string()),
         "model_file_format" => same(match input["topic"].as_str() {
             Some(topic) => format!("Read the model file format on {}", topic.replace('_', " ")),
@@ -149,6 +154,7 @@ fn what(operation: &str, input: &Value) -> Option<String> {
     match operation {
         "edit_model" => Some(changes(input).join("; ")).filter(|changes| !changes.is_empty()),
         "run_commands" => input["commands"].as_str().map(str::to_string),
+        "set_layout" => crabsim_catalogue::word_layout_call(input).map(|changes| changes.join("; ")),
         operation => crabsim_catalogue::word_call(operation, input).map(|changes| changes.join("; ")).filter(|changes| !changes.is_empty()),
     }
 }
@@ -191,6 +197,7 @@ pub fn details(operation: &str, input: &Value) -> Vec<String> {
     match operation {
         "edit_model" => changes(input),
         "run_commands" => input["commands"].as_str().map(|line| vec![line.to_string()]).unwrap_or_default(),
+        "set_layout" => crabsim_catalogue::word_layout_call(input).unwrap_or_else(|| fields(input)),
         operation => crabsim_catalogue::word_call(operation, input).unwrap_or_else(|| fields(input)),
     }
 }

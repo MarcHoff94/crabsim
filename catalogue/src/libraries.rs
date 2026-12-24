@@ -780,7 +780,7 @@ impl Operation for GetLibrary {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseLibraryInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// The library's name.
     pub library: String,

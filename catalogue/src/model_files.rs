@@ -21,6 +21,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     ];
     entries.extend(crate::edit::entries());
     entries.extend(crate::edits::entries());
+    entries.extend(crate::layouts::entries());
     entries.extend(crate::commands::entries());
     entries.extend(crate::macros::entries());
     entries.extend(crate::syntax::entries());
@@ -89,7 +90,14 @@ fn look_through(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Found 
                 return Found { problems: code, ..Found::default() };
             }
             let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect();
-            Found { problems: Vec::new(), warnings: given(model.warnings()), scenario_problems: given(model.scenario_problems()) }
+            // The layout it stands in comes before the objects in a file.
+            let mut warnings = model.layout_warnings(catalogue.folder().root());
+            warnings.extend(model.warnings());
+            Found { problems: Vec::new(), warnings: given(warnings), scenario_problems: given(model.scenario_problems()) }
+        }
+        Err(_) if crate::layouts::is_layout_text(text) => {
+            let (problems, warnings) = crate::layouts::look_through(catalogue, text);
+            Found { problems, warnings, ..Found::default() }
         }
         Err(problems) => Found { problems: problems.iter().map(ModelProblem::from).collect(), ..Found::default() },
     }
@@ -124,10 +132,9 @@ pub struct ValidateModel;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValidateModelInput {
-    /// A model file in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: Option<String>,
-    /// A model file's text, such as a draft not saved yet. model_file_format gives its schema and
-    /// an example.
+    /// A draft's text instead, as model_file_format gives it.
     // `schema_with` hides the `Option` from schemars, so `default` is what keeps `text` optional
     // in the schema.
     #[serde(default)]
@@ -158,7 +165,7 @@ pub struct ValidateModelOutput {
 
 impl Operation for ValidateModel {
     const NAME: &'static str = "validate_model";
-    const DESCRIPTION: &'static str = "Checks a crabsim model, given as a path in the models folder or as the file's text, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, in the same form: what can run but is probably a mistake, such as an instance no Source reaches, one with no route to a Drain, a Buffer with no limit that can get MUs faster than it can pass them on, or an object routing by destination none of whose successors leads to where MUs can be going from it; and for its expectations (ADR 0030), one that crabsim works out can't be met without running it or that contradicts another, worked out in each scenario it counts in (ADR 0043), and a reference figure without a tolerance or a source. Warnings never stop a run. `scenario_problems` are what keeps its scenarios, and those waiting requests propose, from running, such as a changed value naming what isn't there: the model itself can still run.";
+    const DESCRIPTION: &'static str = "Checks a crabsim model, or a layout, and returns every problem in it at once, its hooks' code in `code/` included, each with a JSON Pointer to where it is, the instance or class it's about, and a message. A model with no problems can be run. For one without problems it also gives warnings, which never stop a run: what is probably a mistake, such as an instance no Source reaches or with no route to a Drain, a Buffer with no limit that can get MUs faster than it passes them on, or a layout that isn't there; and of its expectations (ADR 0030), in each scenario they count in (ADR 0043), those that can't be met or contradict another, and a reference figure without a tolerance or a source. `scenario_problems` are what keeps its scenarios, and those waiting requests propose, from running, such as a changed value naming what isn't there: the model itself can still run.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ValidateModelInput;
     type Output = ValidateModelOutput;
@@ -231,7 +238,7 @@ pub struct ListModelsOutput {
 
 impl Operation for ListModels {
     const NAME: &'static str = "list_models";
-    const DESCRIPTION: &'static str = "Lists the model files in the models folder, or in one of its subfolders, including those further down: the .json files with `format_version` at their top level, also those with problems, but not other JSON such as a schema. Paths are relative to the models folder, with / between folders, and are what the other operations take.";
+    const DESCRIPTION: &'static str = "Lists the model files in the models folder, or in one of its subfolders, including those further down: the .json files with `format_version` at their top level, also those with problems. Their paths are what the other operations take.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ListModelsInput;
     type Output = ListModelsOutput;
@@ -262,6 +269,18 @@ impl Operation for ListModels {
 /// paths, sorted.
 pub(crate) fn model_paths(catalogue: &Catalogue, start: std::path::PathBuf) -> Result<Vec<String>, OperationError> {
     let mut models = Vec::new();
+    each_json_file(catalogue, start, |name, text| {
+        if is_model_text(text) {
+            models.push(name);
+        }
+    })?;
+    models.sort();
+    Ok(models)
+}
+
+/// Every `.json` file in `start` and further down where a model file may be, by its path and with
+/// its text, in no order.
+pub(crate) fn each_json_file(catalogue: &Catalogue, start: std::path::PathBuf, mut each: impl FnMut(String, &str)) -> Result<(), OperationError> {
     let mut folders = vec![start];
     while let Some(folder) = folders.pop() {
         let entries = std::fs::read_dir(&folder).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
@@ -274,22 +293,23 @@ pub(crate) fn model_paths(catalogue: &Catalogue, start: std::path::PathBuf) -> R
             // versions' files in `libraries/` never show.
             if kind.is_dir() {
                 folders.push(path);
-            } else if catalogue.folder().model_file(&name).is_ok() && path.is_file() && is_model_file(&path) {
-                models.push(name);
+            } else if catalogue.folder().model_file(&name).is_ok()
+                && path.is_file()
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                each(name, &text);
             }
         }
     }
-    models.sort();
-    Ok(models)
+    Ok(())
 }
 
 /// Whether a `.json` file is meant as a model file: its top level has `format_version`. A file
 /// that isn't JSON any more, such as one part way through being written by hand, counts when it
 /// names `format_version` at all, so it is listed with its problems rather than vanishing. Other
 /// JSON, such as a JSON Schema or settings, isn't listed.
-fn is_model_file(path: &std::path::Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
-    match serde_json::from_str::<serde_json::Value>(&text) {
+fn is_model_text(text: &str) -> bool {
+    match serde_json::from_str::<serde_json::Value>(text) {
         Ok(json) => json.get("format_version").is_some(),
         Err(_) => text.contains("\"format_version\""),
     }
@@ -302,7 +322,7 @@ pub struct ReadModel;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PathInput {
-    /// A model file in the models folder, such as `line.json` or `plant/line.json`.
+    /// Such as `line.json` or `plant/line.json`.
     pub path: String,
 }
 
@@ -326,7 +346,7 @@ pub struct ReadModelOutput {
 
 impl Operation for ReadModel {
     const NAME: &'static str = "read_model";
-    const DESCRIPTION: &'static str = "Reads a model file in the models folder and returns its text exactly as it is, its `file_hash` for the change operations' or write_model's `expected_hash`, its `model_hash`, which runs record, to tell whether a run ran this model, and `changed_outside`: true when the file was written outside crabsim since crabsim last saved it, or crabsim never saved it, so it must be adopted with adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Gives a model file's text exactly as it is, its `file_hash` for the change operations' or write_model's `expected_hash`, its `model_hash`, which runs record, to tell whether a run ran this model, and `changed_outside`: true when it was written outside crabsim since, or crabsim never saved it, so it needs adopt_model before crabsim changes it.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = PathInput;
     type Output = ReadModelOutput;
@@ -364,7 +384,7 @@ pub struct WriteModelInput {
     /// changed since, other than by the user's answers to your requests and changes to your
     /// drafts.
     pub expected_hash: Option<String>,
-    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    /// Every problem, rather than alike ones grouped.
     #[serde(default)]
     pub full: bool,
 }
@@ -396,7 +416,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. A file already at the path is refused unless `overwrite` is true: to change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A valid model is saved in crabsim's canonical form. A model with problems is saved exactly as given, so work in progress isn't lost, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. To change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A model with problems is saved exactly as given, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -416,6 +436,9 @@ impl Operation for WriteModel {
         }
         let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
         let before = std::fs::read_to_string(&file).ok();
+        if crate::layouts::is_layout_text(&given.value) || before.as_deref().is_some_and(crate::layouts::is_layout_text) {
+            return Err(OperationError::invalid_input(format!("`{}` is a layout's, which set_layout makes and changes: write_model saves models", input.path)));
+        }
         let text = match &before {
             Some(before) => keep_agreed(catalogue, &input.path, before, &given.value).unwrap_or_else(|| given.value.clone()),
             None => with_starting_scenarios(&given.value).unwrap_or_else(|| given.value.clone()),
@@ -551,7 +574,7 @@ pub struct CopyModel;
 pub struct CopyModelInput {
     /// The model file to copy.
     pub from: String,
-    /// Where the copy goes. Refused if a file is already there.
+    /// Where the copy goes.
     pub to: String,
 }
 
@@ -582,6 +605,9 @@ impl Operation for CopyModel {
     fn run(catalogue: &Catalogue, input: CopyModelInput) -> Result<CopyModelOutput, OperationError> {
         let (_, text) = read_file(catalogue, &input.from)?;
         let target = catalogue.folder().model_file(&input.to)?;
+        if crate::layouts::is_layout_text(&text) {
+            crate::layouts::before_copy(catalogue, &input.to)?;
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.to)))?;
         }
@@ -632,7 +658,7 @@ pub struct DeleteModelOutput {
 
 impl Operation for DeleteModel {
     const NAME: &'static str = "delete_model";
-    const DESCRIPTION: &'static str = "Deletes a model file in the models folder. Files only, never folders. Results of runs of it stay in the results store. An agent needs its claim on the file first (claim_model), and no file changed outside crabsim is deleted until adopt_model.";
+    const DESCRIPTION: &'static str = "Deletes a model file in the models folder. Results of runs of it stay in the results store. An agent needs its claim on the file first (claim_model), and no file changed outside crabsim is deleted until adopt_model.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -642,6 +668,9 @@ impl Operation for DeleteModel {
         let (file, text) = read_file(catalogue, &input.path)?;
         let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
         crate::agreeing::guard(catalogue, &input.path, Some(&text), None)?;
+        if crate::layouts::is_layout_text(&text) {
+            crate::layouts::before_delete(catalogue, &input.path)?;
+        }
         std::fs::remove_file(&file).map_err(|error| OperationError::run_error(format!("`{}` can't be deleted: {error}", input.path)))?;
         editing.forget();
         crate::history::forget(catalogue, &input.path);

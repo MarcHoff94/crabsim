@@ -1,6 +1,6 @@
 # crabsim's model file format
 
-A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, each taking a list, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value, and `list_figures` the figures.
+A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value, and `list_figures` the figures.
 
 This is the overview of nine topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
 
@@ -12,6 +12,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 {
   "format_version": 5,
   "description": "A line with two branches",
+  "layout": { "name": "hall 3" },
   "enums": { ... },
   "classes": [ ... ],
   "folders": [ ... ],
@@ -26,19 +27,20 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 ```
 
 - `format_version` is required, and is 5. Versions 2 to 4 are read and saved as 5 on their next change; version 1 is refused.
-- `$schema` is optional, for an editor: crabsim keeps it and ignores it.
-- `description` is optional, for the model as a whole.
+- `$schema`, for an editor, is kept and ignored.
+- `description` is the model's, optional.
+- `layout` is where the model stands (`get_layouts`, `use_layout`); no run reads it.
 - `enums` are fixed lists of words, `{"Colour": ["red", "blue"]}`, types for MU attributes (topic `carriers`).
 - `instances` are the placed objects, in Init order. `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
 - `connections` are the edges MUs move along, in any order (topic `objects`).
 - `hooks` are user code around Init and Reset, `libraries` the published code its hooks may call, each with its version (topic `code`). Where two versions of a library meet, an entry says which: `{"version": 4, "kept": [3]}` keeps version 3 too, its classes named `conveyors@3/Pallet` and its module `conveyors@3`; `{"version": 2, "uses": {"conveyors": 4}}` has that library use version 4.
 - `expectations`, `requests` and `scenarios` are what the model must achieve, what was proposed, and the conditions it is checked under (topic `expectations`).
 
-**Names** of instances and classes are each unique, compared exactly, case-sensitive; never empty or with spaces at either end; anything else is allowed, dots included, but `/` and `@`: an instance's name holds neither, and a class's name is its path, with `/` only between folders (topic `classes`). Instances and classes are separate namespaces.
+**Names** of instances and classes are each unique, compared exactly; never empty or with spaces at either end; anything else is allowed, dots included, but `/` and `@`: an instance's name holds neither, and a class's name is its path, with `/` only between folders (topic `classes`). Instances and classes are separate namespaces.
 
 **Types.** Each attribute has one type (topic `classes`), and a value of another type is never saved.
 
-**Times** are strings, read the same wherever a time is entered: a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the window shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. A model file saves a time as the window shows it, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
+**Times** are strings: a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the window shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. A model file saves a time as the window shows it, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
 
 **Saving** writes one canonical form: crabsim's own order, defaults left out, connections by the instance they leave and then by exit. A model with problems is refused with every problem at once, each with a JSON Pointer into the file, such as `/instances/3/attributes/process_time`, the instance or class it is about, and a message.
 

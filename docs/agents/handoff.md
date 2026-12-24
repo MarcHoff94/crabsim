@@ -520,6 +520,17 @@ Done on 2026-12-23, on S4: the last step of the spec.
 - **What changed:** the seat line's model is in format version 4 with its two scenarios, as crabsim converts it, but without the link to a `seat_marriage` library that crabsim adds on its first change, so the task still opens with its code in `code/`. The answer files of tasks 2, 3, 5 and 6 say what is right, what misleads and the shortest way on scenarios, and name the bugs of the earlier rounds as fixed. Tasks 5 and 6 and the failure profile of task 3 were done again in the window by hand. No user test was run.
 - **Found on the way,** and fixed the same day at the owner's yes: Add an expectation beside Next put the expectation into the first scenario, "Without breakdowns", where a target meant with breakdowns is met, and now asks in which scenario (`which_scenario` in `must_do.rs`); and a check's results named the likely bottleneck without a doubt, so they and the Results tab now list the objects next in line with their shares, from `find_bottleneck`'s ranking.
 
+### Layouts for agents and the window (spec issue 416, PR L2)
+
+Built on 2026-12-24 on L1's files, for ADR 0046. What each operation does is in `docs/design/layout-file.md`, "Operations".
+- **Three operations, not ten:** `get_layouts`, `set_layout` and `use_layout`. Claims, history, undo, copying, deleting, adopting and validating take a layout's path as they take a model's, so the tool list grew by 3 tools rather than by a second set. `list_models` doesn't list layouts, and an operation on models refuses one, naming `set_layout`.
+- **`catalogue/src/layouts.rs`** holds the layouts' own; `Change::UseLayout` in `edit.rs` is a change like the others. A DXF given with `from` is copied beside its place before the edit state is held, so a large one makes nobody wait, and renamed into place once the whole call is known to apply.
+- **Checks stay current** when a model stands in another layout: `Checked::of` leaves `layout` out, as a run never reads it.
+- **Warnings:** `validate_model` adds `Model::layout_warnings`, so whoever remembers its answer, as the window does, has to ask again when the layout's file changes too, not only the model's (L3).
+- **Budget:** the list stays within 87,050 bytes. The three tools cost 3,600, paid for by trimming words said twice across some 20 operations (`validate_model`, `adopt_model`, `query_model`, `get_decisions`, `export_model` most).
+- **Left out:** renaming a layout, changing the order of drawings, deleting a DXF; and refusing an agent's change to a layout an agreed layout rule uses, which comes with those rules (L9).
+- **Tests:** `catalogue/tests/layouts.rs`, `chat/tests/words.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, the frontend's.

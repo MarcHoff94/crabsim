@@ -67,9 +67,25 @@ struct State {
     said: Option<(String, f64)>,
 }
 
+/// What came of drawing a field that opens a list.
+#[derive(Debug, Default, PartialEq)]
+pub struct Picked {
+    /// The value picked, once, where it is another than it held.
+    pub value: Option<String>,
+    /// An entry was taken by Enter or a click, the one it held too, and the field let go of the
+    /// keyboard, which no other has now. Tab gives it to the next field by itself.
+    pub done: bool,
+}
+
 /// Draws the field, and its list while it is open. `entries` is asked for only when the list
 /// opens. Returns the value picked, once.
 pub fn pick_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, field: &PickField<'_>, entries: impl FnOnce() -> Entries) -> Option<String> {
+    pick_in_a_row(ui, salt, field, entries).value
+}
+
+/// As `pick_field`, for one of several fields filled one after the other: says when the next is to
+/// take the keyboard, without which what is typed next goes to the canvas as commands.
+pub fn pick_in_a_row(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, field: &PickField<'_>, entries: impl FnOnce() -> Entries) -> Picked {
     let id = ui.make_persistent_id(salt);
     let mut state: State = ui.data_mut(|data| data.remove_temp(id)).unwrap_or_default();
     if let Some(list) = &mut state.open {
@@ -99,7 +115,7 @@ pub fn pick_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debu
     {
         list.narrow(&text);
     }
-    let mut picked = None;
+    let mut picked = Picked::default();
     if let Some(open) = &mut state.open {
         let (clicked, over) = list(ui, id, response.rect, open);
         let picking = &open.picking;
@@ -118,9 +134,18 @@ pub fn pick_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debu
         } else {
             None
         };
-        if let Some(left) = left {
+        // A name that isn't in the list, by Enter: the list says so, and the field keeps the
+        // keyboard to put it right.
+        let unknown_entered = matches!(left, Some(Left::Unknown(_))) && how_left(ui) == Leaving::Enter;
+        if unknown_entered {
+            response.request_focus();
+        }
+        if let Some(left) = left.filter(|_| !unknown_entered) {
             match left {
-                Left::Takes(place) => picked = picking.entry(place).map(|entry| entry.value.clone()).filter(|value| value != field.value),
+                Left::Takes(place) => {
+                    picked.value = picking.entry(place).map(|entry| entry.value.clone()).filter(|value| value != field.value);
+                    picked.done = clicked.is_some() || how_left(ui) == Leaving::Enter;
+                }
                 Left::Keeps => {}
                 Left::Unknown(typed) => state.said = Some((typed, ui.input(|input| input.time) + SAID_FOR)),
             }

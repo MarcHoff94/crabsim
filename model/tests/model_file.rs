@@ -81,6 +81,13 @@ fn the_demo_file_builds_the_same_run_as_the_demo_model() {
 }
 
 #[test]
+fn a_model_in_a_layout_builds_the_same_run_as_one_in_none() {
+    let mut model = load(&demo_file()).unwrap();
+    model.layout = Some(crabsim_model::LayoutUse { rotation_degrees: 45.0, ..crabsim_model::LayoutUse::new("hall 3") });
+    assert_eq!(run_for(&built(&model.save()), 7, secs(86_400)), run_for(&built(&demo_file()), 7, secs(86_400)));
+}
+
+#[test]
 fn the_demo_file_has_the_demo_models_names_positions_and_connections() {
     let from_file = built(&demo_file());
     let from_code = demo::model();

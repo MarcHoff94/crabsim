@@ -51,6 +51,9 @@ pub struct ModelFile {
     pub format_version: u64,
     /// What the model is, as a whole.
     pub description: Option<String>,
+    /// The layout the model stands in, a file of its own in `layouts/` (ADR 0046): it changes no
+    /// result.
+    pub layout: Option<LayoutUseFile>,
     /// The user's own enums (ADR 0044), each with its words: `{"Colour": ["red", "blue"]}`. Its
     /// name is then a type, as an MU attribute's `type`. A library's enum is named
     /// `conveyors/Colour`.
@@ -440,6 +443,95 @@ pub struct LibraryChoices {
 #[derive(JsonSchema)]
 #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]{0,63}$"))]
 pub struct LibraryName(pub String);
+
+/// The layout a model stands in, and where the layout lies in the model.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutUseFile {
+    /// The layout's name: its file is `layouts/<name>.json` in the models folder.
+    #[schemars(extend("pattern" = r#"^[^\s/\\:*?"<>|\x00-\x1f]([^/\\:*?"<>|\x00-\x1f]*[^\s./\\:*?"<>|\x00-\x1f])?$"#))]
+    pub name: String,
+    /// Where the layout's zero lies in the model, in metres. The model's zero if left out.
+    pub position: Option<PointFile>,
+    /// How far the layout is turned about its zero, counter-clockwise. 0 if left out.
+    pub rotation_degrees: Option<Degrees>,
+}
+
+/// A point seen from above, in metres.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointFile {
+    pub x: AnyMetres,
+    pub y: AnyMetres,
+}
+
+/// A point of a drawing, in its own coordinates and unit, as the CAD program shows it.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingPointFile {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A crabsim layout file, `layouts/<name>.json` (ADR 0046): where a line has to fit, which models
+/// name in their `layout`. Several models can stand in one, and it changes no result.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "crabsim layout file")]
+pub struct LayoutFile {
+    /// Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.
+    #[serde(rename = "$schema")]
+    pub schema: Option<String>,
+    /// The layout file format's version, 1. It also tells a layout from a model.
+    #[schemars(extend("enum" = [1]))]
+    pub layout_version: u64,
+    /// What the layout is of.
+    pub description: Option<String>,
+    /// The CAD files shown under the models that stand in the layout, the first drawn lowest.
+    pub drawings: Option<Vec<DrawingFile>>,
+}
+
+/// A drawing, a CAD file shown at its real size. crabsim checks nothing against it.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingFile {
+    /// The DXF file's name in `layouts/drawings/`, such as `hall 3.dxf`. A layout shows a file
+    /// once.
+    #[schemars(extend("pattern" = r#"^[^\s/\\:*?"<>|\x00-\x1f][^/\\:*?"<>|\x00-\x1f]*\.[dD][xX][fF]$"#))]
+    pub file: String,
+    /// The unit the drawing's coordinates are in. Left out, it is the one the DXF names, so give
+    /// it only where the DXF names none or a wrong one.
+    #[schemars(extend("enum" = ["mm", "cm", "dm", "m", "km", "in", "ft"]))]
+    pub unit: Option<String>,
+    /// The scale it is drawn at, such as `1:100`, where 1 on the drawing is 100 in the hall. `1:1`
+    /// if left out, as CAD drawings nearly always are.
+    #[schemars(extend("pattern" = r"^\s*(\d+\.?\d*|\.\d+)\s*:\s*(\d+\.?\d*|\.\d+)\s*$"))]
+    pub scale: Option<String>,
+    /// The point of the drawing that lies at `position` and that it turns about, in the drawing's
+    /// own coordinates and unit: for a site plan far from its zero, its lower left corner. Its
+    /// zero if left out.
+    pub base_point: Option<DrawingPointFile>,
+    /// Where the base point lies in the layout, in metres. The layout's zero if left out.
+    pub position: Option<PointFile>,
+    /// How far the drawing is turned about its base point, counter-clockwise. 0 if left out.
+    pub rotation_degrees: Option<Degrees>,
+    /// How strongly it is drawn, from 0% to 100%, such as "40%". 100% if left out.
+    pub strength: Option<StrengthFile>,
+    /// The layers switched off, by their names in the DXF.
+    pub layers_off: Option<Vec<LayerName>>,
+}
+
+/// A share from 0% to 100%, such as "40%". A number, 0.4, is read too.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum StrengthFile {
+    Percent(#[schemars(extend("pattern" = r"^\s*\+?0*(100(\.0*)?|\d{1,2}(\.\d*)?|\.\d+)\s*%\s*$"))] String),
+    Number(#[schemars(range(min = 0, max = 1))] f64),
+}
+
+#[derive(JsonSchema)]
+#[schemars(extend("minLength" = 1))]
+pub struct LayerName(pub String);
 
 /// A crabsim library file, `library.json` (ADR 0040): a named, versioned tree of folders holding
 /// classes, MU classes and code modules, which models use at a pinned version.
@@ -1707,6 +1799,21 @@ pub fn library_schema() -> Value {
 /// it.
 pub fn library_schema_text() -> String {
     let mut text = serde_json::to_string_pretty(&library_schema()).expect("a schema always serialises");
+    text.push('\n');
+    text
+}
+
+/// The JSON Schema of a layout file (ADR 0046).
+pub fn layout_schema() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<LayoutFile>()).expect("a schema always serialises");
+    tidy(&mut schema);
+    schema
+}
+
+/// The layout file's JSON Schema as the committed file `models/layout-file.schema.json` holds it.
+pub fn layout_schema_text() -> String {
+    let mut text = serde_json::to_string_pretty(&layout_schema()).expect("a schema always serialises");
     text.push('\n');
     text
 }

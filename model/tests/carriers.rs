@@ -146,17 +146,17 @@ fn carriers_joining_and_attributes_that_dont_fit_are_problems() {
     let mut file = carrier_loop();
     file["instances"][0]["attributes"]["mu_values"] = json!({ "colour": "green", "order": 2.5 });
     assert_found(&file, "/instances/0/attributes/mu_values/colour", "MU class `Pallet` has no attribute `colour`");
-    assert_found(&file, "/instances/0/attributes/mu_values/order", "is not a value of `order`");
+    assert_found(&file, "/instances/0/attributes/mu_values/order", "2.5 is not an Int");
 
     let mut file = carrier_loop();
     file["instances"][1]["attributes"]["mu_values"] = json!({ "colour": { "from": "sequence" } });
-    assert_found(&file, "/instances/1/attributes/mu_values/colour", "only an int attribute");
+    assert_found(&file, "/instances/1/attributes/mu_values/colour", "only an Int attribute");
 
     let mut file = carrier_loop();
     file["instances"][2]["attributes"]["parts"] = json!([{ "entrance": 4, "count": 3 }, { "class": "Wheel" }, { "class": "Part", "count": "mu.colour", "match": "size" }]);
     assert_found(&file, "/instances/2/attributes/parts/0", "there is no entrance 4: it has 3");
     assert_found(&file, "/instances/2/attributes/parts/1", "`Wheel` is not an MU class");
-    assert_found(&file, "/instances/2/attributes/parts/2/count", "a count reads an int attribute");
+    assert_found(&file, "/instances/2/attributes/parts/2/count", "a count reads an Int attribute");
     assert_found(&file, "/instances/2/attributes/parts/2/match", "no MU class has an attribute `size`");
     assert_found(&file, "/instances/2/attributes/parts", "its parts are 4 MUs, and the main MU's class `Pallet` carries 2");
 
@@ -168,7 +168,7 @@ fn carriers_joining_and_attributes_that_dont_fit_are_problems() {
 
     let mut file = carrier_loop();
     file["instances"][3]["attributes"]["unload"] = json!([{ "class": "Part", "exit": 1 }, { "where": { "attribute": "checked", "equals": "yes" }, "exit": 2 }, { "class": "Part", "exit": 5 }]);
-    assert_found(&file, "/instances/3/attributes/unload/1", "is not a value of `checked`, which is a bool");
+    assert_found(&file, "/instances/3/attributes/unload/1", "is not a value of `checked`, which is a Bool");
     assert_found(&file, "/instances/3/attributes/unload/2/exit", "there is no exit 5: it has 2");
     assert_found(&file, "/instances/3/attributes/unload", "each of its 2 exits has one");
 
@@ -206,9 +206,9 @@ fn rule_lines_on_attributes_are_checked_by_type() {
         let pointer = format!("/instances/3/attributes/distribution/rules/{line}: ");
         assert!(found.iter().any(|problem| problem.starts_with(&pointer) && problem.contains(part)), "no problem at line {line} saying {part:?} in {found:#?}");
     };
-    at(0, "`mu.colour` is a text, compared with = or !=");
+    at(0, "`mu.colour` is a String, compared with = or !=");
     at(1, "no MU class has an attribute `weight`");
-    at(2, "`lots` is not a value of `mu.baked`, which is a time");
+    at(2, "`lots` is not a value of `mu.baked`, which is a Time");
     at(3, "`Wheel` isn't an MU class");
     at(4, "`class` is read without `mu.`");
     at(5, "no MU ever has `colour` `Blue`");
@@ -334,7 +334,7 @@ fn a_line_about_each_entering_mus_attribute_or_load_is_saved_canonical_and_check
     assert_found(&with("Assembly.entering_mu.weight > 1"), at, "no MU class has an attribute `weight`");
     assert_found(&with("Assembly.entering_mu.clas = Part"), at, "did you mean `class`?");
     assert_found(&with("Assembly.entering_mu.colour = green"), at, "no MU ever has `colour` `green`");
-    assert_found(&with("Assembly.entering_mu.checked > true"), at, "`entering_mu.checked` is a bool, compared with = or !=");
+    assert_found(&with("Assembly.entering_mu.checked > true"), at, "`entering_mu.checked` is a Bool, compared with = or !=");
     assert!(problems(&with("Assembly.entering_mu.mus always <= 3")).iter().any(|problem| problem.contains("not `mus`")));
     assert!(problems(&with("Disassembly.entering_mu.load.Part always = 0")).iter().any(|problem| problem.contains("no scope word, not `always`")));
     // An attribute can't take a figure's name, which `entering_mu.` would read as the figure.

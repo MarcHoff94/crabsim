@@ -266,9 +266,8 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
     for (kind, class) in mu_classes.iter().enumerate().filter(|(_, class)| !class.is_empty()) {
         let Some(resolved) = model.resolve_class(class) else { continue };
         for attribute in resolved.attributes.mu_attributes.iter().flatten() {
-            let Some((id, kind_of)) = table.id(&attribute.name).zip(table.kind(&attribute.name)) else { continue };
-            let default = attribute.default.as_ref().and_then(|value| crate::coerce(value, kind_of)).unwrap_or_else(|| crate::MuValue::default_of(kind_of));
-            description.declare_attribute(kind as MuKindId, id, table.engine_value(&default));
+            let Some(id) = table.id(&attribute.name) else { continue };
+            description.declare_attribute(kind as MuKindId, id, table.engine_value(&model.default_of(attribute)));
         }
         if let Some(carrier) = resolved.attributes.carrier {
             description.set_carrier_places(kind as MuKindId, carrier.x, carrier.y, carrier.z);

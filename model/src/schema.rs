@@ -42,13 +42,20 @@ pub struct ModelFile {
     /// needs the file it names to exist.
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
-    /// The format's version, 3. Version 2, whose expectations each had a `state` and whose
-    /// requests listed them, is still read and saved as version 3 on its next change. Version 1,
-    /// with each instance's `successors` instead of a list of connections, isn't read any more.
-    #[schemars(extend("enum" = [3, 2]))]
+    /// The format's version, 5. Versions 2 to 4 are still read, and saved as version 5 on their
+    /// next change: version 4 wrote shares as numbers and types in lower case, version 3 had stages
+    /// rather than scenarios, and in version 2 expectations each had a `state` and requests listed
+    /// them. Version 1, with each instance's `successors` instead of a list of connections, isn't
+    /// read any more.
+    #[schemars(extend("enum" = [5, 4, 3, 2]))]
     pub format_version: u64,
     /// What the model is, as a whole.
     pub description: Option<String>,
+    /// The user's own enums (ADR 0044), each with its words: `{"Colour": ["red", "blue"]}`. Its
+    /// name is then a type, as an MU attribute's `type`. A library's enum is named
+    /// `conveyors/Colour`.
+    #[schemars(extend("propertyNames" = { "pattern": r"^[A-Za-z][A-Za-z0-9_]*$" }))]
+    pub enums: Option<std::collections::BTreeMap<String, EnumFile>>,
     /// The model's own classes, in any order. Each derives from a built-in class (Source,
     /// Station, Buffer, Drain, Conveyor, or MU for an MU class) or from another class here.
     pub classes: Option<Vec<ClassFile>>,
@@ -83,6 +90,88 @@ pub struct ModelFile {
     /// What the model must achieve, as agreed: checks crabsim judges on its own after a run (ADR
     /// 0030), the user's own and those of accepted requests.
     pub expectations: Option<Vec<ExpectationFile>>,
+}
+
+/// An enum's words, at least one, each once, with no spaces at either end.
+#[derive(JsonSchema)]
+#[schemars(extend("minItems" = 1, "uniqueItems" = true))]
+pub struct EnumFile(pub Vec<EnumWord>);
+
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^[^\s,]([^,]*[^\s,])?$"))]
+pub struct EnumWord(pub String);
+
+/// A length above 0: a number of metres, or text with its unit, m, cm, mm or km, such as
+/// "600 mm". Saved as a number of metres.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum Metres {
+    Number(#[schemars(extend("exclusiveMinimum" = 0))] f64),
+    WithUnit(LengthText),
+}
+
+/// A length, 0 or more, written as any length.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum MetresFromZero {
+    Number(#[schemars(range(min = 0))] f64),
+    WithUnit(LengthText),
+}
+
+/// A distance, which may be below 0, written as any length.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum AnyMetres {
+    Number(f64),
+    WithUnit(#[schemars(extend("pattern" = r"^\s*[-+]?(\d+\.?\d*|\.\d+)\s*(m|cm|mm|km)?\s*$"))] String),
+}
+
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^\s*\+?(\d+\.?\d*|\.\d+)\s*(m|cm|mm|km)?\s*$"))]
+pub struct LengthText(pub String);
+
+/// A speed above 0: a number of metres a second, or text with its unit, m/s, cm/s, mm/s, m/min or
+/// km/h, such as "30 m/min". Saved as a number of metres a second.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum MetresASecond {
+    Number(#[schemars(extend("exclusiveMinimum" = 0))] f64),
+    WithUnit(#[schemars(extend("pattern" = r"^\s*\+?(\d+\.?\d*|\.\d+)\s*(m/s|cm/s|mm/s|m/min|km/h)?\s*$"))] String),
+}
+
+/// An angle: a number of degrees, or text with its unit, ° or deg, such as "90°". Saved as a
+/// number of degrees.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum Degrees {
+    Number(f64),
+    WithUnit(#[schemars(extend("pattern" = r"^\s*[-+]?(\d+\.?\d*|\.\d+)\s*(°|deg)?\s*$"))] String),
+}
+
+/// An angle above 0 and below 90 degrees, written as any angle.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum InclineFile {
+    Number(#[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 90))] f64),
+    WithUnit(#[schemars(extend("pattern" = r"^\s*\+?0*(\d{1,2}(\.\d*)?|\.\d+)\s*(°|deg)?\s*$"))] String),
+}
+
+/// A share of time above 0% and below 100%, such as "95%". A number, 0.95, as versions before 5
+/// wrote it, is read too.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum AvailabilityFile {
+    Percent(#[schemars(extend("pattern" = r"^\s*\+?0*(\d{1,2}(\.\d*)?|\.\d+)\s*%\s*$"))] String),
+    Number(#[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))] f64),
+}
+
+/// A share of an MU's length from 0% to 100%, such as "50%". A number, 0.5, as versions before 5
+/// wrote it, is read too.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum BookingPointFile {
+    Percent(#[schemars(extend("pattern" = r"^\s*\+?0*(100(\.0*)?|\d{1,2}(\.\d*)?|\.\d+)\s*%\s*$"))] String),
+    Number(#[schemars(range(min = 0, max = 1))] f64),
 }
 
 /// A scenario (ADR 0043): the conditions a model is checked under, the model itself staying as it
@@ -361,8 +450,9 @@ pub struct LibraryFile {
     /// Where this schema is, so an editor checks the file as it's typed. crabsim ignores it.
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
-    /// The library file format's version, 1.
-    #[schemars(extend("enum" = [1]))]
+    /// The library file format's version, 2. Version 1, which wrote shares and types as a model
+    /// file of version 4 does, is still read.
+    #[schemars(extend("enum" = [2, 1]))]
     pub format_version: u64,
     /// The library's name, which a model names it by and puts before its classes' paths, such as
     /// `conveyors/Pallet`.
@@ -377,6 +467,9 @@ pub struct LibraryFile {
     /// The libraries it builds on, each with the version it uses, such as `{"conveyors": 3}`. Its
     /// classes derive from theirs by path, `conveyors/Pallet`.
     pub libraries: Option<std::collections::BTreeMap<String, LibraryVersion>>,
+    /// The enums it defines, which a model using it names as its classes, `conveyors/Colour`.
+    #[schemars(extend("propertyNames" = { "pattern": r"^[A-Za-z][A-Za-z0-9_]*$" }))]
+    pub enums: Option<std::collections::BTreeMap<String, EnumFile>>,
     /// Folders it keeps that no class's path names, each a path.
     pub folders: Option<Vec<Path>>,
     /// Its classes and MU classes, in exactly the form of a model file's, each named by its path
@@ -773,10 +866,10 @@ pub struct InstanceFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PositionFile {
-    pub x: f64,
-    pub y: f64,
+    pub x: AnyMetres,
+    pub y: AnyMetres,
     /// Height above the floor, 0 if left out.
-    pub z: Option<f64>,
+    pub z: Option<AnyMetres>,
 }
 
 /// The values a class or instance sets. Each applies to some built-in classes only, and anything
@@ -809,7 +902,7 @@ pub struct AttributesFile {
     /// limit by default.
     pub limit: Option<u64>,
     /// MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a
-    /// default, such as `{"order": {"type": "int"}, "colour": {"type": "text", "default": "red"}}`.
+    /// default, such as `{"order": {"type": "Int"}, "colour": {"type": "String", "default": "red"}}`.
     /// A derived class has its parent's and its own. Left out, its MUs have none.
     pub mu_attributes: Option<std::collections::BTreeMap<String, MuAttributeFile>>,
     /// AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying
@@ -877,18 +970,15 @@ pub struct AttributesFile {
     pub mu_values: Option<MuValuesFile>,
     /// MU class: its footprint's length along the way it travels, in metres. 0.6 by default.
     /// CrossConveyor: its length along its own x axis, from its back to its front, 0.6 by default.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub length: Option<f64>,
+    pub length: Option<Metres>,
     /// MU class: its footprint's width across the way it travels, in metres, 0.4 by default.
     /// Conveyor: how wide it is, in metres, 0.6 by default: an MU wider than this doesn't fit.
     /// CrossConveyor: its width from its right side to its left, 0.6 by default.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub width: Option<f64>,
-    /// MU class: where its booking point is, as a share of its length from its front, 0 at the
-    /// front and 1 at the rear. Where it is decides when it passes from one object to the next.
-    /// 0.5 by default, its centre.
-    #[schemars(range(min = 0, max = 1))]
-    pub booking_point: Option<f64>,
+    pub width: Option<Metres>,
+    /// MU class: where its booking point is, as a share of its length from its front, 0% at the
+    /// front and 100% at the rear. Where it is decides when it passes from one object to the next.
+    /// 50% by default, its centre.
+    pub booking_point: Option<BookingPointFile>,
     /// Conveyor: the line its MUs follow (ADR 0024), as segments from its position, heading along
     /// its rotation, each starting where the one before ends. Lengths are in plan, and the
     /// conveyor's length counts each in 3D, rise included. One straight of 5 m by default.
@@ -896,11 +986,9 @@ pub struct AttributesFile {
     pub path: Option<Vec<SegmentFile>>,
     /// Conveyor, CrossConveyor: how fast it moves its MUs, in metres per second, above 0. 0.5 by
     /// default.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub speed: Option<f64>,
+    pub speed: Option<MetresASecond>,
     /// Conveyor: the least space between two MUs on it, in metres, 0 or more. 0 by default.
-    #[schemars(range(min = 0))]
-    pub gap: Option<f64>,
+    pub gap: Option<MetresFromZero>,
     /// Conveyor: whether MUs behind a stopped one close up and stop while the rest still move,
     /// true by default, or every MU stops as a whole when the first can't leave and they all start
     /// again together.
@@ -910,11 +998,9 @@ pub struct AttributesFile {
     pub direction: Option<DirectionFile>,
     /// Conveyor: the tightest bend its path may have, as a radius in metres. Unset by default:
     /// then only half its width, inside which its inner edge would fold.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub min_radius: Option<f64>,
+    pub min_radius: Option<Metres>,
     /// Conveyor: the steepest its path may climb or fall, in degrees. 30 by default.
-    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 90))]
-    pub max_incline: Option<f64>,
+    pub max_incline: Option<InclineFile>,
     /// MU class: the steps its MUs follow (ADR 0026), each a destination and an optional process
     /// time. An MU entering a Station its next step names is worked on for the step's time, or
     /// the Station's own without one, and moves on to its next step. None by default. Inherited
@@ -986,11 +1072,6 @@ pub enum SegmentFile {
     Helix(HelixSegmentFile),
 }
 
-/// Metres, above 0.
-#[derive(JsonSchema)]
-#[schemars(extend("exclusiveMinimum" = 0))]
-pub struct Metres(pub f64);
-
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StraightSegmentFile {
@@ -1010,7 +1091,7 @@ pub enum StraightFile {
 pub struct RisingStraightFile {
     /// Its length in plan, in metres.
     pub length: Metres,
-    pub rise: Option<f64>,
+    pub rise: Option<AnyMetres>,
 }
 
 #[derive(JsonSchema)]
@@ -1025,8 +1106,8 @@ pub struct ArcFile {
     /// Its radius in plan, in metres, more than half the conveyor's width.
     pub radius: Metres,
     /// How far it turns, in degrees, not 0: positive to the left.
-    pub angle: f64,
-    pub rise: Option<f64>,
+    pub angle: Degrees,
+    pub rise: Option<AnyMetres>,
 }
 
 #[derive(JsonSchema)]
@@ -1044,13 +1125,13 @@ pub struct TransitionFile {
     pub length: Metres,
     /// The radius it eases to in metres, positive to the left, or "straight".
     pub to_radius: ToRadiusFile,
-    pub rise: Option<f64>,
+    pub rise: Option<AnyMetres>,
 }
 
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum ToRadiusFile {
-    Radius(f64),
+    Radius(AnyMetres),
     Straight(StraightWordFile),
 }
 
@@ -1075,7 +1156,7 @@ pub struct HelixFile {
     pub turns: f64,
     /// How far it climbs over its turns, in metres, not 0: negative falling. A flat turn is an
     /// arc.
-    pub rise: f64,
+    pub rise: AnyMetres,
 }
 
 #[derive(JsonSchema)]
@@ -1089,18 +1170,15 @@ pub enum DirectionFile {
 
 /// A Source's own values for the MUs it makes, each changing its MU class's when set. Any other key
 /// is one of the MU class's own attributes (ADR 0036), with a value of its type or
-/// `{"from": "sequence"}` for an int counting 1, 2, 3 and on.
+/// `{"from": "sequence"}` for an Int counting 1, 2, 3 and on.
 #[derive(JsonSchema)]
 pub struct MuValuesFile {
     /// In metres, above 0.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub length: Option<f64>,
+    pub length: Option<Metres>,
     /// In metres, above 0.
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub width: Option<f64>,
-    /// A share of its length from its front, from 0 to 1.
-    #[schemars(range(min = 0, max = 1))]
-    pub booking_point: Option<f64>,
+    pub width: Option<Metres>,
+    /// A share of its length from its front, from 0% to 100%.
+    pub booking_point: Option<BookingPointFile>,
     /// Its own work plan for the MUs it makes, in place of its MU class's (ADR 0026).
     pub work_plan: Option<Vec<WorkStepFile>>,
     #[serde(flatten)]
@@ -1115,7 +1193,7 @@ pub enum SourceMuValueFile {
     Sequence(SequenceFile),
 }
 
-/// 1 for the Source's first MU, 2 for its second and on: only for an int attribute.
+/// 1 for the Source's first MU, 2 for its second and on: only for an Int attribute.
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SequenceFile {
@@ -1128,8 +1206,9 @@ pub enum SequenceFromFile {
     Sequence,
 }
 
-/// An MU attribute's value: a number for an int or a float, true or false for a bool, a time
-/// for a time, as text or a number of seconds, and text for a text.
+/// An MU attribute's value: a number for an Int or a Float, true or false for a Bool, a time
+/// for a Time, as text or a number of seconds, text for a String, and one of its words for an
+/// enum.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum MuValueFile {
@@ -1144,22 +1223,17 @@ pub enum MuValueFile {
 pub struct MuAttributeFile {
     #[serde(rename = "type")]
     pub kind: MuAttributeTypeFile,
-    /// Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s or
-    /// no text by default.
+    /// Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s,
+    /// no text or an enum's first word by default.
     pub default: Option<MuValueFile>,
 }
 
+/// An MU attribute's type (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `String`, or the name of an
+/// enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`. Read in
+/// any case, and `text`, its name before version 5, as `String`.
 #[derive(JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MuAttributeTypeFile {
-    /// A whole number.
-    Int,
-    Float,
-    Bool,
-    Time,
-    /// A text, one of those the model names.
-    Text,
-}
+#[schemars(extend("pattern" = r"^\s*([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*\s*$"))]
+pub struct MuAttributeTypeFile(pub String);
 
 /// The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance,
 /// counted from 1, or those of an MU class and the classes derived from it. One of the two.
@@ -1484,10 +1558,9 @@ pub struct FailureProfileFile {
     pub stream: Option<u64>,
     /// What counts down to its next failure. Simulation time by default.
     pub time_basis: Option<TimeBasisFile>,
-    /// The share of time available, above 0 and below 1. Left out when `time_between_failures` is
+    /// The share of time available, above 0% and below 100%. Left out when `time_between_failures` is
     /// given whole, with its mean, which sets it.
-    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
-    pub availability: Option<f64>,
+    pub availability: Option<AvailabilityFile>,
     pub repair_time: TimeDistributionFile,
     /// How the time from a repair to the next failure is drawn: exponential by default.
     pub time_between_failures: Option<TimeBetweenFailuresFile>,
@@ -1546,9 +1619,8 @@ pub enum TimeBasisFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FailuresFile {
-    /// The share of time available, above 0 and below 1.
-    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
-    pub availability: f64,
+    /// The share of time available, above 0% and below 100%.
+    pub availability: AvailabilityFile,
     pub repair_time: TimeDistributionFile,
 }
 
@@ -1576,14 +1648,11 @@ pub enum TimeDistributionFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DimensionsFile {
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub length: f64,
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub width: f64,
-    #[schemars(extend("exclusiveMinimum" = 0))]
-    pub height: f64,
+    pub length: Metres,
+    pub width: Metres,
+    pub height: Metres,
     /// Around the vertical axis, 0 if left out.
-    pub rotation_degrees: Option<f64>,
+    pub rotation_degrees: Option<Degrees>,
 }
 
 /// The JSON Schema of a model file.
@@ -1591,7 +1660,7 @@ pub fn schema() -> Value {
     let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     let mut schema = serde_json::to_value(generator.into_root_schema_for::<ModelFile>()).expect("a schema always serialises");
     tidy(&mut schema);
-    schema["properties"]["format_version"]["enum"] = serde_json::json!([crate::FORMAT_VERSION, crate::OLDER_VERSIONS[0], crate::OLDER_VERSIONS[1]]);
+    schema["properties"]["format_version"]["enum"] = std::iter::once(crate::FORMAT_VERSION).chain(crate::OLDER_VERSIONS).collect();
     schema
 }
 

@@ -5,6 +5,7 @@
 
 use crabsim::time::parse_time;
 use crabsim::Side;
+use crabsim_model::types::{read_number, share_written};
 use crabsim_model::{Bend, Segment, State};
 use serde_json::{json, Map, Value};
 
@@ -189,7 +190,7 @@ pub fn summary(value: &Value) -> String {
         };
         let repair = spread("repair", repair);
         let between = fields.get("time_between_failures");
-        if let Some(availability) = fields.get("availability").and_then(Value::as_f64) {
+        if let Some(availability) = fields.get("availability").and_then(share) {
             let shape = match between {
                 Some(Value::String(shape)) if shape == "constant" => ", a constant time between failures".to_string(),
                 Some(shape) if shape.pointer("/erlang/k").is_some() => format!(", an Erlang time between failures, k {}", number(&shape["erlang"]["k"])),
@@ -204,10 +205,13 @@ pub fn summary(value: &Value) -> String {
     // A Source's own MU values.
     if !fields.is_empty() && fields.keys().all(|key| ["length", "width", "booking_point", "work_plan"].contains(&key.as_str())) {
         let mut parts = Vec::new();
-        for (key, label, unit) in [("length", "length", " m"), ("width", "width", " m"), ("booking_point", "booking point", "")] {
+        for (key, label, unit) in [("length", "length", " m"), ("width", "width", " m")] {
             if let Some(value) = fields.get(key) {
                 parts.push(format!("{label} {}{unit}", number(value)));
             }
+        }
+        if let Some(point) = fields.get("booking_point") {
+            parts.push(format!("booking point {}", share(point).map_or_else(|| text(point), share_written)));
         }
         if let Some(steps) = fields.get("work_plan").and_then(Value::as_array) {
             parts.push(if steps.is_empty() { "no work plan".to_string() } else { format!("work plan {}", work_plan_summary(steps)) });
@@ -903,9 +907,8 @@ impl Form {
 
 /// A booking point typed as a share of an MU's length from its front, or what is wrong with it.
 fn booking_point(typed: &str) -> Result<f64, String> {
-    typed
-        .parse::<f64>()
-        .ok()
+    share(&json!(typed))
+        .or_else(|| typed.parse::<f64>().ok())
         .filter(|share| (0.0..=1.0).contains(share))
         .ok_or_else(|| format!("`{typed}` isn't a booking point: type a share of the MU's length from its front, 0 at the front to 1 at the rear"))
 }
@@ -973,6 +976,11 @@ fn part(label: &'static str, text: impl Into<String>) -> Part {
     Part { label, text: text.into() }
 }
 
+/// A share as a file gives it, `"97%"` or, before format version 5, 0.97.
+fn share(value: &Value) -> Option<f64> {
+    read_number(&crabsim_model::Type::Share, value)
+}
+
 /// A number as a person types it, without a trailing `.0`.
 fn number(x: f64) -> String {
     let rounded = (x * 1e6).round() / 1e6;
@@ -1007,7 +1015,7 @@ impl Form {
         let (parts, repair) = match attribute {
             "failure" => {
                 let failures = value.cloned().unwrap_or_else(|| json!({ "availability": 1.0, "repair_time": { "constant": "00:01:00" } }));
-                let availability = failures["availability"].as_f64().map_or(String::new(), |a| number(a * 100.0));
+                let availability = share(&failures["availability"]).map_or(String::new(), |a| number(a * 100.0));
                 let (kind, first, second) = RepairKind::read(&failures["repair_time"]).unwrap_or((RepairKind::Constant, String::new(), String::new()));
                 let [first_label, second_label] = kind.labels();
                 // Its time between failures: a shape, exponential when left out, or given whole.
@@ -1043,12 +1051,13 @@ impl Form {
             // Each may be left empty, taking the MU class's, and its own work plan has rows.
             "mu_values" => {
                 let field = |key: &str| value.and_then(|values| values.get(key)).and_then(Value::as_f64).map_or(String::new(), number);
-                (vec![part("length m", field("length")), part("width m", field("width")), part("booking point", field("booking_point"))], None)
+                (vec![part("length m", field("length")), part("width m", field("width")), part("booking point", value.and_then(|values| share(values.get("booking_point")?)).map_or(String::new(), number))], None)
             }
             // Rows of steps, or ticks per side, instead of parts.
             "work_plan" | "exits" => (Vec::new(), None),
             "direction" => (vec![part("", value.and_then(Value::as_str).unwrap_or(DIRECTIONS[0].0))], None),
-            "length" | "width" | "booking_point" | "speed" | "gap" | "min_radius" | "max_incline" => {
+            "booking_point" => (vec![part("", value.and_then(share).map_or(String::new(), number))], None),
+            "length" | "width" | "speed" | "gap" | "min_radius" | "max_incline" => {
                 (vec![part("", value.and_then(Value::as_f64).map_or(String::new(), number))], None)
             }
             // Rows of its segments instead of parts.
@@ -1301,7 +1310,7 @@ impl Form {
                 if percent <= 0.0 || percent > 100.0 {
                     return Err("available % has to be above 0, and 100 for one that never fails".into());
                 }
-                let mut value = json!({ "availability": percent / 100.0, "repair_time": repair });
+                let mut value = json!({ "availability": share_written(percent / 100.0), "repair_time": repair });
                 if let Some(between) = between {
                     value["time_between_failures"] = between;
                 }
@@ -1379,7 +1388,7 @@ impl Form {
                 metres if metres > 0.0 => Ok(json!(metres)),
                 _ => Err(format!("`{}` isn't a {}: type metres above 0", text(0), self.attribute)),
             },
-            "booking_point" => booking_point(text(0)).map(|share| json!(share)),
+            "booking_point" => booking_point(text(0)).map(|share| json!(share_written(share))),
             "speed" => match float(0)? {
                 speed if speed > 0.0 => Ok(json!(speed)),
                 _ => Err(format!("`{}` isn't a speed: type metres per second above 0", text(0))),
@@ -1416,7 +1425,7 @@ impl Form {
                     }
                 }
                 if !text(2).is_empty() {
-                    values.insert("booking_point".into(), json!(booking_point(text(2))?));
+                    values.insert("booking_point".into(), json!(share_written(booking_point(text(2))?)));
                 }
                 // No steps of its own takes the MU class's plan.
                 if let Some(plan) = self.plan.as_ref().filter(|plan| !plan.rows.is_empty()) {

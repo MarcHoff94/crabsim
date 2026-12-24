@@ -6,9 +6,9 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(crate) const TOP_LEVEL: [&str; 13] = ["$schema", "format_version", "description", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
+pub(crate) const TOP_LEVEL: [&str; 14] = ["$schema", "format_version", "description", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
-pub(crate) const LIBRARY_TOP_LEVEL: [&str; 11] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "folders", "classes", "code", "moves"];
+pub(crate) const LIBRARY_TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
 pub(crate) const MOVE: [&str; 2] = ["from", "to"];
 pub(crate) const HOOKS: [&str; 4] = ["before_init", "after_init", "before_reset", "after_reset"];
 pub(crate) const LIFECYCLE_HOOK: [&str; 1] = ["code"];

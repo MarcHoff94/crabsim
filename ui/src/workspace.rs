@@ -2407,7 +2407,7 @@ impl Workspace {
 }
 
 /// A new model file: the model's own Station with what a Station starts with, and nothing else.
-const NEW_MODEL: &str = r#"{"format_version": 3, "classes": [{"name": "Station", "attributes": {"process_time": "00:00:10"}}], "instances": []}"#;
+const NEW_MODEL: &str = r#"{"format_version": 5, "classes": [{"name": "Station", "attributes": {"process_time": "00:00:10"}}], "instances": []}"#;
 
 /// The values building on a built-in class starts with: a Station works 10 s on each MU, where
 /// the built-in Station's default is 0. The catalogue holds the rule, so commands and agents

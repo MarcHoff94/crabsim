@@ -12,8 +12,13 @@
 use crate::{Class, Model, Problem};
 use std::collections::HashMap;
 
-/// The library file format version this crabsim reads and writes.
-pub const LIBRARY_FORMAT_VERSION: u64 = 1;
+/// The library file format version this crabsim writes. Version 2 writes its classes' values as a
+/// model file of version 5 does, and has `enums` (ADR 0044): version 1 is still read, and a
+/// published version's file stays as it is.
+pub const LIBRARY_FORMAT_VERSION: u64 = 2;
+
+/// The older library file format version this crabsim reads.
+pub const OLDER_LIBRARY_FORMAT_VERSION: u64 = 1;
 
 /// A library's file in its folder.
 pub const LIBRARY_FILE: &str = "library.json";
@@ -33,6 +38,9 @@ pub struct Library {
     pub crabsim: Option<String>,
     /// The libraries it builds on, each at the version it uses, in the file's order.
     pub libraries: Vec<(String, u32)>,
+    /// The enums it defines (ADR 0044), which a model using it names as its classes,
+    /// `conveyors/Colour`.
+    pub enums: Vec<crate::Enum>,
     /// Folders it keeps that no class's path names, as a model file's `folders`.
     pub folders: Vec<String>,
     /// Its classes and MU classes, in any order, each named by its path in the library.
@@ -81,7 +89,7 @@ impl Library {
     /// Its classes as a model holds them, with the libraries it builds on as the model's
     /// `libraries`, for what checks a model's classes and folders.
     fn as_model(&self) -> Model {
-        Model { classes: self.classes.clone(), folders: self.folders.clone(), libraries: self.libraries.clone(), ..Model::default() }
+        Model { enums: self.enums.clone(), classes: self.classes.clone(), folders: self.folders.clone(), libraries: self.libraries.clone(), ..Model::default() }
     }
 
     /// Every folder of the library, named by a class's path or kept, sorted.
@@ -173,6 +181,7 @@ impl Library {
                 problem(format!("{pointer}/from"), None, format!("move {first} already moves `{}`", step.from));
             }
         }
+        problems.extend(crate::types::enum_problems(&self.enums, &broken.enums));
         problems.extend(crate::check::check_library_classes(&self.as_model(), broken));
         problems
     }

@@ -7,7 +7,7 @@ use crate::form::*;
 use crate::from_stages::Stages;
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
-use crabsim::{Dimensions, Position, SimTime};
+use crabsim::{Dimensions, Position, SimTime, Type};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -39,6 +39,8 @@ pub(crate) struct Broken {
     /// A library's code modules and moves, by index, that couldn't be read.
     pub code: HashSet<usize>,
     pub moves: HashSet<usize>,
+    /// Enums, by name, whose words couldn't all be read.
+    pub enums: HashSet<String>,
     /// How the stages of a file older than scenarios (ADR 0043) are checked, until they become
     /// scenarios.
     pub stages: Option<Stages>,
@@ -158,6 +160,8 @@ struct Reader {
     broken: Broken,
     /// The file is of format version 2, whose requests and expectations are converted.
     older: bool,
+    /// The names of the enums it defines, read before the classes whose attributes name them.
+    enums: Vec<String>,
 }
 
 /// Why a file with scenarios has no `stages`, `stage` or check settings on a line.
@@ -185,6 +189,37 @@ impl Reader {
         Some(fields)
     }
 
+    /// The enums a file defines (ADR 0044), each a list of words by its name.
+    fn enums(&mut self, value: Option<&Value>) -> Vec<crate::Enum> {
+        const SAY: &str = "`enums` names each enum with its words, such as {\"Colour\": [\"red\", \"blue\"]}";
+        let fields = match value {
+            None => return Vec::new(),
+            Some(Value::Object(fields)) => fields,
+            Some(_) => {
+                self.problem("/enums".into(), None, SAY);
+                return Vec::new();
+            }
+        };
+        let mut enums = Vec::new();
+        for (name, words) in fields {
+            let pointer = format!("/enums/{}", escape(name));
+            let read = match words {
+                Value::Array(words) => words.iter().enumerate().map(|(place, word)| self.text(word, &format!("{pointer}/{place}"), None)).collect::<Vec<_>>().into_iter().collect(),
+                _ => {
+                    self.problem(pointer, None, SAY);
+                    None
+                }
+            };
+            // Kept without its words, so what is of it isn't said to be of no type.
+            if read.is_none() {
+                self.broken.enums.insert(name.clone());
+            }
+            self.enums.push(name.clone());
+            enums.push(crate::Enum { name: name.clone(), words: read.unwrap_or_default(), library: None });
+        }
+        enums
+    }
+
     /// The folders a file keeps (ADR 0040), each a path; one that isn't text left empty and noted.
     fn folders(&mut self, value: Option<&Value>) -> Vec<String> {
         match value {
@@ -208,18 +243,18 @@ impl Reader {
 
     /// A library file (ADR 0040, spec issue 339, PR M2): its classes read as a model file's are.
     fn library(&mut self, value: &Value) -> crate::library::Library {
-        use crate::library::{Library, Move, LIBRARY_FORMAT_VERSION};
+        use crate::library::{Library, Move, LIBRARY_FORMAT_VERSION, OLDER_LIBRARY_FORMAT_VERSION};
         let mut library = Library::default();
         let Some(fields) = self.object(value, "", None, "a library file", &LIBRARY_TOP_LEVEL) else {
             return library;
         };
         match fields.get("format_version") {
             None => self.problem(String::new(), None, format!("`format_version` is missing: this crabsim reads library files of version {LIBRARY_FORMAT_VERSION}")),
-            Some(version) if version.as_u64() == Some(LIBRARY_FORMAT_VERSION) => {}
+            Some(version) if matches!(version.as_u64(), Some(LIBRARY_FORMAT_VERSION | OLDER_LIBRARY_FORMAT_VERSION)) => {}
             Some(version) => self.problem(
                 "/format_version".into(),
                 None,
-                format!("library file format version {version} isn't supported: this crabsim reads version {LIBRARY_FORMAT_VERSION}"),
+                format!("library file format version {version} isn't supported: this crabsim reads version {LIBRARY_FORMAT_VERSION}, and version {OLDER_LIBRARY_FORMAT_VERSION}, which it saves as {LIBRARY_FORMAT_VERSION}"),
             ),
         }
         library.schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
@@ -240,6 +275,7 @@ impl Reader {
         if let Some(value) = fields.get("libraries") {
             library.libraries = self.libraries(value, false).0;
         }
+        library.enums = self.enums(fields.get("enums"));
         library.folders = self.folders(fields.get("folders"));
         library.classes = match fields.get("classes") {
             None => Vec::new(),
@@ -324,7 +360,9 @@ impl Reader {
             Some(version) if version.as_u64() == Some(FORMAT_VERSION) => {}
             Some(version) if version.as_u64().is_some_and(|version| OLDER_VERSIONS.contains(&version)) => {
                 self.older = version.as_u64() == Some(2);
-                self.broken.stages = Some(Stages::default());
+                // Before scenarios. Version 4 is this one but for how it writes shares and types,
+                // both of which are read either way.
+                self.broken.stages = matches!(version.as_u64(), Some(2 | 3)).then(Stages::default);
             }
             // Nothing else is read: every instance's successors would be a problem of its own.
             Some(version) if version.as_u64() == Some(1) => {
@@ -338,11 +376,12 @@ impl Reader {
             Some(version) => self.problem(
                 "/format_version".into(),
                 None,
-                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}, and versions 2 and 3, which it saves as {FORMAT_VERSION}"),
+                format!("format version {version} isn't supported: this crabsim reads version {FORMAT_VERSION}, and versions 2 to 4, which it saves as {FORMAT_VERSION}"),
             ),
         }
         let schema = fields.get("$schema").and_then(|value| self.text(value, "/$schema", None));
         let description = fields.get("description").and_then(|value| self.text(value, "/description", None));
+        let enums = self.enums(fields.get("enums"));
         let classes = match fields.get("classes") {
             None => Vec::new(),
             Some(Value::Array(classes)) => classes.iter().enumerate().map(|(index, value)| self.class(index, value)).collect(),
@@ -424,7 +463,7 @@ impl Reader {
             None => Default::default(),
             Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
+        Model { schema, description, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
     }
 
     /// Notes that a file of this version has no `scenarios`, given at `pointer`.
@@ -1243,16 +1282,16 @@ impl Reader {
                 "distribution" => self.distribution(value, &at, name).map(|strategy| attributes.distribution = Some(strategy)),
                 "mu_class" => self.text(value, &at, name).map(|class| attributes.mu_class = Some(class)),
                 "mu_values" => self.mu_values(value, &at, name).map(|values| attributes.mu_values = Some(values)),
-                "length" => self.number_value(value, &at, name).map(|length| attributes.length = Some(length)),
-                "width" => self.number_value(value, &at, name).map(|width| attributes.width = Some(width)),
-                "booking_point" => self.number_value(value, &at, name).map(|share| attributes.booking_point = Some(share)),
+                "length" => self.measure(&Type::Length, value, &at, name).map(|length| attributes.length = Some(length)),
+                "width" => self.measure(&Type::Length, value, &at, name).map(|width| attributes.width = Some(width)),
+                "booking_point" => self.measure(&Type::Share, value, &at, name).map(|share| attributes.booking_point = Some(share)),
                 "path" => self.path(value, &at, name).map(|path| attributes.path = Some(path)),
-                "speed" => self.number_value(value, &at, name).map(|speed| attributes.speed = Some(speed)),
-                "gap" => self.number_value(value, &at, name).map(|gap| attributes.gap = Some(gap)),
+                "speed" => self.measure(&Type::Speed, value, &at, name).map(|speed| attributes.speed = Some(speed)),
+                "gap" => self.measure(&Type::Length, value, &at, name).map(|gap| attributes.gap = Some(gap)),
                 "accumulating" => self.yes_or_no(value, &at, name).map(|accumulating| attributes.accumulating = Some(accumulating)),
                 "direction" => self.direction(value, &at, name).map(|direction| attributes.direction = Some(direction)),
-                "min_radius" => self.number_value(value, &at, name).map(|radius| attributes.min_radius = Some(radius)),
-                "max_incline" => self.number_value(value, &at, name).map(|degrees| attributes.max_incline = Some(degrees)),
+                "min_radius" => self.measure(&Type::Length, value, &at, name).map(|radius| attributes.min_radius = Some(radius)),
+                "max_incline" => self.measure(&Type::Angle, value, &at, name).map(|degrees| attributes.max_incline = Some(degrees)),
                 "work_plan" => self.work_plan(value, &at, name).map(|plan| attributes.work_plan = Some(plan)),
                 "detour" => self.text(value, &at, name).map(|detour| attributes.detour = Some(detour)),
                 "switch_time" => self.time(value, &at, name).map(|time| attributes.switch_time = Some(time)),
@@ -1343,26 +1382,23 @@ impl Reader {
         strategy
     }
 
-    fn number(&mut self, fields: &Map<String, Value>, key: &str, pointer: &str, name: Option<&str>) -> Option<f64> {
+    /// The number of type `kind` the field `key` has to have.
+    fn number(&mut self, kind: &Type, fields: &Map<String, Value>, key: &str, pointer: &str, name: Option<&str>) -> Option<f64> {
         match fields.get(key) {
             None => {
                 self.problem(pointer.to_owned(), name, format!("`{key}` is missing"));
                 None
             }
-            Some(value) => {
-                let number = value.as_f64();
-                if number.is_none() {
-                    self.problem(format!("{pointer}/{key}"), name, format!("{value} should be a number"));
-                }
-                number
-            }
+            Some(value) => self.measure(kind, value, &format!("{pointer}/{key}"), name),
         }
     }
 
-    fn number_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<f64> {
-        let number = value.as_f64();
+    /// A length, speed, angle, share or plain number, in its base unit, metres, metres a second,
+    /// degrees or 1 for a whole: a number, or text with its unit or percent sign.
+    fn measure(&mut self, kind: &Type, value: &Value, pointer: &str, name: Option<&str>) -> Option<f64> {
+        let number = crate::types::read_number(kind, value);
         if number.is_none() {
-            self.problem(pointer.to_owned(), name, format!("{value} should be a number"));
+            self.problem(pointer.to_owned(), name, crate::types::not_a(kind, value));
         }
         number
     }
@@ -1409,8 +1445,8 @@ impl Reader {
 
     /// One segment of the kind `kind`, from what it holds.
     fn segment(&mut self, kind: &str, body: &Value, at: &str, name: Option<&str>) -> Option<Segment> {
-        if kind == "straight" && body.is_number() {
-            return self.number_value(body, at, name).map(Segment::straight);
+        if kind == "straight" && !body.is_object() {
+            return self.measure(&Type::Length, body, at, name).map(Segment::straight);
         }
         let Some((_, fields)) = SEGMENTS.iter().find(|(known, _)| *known == kind) else {
             let guess = crate::suggest::did_you_mean(kind, SEGMENTS.map(|(known, _)| known));
@@ -1420,27 +1456,27 @@ impl Reader {
         let what = format!("a {kind}");
         let fields_read = self.object(body, at, name, &what, fields)?;
         let rise = match fields_read.get("rise") {
-            Some(rise) => self.number_value(rise, &format!("{at}/rise"), name),
+            Some(rise) => self.measure(&Type::Length, rise, &format!("{at}/rise"), name),
             // A helix always climbs or falls: a flat turn is an arc.
-            None if kind == "helix" => self.number(fields_read, "rise", at, name),
+            None if kind == "helix" => self.number(&Type::Length, fields_read, "rise", at, name),
             None => Some(0.0),
         };
         match kind {
-            "straight" => Some(Segment::Straight { length: self.number(fields_read, "length", at, name)?, rise: rise? }),
+            "straight" => Some(Segment::Straight { length: self.number(&Type::Length, fields_read, "length", at, name)?, rise: rise? }),
             "arc" => {
-                let radius = self.number(fields_read, "radius", at, name);
-                let angle = self.number(fields_read, "angle", at, name);
+                let radius = self.number(&Type::Length, fields_read, "radius", at, name);
+                let angle = self.number(&Type::Angle, fields_read, "angle", at, name);
                 Some(Segment::Arc { radius: radius?, angle: angle?, rise: rise? })
             }
             "transition" => {
-                let length = self.number(fields_read, "length", at, name);
+                let length = self.number(&Type::Length, fields_read, "length", at, name);
                 let to = match fields_read.get("to_radius") {
                     None => {
                         self.problem(at.to_owned(), name, "`to_radius` is missing: the radius it eases to, or \"straight\"");
                         None
                     }
                     Some(Value::String(word)) if word == "straight" => Some(Bend::Straight),
-                    Some(value) => match value.as_f64() {
+                    Some(value) => match crate::types::read_number(&Type::Length, value) {
                         Some(radius) => Some(Bend::Radius(radius)),
                         None => {
                             self.problem(format!("{at}/to_radius"), name, format!("{value} should be a radius in metres, or \"straight\""));
@@ -1451,8 +1487,8 @@ impl Reader {
                 Some(Segment::Transition { length: length?, to: to?, rise: rise? })
             }
             _ => {
-                let radius = self.number(fields_read, "radius", at, name);
-                let turns = self.number(fields_read, "turns", at, name);
+                let radius = self.number(&Type::Length, fields_read, "radius", at, name);
+                let turns = self.number(&Type::Float, fields_read, "turns", at, name);
                 Some(Segment::Helix { radius: radius?, turns: turns?, rise: rise? })
             }
         }
@@ -1467,10 +1503,10 @@ impl Reader {
             return None;
         };
         let mut values = MuValues::default();
-        let mut read = |key: &str| fields.get(key).and_then(|value| self.number_value(value, &format!("{pointer}/{key}"), name));
-        values.length = read("length");
-        values.width = read("width");
-        values.booking_point = read("booking_point");
+        let mut read = |key: &str, kind: Type| fields.get(key).and_then(|value| self.measure(&kind, value, &format!("{pointer}/{key}"), name));
+        values.length = read("length", Type::Length);
+        values.width = read("width", Type::Length);
+        values.booking_point = read("booking_point", Type::Share);
         values.work_plan = fields.get("work_plan").and_then(|plan| self.work_plan(plan, &format!("{pointer}/work_plan"), name));
         for (key, value) in fields.iter().filter(|(key, _)| !MU_VALUES.contains(&key.as_str())) {
             let at = format!("{pointer}/{}", escape(key));
@@ -1522,11 +1558,11 @@ impl Reader {
         ok.then_some(carrier)
     }
 
-    /// An MU class's own attributes, `{"order": {"type": "int", "default": 0}}`, in the order
+    /// An MU class's own attributes, `{"order": {"type": "Int", "default": 0}}`, in the order
     /// written.
     fn mu_attributes(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::MuAttribute>> {
         let Some(fields) = value.as_object() else {
-            self.problem(pointer.to_owned(), name, r#"an MU class's attributes are an object of names, such as {"order": {"type": "int", "default": 0}}"#);
+            self.problem(pointer.to_owned(), name, r#"an MU class's attributes are an object of names, such as {"order": {"type": "Int", "default": 0}}"#);
             return None;
         };
         let mut declared = Vec::new();
@@ -1542,15 +1578,25 @@ impl Reader {
                 ok = false;
                 continue;
             };
-            let kind = match declaration.get("type").map(|kind| kind.as_str().and_then(crate::attribute_type_named)) {
-                Some(Some(kind)) => kind,
-                Some(None) => {
-                    self.problem(format!("{at}/type"), name, format!("{} is not an attribute type: use \"int\", \"float\", \"bool\", \"time\" or \"text\"", declaration["type"]));
+            let kind = match declaration.get("type") {
+                Some(Value::String(kind)) => {
+                    let enums: Vec<&str> = self.enums.iter().map(String::as_str).collect();
+                    match crate::types::mu_attribute_type(kind, &enums) {
+                        Ok(kind) => kind,
+                        Err(message) => {
+                            self.problem(format!("{at}/type"), name, message);
+                            ok = false;
+                            continue;
+                        }
+                    }
+                }
+                Some(kind) => {
+                    self.problem(format!("{at}/type"), name, format!("{kind} is not a type's name: write it as text, such as \"Int\""));
                     ok = false;
                     continue;
                 }
                 None => {
-                    self.problem(at.clone(), name, "`type` is missing: int, float, bool, time or text");
+                    self.problem(at.clone(), name, "`type` is missing: Int, Float, Bool, Time, String or the name of an enum");
                     ok = false;
                     continue;
                 }
@@ -1562,7 +1608,7 @@ impl Reader {
                     match self.mu_value(value, &pointer, name).map(|read| crate::coerce(&read, &kind)) {
                         Some(Some(read)) => Some(read),
                         Some(None) => {
-                            self.problem(pointer, name, format!("{value} is not a value of type {}", crate::attribute_type_name(&kind)));
+                            self.problem(pointer, name, crate::types::not_a(&kind, value));
                             ok = false;
                             continue;
                         }
@@ -1821,9 +1867,9 @@ impl Reader {
 
     fn position(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Position> {
         let fields = self.object(value, pointer, name, "a position", &POSITION)?;
-        let x = self.number(fields, "x", pointer, name);
-        let y = self.number(fields, "y", pointer, name);
-        let z = if fields.contains_key("z") { self.number(fields, "z", pointer, name) } else { Some(0.0) };
+        let x = self.number(&Type::Length, fields, "x", pointer, name);
+        let y = self.number(&Type::Length, fields, "y", pointer, name);
+        let z = if fields.contains_key("z") { self.number(&Type::Length, fields, "z", pointer, name) } else { Some(0.0) };
         Some(Position { x: x?, y: y?, z: z? })
     }
 
@@ -2155,11 +2201,11 @@ impl Reader {
 
     fn dimensions(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Dimensions> {
         let fields = self.object(value, pointer, name, "dimensions", &DIMENSIONS)?;
-        let length = self.number(fields, "length", pointer, name);
-        let width = self.number(fields, "width", pointer, name);
-        let height = self.number(fields, "height", pointer, name);
+        let length = self.number(&Type::Length, fields, "length", pointer, name);
+        let width = self.number(&Type::Length, fields, "width", pointer, name);
+        let height = self.number(&Type::Length, fields, "height", pointer, name);
         let rotation_degrees =
-            if fields.contains_key("rotation_degrees") { self.number(fields, "rotation_degrees", pointer, name) } else { Some(0.0) };
+            if fields.contains_key("rotation_degrees") { self.number(&Type::Angle, fields, "rotation_degrees", pointer, name) } else { Some(0.0) };
         Some(Dimensions { length: length?, width: width?, height: height?, rotation_degrees: rotation_degrees? })
     }
 
@@ -2229,7 +2275,7 @@ impl Reader {
                 None
             }
             (false, true) => Some(None),
-            (true, false) => self.number(fields, "availability", pointer, name).map(Some),
+            (true, false) => self.number(&Type::Share, fields, "availability", pointer, name).map(Some),
             (false, false) => {
                 if time_between_failures.is_some() {
                     self.problem(

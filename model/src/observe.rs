@@ -119,6 +119,8 @@ impl Observable {
             Observable::Is(_) => Type::Bool,
             Observable::Mus => Type::Int,
             Observable::ProcessTime => Type::Time,
+            // An enum's word is given as text: code knows none of a model's enums.
+            Observable::MuAttribute { kind: Type::Enum(_), .. } => Type::String,
             Observable::MuAttribute { kind, .. } => kind.clone(),
         }
     }

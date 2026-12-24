@@ -7,9 +7,9 @@
 
 use crate::agree::{run_problems, Settings};
 use crate::rules::TimeLine;
-use crate::{Attribute, Attributes, Capacity, Failures, Model, Problem, Request, RequestState, RunSettings, TimeBetweenFailures, TimeDistribution, BUILT_IN_OBJECT_CLASSES};
+use crate::{Attribute, Attributes, Capacity, Failures, Model, Problem, Request, RequestState, RunSettings, TimeBetweenFailures, TimeDistribution, ValueType, BUILT_IN_OBJECT_CLASSES};
 use crabsim::time::{format_time_exact, parse_time};
-use crabsim::SimTime;
+use crabsim::{SimTime, Type};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -161,17 +161,35 @@ impl Changeable {
         matches!(self.takes(), Takes::Time | Takes::Decimal)
     }
 
-    fn takes(self) -> Takes {
+    /// The type of the fixed values it takes: what its attribute gives, a Buffer's capacity
+    /// standing for every one.
+    pub fn value_type(self) -> ValueType {
         match self {
-            Changeable::Breakdowns => Takes::Off,
-            Changeable::Availability => Takes::Share,
-            Changeable::RepairTime => Takes::Time,
-            Changeable::Of(attribute) => match attribute {
-                Attribute::Speed | Attribute::Gap => Takes::Decimal,
-                Attribute::Capacity | Attribute::StartingMus | Attribute::Limit => Takes::Whole,
-                Attribute::Accumulating | Attribute::StopFreezesDwelling => Takes::YesNo,
-                _ => Takes::Time,
-            },
+            Changeable::Breakdowns => ValueType::Word("off"),
+            Changeable::Availability => ValueType::Single(Type::Share),
+            Changeable::RepairTime => ValueType::Single(Type::Time),
+            Changeable::Of(attribute) => attribute.value_type("Buffer").gives,
+        }
+    }
+
+    /// Why `value` is of the wrong type for it, `None` when it isn't: a relative one, `"-10%"`, is
+    /// of the right type for what takes one, and one that doesn't fit is no wrong type (ADR 0044).
+    pub fn wrong_type(self, value: &Value) -> Option<String> {
+        if value.as_str().and_then(signed_percent).is_some() {
+            return self.read(value).err().filter(|_| !self.takes_relative());
+        }
+        let wrong = self.value_type().wrong(value).into_iter().next()?;
+        Some(self.read(value).err().unwrap_or(wrong.message))
+    }
+
+    fn takes(self) -> Takes {
+        match self.value_type().single() {
+            None => Takes::Off,
+            Some(Type::Share) => Takes::Share,
+            Some(Type::Length | Type::Speed) => Takes::Decimal,
+            Some(Type::Int) => Takes::Whole,
+            Some(Type::Bool) => Takes::YesNo,
+            Some(_) => Takes::Time,
         }
     }
 
@@ -199,7 +217,7 @@ impl Changeable {
             },
             Takes::Decimal => match text {
                 Some(text) if text.ends_with('%') => return Err(format!("{value} needs its sign: a value relative to each object's own is written \"+10%\" or \"-10%\"")),
-                _ => value.as_f64().map(NewValue::Number),
+                _ => self.value_type().single().and_then(|kind| crate::types::read_number(kind, value)).map(NewValue::Number),
             },
             Takes::Whole if self == Changeable::Of(Attribute::Capacity) && (text == Some("unlimited") || value.as_i64() == Some(-1)) => Some(NewValue::Unlimited),
             Takes::Whole => value.as_u64().map(NewValue::Count),
@@ -210,7 +228,7 @@ impl Changeable {
                 Takes::Off => format!("{value} is no value for `breakdowns`, which a row only turns \"off\": an object left out, such as by `except`, keeps its own"),
                 Takes::Share => format!("{value} is not a share: write it such as \"94%\""),
                 Takes::Time => format!("{value} is not a value for `{name}`: write a time, such as \"45s\", \"5min\" or \"1:30\", or one relative to each object's own, such as \"-10%\""),
-                Takes::Decimal => format!("{value} is not a value for `{name}`: write a number, such as 0.6, or one relative to each object's own, such as \"-10%\""),
+                Takes::Decimal => format!("{value} is not a value for `{name}`: write a number, such as 0.6, its unit {}, or one relative to each object's own, such as \"-10%\"", self.value_type().single().map(crate::types::unit_names).unwrap_or_default()),
                 Takes::Whole if self == Changeable::Of(Attribute::Capacity) => format!("{value} should be a whole number from 1, or \"unlimited\""),
                 Takes::Whole => format!("{value} should be a whole number, 0 or more"),
                 Takes::YesNo => format!("{value} should be true or false"),

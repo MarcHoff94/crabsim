@@ -1,6 +1,6 @@
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 4,
+  "format_version": 5,
   "description": "Totes on conveyors between machines (spec issue 133): a feed conveyor fills up in front of a slow Mill, a Buffer between the Mill and the outfeed conveyor, and late totes, booked by their rear, joining at the Buffer.",
   "classes": [
     {
@@ -17,7 +17,7 @@
       "parent": "Tote",
       "attributes": {
         "description": "Booked by its rear: it drives into the next machine whole first",
-        "booking_point": 1.0
+        "booking_point": "100%"
       }
     }
   ],

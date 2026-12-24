@@ -13,8 +13,9 @@ A file holds the model only: classes, instances, their attributes, names, positi
 ```json
 {
   "$schema": "./model-file.schema.json",
-  "format_version": 3,
+  "format_version": 5,
   "description": "A line with two branches",
+  "enums": { "Colour": ["red", "blue"] },
   "classes": [ ... ],
   "instances": [ ... ],
   "connections": [ ... ],
@@ -24,8 +25,9 @@ A file holds the model only: classes, instances, their attributes, names, positi
 ```
 
 - `$schema` is optional: where the JSON Schema is, so an editor checks the file as it's typed. crabsim keeps it when saving and otherwise ignores it.
-- `format_version` is required, and is 4. Versions 2 and 3 are read too, their requests, expectations and stages converted (see "Requests and agreeing" and "Scenarios"), and saved as version 4 on their next change. A file that leaves it out has that one problem, not one for every line written before scenarios. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
+- `format_version` is required, and is 5. Versions 2 to 4 are read too, the requests, expectations and stages of versions 2 and 3 converted (see "Requests and agreeing" and "Scenarios"), and saved as version 5 on their next change. Version 4 wrote shares as numbers and the types of MU attributes in lower case (`int`, `text`), which version 5 still reads (see "Types"). A file that leaves it out has that one problem, not one for every line written before scenarios. Version 1, where each instance listed its `successors`, is refused with one problem saying connections are their own list since version 2: no code reads or converts it (ADR 0014). Any other version is refused too.
 - `description` is optional, for the model as a whole.
+- `enums` is optional: the user's own enums, each a name with its words (ADR 0044, see "Types" below).
 - `classes` is optional.
 - `folders` is optional: folders the model keeps that no class's path names, such as a new folder still empty, each a path, `["Welding/Robots"]` (ADR 0040, see "Folders and paths" below). Saving lists only those, sorted.
 - `instances` is in Init order: ids follow it.
@@ -174,7 +176,7 @@ Which attributes an instance has depends on its built-in class at the root of it
 | `switch_time` | CrossConveyor | `"2"` | How long an MU turning there stands at its centre, such as a lift raising it onto cross rollers |
 | `release_time` | CrossConveyor | `"0"` | How long it takes no MU after one that turned has left, such as its lift going back down |
 | `exits` | CrossConveyor | none | Each exit side's destinations, such as `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`: see below. Inherited as a whole |
-| `booking_point` | MU class | 0.5 | A share of the MU's length from its front, 0 at the front to 1 at the rear: where it passes from one object to the next (ADR 0023) |
+| `booking_point` | MU class | `"50%"` | A share of the MU's length from its front, `"0%"` at the front to `"100%"` at the rear: where it passes from one object to the next (ADR 0023) |
 
 - **Times** are strings, read by `parse_time` as everywhere a time is entered (the window, the CLI, operations and lines): a number with its unit, `s`, `min`, `h` or `d`, a fraction allowed (`"300s"`, `"5min"`, `"1.5h"`, `"2d"`); a bare number of seconds (`"300"`); or as the UI shows time (`"1:30"`, `"2:00:00"`, `"2d 06:00:00"`, `"0:00:12.5"`). One unit to a time: `"1h 30min"` is refused. Saved as the UI shows time, so `"300s"` becomes `"00:05:00"`. Exact to the millisecond.
 - **A dummy Station** has a process time of 0. It takes no time, and exists so that something can happen as an MU passes, such as user code at a hook later. It can still fail, like any Station.
@@ -183,11 +185,11 @@ Which attributes an instance has depends on its built-in class at the root of it
 - **Failures** are a list of named failure profiles, independent of each other (spec issue 122, PR 3):
   ```json
   "failures": [
-    { "name": "Tool wear", "stream": 0, "availability": 0.9, "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
-    { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": 0.98, "repair_time": { "constant": "0:20" } }
+    { "name": "Tool wear", "stream": 0, "availability": "90%", "repair_time": { "erlang": { "mean": "1:00", "k": 2 } } },
+    { "name": "Jam", "stream": 1, "time_basis": "processing", "availability": "98%", "repair_time": { "constant": "0:20" } }
   ]
   ```
-  Each name is unique within its object. Availability is strictly between 0 and 1. The repair time is one of `{"constant": t}`, `{"exponential": {"mean": t}}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, with its mean above 0. The time between failures has a distribution of its own (decided 2026-12-07, after the stator trial, where a constant repair time made every station fail at the same moments): exponential by default, its mean derived from the availability and the mean repair time, or a shape with that mean given as `"time_between_failures": "exponential"`, `"constant"` or `{"erlang": {"k": n}}`. A profile can instead leave out `availability` and give `time_between_failures` whole, any distribution a repair time can be with its mean above 0, the availability then being its mean over its mean plus the mean repair time; giving both is a problem. Before then the time between failures took the repair time's distribution, so a constant repair time meant a constant time between failures, and older files now get exponential times between failures, with the same random-number streams. A profile's `stream` is its own within its object, unique there: with the object's random numbers it gives the profile's, so adding or removing another profile changes nothing for it, and a class's profiles fail apart in each of its instances. Without one, its place in the list counts as its stream, and stream 0 is the object's own random numbers. A single `failures` object, as older files have it, reads as a list of one named "Failures" with no stream, so it fails exactly as before, and saves as a list. A profile's `time_basis` is what counts down to its next failure: `"simulation"`, all time, the default and left out when saved; `"working"`, all time but paused; or `"processing"`, only time busy, which only a Station or Source has. The list is inherited as a whole, and an empty list says an instance never fails though its class does. At most 255 profiles.
+  Each name is unique within its object. Availability is strictly between 0% and 100%. The repair time is one of `{"constant": t}`, `{"exponential": {"mean": t}}`, `{"uniform": {"min": t, "max": t}}`, `{"normal": {"mean": t, "std": t}}` or `{"erlang": {"mean": t, "k": n}}`, with its mean above 0. The time between failures has a distribution of its own (decided 2026-12-07, after the stator trial, where a constant repair time made every station fail at the same moments): exponential by default, its mean derived from the availability and the mean repair time, or a shape with that mean given as `"time_between_failures": "exponential"`, `"constant"` or `{"erlang": {"k": n}}`. A profile can instead leave out `availability` and give `time_between_failures` whole, any distribution a repair time can be with its mean above 0, the availability then being its mean over its mean plus the mean repair time; giving both is a problem. Before then the time between failures took the repair time's distribution, so a constant repair time meant a constant time between failures, and older files now get exponential times between failures, with the same random-number streams. A profile's `stream` is its own within its object, unique there: with the object's random numbers it gives the profile's, so adding or removing another profile changes nothing for it, and a class's profiles fail apart in each of its instances. Without one, its place in the list counts as its stream, and stream 0 is the object's own random numbers. A single `failures` object, as older files have it, reads as a list of one named "Failures" with no stream, so it fails exactly as before, and saves as a list. A profile's `time_basis` is what counts down to its next failure: `"simulation"`, all time, the default and left out when saved; `"working"`, all time but paused; or `"processing"`, only time busy, which only a Station or Source has. The list is inherited as a whole, and an empty list says an instance never fails though its class does. At most 255 profiles.
 - **State notes** say what a state means for this class or instance, beside crabsim's own meaning of it, which the window shows in its help on an object:
   ```json
   "state_notes": { "blocked": "waits for the conveyor to clear", "failed": "the gripper needs changing" }
@@ -218,6 +220,36 @@ Which attributes an instance has depends on its built-in class at the root of it
 - **A conveyor's size** is its path's length in 3D and its width: its `dimensions` give only its height and rotation. A conveyor can lead straight into another. Its `accumulating` is true by default: MUs behind one that stops close up and stop while the rest move, and with false every MU on it stops as a whole when the first can't leave. `Model::warnings` warns about a Source whose MUs are too wide or too long for a conveyor it reaches through objects without geometry, which would refuse them for good.
 - **An MU's values** reach the engine as its MU kind: each different set of values a Source makes is one entry in the run's table of them, and every MU carries its entry's number. Only objects whose geometry counts read them, such as conveyors.
 - **Visual only:** `position`, `dimensions`, `description` and `state_notes` never reach a run, so they can't change a result. The 3D model path will be one more inheritable attribute when there is a 3D view, a path and never embedded.
+
+## Types
+
+Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a file has to write there. `Attribute::value_type` gives each built-in attribute's, in one place, with the ways it may be given: a `process_time` is a `Time`, fixed or by lines, and a `distribution` gives an `Object`, by a strategy, by lines or by a function. An attribute that holds several values has a type for each: a work plan is a `List` of steps, each with an `Object` (a class standing for any of its objects) and a `Time`. A Buffer's `capacity` is an `Int` that may also be `"unlimited"`.
+
+| Type | Written | Read too |
+|---|---|---|
+| `Int`, `Float`, `Bool`, `String` | `4`, `1.5`, `true`, `"text"` | |
+| `Time` | `"00:01:30"` | `"90"`, `"90s"`, `"1.5min"`, see "Times" above |
+| `Length` | `0.6`, in metres | `"0.6"`, or with a unit: `m`, `cm`, `mm` or `km` |
+| `Speed` | `0.5`, in metres a second | `"0.5"`, or `m/s`, `cm/s`, `mm/s`, `m/min` or `km/h` |
+| `Angle` | `90.0`, in degrees | `"90"`, or `°` or `deg` |
+| `Share` | `"97%"` | `0.97`, as versions before 5 wrote it |
+| An enum | one of its words, `"red"` | |
+| `Object`, `Class`, `Function` | its name | |
+
+- **A unit is checked:** `"0.5 m/s"` for a length is a problem, as is any value of another type, and the problem says how to write one.
+- **A wrong type and a value that doesn't fit are two things.** `Model::wrong_types` finds the first in a value given for an attribute, before anything is changed; an object that isn't there or a number out of range is of its type, and one of the problems a model may keep for a while (ADR 0041). A file changed outside crabsim opens with both kinds as problems.
+- **The user's enums** stand once in the file's `enums`, or in a library's:
+
+  ```json
+  "enums": { "Colour": ["red", "blue"] },
+  "classes": [{ "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": "Colour" }, "size": { "type": "Int", "default": 4 } } } }]
+  ```
+
+  A name is written as an attribute's is, letters, digits and `_`, and isn't one of crabsim's own types or enums. A word may have spaces but no comma, since a rule line has to read back with it. The order is kept, and the first word is what an MU has unless its class or Source says otherwise. A value, a rule line or an expectation with a word the enum doesn't have is a problem. A library's enum is named with the library in front, `conveyors/Colour`, and never saved in the model.
+- **crabsim's own enums**, such as `State`, `Side` and `ExitStrategy`, are read-only: `types::OWN_ENUMS`.
+- **An MU attribute** (`mu_attributes` of an MU class, ADR 0036) is an `Int`, `Float`, `Bool`, `Time`, `String` or one of the user's enums, for now. Its name is saved as written here and read in any case, `text` as `String`.
+
+Types are looked at as a file is read or changed. A run knows nothing of them.
 
 ## User code
 
@@ -434,7 +466,7 @@ A valid file becomes the engine's `ModelDescription`, with every instance's valu
 
 `models/model-file.schema.json` is the published schema, generated from the types in `model/src/schema.rs` with `schemars`, pinned to one version because a new one can change the file. Its descriptions come from those types' doc comments, so an editor shows them on hover and an agent can read them.
 
-The schema checks a file's shape: fields, types, time strings, ranges such as an availability between 0 and 1. crabsim's own validation goes further: names that must exist, classes going round in a circle, seconds below 60, values set nowhere in a chain, a Source that would create MUs forever. So a file the schema accepts may still have problems, but a file crabsim accepts always passes the schema.
+The schema checks a file's shape: fields, types, time strings, ranges such as an availability between 0% and 100%. crabsim's own validation goes further: names that must exist, classes going round in a circle, seconds below 60, values set nowhere in a chain, a Source that would create MUs forever. So a file the schema accepts may still have problems, but a file crabsim accepts always passes the schema.
 
 The reader reads files by hand, so it can report every problem at once, and the schema comes from separate types. Tests in `model/tests/schema.rs` keep the two from drifting apart:
 
@@ -450,7 +482,7 @@ The operation catalogue will reuse these types for its own input schemas, so the
 
 `models/model-file.schema.json` is the published schema, generated from the types in `model/src/schema.rs` with `schemars`, pinned to one version because a new one can change the file. Its descriptions come from those types' doc comments, so an editor shows them on hover and an agent can read them.
 
-The schema checks a file's shape: fields, types, time strings, ranges such as an availability between 0 and 1. crabsim's own validation goes further: names that must exist, classes going round in a circle, seconds below 60, values set nowhere in a chain, a Source that would create MUs forever. So a file the schema accepts may still have problems, but a file crabsim accepts always passes the schema.
+The schema checks a file's shape: fields, types, time strings, ranges such as an availability between 0% and 100%. crabsim's own validation goes further: names that must exist, classes going round in a circle, seconds below 60, values set nowhere in a chain, a Source that would create MUs forever. So a file the schema accepts may still have problems, but a file crabsim accepts always passes the schema.
 
 The reader reads files by hand, so it can report every problem at once, and the schema comes from separate types. Tests in `model/tests/schema.rs` keep the two from drifting apart:
 

@@ -3,6 +3,7 @@
 //! newline. Saving, loading and saving again gives the same bytes.
 
 use crate::{Attributes, Class, Connection, Failures, Instance, Model, TimeDistribution, FORMAT_VERSION};
+use crate::types::share_written;
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use serde_json::{json, Map, Value};
@@ -16,6 +17,7 @@ pub(crate) fn write(model: &Model) -> String {
     if let Some(description) = &model.description {
         file.insert("description".into(), json!(description));
     }
+    enums(&mut file, model.enums.iter().filter(|own| own.library.is_none()));
     // A library's classes are the library's: the file names the library in `libraries`.
     if model.own_classes().next().is_some() {
         file.insert("classes".into(), Value::Array(model.own_classes().map(class).collect()));
@@ -89,6 +91,7 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
     if !library.libraries.is_empty() {
         file.insert("libraries".into(), Value::Object(library.libraries.iter().map(|(name, version)| (name.clone(), json!(version))).collect()));
     }
+    enums(&mut file, library.enums.iter());
     let folders = library.kept_folders();
     if !folders.is_empty() {
         file.insert("folders".into(), json!(folders));
@@ -103,6 +106,14 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
         file.insert("moves".into(), Value::Array(library.moves.iter().map(|step| json!({ "from": step.from, "to": step.to })).collect()));
     }
     crate::form::fixed_library_form(Value::Object(file))
+}
+
+/// The enums a model or library defines, left out without any.
+fn enums<'e>(file: &mut Map<String, Value>, enums: impl Iterator<Item = &'e crate::Enum>) {
+    let enums: Map<String, Value> = enums.map(|own| (own.name.clone(), json!(own.words))).collect();
+    if !enums.is_empty() {
+        file.insert("enums".into(), Value::Object(enums));
+    }
 }
 
 /// An agreed line.
@@ -439,10 +450,13 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(values) = &attributes.mu_values {
         fields.insert("mu_values".into(), mu_values(values));
     }
-    for (key, value) in [("length", attributes.length), ("width", attributes.width), ("booking_point", attributes.booking_point)] {
+    for (key, value) in [("length", attributes.length), ("width", attributes.width)] {
         if let Some(value) = value {
             fields.insert(key.into(), json!(value));
         }
+    }
+    if let Some(share) = attributes.booking_point {
+        fields.insert("booking_point".into(), json!(share_written(share)));
     }
     if let Some(path) = &attributes.path {
         fields.insert("path".into(), crate::path::to_json(path));
@@ -506,10 +520,13 @@ pub(crate) fn exits(exits: &crate::Exits) -> Value {
 /// A Source's own values for its MUs, as a file writes them: only those set.
 pub(crate) fn mu_values(values: &crate::MuValues) -> Value {
     let mut fields = Map::new();
-    for (key, value) in [("length", values.length), ("width", values.width), ("booking_point", values.booking_point)] {
+    for (key, value) in [("length", values.length), ("width", values.width)] {
         if let Some(value) = value {
             fields.insert(key.into(), json!(value));
         }
+    }
+    if let Some(share) = values.booking_point {
+        fields.insert("booking_point".into(), json!(share_written(share)));
     }
     if let Some(plan) = &values.work_plan {
         fields.insert("work_plan".into(), work_plan(plan));
@@ -542,7 +559,7 @@ fn mu_attributes(declared: &[crate::MuAttribute]) -> Value {
             .iter()
             .map(|attribute| {
                 let mut fields = Map::new();
-                fields.insert("type".into(), json!(crate::attribute_type_name(&attribute.kind)));
+                fields.insert("type".into(), json!(attribute.kind.to_string()));
                 if let Some(default) = &attribute.default {
                     fields.insert("default".into(), mu_value(default));
                 }
@@ -710,7 +727,7 @@ fn failures(failures: &Failures) -> Value {
         fields.insert("time_basis".into(), json!(crate::time_basis_name(failures.time_basis)));
     }
     if let Some(availability) = failures.availability {
-        fields.insert("availability".into(), json!(availability));
+        fields.insert("availability".into(), json!(share_written(availability)));
     }
     fields.insert("repair_time".into(), time_distribution(&failures.repair_time));
     if let Some(between) = &failures.time_between_failures {

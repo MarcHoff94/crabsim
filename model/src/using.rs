@@ -142,7 +142,7 @@ pub fn kept_name(library: &str, version: u32) -> String {
 }
 
 /// A library's name without a kept version's mark: `conveyors` for `conveyors@3`.
-fn plain_name(name_in_model: &str) -> &str {
+pub(crate) fn plain_name(name_in_model: &str) -> &str {
     name_in_model.split_once(VERSION_MARK).map_or(name_in_model, |(name, _)| name)
 }
 
@@ -420,16 +420,20 @@ impl Model {
         found
     }
 
-    /// Links the libraries' classes into the model, replacing those linked before: each class's
+    /// Links the libraries' classes and enums into the model, replacing those linked before: each's
     /// path, and every name in it of its own library's classes, given the library's name in the
     /// model in front, `robots/` or for a kept version `conveyors@3/`; and every name of a class
     /// or code module of a library it builds on at a kept version given that version's name.
     pub fn link(&mut self, linked: Vec<LinkedLibrary>) {
         self.classes.retain(|class| class.library.is_none());
+        self.enums.retain(|own| own.library.is_none());
         for library in &linked {
-            let mut classes = Model { classes: library.library.classes.clone(), ..Model::default() };
+            let mut classes = Model { enums: library.library.enums.clone(), classes: library.library.classes.clone(), ..Model::default() };
             for path in library.library.classes.iter().map(|class| class.name.clone()) {
                 classes.rename_class(&path, &format!("{}{PATH_SEPARATOR}{path}", library.name_in_model));
+            }
+            for own in &library.library.enums {
+                classes.rename_enum(&own.name, &format!("{}{PATH_SEPARATOR}{}", library.name_in_model, own.name));
             }
             classes.rename_module(&library.library.name, &library.name_in_model);
             for (name, in_model) in library.builds_on.iter().filter(|(name, in_model)| name != in_model) {
@@ -437,8 +441,14 @@ impl Model {
                     for path in built_on.library.classes.iter().map(|class| &class.name) {
                         classes.rename_class(&format!("{name}{PATH_SEPARATOR}{path}"), &format!("{in_model}{PATH_SEPARATOR}{path}"));
                     }
+                    for own in &built_on.library.enums {
+                        classes.rename_enum(&format!("{name}{PATH_SEPARATOR}{}", own.name), &format!("{in_model}{PATH_SEPARATOR}{}", own.name));
+                    }
                 }
                 classes.rename_module(name, in_model);
+            }
+            for own in classes.enums {
+                self.enums.push(crate::Enum { library: Some(library.name_in_model.clone()), ..own });
             }
             for mut class in classes.classes {
                 class.library = Some(library.name_in_model.clone());

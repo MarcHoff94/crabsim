@@ -946,7 +946,7 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
                         added["time_basis"] = json!(crabsim_model::time_basis_name(basis));
                     }
                     if let Some(share) = share {
-                        added["availability"] = json!(share);
+                        added["availability"] = json!(crabsim_model::types::share_written(share));
                     }
                     added["repair_time"] = json!({ "constant": repair });
                     if let Some(between) = &between {

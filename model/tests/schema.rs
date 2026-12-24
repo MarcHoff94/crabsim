@@ -146,6 +146,26 @@ fn shape_mistakes_fail_the_schema_as_well_as_the_reader() {
         ("a row as a number", Box::new(|file| file["instances"][2]["attributes"]["on_change"]["busy"] = json!(1))),
         ("an observer of nothing", Box::new(|file| file["instances"][2]["attributes"]["on_change"] = json!({}))),
     ];
+    let typed = || valid_files().remove(7);
+    let typed_mistakes: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        ("an enum of no words", Box::new(|file| file["enums"]["Size"] = json!([]))),
+        ("an enum as one word", Box::new(|file| file["enums"]["Size"] = json!("small"))),
+        ("an enum's word as a number", Box::new(|file| file["enums"]["Size"] = json!([1, 2]))),
+        ("an enum's name with a space", Box::new(|file| file["enums"]["My size"] = json!(["small"]))),
+        ("a length in the unit of a speed", Box::new(|file| file["classes"][0]["attributes"]["length"] = json!("0.5 m/s"))),
+        ("a speed in the unit of a length", Box::new(|file| file["instances"][1]["attributes"]["speed"] = json!("0.5 m"))),
+        ("an angle as a share", Box::new(|file| file["instances"][1]["attributes"]["max_incline"] = json!("10%"))),
+        ("a share as text without its sign", Box::new(|file| file["instances"][1]["attributes"]["failures"][0]["availability"] = json!("0.97"))),
+        ("an availability of 100%", Box::new(|file| file["instances"][1]["attributes"]["failures"][0]["availability"] = json!("100%"))),
+        ("a booking point beyond the rear in percent", Box::new(|file| file["classes"][0]["attributes"]["booking_point"] = json!("101%"))),
+        ("a type that is no name", Box::new(|file| file["classes"][0]["attributes"]["mu_attributes"]["layers"]["type"] = json!("a number"))),
+    ];
+    for (what, change) in typed_mistakes {
+        let mut file = typed();
+        change(&mut file);
+        assert!(load(&file.to_string()).is_err(), "the reader refuses {what}");
+        assert!(!passes_schema(&file), "the schema refuses {what}");
+    }
     for (what, change) in code_mistakes {
         let mut file = code();
         change(&mut file);

@@ -7,6 +7,7 @@
 //! a time in milliseconds and a text its place among the model's texts, sorted.
 
 use crate::{Attribute, Attributes, Choose, Model, MuAttribute, MuValue, Origin, PartsCount, Problem, Resolved, SourceMuValue, Type, UnloadChoose, BUILT_IN_MU_CLASS};
+use crate::types::with_article;
 use crabsim::AttributeId;
 use std::collections::BTreeMap;
 
@@ -81,12 +82,16 @@ impl Model {
         (0..self.instances.len()).any(|index| self.resolve(index).is_some_and(|resolved| crate::joins(resolved.built_in)))
     }
 
-    /// The texts the text attribute `name` can hold: each declaring class's default, no text
+    /// The texts the attribute `name`, a String or an enum, can hold: an enum's words, or each declaring class's default, no text
     /// without one, and the Sources' values, sorted. Code sets numbers, never texts.
     pub fn texts_of(&self, name: &str) -> Vec<String> {
         let mut texts = Vec::new();
         for class in self.classes.iter().filter(|class| self.is_mu_class(&class.name)) {
-            for attribute in class.attributes.mu_attributes.iter().flatten().filter(|attribute| attribute.name == name && attribute.kind == Type::String) {
+            for attribute in class.attributes.mu_attributes.iter().flatten().filter(|attribute| attribute.name == name && matches!(attribute.kind, Type::String | Type::Enum(_))) {
+                if let Type::Enum(own) = &attribute.kind {
+                    texts.extend(self.enum_named(own).into_iter().flat_map(|own| own.words.iter().cloned()));
+                    continue;
+                }
                 texts.push(match &attribute.default {
                     Some(MuValue::Text(text)) => text.clone(),
                     _ => String::new(),
@@ -116,12 +121,15 @@ impl Model {
             }
         }
         let text_of = |kinds: &BTreeMap<String, Type>, name: &str, value: &MuValue| match (kinds.get(name), value) {
-            (Some(Type::String), MuValue::Text(text)) => Some(text.clone()),
+            (Some(Type::String | Type::Enum(_)), MuValue::Text(text)) => Some(text.clone()),
             _ => None,
         };
         for class in self.classes.iter().filter(|class| self.is_mu_class(&class.name)) {
             for attribute in class.attributes.mu_attributes.iter().flatten() {
                 texts.extend(attribute.default.as_ref().and_then(|value| text_of(&kinds, &attribute.name, value)));
+                if let Type::Enum(own) = &attribute.kind {
+                    texts.extend(self.enum_named(own).into_iter().flat_map(|own| own.words.iter().cloned()));
+                }
             }
         }
         let owners = self.classes.iter().map(|class| &class.attributes).chain(self.instances.iter().map(|instance| &instance.attributes));
@@ -167,7 +175,8 @@ impl Model {
         problems
     }
 
-    /// An attribute with a reserved name, such as `load`, and one name declared with two types.
+    /// An attribute with a reserved name, such as `load`, one of a type the model doesn't have or
+    /// with a default that isn't of it, and one name declared with two types.
     fn declaration_problems(&self, problems: &mut Vec<Problem>) {
         let mut first: BTreeMap<&str, (&Type, &str)> = BTreeMap::new();
         for (index, class) in self.classes.iter().enumerate().filter(|(_, class)| self.is_mu_class(&class.name)) {
@@ -187,15 +196,22 @@ impl Model {
                     problems.push(Problem { pointer, name, message: format!("an attribute can't be called `{}`, a figure's name, which `entering_mu.` would read as the figure: give it another, such as `{}_value`", attribute.name, attribute.name) });
                     continue;
                 }
+                if let Some(message) = self.unknown_enum(&attribute.kind) {
+                    problems.push(Problem { pointer: format!("{pointer}/type"), name, message });
+                    continue;
+                }
+                if let Some(message) = attribute.default.as_ref().and_then(|value| self.mu_value_problem(value, &attribute.kind)) {
+                    problems.push(Problem { pointer: format!("{pointer}/default"), name, message });
+                    continue;
+                }
                 match first.get(attribute.name.as_str()) {
-                    Some(&(kind, declared_by)) if *kind != attribute.kind => problems.push(Problem {
+                    Some(&(kind, declared_by)) if !same_type(kind, &attribute.kind) => problems.push(Problem {
                         pointer,
                         name,
                         message: format!(
-                            "`{}` is {} {} in MU class `{declared_by}`: an attribute has one type in the whole model",
+                            "`{}` is {} in MU class `{declared_by}`: an attribute has one type in the whole model",
                             attribute.name,
-                            article(kind),
-                            crate::attribute_type_name(kind)
+                            with_article(kind)
                         ),
                     }),
                     Some(_) => {}
@@ -222,11 +238,12 @@ impl Model {
                     format!("MU class `{class}` has no attribute `{name}`{guess}")
                 }
                 (Some(attribute), SourceMuValue::Sequence) if attribute.kind != Type::Int => {
-                    format!("only an int attribute counts {{\"from\": \"sequence\"}}, and `{name}` is {} {}", article(&attribute.kind), crate::attribute_type_name(&attribute.kind))
+                    format!("only an Int attribute counts {{\"from\": \"sequence\"}}, and `{name}` is {}", with_article(&attribute.kind))
                 }
-                (Some(attribute), SourceMuValue::Value(value)) if crate::coerce(value, &attribute.kind).is_none() => {
-                    format!("{} is not a value of `{name}`, which is {} {}", crate::write::mu_value(value), article(&attribute.kind), crate::attribute_type_name(&attribute.kind))
-                }
+                (Some(attribute), SourceMuValue::Value(value)) => match self.mu_value_problem(value, &attribute.kind) {
+                    Some(message) => message,
+                    None => continue,
+                },
                 _ => continue,
             };
             problems.push(self.problem(index, format!("{at}/{}", crate::escape(name)), &prefix, message));
@@ -287,7 +304,7 @@ impl Model {
                         None => Some(format!("no MU class has an attribute `{attribute}`{}", crate::suggest::did_you_mean(attribute, table.names.iter().map(String::as_str)))),
                         Some(Type::Int) if !main_declares(attribute) => Some(format!("the main MU's class `{}` has no attribute `{attribute}`", main_class.as_deref().unwrap_or_default())),
                         Some(Type::Int) => None,
-                        Some(kind) => Some(format!("a count reads an int attribute, and `{attribute}` is {} {}", article(kind), crate::attribute_type_name(kind))),
+                        Some(kind) => Some(format!("a count reads an Int attribute, and `{attribute}` is {}", with_article(kind))),
                     };
                     if let Some(message) = message {
                         problems.push(self.problem(index, format!("{at}/count"), &prefix, message));
@@ -341,14 +358,10 @@ impl Model {
                 UnloadChoose::Class(_) => None,
                 UnloadChoose::Where { attribute, equals } => match table.kind(attribute) {
                     None => Some(format!("no MU class has an attribute `{attribute}`{}", crate::suggest::did_you_mean(attribute, table.names.iter().map(String::as_str)))),
-                    Some(kind) if crate::coerce(equals, kind).is_none() => {
-                        Some(format!("{} is not a value of `{attribute}`, which is {} {}", crate::write::mu_value(equals), article(kind), crate::attribute_type_name(kind)))
-                    }
-                    Some(Type::String) => match equals {
-                        MuValue::Text(text) => self.text_problem(attribute, text),
-                        _ => None,
+                    Some(kind) => match equals {
+                        MuValue::Text(text) if matches!(kind, Type::String | Type::Enum(_)) => self.text_problem(attribute, kind, text),
+                        _ => self.mu_value_problem(equals, kind).map(|_| format!("{} is not a value of `{attribute}`, which is {}", crate::write::mu_value(equals), with_article(kind))),
                     },
-                    Some(_) => None,
                 },
             };
             if let Some(message) = message {
@@ -362,12 +375,16 @@ impl Model {
         problems
     }
 
-    /// Why a text the text attribute `attribute` is compared with can't be one of its values, if
-    /// it can't: no default, Source or code ever gives it.
-    pub(crate) fn text_problem(&self, attribute: &str, text: &str) -> Option<String> {
+    /// Why a text the attribute `attribute`, of `kind`, a String or an enum, is compared with can't
+    /// be one of its values, if it can't: it is no word of the enum, or no default, Source or code
+    /// ever gives it.
+    pub(crate) fn text_problem(&self, attribute: &str, kind: &Type, text: &str) -> Option<String> {
         let texts = self.texts_of(attribute);
         if texts.iter().any(|known| known == text) {
             return None;
+        }
+        if matches!(kind, Type::Enum(_)) {
+            return self.mu_value_problem(&MuValue::Text(text.to_string()), kind);
         }
         let guess = crate::suggest::did_you_mean(text, texts.iter().map(String::as_str).filter(|known| !known.is_empty()));
         Some(format!("no MU ever has `{attribute}` `{text}`: its default and the Sources' values are the only texts it holds{guess}"))
@@ -428,6 +445,12 @@ fn not_an_mu_class(model: &Model, class: &str) -> String {
     format!("`{class}` is not an MU class{}", crate::suggest::did_you_mean(class, model.mu_classes()))
 }
 
-fn article(kind: &Type) -> &'static str {
-    if *kind == Type::Int { "an" } else { "a" }
+/// Whether two declarations are of one type: also an enum of a library in two versions of it, a
+/// model keeping both (ADR 0040), each value checked against its own.
+fn same_type(one: &Type, other: &Type) -> bool {
+    let of_library = |kind: &Type| match kind {
+        Type::Enum(name) => name.split_once(crate::PATH_SEPARATOR).map(|(library, name)| (crate::using::plain_name(library).to_string(), name.to_string())),
+        _ => None,
+    };
+    one == other || of_library(one).is_some_and(|one| of_library(other) == Some(one))
 }

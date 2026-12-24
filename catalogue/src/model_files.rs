@@ -54,7 +54,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
-        "description": "A crabsim model file's text: JSON with `format_version` 4, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
+        "description": "A crabsim model file's text: JSON with `format_version` 5, `instances`, and optional `classes` and `connections`. model_file_format gives its schema and an example.",
         "contentMediaType": "application/json",
     })
 }
@@ -515,11 +515,11 @@ fn keep_agreed(catalogue: &Catalogue, path: &str, before: &str, text: &str) -> O
 }
 
 /// `text`, a new model, with the scenarios a new model starts with (ADR 0043) when it says nothing
-/// about scenarios. `None` when it does, or isn't a model of this format version, which is then
-/// written as given: an older one gets its scenarios as it is converted.
+/// about scenarios. `None` when it does, or is of a version before 4, which is then written as
+/// given: such a one gets its scenarios as it is converted.
 fn with_starting_scenarios(text: &str) -> Option<String> {
     let serde_json::Value::Object(mut model) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
-    if model.contains_key("scenarios") || model.get("format_version")?.as_u64() != Some(crabsim_model::FORMAT_VERSION) {
+    if model.contains_key("scenarios") || !matches!(model.get("format_version")?.as_u64(), Some(4 | crabsim_model::FORMAT_VERSION)) {
         return None;
     }
     let starting = crabsim_model::Model { scenarios: crabsim_model::Scenario::starting(), ..Default::default() }.save();
@@ -652,7 +652,7 @@ pub struct ModelFileFormat;
 /// A small model that uses every part of the format an agent starts with: a derived class with
 /// failures, instances that inherit from it or set their own values, positions and connections.
 const EXAMPLE: &str = r#"{
-  "format_version": 4,
+  "format_version": 5,
   "scenarios": [
     { "name": "Without breakdowns", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] },
     { "name": "With breakdowns" }
@@ -664,7 +664,7 @@ const EXAMPLE: &str = r#"{
       "parent": "Station",
       "attributes": {
         "process_time": "00:00:45",
-        "failures": { "availability": 0.95, "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } },
+        "failures": { "availability": "95%", "repair_time": { "erlang": { "mean": "00:05:00", "k": 2 } } },
         "description": "5-axis mill"
       }
     }

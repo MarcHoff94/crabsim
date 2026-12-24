@@ -1388,7 +1388,7 @@ pub struct RunCommandsInput {
     pub selected: Option<String>,
     /// Where `add` places with nothing to place beside, in metres. (0, 0) if left out.
     pub at: Option<[f64; 2]>,
-    /// Every problem, rather than alike ones grouped as one with their count and first 5 names.
+    /// Every problem, rather than alike ones grouped.
     #[serde(default)]
     pub full: bool,
     /// The hash of the file as you read it: the line is refused as a conflict if the file has

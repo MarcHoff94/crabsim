@@ -162,7 +162,7 @@ pub struct FindBottleneckOutput {
 
 impl Operation for FindBottleneck {
     const NAME: &'static str = "find_bottleneck";
-    const DESCRIPTION: &'static str = "Names a run's likely bottleneck: the Station or Conveyor busy and full, loading or unloading, or interrupted (failed, stopped or paused) the largest share of the time, from the means over its observations (a Station with a capacity above 1 counts only the time every place was in work, and a Conveyor only the time it moved MUs with its start taken so that no MU could enter), with its direct predecessors' blocked shares and direct successors' idle shares as evidence (a bottleneck's upstream is mostly blocked and its downstream mostly idle), and the five Stations and Conveyors most busy and full or interrupted. Shares are from 0 to 1. It is likely, not certain: settle it by running the model with that Station or Conveyor faster and comparing the runs with compare_runs.";
+    const DESCRIPTION: &'static str = "Names a run's likely bottleneck: the Station or Conveyor busy and full, loading or unloading, or interrupted (failed, stopped or paused) the largest share of the time, from the means over its observations (a Station with a capacity above 1 counts only the time every place was in work, and a Conveyor only the time it moved MUs with its start taken so that no MU could enter), with its direct predecessors' blocked shares and direct successors' idle shares as evidence, and the five Stations and Conveyors most busy and full or interrupted. Shares are from 0 to 1. It is likely, not certain: settle it by comparing with a run where that one is faster (compare_runs).";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = FindBottleneckInput;
     type Output = FindBottleneckOutput;

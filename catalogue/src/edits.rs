@@ -7,6 +7,7 @@
 
 use crate::drafts::Given;
 use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, ChangedValueInput, Changed, DraftInput, ScenarioDraftInput, ScenarioInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
+use crate::layouts::PlanPoint;
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -54,6 +55,7 @@ change_operations!(
     Disconnect,
     SetConnection,
     SetModelDescription,
+    UseLayout,
     AddClasses,
     RemoveClasses,
     RenameClass,
@@ -814,6 +816,44 @@ impl Operation for SetModelDescription {
 impl Asks for SetModelDescription {
     fn asked(input: &SetModelDescriptionInput) -> Result<Asked, OperationError> {
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::SetModelDescription { description: (!input.description.is_empty()).then(|| input.description.clone()) }))
+    }
+}
+
+pub struct UseLayout;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseLayoutInput {
+    pub path: String,
+    /// The layout's name, such as `hall 3`. `""` for none.
+    pub layout: String,
+    /// Where the layout's zero lies in the model, in metres. Left out, it stays, or is 0 for
+    /// another layout, as is its turn.
+    pub position: Option<PlanPoint>,
+    /// Counter-clockwise.
+    pub rotation_degrees: Option<f64>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for UseLayout {
+    const NAME: &'static str = "use_layout";
+    const DESCRIPTION: &'static str = "Has the model stand in a layout (get_layouts), its objects staying where they are.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = UseLayoutInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: UseLayoutInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for UseLayout {
+    fn asked(input: &UseLayoutInput) -> Result<Asked, OperationError> {
+        if input.layout.is_empty() && (input.position.is_some() || input.rotation_degrees.is_some()) {
+            return Err(OperationError::invalid_input("a model that stands in no layout has no place in one: leave `position` and `rotation_degrees` out"));
+        }
+        Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, Change::UseLayout { layout: (!input.layout.is_empty()).then(|| input.layout.clone()), position: input.position, rotation_degrees: input.rotation_degrees }))
     }
 }
 

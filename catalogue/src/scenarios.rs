@@ -107,8 +107,8 @@ pub(crate) fn prepare_scenario(catalogue: &Catalogue, path: &str, what: &str, pr
     Ok((ready, run, RanScenario { name: name.to_string(), text, base_hash: prepared.hash.clone() }))
 }
 
-/// What a check's being current rests on: the scenario's model but for its requests, lines and
-/// scenarios, as a hash; its settings; and its lines, each by id with its text.
+/// What a check's being current rests on: the scenario's model but for its requests, lines,
+/// scenarios and layout, as a hash; its settings; and its lines, each by id with its text.
 #[derive(Debug, Clone, PartialEq)]
 struct Checked {
     part: String,
@@ -124,6 +124,8 @@ impl Checked {
         part.requests.clear();
         part.expectations.clear();
         part.scenarios.clear();
+        // Where it stands, which no run reads (ADR 0046).
+        part.layout = None;
         Checked { part: crate::edit::hash(&part.save()), settings, lines }
     }
 
@@ -1281,7 +1283,7 @@ pub struct RunScenarios;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunScenariosInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// The scenarios to run, such as `["With breakdowns"]`: every one when left out.
     #[serde(default)]
@@ -1310,7 +1312,7 @@ pub struct RunScenariosOutput {
 
 impl Operation for RunScenarios {
     const NAME: &'static str = "run_scenarios";
-    const DESCRIPTION: &'static str = "Checks a model file in its scenarios (ADR 0043), the conditions the user defined: each has a length, a warm-up, a number of runs and changed values, such as breakdowns off. Each one is a run of the model with its values, recorded in the results store, judging every line that counts in it, agreed or a waiting request's draft, though only agreed ones make its verdict, the worst of theirs. A scenario already checked as it is now gives that run rather than a new one. Scenarios that run by themselves, by default those where nothing is random, also run when an agent releases its claim and before an experiment. Its `status` is get_status's.";
+    const DESCRIPTION: &'static str = "Checks a model file in its scenarios (ADR 0043), the conditions the user defined: each has a length, a warm-up, a number of runs and changed values, such as breakdowns off. Each one is a run of the model with its values, judging every line that counts in it, agreed or a waiting request's draft, though only agreed ones make its verdict, the worst of theirs. A scenario already checked as it is now gives that run rather than a new one. Scenarios that run by themselves, by default those where nothing is random, also run when an agent releases its claim and before an experiment. Its `status` is get_status's.";
     const EFFECT: Effect = Effect::Additive;
     type Input = RunScenariosInput;
     type Output = RunScenariosOutput;
@@ -1386,7 +1388,7 @@ pub struct GetStatus;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetStatusInput {
-    /// The model file, in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// Requests and agreed expectations to give whole, by id, such as `["r3", "e7"]`, which are
     /// otherwise folded into one line each once finished.

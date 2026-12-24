@@ -929,7 +929,7 @@ pub struct FileView {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PathInput {
-    /// A model file in the models folder, such as `line.json`. It needn't exist yet.
+    /// Such as `line.json`. It needn't exist yet.
     pub path: String,
 }
 
@@ -952,7 +952,7 @@ pub struct AdoptModelOutput {
 
 impl Operation for AdoptModel {
     const NAME: &'static str = "adopt_model";
-    const DESCRIPTION: &'static str = "Accepts a model file as it is now, after it was changed outside crabsim, such as by a text editor, a harness's own file tools or git, or when crabsim never saved it. Until then crabsim reads and runs it but won't change it, refusing with changed_outside, so that an outside change is never overwritten or taken in by accident. Look at the file with read_model first, or, for a copy, compare its file_hash with one you trust, such as its source's. It changes nothing in the file, needs a claim like a change (claim_model), and gives the file's problems, if any: an invalid file is adopted too, so write_model can fix it.";
+    const DESCRIPTION: &'static str = "Accepts a model file as it is now, after it was changed outside crabsim, such as by a text editor, a harness's own file tools or git, or when crabsim never saved it. Until then crabsim reads and runs it but refuses to change it, with changed_outside. Look at the file with read_model first, or, for a copy, compare its file_hash with one you trust. It changes nothing in the file, needs your claim (claim_model), and gives the file's problems, if any: an invalid file is adopted too.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -981,7 +981,10 @@ impl Operation for AdoptModel {
             }
             None => crate::history::forget(catalogue, &input.path),
         }
-        let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect();
+        let problems = match crate::layouts::is_layout_text(&text) {
+            true => crate::layouts::look_through(catalogue, &text).0,
+            false => crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect(),
+        };
         let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
         Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems })
     }
@@ -994,7 +997,7 @@ pub struct ClaimModel;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimModelInput {
-    /// A model file in the models folder, such as `line.json`. It needn't exist yet.
+    /// Such as `line.json`. It needn't exist yet.
     pub path: String,
     /// What you mean to achieve overall, in a sentence, such as "find out whether a second mill
     /// removes the bottleneck". The user sees it.
@@ -1090,7 +1093,7 @@ pub struct ReleaseModelOutput {
 
 impl Operation for ReleaseModel {
     const NAME: &'static str = "release_model";
-    const DESCRIPTION: &'static str = "Ends your claim on a model file, so others may claim it. Call it when you're done changing a file you claimed. The model's scenarios that run by themselves, by default those where nothing is random, are then checked unless they were as they are now, their runs given in `checks`: get_status gives their verdicts once they end. For the user, it gives the file back to the agent whose claim it paused, if any.";
+    const DESCRIPTION: &'static str = "Ends your claim on a model file, so others may claim it: call it when you're done changing it. The model's scenarios that run by themselves, by default those where nothing is random, are then checked unless they were as they are now, their runs given in `checks`: get_status gives their verdicts once they end. For the user, it gives the file back to the agent whose claim it paused, if any.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -1162,7 +1165,7 @@ pub struct GetEditorsOutput {
 
 impl Operation for GetEditors {
     const NAME: &'static str = "get_editors";
-    const DESCRIPTION: &'static str = "Shows who holds a model file now, or every file someone holds: the user, or an agent's claim with its id, harness, goal, what it is doing, its last activities, since when, and whether it is paused because the user has taken the file. Also the agents the user has blocked, and `you`, your own id.";
+    const DESCRIPTION: &'static str = "Shows who holds a model file now, or every file someone holds: the user, or an agent's claim with its goal, what it is doing and whether it is paused because the user has taken the file. Also the agents the user has blocked, and `you`, your own id.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetEditorsInput;
     type Output = GetEditorsOutput;

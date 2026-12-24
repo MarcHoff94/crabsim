@@ -672,7 +672,7 @@ pub struct GetHistory;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetHistoryInput {
-    /// A model file in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
     /// The most entries to give, newest first. 50 if left out, and at most 200.
     pub limit: Option<usize>,
@@ -689,7 +689,7 @@ pub struct GetHistoryOutput {
 
 impl Operation for GetHistory {
     const NAME: &'static str = "get_history";
-    const DESCRIPTION: &'static str = "Gives a model file's change history: every change crabsim made to it, by anyone, newest first, each with its author, its time, what it did in the command language (such as `connect Split > Drill`), its kind (a change, the file written whole, a change from outside crabsim that was adopted, or the user's answer to a request), its group, whether it was undone, and whether you made it. It gives who changed what, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
+    const DESCRIPTION: &'static str = "Gives a model file's change history, newest first: each change's author, time, what it did in the command language (such as `connect Split > Drill`), kind (a change, the file written whole, an outside change adopted, or the user's answer to a request), group, whether it was undone, and whether you made it, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetHistoryInput;
     type Output = GetHistoryOutput;
@@ -711,9 +711,9 @@ pub struct RedoModel;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StepInput {
-    /// A model file in the models folder, such as `line.json`.
+    /// Such as `line.json`.
     pub path: String,
-    /// How many steps, 1 if left out. A step is one change, or every change one command made.
+    /// 1 if left out.
     pub steps: Option<usize>,
 }
 
@@ -787,7 +787,7 @@ impl Others for InModelsFolder<'_> {
 
 impl Operation for UndoModel {
     const NAME: &'static str = "undo_model";
-    const DESCRIPTION: &'static str = "Undoes the latest change to a model file: the file is again exactly as it was before it, text and hash, so an instance that was removed is back with its connections and its stream. `steps` undoes several. A step is one change, or everything one command made, such as a macro run. You can undo only your own latest changes, while you hold your claim on the file (claim_model): it stops at the first change by someone else, saying whose in `stopped`, and is refused with not_yours when the latest change isn't yours. With nothing to undo it is refused with nothing_to_undo. redo_model brings an undone change back, until the next change to the file, which drops what could be redone. A file changed outside crabsim is refused until adopt_model, after which one undo takes the outside change back. get_history shows the changes.";
+    const DESCRIPTION: &'static str = "Undoes the latest change to a model file: the file is again exactly as it was before it, text and hash. `steps` undoes several. A step is one change, or everything one command made, such as a macro run. You can undo only your own latest changes, while you hold your claim: it stops at the first change by someone else, saying whose in `stopped`, and is refused with not_yours when the latest change isn't yours. With nothing to undo it is refused with nothing_to_undo. redo_model brings an undone change back, until the next change to the file, which drops what could be redone. A file changed outside crabsim is refused until adopt_model, after which one undo takes the outside change back. get_history shows the changes.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = StepInput;
@@ -801,7 +801,7 @@ impl Operation for UndoModel {
 
 impl Operation for RedoModel {
     const NAME: &'static str = "redo_model";
-    const DESCRIPTION: &'static str = "Brings back the change to a model file that undo_model last undid: the file is again exactly as it was after it. `steps` redoes several, each one change or everything one command made. You can redo only your own changes, while you hold your claim on the file.";
+    const DESCRIPTION: &'static str = "Brings back the change to a model file that undo_model last undid: `steps` redoes several. You can redo only your own changes, while you hold your claim.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = StepInput;

@@ -3,12 +3,12 @@
 //! worked out in `crabsim_ui::expecting`.
 
 use crate::pick_field::{pick_in_a_row, PickField};
-use crate::{c32, figures, focus_if_wanted, line_code, pal, prose_in, want_focus};
+use crate::{c32, focus_if_wanted, line_code, pal, prose_in, want_focus};
 use bevy_egui::egui;
-use crabsim::figures::{Figure, ScopeKind, Unit};
-use crabsim_model::Model;
+use crabsim::figures::{ScopeKind, Unit};
+use crabsim_model::{Model, Type};
 use crabsim_ui::expecting::{self, Fields, Said, Unready};
-use crabsim_ui::pick::{Entries, Entry};
+use crabsim_ui::pick::Entries;
 use crabsim_ui::status::LineChecks;
 use std::sync::Arc;
 
@@ -75,7 +75,7 @@ pub fn heads(row: &mut egui::Ui, columns: Columns, after: &str) {
 pub fn said_cells(row: &mut egui::Ui, text: &str, columns: Columns, names: &[String]) -> Option<String> {
     let mut clicked = None;
     match Said::of(text) {
-        Said::Columns { subject, named, figure, expected } => {
+        Said::Columns { subject, named, figure, own, expected } => {
             cell(row, columns.subject, |inside| {
                 let shown = expecting::shown(&subject);
                 match named.filter(|name| names.contains(name)) {
@@ -87,7 +87,7 @@ pub fn said_cells(row: &mut egui::Ui, text: &str, columns: Columns, names: &[Str
                     None => drop(inside.label(shown).on_hover_text(about(&subject))),
                 }
             });
-            cell(row, columns.figure, |inside| inside.label(figure.name()).on_hover_text(figures::meaning(figure)));
+            cell(row, columns.figure, |inside| inside.label(expecting::measured(figure, &own)).on_hover_text(expecting::measured_meaning(figure, &own)));
             columns.wrap(row);
             cell(row, columns.expected, |inside| inside.label(egui::RichText::new(&expected).strong()).on_hover_text(text));
         }
@@ -147,6 +147,7 @@ pub fn writing(ui: &mut egui::Ui, salt: &str, line: &mut Writing, model: &Model,
     let mut said = None;
     let as_text_key = format!("{salt} text");
     if let Some(fields) = line.fields {
+        fields.settle(model);
         let mut as_text = false;
         ui.horizontal_wrapped(|row| {
             entered = fields_row(row, salt, fields, line.settled, &line.subjects, model, wanted);
@@ -233,10 +234,11 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             want_next(row.ctx(), salt, fields);
         }
     }
-    let name = fields.figure.map(Figure::name).unwrap_or_default();
-    let meaning = fields.figure.map_or_else(|| "What is measured. Type to narrow the list".to_string(), figures::meaning);
-    let field = PickField { value: name, shown: name, hint: "Figure", hover: &meaning, width: 220.0, height: HEIGHT, focus: Some(&second) };
-    let offered = || Arc::new(expecting::figures_of(&fields.subject, model).into_iter().map(|figure| Entry::new(figure.name(), figures::says(figure))).collect());
+    let name = fields.name().unwrap_or_default().to_string();
+    let own = fields.own.as_ref().map(|own| own.name.clone());
+    let meaning = fields.figure.map_or_else(|| "What is measured. Type to narrow the list".to_string(), |figure| expecting::measured_meaning(figure, &own));
+    let field = PickField { value: &name, shown: &name, hint: "Figure", hover: &meaning, width: 220.0, height: HEIGHT, focus: Some(&second) };
+    let offered = || Arc::new(expecting::offered(&fields.subject, model));
     // Given its size, so that it goes to the next line where there is no room for it.
     let picked = row
         .allocate_ui(egui::vec2(field.width, field.height), |inside| {
@@ -246,8 +248,8 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             pick_in_a_row(inside, (salt, "figure"), &field, offered)
         })
         .inner;
-    if let Some(figure) = picked.value.and_then(|name| Figure::named(&name)) {
-        fields.choose_figure(figure, model);
+    if let Some(name) = picked.value {
+        fields.choose(&name, model);
     }
     if picked.done {
         want_next(row.ctx(), salt, fields);
@@ -273,6 +275,30 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             }
         });
         focus_if_wanted(row, &menu.response, &value);
+    } else if let Some(kind @ (Type::Bool | Type::Enum(_))) = fields.own_kind().cloned() {
+        let words = match &kind {
+            Type::Enum(name) => model.enum_words(name).unwrap_or_default(),
+            _ => vec!["true".to_string(), "false".to_string()],
+        };
+        let shown = if fields.value.is_empty() { "Choose a value" } else { &fields.value };
+        let menu = egui::ComboBox::from_id_salt((salt, "word")).width(120.0).selected_text(shown.to_string()).show_ui(row, |menu| {
+            for word in words {
+                if menu.selectable_label(fields.value == word, &word).clicked() {
+                    fields.value = word;
+                    want_next(menu.ctx(), salt, fields);
+                }
+            }
+        });
+        focus_if_wanted(row, &menu.response, &value);
+    } else if let Some(Type::Object(of)) = fields.own_kind().cloned() {
+        let field = PickField { value: &fields.value, shown: &fields.value, hint: "Object", hover: "The object it is, or none. Type to narrow the list", width: 160.0, height: HEIGHT, focus: Some(&value) };
+        let picked = pick_in_a_row(row, (salt, "object"), &field, || Arc::new(expecting::objects_of(of.as_deref(), model)));
+        if let Some(object) = picked.value {
+            fields.value = object;
+        }
+        if picked.done {
+            want_next(row.ctx(), salt, fields);
+        }
     } else {
         // Not an example: a grey "60" reads as a value that is set already.
         entered |= typed(row, &value, &mut fields.value, "Value", 74.0, "The value it is compared with. A number alone has the unit beside the field");

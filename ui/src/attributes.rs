@@ -3,14 +3,15 @@
 //! the field lets through, the model file's own rules check when a change operation saves it. Plain
 //! Rust with no egui types, so it is tested without a window. See spec issue 63.
 
-use crate::entry_rows::{EntryRows, MuField, Of};
+use crate::entry_rows::{nothing_given, EntryRows, Of, OwnField};
 use crate::pick::Entries;
 use crate::rule_rows::{Gives, RuleRows};
 use crate::value_types::{self, number, type_label, Part, TypeLabel};
 use crabsim::time::parse_time;
 use crabsim::Side;
+use crabsim_model::crabsim_code::Gives as GivesBack;
 use crabsim_model::types::read_number;
-use crabsim_model::{Attribute, Bend, Segment, State, Type, BUILT_IN_MU_CLASS};
+use crabsim_model::{Attribute, Bend, CodeUse, Segment, State, Type, Way, BUILT_IN_MU_CLASS};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
@@ -341,6 +342,13 @@ pub struct Form {
     /// For a Station's process time by MU (ADR 0030): its when/then lines, the first part being
     /// its own time. `None` for one time for every MU.
     pub time_rules: Option<RuleRows>,
+    /// For a Station's process time by code (ADR 0044): the function that gives each MU's, the
+    /// first part being its own time. `None` for no code, and never beside lines.
+    pub time_code: Option<HookForm>,
+    /// The function a process time by code starts with: none chosen, those that fit offered.
+    new_code: HookForm,
+    /// What gave the process time before another way was chosen, for choosing it again.
+    aside: Aside,
     /// For a hook on entry or exit (ADR 0029): its function, parameters and trigger points.
     pub hook: Option<HookForm>,
     /// For an observer (ADR 0038 amended): its table, each row changed on its own.
@@ -357,6 +365,61 @@ struct Texts {
     parts: Vec<String>,
     entries: Vec<Vec<String>>,
     time_rules: Option<RuleRows>,
+    time_code: Option<HookForm>,
+}
+
+/// What a value was given by before the user chose another way, so that choosing the first again
+/// brings it back as it was. Nothing of it is saved.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Aside {
+    rules: Option<RuleRows>,
+    code: Option<HookForm>,
+}
+
+/// How a value is given, as its "given by" menu says it (ADR 0044).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenBy {
+    /// One value for every MU.
+    Value,
+    /// One of crabsim's own strategies.
+    Strategy,
+    Lines,
+    Function,
+}
+
+impl GivenBy {
+    /// The ways an attribute has, a value or a strategy first. Only one for an attribute that is
+    /// always a value.
+    pub fn of(ways: &[Way]) -> Vec<GivenBy> {
+        let first = if ways.contains(&Way::Strategy) { GivenBy::Strategy } else { GivenBy::Value };
+        let more = ways.iter().filter_map(|way| match way {
+            Way::Lines => Some(GivenBy::Lines),
+            Way::Function => Some(GivenBy::Function),
+            Way::Strategy => None,
+        });
+        std::iter::once(first).chain(more).collect()
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            GivenBy::Value => "a value",
+            GivenBy::Strategy => "a strategy",
+            GivenBy::Lines => "when/then lines",
+            GivenBy::Function => "a function",
+        }
+    }
+
+    /// What that means, for a hover, for `attribute`.
+    pub fn about(self, attribute: &str) -> &'static str {
+        match (self, attribute) {
+            (GivenBy::Value, _) => "The same for every MU",
+            (GivenBy::Strategy, _) => "One of crabsim's own: each successor in turn, by destination, or the best by a weight",
+            (GivenBy::Lines, "process_time") => "A time for each MU class, or by any when/then line, the first that holds giving it. A work plan step's own time wins",
+            (GivenBy::Lines, _) => "Where each MU class goes, or any when/then line, the first that holds deciding",
+            (GivenBy::Function, "process_time") => "A function of a code module gives each MU's time as its work begins. A work plan step's own time wins",
+            (GivenBy::Function, _) => "A function of a code module decides where each MU goes: a successor, hold it, or what is chosen below",
+        }
+    }
 }
 
 /// The names of the open model that forms offer to choose from, and what an object's or class's
@@ -379,11 +442,16 @@ pub struct Names {
     /// What the object the forms are for passes MUs to; for a class, every instance.
     pub successors: Entries,
     /// The attributes of the MUs the Source the forms are for makes.
-    pub mu_attributes: Vec<MuField>,
+    pub mu_attributes: Vec<OwnField>,
+    /// The attributes of one's own the object or class the forms are for has (ADR 0044), but for
+    /// those a class declares itself, whose rows hold their values.
+    pub own: Arc<Vec<OwnField>>,
     /// Every attribute an MU of the model has.
-    pub known_attributes: Arc<Vec<MuField>>,
+    pub known_attributes: Arc<Vec<OwnField>>,
     /// The model's own enums, each with its words.
-    pub enums: Arc<Vec<(String, Vec<String>)>>,
+    pub enums: Arc<Vec<(String, Entries)>>,
+    /// The model's object classes, each with its objects.
+    pub object_classes: Arc<Vec<(String, Entries)>>,
 }
 
 /// One step of a work plan: where, and its process time as typed, empty for the Station's own.
@@ -966,13 +1034,67 @@ pub struct DistributionChoice {
     /// A function of a code module deciding first (ADR 0029), the rest being its default. `None`
     /// for no code.
     pub code: Option<HookForm>,
-    /// The functions and instances code is chosen from, given by `Form::for_attribute`.
+    /// Every function and instance code is chosen from, given by `Form::for_attribute`.
     pub functions: Vec<CodeFunction>,
     pub objects: Entries,
     /// What a rule sends an MU class to: the object's successors.
     pub successors: Entries,
     /// The MU classes a rule is for.
     pub mu_classes: Entries,
+    /// The rules and code set aside by choosing another way.
+    aside: Aside,
+}
+
+impl DistributionChoice {
+    /// What decides first.
+    pub fn given_by(&self) -> GivenBy {
+        if self.code.is_some() { GivenBy::Function } else { self.otherwise() }
+    }
+
+    /// What decides where the function doesn't.
+    pub fn otherwise(&self) -> GivenBy {
+        if self.rules.is_some() { GivenBy::Lines } else { GivenBy::Strategy }
+    }
+
+    /// Has `way` decide first. A function has what decided until then as what decides where it
+    /// doesn't. What no longer decides is set aside.
+    pub fn give_by(&mut self, way: GivenBy) {
+        if way == GivenBy::Function {
+            if self.code.is_none() {
+                self.code = Some(self.aside.code.take().unwrap_or_else(|| self.new_code()));
+            }
+            return;
+        }
+        if let Some(code) = self.code.take() {
+            self.aside.code = Some(code);
+        }
+        self.otherwise_by(way);
+    }
+
+    /// Has lines or a strategy decide where the function doesn't.
+    pub fn otherwise_by(&mut self, way: GivenBy) {
+        if way != GivenBy::Lines {
+            if let Some(rules) = self.rules.take() {
+                self.aside.rules = Some(rules);
+            }
+        } else if self.rules.is_none() {
+            self.rules = Some(self.aside.rules.take().unwrap_or_else(|| new_rules(Gives::Object)));
+        }
+    }
+
+    /// The fields of a function still to be chosen.
+    fn new_code(&self) -> HookForm {
+        let mut code = HookForm::distribution(&json!({}));
+        code.declare(&self.functions, &self.objects);
+        code
+    }
+}
+
+/// Lines to start from: one for an MU class.
+fn new_rules(gives: Gives) -> RuleRows {
+    let mut rules = RuleRows::from_lines(gives, []);
+    rules.add_class();
+    rules
 }
 
 /// A share as a file gives it, `"97%"` or, before format version 5, 0.97.
@@ -1017,7 +1139,7 @@ impl Form {
             "distribution" => {
                 let mut form = Form::distribution(value, &names.drains);
                 if let Some(choice) = form.distribution.as_mut() {
-                    choice.functions = hook_functions(&names.functions);
+                    choice.functions = names.functions.clone();
                     choice.objects = names.instances.clone();
                     choice.successors = names.successors.clone();
                     choice.mu_classes = names.mu_classes.clone();
@@ -1029,7 +1151,7 @@ impl Form {
             }
             "on_entry" | "on_exit" => {
                 let mut hook = HookForm::hook(value);
-                hook.declare(&hook_functions(&names.functions), &names.instances);
+                hook.declare(&names.functions, &names.instances);
                 Form { hook: Some(hook), ..Form::default() }
             }
             // Its table of rows, given by `Workspace::observe`.
@@ -1042,12 +1164,26 @@ impl Form {
             "work_plan" => Form { plan: Some(PlanRows::from_value(value)), choices: names.destinations.clone(), ..Form::default() },
             "exits" => Form { exits: Some(ExitLists::from_value(value)), choices: names.destinations.clone(), ..Form::default() },
             _ if let Some(of) = Of::attribute(attribute) => Form { entries: Some(EntryRows::from_value(of, value, names)), ..Form::default() },
-            _ => Form::fields(attribute, value, names),
+            _ => match names.own.iter().find(|own| own.name == attribute) {
+                Some(own) => Form { parts: vec![Form::own(own, value)], label: value_types::own_label(own), ..Form::default() },
+                None => Form::fields(attribute, value, names),
+            },
         };
         form.attribute = attribute.to_string();
-        form.label = type_label(attribute, &names.built_in);
+        if form.label == TypeLabel::default() {
+            form.label = type_label(attribute, &names.built_in);
+        }
         form.read = form.texts();
         form
+    }
+
+    /// The field of an attribute of one's own. A text or an object may be none, which is a value.
+    fn own(own: &OwnField, value: Option<&Value>) -> Part {
+        let part = own.part("", value);
+        match own.kind {
+            Type::String | Type::Object(_) => part.or_empty(nothing_given(&own.kind, None)),
+            _ => part,
+        }
     }
 
     /// The fields of an attribute that is one value or a few, each of its own type.
@@ -1093,10 +1229,18 @@ impl Form {
                 form.time_rules = Some(RuleRows::from_lines(Gives::Time, lines));
                 vec![Part::new("", Type::Time, value.and_then(|value| value.get("default")))]
             }
+            "process_time" if value.is_some_and(|value| value.get("code").is_some()) => {
+                let mut code = HookForm::process_time(value);
+                code.declare(&names.functions, &names.instances);
+                form.time_code = Some(code);
+                vec![Part::new("", Type::Time, value.and_then(|value| value.get("default")))]
+            }
             _ => vec![Form::single(attribute, value, names)],
         };
         if attribute == "process_time" {
             form.mu_classes = names.mu_classes.clone();
+            form.new_code = HookForm::process_time(None);
+            form.new_code.declare(&names.functions, &names.instances);
         }
         form
     }
@@ -1179,6 +1323,7 @@ impl Form {
             objects: Entries::default(),
             successors: Entries::default(),
             mu_classes: Entries::default(),
+            aside: Aside::default(),
         };
         Form { attribute: "distribution".into(), distribution: Some(choice), ..Form::default() }
     }
@@ -1212,6 +1357,7 @@ impl Form {
             parts: self.parts.iter().map(|part| part.text.clone()).collect(),
             entries: self.entries.as_ref().map(EntryRows::texts).unwrap_or_default(),
             time_rules: self.time_rules.clone(),
+            time_code: self.time_code.clone(),
         }
     }
 
@@ -1236,13 +1382,32 @@ impl Form {
         }
     }
 
-    /// Ticks or unticks lines for a process time by MU, the field staying the Station's own time.
-    pub fn set_time_rules(&mut self, ruled: bool) {
-        self.time_rules = ruled.then(|| {
-            let mut rules = RuleRows::from_lines(Gives::Time, []);
-            rules.add_class();
-            rules
-        });
+    /// How a process time is given.
+    pub fn given_by(&self) -> GivenBy {
+        match (&self.time_code, &self.time_rules) {
+            (Some(_), _) => GivenBy::Function,
+            (None, Some(_)) => GivenBy::Lines,
+            (None, None) => GivenBy::Value,
+        }
+    }
+
+    /// Gives a process time another way, its field staying the Station's own time. What gave it
+    /// until then is set aside, and comes back as it was when that way is chosen again.
+    pub fn give_by(&mut self, way: GivenBy) {
+        if way == self.given_by() {
+            return;
+        }
+        if let Some(rules) = self.time_rules.take() {
+            self.aside.rules = Some(rules);
+        }
+        if let Some(code) = self.time_code.take() {
+            self.aside.code = Some(code);
+        }
+        match way {
+            GivenBy::Lines => self.time_rules = Some(self.aside.rules.take().unwrap_or_else(|| new_rules(Gives::Time))),
+            GivenBy::Function => self.time_code = Some(self.aside.code.take().unwrap_or_else(|| self.new_code.clone())),
+            GivenBy::Value | GivenBy::Strategy => {}
+        }
     }
 
     /// The value as a model file writes it, or what is wrong with what was typed. `null` for
@@ -1253,9 +1418,13 @@ impl Form {
             "process_time" if self.time_rules.is_some() => {
                 let lines = self.time_rules.as_ref().map_or(Ok(Vec::new()), RuleRows::lines)?;
                 if lines.is_empty() {
-                    return Err("add a rule, or untick Rules".to_string());
+                    return Err("add a rule, or have a value give it".to_string());
                 }
                 Ok(json!({ "rules": lines, "default": self.field(0)? }))
+            }
+            "process_time" if self.time_code.is_some() => {
+                let code = self.time_code.as_ref().filter(|code| code.is_set()).ok_or("choose the function that gives each MU's time")?;
+                Ok(json!({ "code": code.call()?, "default": self.field(0)? }))
             }
             "turns" => Ok(json!(self.parts.iter().filter(|part| part.text == "true").map(|part| part.label.clone()).collect::<Vec<_>>())),
             "failures" => Form::failures_value(self.profiles.as_deref().unwrap_or_default()),
@@ -1310,6 +1479,8 @@ impl Form {
             "exits" => Ok(self.exits.as_ref().map_or(json!({}), ExitLists::value)),
             // An empty text is one, unlike an empty name.
             "description" => Ok(json!(self.parts[0].text.trim())),
+            // So is no text and no object of an attribute of one's own, which a class may give another.
+            _ if self.is_own() && self.parts[0].is_empty() && self.parts[0].empty.is_some() => Ok(json!("")),
             _ => self.field(0),
         }
     }
@@ -1325,6 +1496,11 @@ impl Form {
             }
             _ => self.value().map(|value| value.is_null()),
         }
+    }
+
+    /// Whether it is an attribute of one's own, which no built-in one is called as.
+    fn is_own(&self) -> bool {
+        self.parts.len() == 1 && !matches!(self.attribute.as_str(), "failure" | "state_notes") && !crate::groups::is_built_in(&self.attribute)
     }
 
     /// Each named field that holds anything, by name.
@@ -1421,10 +1597,10 @@ impl Form {
         let Some(choice) = &self.distribution else { return Ok(json!("round_robin")) };
         let lines = choice.rules.as_ref().map(RuleRows::lines).transpose()?;
         if lines.as_ref().is_some_and(Vec::is_empty) {
-            return Err("add a rule, or untick Rules".to_string());
+            return Err("add a rule, or choose another way".to_string());
         }
         let code = match &choice.code {
-            Some(code) if !code.is_set() => return Err("choose the function that decides, or untick Code".to_string()),
+            Some(code) if !code.is_set() => return Err("choose the function that decides".to_string()),
             Some(code) => Some((code.call()?, code.asked_on_entry.clone())),
             None => None,
         };
@@ -1464,7 +1640,8 @@ impl Form {
     /// nothing is wrong with it.
     pub fn unfinished(&self) -> bool {
         let mut rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref()));
-        rules.any(RuleRows::unfinished) || self.entries.as_ref().is_some_and(EntryRows::unfinished)
+        let mut codes = self.time_code.iter().chain(self.distribution.iter().filter_map(|choice| choice.code.as_ref()));
+        codes.any(|code| !code.is_set()) || rules.any(RuleRows::unfinished) || self.entries.as_ref().is_some_and(EntryRows::unfinished)
     }
 
     /// Takes over what was `typed` into this attribute's fields and waits to be applied, its value
@@ -1496,6 +1673,10 @@ impl Form {
         self.label = fresh.label;
         self.choices = fresh.choices;
         self.mu_classes = fresh.mu_classes;
+        for code in self.time_code.iter_mut().chain(self.aside.code.as_mut()) {
+            code.offer(&fresh.new_code);
+        }
+        self.new_code = fresh.new_code;
         for (part, fresh) in self.parts.iter_mut().zip(fresh.parts) {
             (part.offers, part.empty) = (fresh.offers, fresh.empty);
         }
@@ -1503,10 +1684,10 @@ impl Form {
             entries.offer(fresh);
         }
         if let (Some(hook), Some(fresh)) = (self.hook.as_mut(), &fresh.hook) {
-            hook.declare(&fresh.functions, &fresh.objects);
+            hook.offer(fresh);
         }
         if let (Some(choice), Some(fresh)) = (self.distribution.as_mut(), fresh.distribution) {
-            if let Some(code) = choice.code.as_mut() {
+            for code in choice.code.iter_mut().chain(choice.aside.code.as_mut()) {
                 code.declare(&fresh.functions, &fresh.objects);
             }
             choice.functions = fresh.functions;
@@ -1540,7 +1721,8 @@ impl Form {
                     rules.text
                 });
                 let entries = self.entries.iter().flat_map(EntryRows::texts).flatten();
-                let typed: Vec<String> = rules.chain(self.parts.iter().map(|part| part.text.clone())).chain(entries).collect();
+                let function = self.time_code.iter().chain(self.distribution.iter().filter_map(|choice| choice.code.as_ref())).map(|code| code.function.clone());
+                let typed: Vec<String> = function.chain(rules).chain(self.parts.iter().map(|part| part.text.clone())).chain(entries).collect();
                 typed.iter().flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", ")
             }
         }
@@ -1632,10 +1814,10 @@ fn own_value(part: Part, value: Option<&Value>) -> Part {
     if value == Some(&from_sequence()) { Part { text: FROM_SEQUENCE.to_string(), ..part } } else { part }
 }
 
-/// A hook function a code module in the models folder declares (spec issue 156, PR 4b), as
-/// `get_code` gives it: `<module>.<function>`, and its parameters, each a name and a type (`Int`,
-/// `Float`, `Bool`, `Time`, `Object` or `String`).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// A function a code module in the models folder declares (spec issue 156, PR 4b), as `get_code`
+/// gives it: `<module>.<function>`, its parameters, each a name and a type (`Int`, `Float`,
+/// `Bool`, `Time`, `Object` or `String`), and what it gives back (ADR 0044).
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodeFunction {
     pub function: String,
     /// The parameters `with` gives, a `Change<T>` aside.
@@ -1643,6 +1825,7 @@ pub struct CodeFunction {
     /// For a function an observer's row can call (ADR 0038 amended): the `Change<T>` it takes,
     /// such as `Change<Bool>`, as `get_code` gives it.
     pub observes: Option<String>,
+    pub gives: GivesBack,
 }
 
 impl CodeFunction {
@@ -1657,19 +1840,52 @@ impl CodeFunction {
             })
             .filter(|(_, ty)| !ty.starts_with("Change<"))
             .collect();
-        CodeFunction { function: function.to_string(), parameters, observes: None }
+        CodeFunction { function: function.to_string(), parameters, observes: None, gives: GivesBack::Nothing }
     }
 
     /// The same, for a function that takes `observes`, a `Change<T>`.
     pub fn observing(self, observes: Option<&str>) -> CodeFunction {
         CodeFunction { observes: observes.map(str::to_owned), ..self }
     }
-}
 
-/// The functions a hook on entry or exit or a distribution can call: those taking no change,
-/// which only an observer's row gives.
-pub fn hook_functions(functions: &[CodeFunction]) -> Vec<CodeFunction> {
-    functions.iter().filter(|function| function.observes.is_none()).cloned().collect()
+    /// The same, giving back `gives` as `get_code` says it: `Answer`, a type, `unknown`, or none
+    /// for nothing.
+    pub fn giving(self, gives: Option<&str>) -> CodeFunction {
+        let gives = match gives {
+            None => GivesBack::Nothing,
+            Some("Answer") => GivesBack::Answer,
+            Some(kind) => Type::read(kind, &|_| None).map_or(GivesBack::Unknown, GivesBack::Value),
+        };
+        CodeFunction { gives, ..self }
+    }
+
+    /// Whether it can be named for `used`, by what it gives back and whether it takes a change, as
+    /// the model's own check has it (`CodeUse::gives_problem`). One built before functions said
+    /// what they give back is taken where older modules could be used.
+    pub fn fits(&self, used: CodeUse) -> bool {
+        let gives = self.gives == used.wants() || (self.gives == GivesBack::Unknown && used != CodeUse::ProcessTime);
+        gives && self.observes.is_some() == (used == CodeUse::OnChange)
+    }
+
+    /// What it takes and gives back, beside its name in a list.
+    pub fn says(&self) -> String {
+        let takes = self.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", ");
+        match (&self.gives, takes.is_empty()) {
+            (GivesBack::Unknown, true) => "built before functions said what they give back".to_string(),
+            (GivesBack::Unknown, false) => format!("{takes}, built before functions said what they give back"),
+            _ => takes,
+        }
+    }
+
+    /// Why it doesn't fit where it is named, in a few words after its name.
+    fn unfit(&self, used: CodeUse) -> String {
+        match &self.gives {
+            _ if used != CodeUse::OnChange && self.observes.is_some() => "called at a change".to_string(),
+            GivesBack::Unknown => "build it again".to_string(),
+            GivesBack::Nothing => "gives back nothing".to_string(),
+            gives => format!("gives back {gives}"),
+        }
+    }
 }
 
 /// One parameter of a hook's function as a field: its name, its type, empty when the function
@@ -1704,13 +1920,24 @@ pub struct HookForm {
     /// A distribution: asked when the MU wants to leave (`None`), or as it enters, at one of
     /// `TRIGGER_POINTS`' names.
     pub asked_on_entry: Option<String>,
-    /// The functions the models folder's modules declare, which the function is chosen from.
+    /// Where it is named, which says what its function has to give back.
+    pub used: CodeUse,
+    /// The functions the models folder's modules declare that fit, which the function is chosen
+    /// from.
     pub functions: Vec<CodeFunction>,
+    /// The others, for saying why one doesn't fit.
+    unfit: Vec<CodeFunction>,
     /// The model's instances, which a parameter of type Object names.
     pub objects: Entries,
     /// Whether none can be chosen, taking the code off: a hook's or an observer's, never a
-    /// distribution's, whose Code tick does that.
+    /// distribution's or a process time's, which are then given another way.
     pub optional: bool,
+}
+
+impl Default for HookForm {
+    fn default() -> HookForm {
+        HookForm::of_call(None, None, CodeUse::OnEntry)
+    }
 }
 
 /// Trigger points as a model file names them.
@@ -1736,7 +1963,7 @@ pub(crate) fn loosely(value: Value) -> Value {
 
 impl HookForm {
     /// The fields of a call, `{"function": …, "with": {…}}`, or of none.
-    fn of_call(call: Option<&Value>, at: Option<[bool; 3]>) -> HookForm {
+    fn of_call(call: Option<&Value>, at: Option<[bool; 3]>, used: CodeUse) -> HookForm {
         let function = call.and_then(|call| call.get("function")).and_then(Value::as_str).unwrap_or_default().to_string();
         let parameters = call
             .and_then(|call| call.get("with"))
@@ -1745,7 +1972,7 @@ impl HookForm {
             .flatten()
             .map(|(name, value)| HookParameter { name: name.clone(), ty: String::new(), text: parameter_text(value), given: Some(value.clone()) })
             .collect();
-        HookForm { function, parameters, at, asked_on_entry: None, functions: Vec::new(), objects: Entries::default(), optional: at.is_some() }
+        HookForm { function, parameters, at, asked_on_entry: None, used, functions: Vec::new(), unfit: Vec::new(), objects: Entries::default(), optional: at.is_some() }
     }
 
     /// The fields of a hook on entry or exit, `{"code": {…}, "at": [...]}`, or of none.
@@ -1755,37 +1982,84 @@ impl HookForm {
             Some(points) => TRIGGER_POINTS.map(|name| points.contains(&name)),
             None => [false, true, false],
         };
-        HookForm::of_call(value.and_then(|value| value.get("code")), Some(at))
+        HookForm::of_call(value.and_then(|value| value.get("code")), Some(at), CodeUse::OnEntry)
     }
 
     /// The fields of an observer's call (ADR 0038), `{"function": …, "with": {…}}`, or of none,
     /// which has no trigger points.
     pub fn observer(call: Option<&Value>) -> HookForm {
-        HookForm { optional: true, ..HookForm::of_call(call, None) }
+        HookForm { optional: true, ..HookForm::of_call(call, None, CodeUse::OnChange) }
     }
 
     /// The fields of a distribution by code, `{"code": {…}, "asked_on_entry": …}`.
     pub fn distribution(value: &Value) -> HookForm {
-        let mut form = HookForm::of_call(value.get("code"), None);
+        let mut form = HookForm::of_call(value.get("code"), None, CodeUse::Distribution);
         form.asked_on_entry = value.get("asked_on_entry").and_then(Value::as_str).map(str::to_owned);
         form
     }
 
-    /// Gives the functions to choose from, typing the parameters the chosen one declares: a field
-    /// for each, in its order, filled from what the file gave, and after them any the file gives
+    /// The fields of a process time by code, `{"code": {…}, "default": …}`, or of one still to be
+    /// chosen.
+    pub fn process_time(value: Option<&Value>) -> HookForm {
+        HookForm::of_call(value.and_then(|value| value.get("code")), None, CodeUse::ProcessTime)
+    }
+
+    /// Gives the functions to choose from, of all there are those that fit, typing the parameters
+    /// the chosen one declares: a field for each, in its order, filled from what the file gave, and after them any the file gives
     /// that it doesn't declare, kept so nothing is dropped silently.
     pub fn declare(&mut self, functions: &[CodeFunction], objects: &Entries) {
-        self.functions = functions.to_vec();
+        (self.functions, self.unfit) = functions.iter().cloned().partition(|function| function.fits(self.used));
         self.objects = objects.clone();
         let function = self.function.clone();
         self.choose(&function);
+    }
+
+    /// Offers what `fresh`, made for the same value, does.
+    pub(crate) fn offer(&mut self, fresh: &HookForm) {
+        let functions: Vec<CodeFunction> = fresh.functions.iter().chain(&fresh.unfit).cloned().collect();
+        self.declare(&functions, &fresh.objects);
+    }
+
+    /// How the chosen function shows: by its name, with why it can't be used where that is known.
+    pub fn shown(&self) -> String {
+        if !self.is_set() || self.functions.iter().any(|known| known.function == self.function) {
+            return self.function.clone();
+        }
+        match self.unfit.iter().find(|known| known.function == self.function) {
+            Some(known) => format!("{} ({})", self.function, known.unfit(self.used)),
+            None => format!("{} (not in code/)", self.function),
+        }
+    }
+
+    /// What to say where no function fits, or for a process time where those that could were built
+    /// before functions said what they give back.
+    pub fn note(&self) -> Option<String> {
+        let old: Vec<&str> = self.unfit.iter().filter(|known| known.gives == GivesBack::Unknown).filter_map(|known| known.function.split_once('.')).map(|(module, _)| module).collect();
+        let mut old: Vec<&str> = if self.used == CodeUse::ProcessTime { old } else { Vec::new() };
+        old.sort_unstable();
+        old.dedup();
+        let again = match old.as_slice() {
+            [] => None,
+            [one] => Some(format!("The module {one} was built before functions said what they give back. Build it again to choose from its functions.")),
+            several => Some(format!("The modules {} were built before functions said what they give back. Build them again to choose from their functions.", several.join(", "))),
+        };
+        if !self.functions.is_empty() {
+            return again;
+        }
+        let none = match self.used {
+            CodeUse::ProcessTime => "No function in the models folder's code/ gives back a Time. Write one ending in `-> Time`, and build it.",
+            CodeUse::Distribution => "No function in the models folder's code/ gives back an Answer. Write one ending in `-> Answer`, and build it.",
+            CodeUse::OnChange => return None,
+            _ => "No function in the models folder's code/ fits: one called here acts and gives back nothing.",
+        };
+        Some(again.map_or(none.to_string(), |again| format!("{none} {again}")))
     }
 
     /// Chooses the function, empty for none, keeping what was typed for parameters of the same
     /// name.
     pub fn choose(&mut self, function: &str) {
         self.function = function.to_string();
-        let Some(declared) = self.functions.iter().find(|known| known.function == function) else {
+        let Some(declared) = self.functions.iter().chain(&self.unfit).find(|known| known.function == function) else {
             return;
         };
         let mut before = std::mem::take(&mut self.parameters);
@@ -1797,7 +2071,14 @@ impl HookForm {
                 }
                 None => (String::new(), None),
             };
-            self.parameters.push(HookParameter { name: name.clone(), ty: ty.clone(), text, given });
+            let mut parameter = HookParameter { name: name.clone(), ty: ty.clone(), text, given };
+            // As its field has it, a share without its sign, once its type is known.
+            if let (Some(kind), Some(given)) = (parameter.kind(), &parameter.given)
+                && parameter.text == parameter_text(given)
+            {
+                parameter.text = value_types::shown(&kind, given);
+            }
+            self.parameters.push(parameter);
         }
         // Undeclared ones the file gave stay, untyped, for Validate to name.
         self.parameters.extend(before.into_iter().filter(|parameter| parameter.given.is_some()).map(|parameter| HookParameter { ty: String::new(), ..parameter }));
@@ -1823,6 +2104,10 @@ impl HookForm {
                 Some(Type::Float) => "a number",
                 Some(Type::Bool) => "true or false",
                 Some(Type::Time) => "a time, such as 45s, 2min or 1:30",
+                Some(Type::Share) => "a percentage, such as 80",
+                Some(Type::Length) => "a length, such as 1.2 or 600 mm",
+                Some(Type::Speed) => "a speed, such as 0.5 or 30 m/min",
+                Some(Type::Angle) => "an angle in degrees",
                 _ => "text",
             };
             let value = match (parameter.kind(), &parameter.given) {

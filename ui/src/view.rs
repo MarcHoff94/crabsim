@@ -764,14 +764,17 @@ pub struct Change {
     /// The instance's name, as the model file has it.
     pub name: String,
     /// The attribute, as a model file names it, such as `process_time`.
-    pub attribute: &'static str,
-    pub value: SimTime,
+    pub attribute: String,
+    /// As a model file writes it.
+    pub value: serde_json::Value,
+    /// The same in words.
+    pub words: String,
 }
 
 impl Change {
     /// Such as "Station 2's process_time, 00:00:20".
     pub fn describe(&self) -> String {
-        format!("{}'s {}, {}", self.name, self.attribute, format_time_exact(self.value))
+        format!("{}'s {}, {}", self.name, self.attribute, self.words)
     }
 }
 
@@ -2436,38 +2439,43 @@ impl ViewState {
         self.marks.all()
     }
 
-    /// What Reset would keep or drop: each object's last process time set during the run, where it
-    /// differs from the one configured, in id order. Pauses and stops are momentary, so
-    /// they are never among them. The marks mirror the session's log, so this holds at shown time.
+    /// What Reset would keep or drop: the last value each object's process time and each of its own
+    /// attributes was set to during the run, where it differs from the one configured, in id
+    /// order. Pauses and stops are momentary, so they are never among them, and what code changed
+    /// goes with the run. The marks mirror the session's log, so this holds at shown time.
     pub fn changes(&self) -> Vec<Change> {
-        let mut last: std::collections::BTreeMap<u32, SimTime> = std::collections::BTreeMap::new();
+        let configured = |id: u32| self.details.as_ref()?.objects.iter().find(|object| object.id == id)?.configured_process_time;
+        // By object, its process time first.
+        let mut last: std::collections::BTreeMap<(u32, &str), Option<(serde_json::Value, String)>> = std::collections::BTreeMap::new();
         for mark in self.marks.all() {
-            if let Intervention::SetProcessTime(time) = mark.intervention {
-                last.insert(mark.object, time);
+            match &mark.intervention {
+                Intervention::SetProcessTime(time) => {
+                    let changed = (configured(mark.object) != Some(*time)).then(|| format_time_exact(*time));
+                    last.insert((mark.object, ""), changed.map(|words| (words.clone().into(), words)));
+                }
+                Intervention::SetOwn(own) => {
+                    last.insert((mark.object, &own.name), (!own.as_configured).then(|| (own.written.clone(), own.words.clone())));
+                }
+                Intervention::Pause | Intervention::Resume | Intervention::Stop | Intervention::EndStop => {}
             }
         }
-        let configured = |id: u32| {
-            self.details.as_ref()?.objects.iter().find(|object| object.id == id)?.configured_process_time
+        let change = |((object, attribute), changed): ((u32, &str), Option<(serde_json::Value, String)>)| {
+            let (value, words) = changed?;
+            let attribute = if attribute.is_empty() { "process_time" } else { attribute };
+            Some(Change { object, name: self.objects[object as usize].name.clone(), attribute: attribute.to_string(), value, words })
         };
-        last.into_iter()
-            .filter(|&(id, time)| configured(id) != Some(time))
-            .map(|(id, time)| Change {
-                object: id,
-                name: self.objects[id as usize].name.clone(),
-                attribute: "process_time",
-                value: time,
-            })
-            .collect()
+        last.into_iter().filter_map(change).collect()
     }
 
     /// What a mark stands for, such as "Pause on Station 1".
     pub fn describe(&self, mark: &Mark) -> String {
-        let what = match mark.intervention {
+        let what = match &mark.intervention {
             Intervention::Pause => "Pause".to_string(),
             Intervention::Resume => "Resume".to_string(),
             Intervention::Stop => "Stop".to_string(),
             Intervention::EndStop => "End of stop".to_string(),
-            Intervention::SetProcessTime(time) => format!("process_time {}", format_time_exact(time)),
+            Intervention::SetProcessTime(time) => format!("process_time {}", format_time_exact(*time)),
+            Intervention::SetOwn(own) => format!("{} {}", own.name, own.words),
         };
         let name = self.objects.get(mark.object as usize).map_or("an unknown object", |object| object.name.as_str());
         format!("{what} on {name}")

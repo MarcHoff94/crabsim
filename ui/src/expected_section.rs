@@ -229,6 +229,8 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, columns: Columns, of: Drawn) -> Option
     let first = |line: &mut egui::Ui| match &row.what {
         What::Figure(figure) if row.goes_on => cell(line, columns.figure, |inside| drop(inside.weak("").on_hover_text(figure.name()))),
         What::Figure(figure) => cell(line, columns.figure, |inside| drop(figure_name(inside, figure.name(), figures::is_part(*figure)).on_hover_text(figures::meaning(*figure)))),
+        What::Own(name) if row.goes_on => cell(line, columns.figure, |inside| drop(inside.weak("").on_hover_text(name))),
+        What::Own(name) => cell(line, columns.figure, |inside| drop(figure_name(inside, name, false).on_hover_text("An attribute of your own, as it is now or was when the check ended."))),
         What::Pauses => cell(line, columns.figure, |inside| drop(inside.label("Pauses").on_hover_text("How often it was paused."))),
         // Across the columns a line with fields has.
         What::Text(text) => cell(line, columns.figure + columns.value + if columns.wide { columns.expected } else { 0.0 }, |inside| drop(inside.monospace(text).on_hover_text(text))),

@@ -168,7 +168,8 @@ fn with_no_model_open_there_are_no_attributes() {
 // ---------- Keeping changes on Reset ----------
 
 fn change(name: &str, secs: u64) -> Change {
-    Change { object: 0, name: name.into(), attribute: "process_time", value: SimTime::from_secs(secs) }
+    let time = crabsim::time::format_time_exact(SimTime::from_secs(secs));
+    Change { object: 0, name: name.into(), attribute: "process_time".into(), value: json!(time), words: time }
 }
 
 #[test]

@@ -193,6 +193,8 @@ pub struct Inspector {
     stream: u64,
     /// What has been typed into the process time field.
     pub process_time_text: String,
+    /// What stands in the field that sets each of its own attributes during a run (ADR 0044).
+    pub own_texts: HashMap<String, String>,
     /// What has been typed into the name field, and the name it was made for, so a rename from
     /// anywhere else replaces it.
     pub name_text: (String, String),
@@ -253,6 +255,7 @@ impl Inspector {
             statistics: Widening::default(),
             stream,
             process_time_text: String::new(),
+            own_texts: HashMap::new(),
             name_text: (String::new(), String::new()),
             attributes: None,
             outdated: false,

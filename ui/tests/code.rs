@@ -49,7 +49,7 @@ fn the_view_knows_the_breakpoint_halted_at_until_the_run_goes_on() {
 
 mod fields {
     use crabsim_catalogue::{Catalogue, Settings, Source};
-    use crabsim_ui::attributes::{CodeFunction, Form, HookForm, Names};
+    use crabsim_ui::attributes::{CodeFunction, Form, GivenBy, HookForm, Names};
     use crabsim_ui::workspace::Workspace;
     use serde_json::json;
     use std::path::PathBuf;
@@ -88,11 +88,30 @@ mod fields {
     }
 
     fn every_nth() -> CodeFunction {
-        CodeFunction::from_listed("routing.every_nth", &["n: Int".into(), "left: Object".into(), "right: Object".into()])
+        CodeFunction::from_listed("routing.every_nth", &["n: Int".into(), "left: Object".into(), "right: Object".into()]).giving(Some("Answer"))
+    }
+
+    /// A function of each kind: two that decide where MUs go, two that act, one that gives a time
+    /// and one whose module was built before functions said what they give back.
+    fn every_kind() -> Vec<CodeFunction> {
+        let split = ["n: Int".into(), "left: Object".into(), "right: Object".into()];
+        vec![
+            every_nth(),
+            CodeFunction::from_listed("routing.pass", &[]).giving(Some("Answer")),
+            CodeFunction::from_listed("lines.tally", &split),
+            CodeFunction::from_listed("lines.note", &[]),
+            CodeFunction::from_listed("lines.watch", &["change: Change<Bool>".into()]).observing(Some("Change<Bool>")),
+            CodeFunction::from_listed("times.with_setup", &["setup: Time".into()]).giving(Some("Time")),
+            CodeFunction::from_listed("old.anything", &[]).giving(Some("unknown")),
+        ]
+    }
+
+    fn offered(code: &HookForm) -> Vec<&str> {
+        code.functions.iter().map(|function| function.function.as_str()).collect()
     }
 
     fn names() -> Names {
-        Names { functions: vec![every_nth(), CodeFunction::from_listed("routing.pass", &[])], instances: vec!["Left".into(), "Right".into()].into(), ..Names::default() }
+        Names { functions: every_kind(), built_in: "Station".into(), instances: vec!["Left".into(), "Right".into()].into(), ..Names::default() }
     }
 
     #[test]
@@ -108,7 +127,7 @@ mod fields {
 
     #[test]
     fn a_hook_field_types_its_functions_parameters_and_saves_them_as_the_file_writes_them() {
-        let given = json!({"code": {"function": "routing.every_nth", "with": {"right": "Right", "n": 3, "left": "Left"}}, "at": ["front", "rear"]});
+        let given = json!({"code": {"function": "lines.tally", "with": {"right": "Right", "n": 3, "left": "Left"}}, "at": ["front", "rear"]});
         let mut form = Form::for_attribute("on_exit", Some(&given), &[], &names());
         assert!(form.matches(Some(&given)), "as read, nothing waits to be applied");
         let hook = form.hook.as_mut().unwrap();
@@ -124,10 +143,10 @@ mod fields {
         let hook = form.hook.as_mut().unwrap();
         hook.parameters[0].text = "4".into();
         hook.at = Some([false, true, false]);
-        assert_eq!(form.value().unwrap(), json!({"code": {"function": "routing.every_nth", "with": {"n": 4, "left": "Left", "right": "Right"}}}), "the booking point alone is left out");
+        assert_eq!(form.value().unwrap(), json!({"code": {"function": "lines.tally", "with": {"n": 4, "left": "Left", "right": "Right"}}}), "the booking point alone is left out");
         // Choosing another function keeps nothing it doesn't declare, and none is no hook.
         let hook = form.hook.as_mut().unwrap();
-        hook.choose("routing.pass");
+        hook.choose("lines.note");
         assert!(hook.parameters.iter().all(|parameter| parameter.given.is_some()), "only what the file gave stays");
         hook.choose("");
         assert_eq!(form.value().unwrap(), serde_json::Value::Null);
@@ -145,14 +164,13 @@ mod fields {
         choice.weighted = false;
         choice.code.as_mut().unwrap().asked_on_entry = None;
         assert_eq!(form.value().unwrap(), json!({"code": {"function": "routing.every_nth", "with": {"n": 3, "left": "Left", "right": "Right"}}}));
-        // Ticked on a round robin, it needs a function before it saves.
+        // Chosen on a round robin, it needs a function before it saves.
         let mut form = Form::for_attribute("distribution", None, &[], &names());
         let choice = form.distribution.as_mut().unwrap();
-        assert_eq!(choice.functions.len(), 2, "offered from the code folder");
-        let mut code = HookForm::distribution(&json!({}));
-        code.declare(&choice.functions, &choice.objects);
-        choice.code = Some(code);
-        assert_eq!(form.value().unwrap_err(), "choose the function that decides, or untick Code");
+        choice.give_by(GivenBy::Function);
+        assert_eq!(offered(choice.code.as_ref().unwrap()), ["routing.every_nth", "routing.pass", "old.anything"], "those that can decide");
+        assert_eq!(form.value().unwrap_err(), "choose the function that decides");
+        assert!(form.unfinished());
         form.distribution.as_mut().unwrap().code.as_mut().unwrap().choose("routing.pass");
         assert_eq!(form.value().unwrap(), json!({"code": {"function": "routing.pass"}}));
     }
@@ -163,11 +181,102 @@ mod fields {
         let mut workspace = Workspace::open(&folder.0);
         assert!(workspace.open_model("split.json"));
         let mut form = Form::for_attribute("on_exit", None, &[], &workspace.names());
-        form.hook.as_mut().unwrap().choose("routing.pass");
+        let hook = form.hook.as_mut().unwrap();
+        assert_eq!(offered(hook), ["routing.report"], "the only one that acts");
+        hook.choose("routing.report");
+        (hook.parameters[0].text, hook.parameters[1].text) = ("Left".into(), "1h".into());
         workspace.set_attribute("In", "on_exit", form.value().unwrap(), false).unwrap();
         let attributes = workspace.attributes("In").unwrap();
         let saved = attributes.into_iter().find(|view| view.attribute == "on_exit").unwrap();
-        assert_eq!(saved.value, Some(json!({"code": {"function": "routing.pass"}})));
+        assert_eq!(saved.value.as_ref().map(|value| &value["code"]["function"]), Some(&json!("routing.report")));
+    }
+
+    /// Each place offers the functions that fit it, by what they give back and take (ADR 0044).
+    #[test]
+    fn only_functions_that_fit_are_offered() {
+        let hook = Form::for_attribute("on_entry", None, &[], &names()).hook.unwrap();
+        assert_eq!(offered(&hook), ["lines.tally", "lines.note", "old.anything"]);
+        assert_eq!(hook.note(), None);
+        let mut time = Form::for_attribute("process_time", Some(&json!("5s")), &[], &names());
+        assert_eq!(GivenBy::of(&time.label.ways), [GivenBy::Value, GivenBy::Lines, GivenBy::Function]);
+        time.give_by(GivenBy::Function);
+        let code = time.time_code.as_ref().unwrap();
+        assert_eq!(offered(code), ["times.with_setup"]);
+        assert!(code.note().unwrap().starts_with("The module old was built before"), "{:?}", code.note());
+        // Named by hand, one that doesn't fit stays and says why.
+        let given = json!({ "code": { "function": "routing.pass" }, "default": "5s" });
+        let form = Form::for_attribute("process_time", Some(&given), &[], &names());
+        assert_eq!(form.time_code.as_ref().unwrap().shown(), "routing.pass (gives back Answer)");
+        assert_eq!(form.value().unwrap(), given);
+        let none = Names { functions: vec![every_nth()], ..names() };
+        let mut form = Form::for_attribute("process_time", None, &[], &none);
+        form.give_by(GivenBy::Function);
+        assert!(form.time_code.as_ref().unwrap().note().unwrap().contains("gives back a Time"));
+    }
+
+    /// Another way is tried without losing the one before: what is saved is only what shows.
+    #[test]
+    fn choosing_another_way_and_back_brings_back_what_was_there() {
+        let given = json!({ "rules": ["when class = MU then 3s"], "default": "5s" });
+        let mut form = Form::for_attribute("process_time", Some(&given), &[], &names());
+        assert_eq!(form.given_by(), GivenBy::Lines);
+        form.give_by(GivenBy::Function);
+        assert_eq!(form.value().unwrap_err(), "choose the function that gives each MU's time");
+        let code = form.time_code.as_mut().unwrap();
+        code.choose("times.with_setup");
+        code.parameters[0].text = "30s".into();
+        assert_eq!(form.value().unwrap(), json!({ "code": { "function": "times.with_setup", "with": { "setup": "30s" } }, "default": "5s" }));
+        form.give_by(GivenBy::Value);
+        assert_eq!(form.value().unwrap(), json!("5s"));
+        form.give_by(GivenBy::Lines);
+        assert!(form.matches(Some(&given)));
+        form.give_by(GivenBy::Function);
+        assert_eq!(form.time_code.as_ref().unwrap().function, "times.with_setup");
+
+        // A distribution's function has what decided before as what decides where it doesn't.
+        let rules = json!({ "rules": ["when class = MU then to Left"], "default": "round_robin" });
+        let mut form = Form::for_attribute("distribution", Some(&rules), &[], &names());
+        let choice = form.distribution.as_mut().unwrap();
+        choice.give_by(GivenBy::Function);
+        assert_eq!((choice.given_by(), choice.otherwise()), (GivenBy::Function, GivenBy::Lines));
+        choice.code.as_mut().unwrap().choose("routing.pass");
+        choice.otherwise_by(GivenBy::Strategy);
+        assert_eq!(form.value().unwrap(), json!({ "code": { "function": "routing.pass" } }));
+        let choice = form.distribution.as_mut().unwrap();
+        choice.give_by(GivenBy::Lines);
+        assert!(form.matches(Some(&rules)));
+    }
+
+    /// A share a function takes shows as in every other field of its type, its sign beside it.
+    #[test]
+    fn a_functions_share_is_typed_without_its_sign() {
+        let worn = CodeFunction::from_listed("press.slower", &["extra: Share".into()]).giving(Some("Time"));
+        let given = json!({ "code": { "function": "press.slower", "with": { "extra": "50%" } }, "default": "40s" });
+        let mut form = Form::for_attribute("process_time", Some(&given), &[], &Names { functions: vec![worn], ..names() });
+        assert!(form.matches(Some(&given)));
+        let extra = &mut form.time_code.as_mut().unwrap().parameters[0];
+        assert_eq!(extra.text, "50");
+        extra.text = "much".into();
+        assert_eq!(form.value().unwrap_err(), "`extra` takes a percentage, such as 80, not `much`");
+    }
+
+    /// Through the model file, and the model has no problem with what the fields write.
+    #[test]
+    fn a_process_time_by_a_function_is_saved_and_read_again() {
+        let folder = Folder::new("time");
+        let mut workspace = Workspace::open(&folder.0);
+        assert!(workspace.open_model("split.json"));
+        let mut form = Form::for_attribute("process_time", Some(&json!("5")), &[], &workspace.names_of_instance("Split"));
+        form.give_by(GivenBy::Function);
+        let code = form.time_code.as_mut().unwrap();
+        assert_eq!(offered(code), ["routing.own_time", "routing.with_setup"]);
+        code.choose("routing.with_setup");
+        code.parameters[0].text = "30s".into();
+        workspace.set_attribute("Split", "process_time", form.value().unwrap(), false).unwrap();
+        let saved = workspace.attributes("Split").unwrap().into_iter().find(|view| view.attribute == "process_time").unwrap();
+        let read = Form::for_attribute("process_time", saved.value.as_ref(), &[], &workspace.names_of_instance("Split"));
+        assert!(read.matches(saved.value.as_ref()));
+        assert_eq!((read.given_by(), read.time_code.unwrap().function.as_str()), (GivenBy::Function, "routing.with_setup"));
     }
 
     #[test]

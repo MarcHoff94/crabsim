@@ -39,8 +39,7 @@ fn every_example_crabsim_gives_an_agent_is_written_by_fields_or_said_to_have_non
     };
     let expectations = examples("expectation");
     let without: Vec<&String> = expectations.iter().filter(|line| !round_trip(line)).collect();
-    // An attribute of the user's own has no fields yet (spec issue 403, T8).
-    assert_eq!(without, ["every Press.tool_wear now <= 80%", "Weld.count = needed for 60/h, 30% Frame ± 2%"]);
+    assert_eq!(without, ["Weld.count = needed for 60/h, 30% Frame ± 2%"]);
     assert!(examples("entering_mu").iter().all(|line| !round_trip(line)));
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -57,6 +56,54 @@ fn every_line_of_the_trials_is_written_by_fields() {
     ] {
         assert!(round_trip(line), "{line}");
     }
+}
+
+/// An attribute of one's own is chosen among the figures, and what stands after it fits its type
+/// (ADR 0044): a unit, an order or none, the words or objects it can be.
+#[test]
+fn an_attribute_of_ones_own_is_set_in_fields_that_fit_its_type() {
+    let model = json!({
+        "format_version": 5, "enums": { "Grade": ["good", "bad"] },
+        "classes": [{ "name": "Press", "parent": "Station", "attributes": { "own_attributes": {
+            "tool_wear": { "type": "Share" }, "setup": { "type": "Time" }, "worn": { "type": "Bool" }, "grade": { "type": "Grade" },
+            "next": { "type": "Object<Press>" }, "order": { "type": "Int" }, "note": { "type": "String", "default": "checked twice" } } } }],
+        "instances": [{ "name": "Press 1", "class": "Press", "position": { "x": 0, "y": 0 } }, { "name": "Out", "class": "Drain", "position": { "x": 5, "y": 0 } }],
+        "connections": [{ "from": "Press 1", "to": "Out", "exit": 1, "entrance": 1 }]
+    });
+    let (model, problems) = crabsim_model::load_what_can_be_read(&model.to_string());
+    assert!(problems.is_empty(), "{problems:?}");
+    let offered = |subject: &str| expecting::offered(subject, &model).into_iter().map(|entry| entry.value).collect::<Vec<_>>();
+    assert!(offered("Press 1").ends_with(&["tool_wear", "setup", "worn", "grade", "next", "order", "note"].map(String::from)), "{:?}", offered("Press 1"));
+    assert!(offered("mean Press").ends_with(&["tool_wear", "setup", "order"].map(String::from)), "a mean only of what has one");
+    assert!(!offered("Out").contains(&"tool_wear".to_string()));
+    let mut fields = Fields::about("Press 1");
+    for (name, comparison, value, beside, line) in [
+        ("tool_wear", Comparison::AtMost, "80", "%", "Press 1.tool_wear now <= 80%"),
+        ("setup", Comparison::Below, "2min", "", "Press 1.setup now < 2min"),
+        ("order", Comparison::AtLeast, "3", "", "Press 1.order now >= 3"),
+        ("worn", Comparison::Equal, "true", "", "Press 1.worn now = true"),
+        ("grade", Comparison::NotEqual, "bad", "", "Press 1.grade now != bad"),
+        ("next", Comparison::Equal, "Press 1", "", "Press 1.next now = Press 1"),
+        ("note", Comparison::Equal, "checked twice", "", "Press 1.note now = checked twice"),
+    ] {
+        fields.choose(name, &model);
+        assert!(fields.line().is_err() && fields.why_not(comparison).is_none(), "{name} waits for its value: {fields:?}");
+        (fields.comparison, fields.value) = (comparison, value.to_string());
+        assert_eq!(fields.unit_beside(), beside, "{name}");
+        assert_eq!(fields.line().as_deref(), Ok(line));
+        model.read_line(line).unwrap_or_else(|why| panic!("{line}: {why:?}"));
+        // Read back, it is the same once its type is known.
+        let mut again = Fields::of(line).unwrap();
+        again.settle(&model);
+        assert_eq!((again.line().as_deref(), again.comparisons()), (Ok(line), fields.comparisons()));
+        assert_eq!(expecting::overs("Press 1", Figure::OwnAttribute, &model).len(), 1, "as it is at the end");
+    }
+    // Another subject without it lets go of it, and a figure takes its place whole.
+    fields.choose("working_share", &model);
+    assert_eq!((fields.name(), fields.value.as_str()), (Some("working_share"), ""));
+    fields.choose("worn", &model);
+    fields.choose_subject("Out".into(), &model);
+    assert_eq!(fields.name(), None);
 }
 
 /// Opening the lists and typing into them on 3,000 objects takes a small part of a frame (17 ms),

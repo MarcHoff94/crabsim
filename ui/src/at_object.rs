@@ -305,6 +305,8 @@ pub fn lines(of: &About, scenario: &str, status: &Status, model: &Model, checked
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
     Figure(Figure),
+    /// An attribute of one's own something is expected of (ADR 0044), by its name.
+    Own(String),
     /// How often it was paused, which isn't a figure of the vocabulary.
     Pauses,
     /// A line no figure's row can show, such as a limit on each MU entering.
@@ -324,8 +326,9 @@ pub struct Row {
 
 /// Where the values of the rows come from.
 pub enum Values<'a> {
-    /// The run on the canvas: what the window shows of it, and any other figure of the object.
-    Live(Vec<(What, String)>, &'a dyn Fn(Figure) -> Option<String>),
+    /// The run on the canvas: what the window shows of it, and any other figure or attribute of the
+    /// object's own.
+    Live(Vec<(What, String)>, &'a dyn Fn(&What) -> Option<String>),
     /// The scenario's last check, none without one, which leaves them open.
     Check(Option<&'a Checked>),
     /// The same for a class: a row with an expectation has what was found for that, how many of the
@@ -343,7 +346,8 @@ impl Values<'_> {
 }
 
 /// The rows for something of `kind`, none for an MU class: its figures in the window's order, each
-/// with the expectations on it, then the expectations on other figures, then those that are text.
+/// with the expectations on it, then the expectations on other figures and on attributes of one's
+/// own, then those that are text.
 pub fn rows(kind: Option<ObjectKind>, values: Values, lines: &[Line]) -> Vec<Row> {
     let unknown = || "\u{2013}".to_string();
     let base: Vec<(What, String)> = match &values {
@@ -383,14 +387,31 @@ pub fn rows(kind: Option<ObjectKind>, values: Values, lines: &[Line]) -> Vec<Row
         };
         add(what, value, on_it);
     }
-    for figure in Figure::ALL.into_iter().filter(|figure| !listed.contains(figure)) {
+    for figure in Figure::ALL.into_iter().filter(|figure| !listed.contains(figure) && *figure != Figure::OwnAttribute) {
         let on_it: Vec<&Line> = about(figure).collect();
         let Some(first) = on_it.first() else { continue };
+        let what = What::Figure(figure);
         let value = match &values {
-            Values::Live(_, value) => value(figure),
+            Values::Live(_, value) => value(&what),
             _ => values.checked().and_then(|checked| checked.value(figure)).or_else(|| first.found.clone()),
         };
-        add(What::Figure(figure), value.unwrap_or_else(unknown), on_it);
+        add(what, value.unwrap_or_else(unknown), on_it);
+    }
+    let mut own: Vec<(String, Vec<&Line>)> = Vec::new();
+    for line in lines {
+        let Said::Columns { own: Some(name), .. } = &line.said else { continue };
+        match own.iter_mut().find(|(known, _)| known == name) {
+            Some((_, on_it)) => on_it.push(line),
+            None => own.push((name.clone(), vec![line])),
+        }
+    }
+    for (name, on_it) in own {
+        let what = What::Own(name);
+        let value = match &values {
+            Values::Live(_, value) => value(&what),
+            _ => on_it[0].found.clone(),
+        };
+        add(what, value.unwrap_or_else(unknown), on_it);
     }
     for line in lines.iter().filter(|line| matches!(line.said, Said::Text(_))) {
         add(What::Text(line.text.clone()), String::new(), vec![line]);

@@ -138,6 +138,30 @@ fn an_object_whose_class_is_missing_is_a_placeholder_with_the_classs_name() {
     }
 }
 
+/// A class whose own attributes don't read, and an object giving one of them what it can't be: each
+/// is said, and the windows of both still show what can be read (ADR 0044).
+#[test]
+fn own_attributes_with_problems_are_said_and_the_rest_shows() {
+    let folder = Folder::new("own");
+    let broken = json!({
+        "format_version": 5,
+        "classes": [{ "name": "Press", "parent": "Station", "attributes": { "own_attributes": { "tool_wear": { "type": "Share", "default": "20%" }, "size": { "type": "Shoe" } } } }],
+        "instances": [
+            { "name": "In", "class": "Source", "position": { "x": 0, "y": 0 }, "attributes": { "interval": "10" } },
+            { "name": "Work", "class": "Press", "position": { "x": 5, "y": 0 }, "attributes": { "tool_wear": "rather worn", "colour": "red" } },
+            { "name": "Out", "class": "Drain", "position": { "x": 10, "y": 0 } }],
+        "connections": [{ "from": "In", "to": "Work", "exit": 1, "entrance": 1 }, { "from": "Work", "to": "Out", "exit": 1, "entrance": 1 }]
+    });
+    folder.save("own.json", &broken.to_string());
+    let workspace = folder.open("own.json");
+    let said = problems(&workspace).join("\n");
+    for word in ["Shoe", "rather worn", "colour"] {
+        assert!(said.contains(word), "{word} in {said}");
+    }
+    assert!(workspace.attributes("Work").unwrap().iter().any(|view| view.attribute == "tool_wear"));
+    assert!(workspace.class_attributes("Press").unwrap().iter().any(|view| view.attribute == "own_attributes"));
+}
+
 #[test]
 fn a_file_that_isnt_json_opens_showing_its_problem_and_no_objects() {
     let folder = Folder::new("not-json");

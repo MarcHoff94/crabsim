@@ -30,19 +30,20 @@ fn words(words: &DecisionWords) -> Shown {
     let by = match words.by {
         "rules" => "by rules",
         "process_time" => "by process-time lines",
+        "process_time_code" => "its process time by code",
         "strategy" => "by its own strategy",
         _ => "by code",
     };
     let heading = match &words.line {
         Some((number, _)) => format!("{} at {}, {by}, line {number}", crabsim::time::format_time_exact(words.time), words.object),
-        None if words.by == "code" || words.by == "strategy" => format!("{} at {}, {by}", crabsim::time::format_time_exact(words.time), words.object),
+        None if matches!(words.by, "code" | "process_time_code" | "strategy") => format!("{} at {}, {by}", crabsim::time::format_time_exact(words.time), words.object),
         None => format!("{} at {}, {by}, no line held", crabsim::time::format_time_exact(words.time), words.object),
     };
     // A rule's reading begins with its line's number, which the heading and the line give here.
     let read = words.read.iter().map(|read| read.split_once(": ").filter(|(line, _)| line.starts_with("line ")).map_or(read.as_str(), |(_, what)| what).to_string()).collect();
     let answer = match &words.went_to {
         Some(went) => format!("{}, and it went to {went}", words.answer),
-        None if words.by == "process_time" => words.answer.clone(),
+        None if matches!(words.by, "process_time" | "process_time_code") => words.answer.clone(),
         None => format!("{}: it hasn't gone yet", words.answer),
     };
     Shown { heading, line: words.line.as_ref().map(|(_, text)| text.clone()), read, answer }

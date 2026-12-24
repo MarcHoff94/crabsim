@@ -43,6 +43,7 @@ fn a_stations_attributes_fall_into_groups_by_what_they_are_about() {
             (Group::Code, vec!["on_entry", "on_exit"]),
             (Group::Size, vec!["dimensions"]),
             (Group::Notes, vec!["description", "state_notes"]),
+            (Group::Own, vec![]),
         ]
     );
     assert_eq!(Group::Work.title("Station"), "Process");
@@ -57,7 +58,21 @@ fn every_attribute_a_model_file_knows_has_a_group_and_a_new_hook_goes_to_code() 
         }
     }
     assert_eq!(group_of("on_change", "Station"), Group::Code, "observer hooks land with the other hooks");
-    assert_eq!(group_of("something_new", "Station"), Group::Other, "an attribute nobody grouped still shows");
+    assert_eq!(group_of("tool_wear", "Station"), Group::Own, "one crabsim doesn't have is the user's own");
+}
+
+#[test]
+fn attributes_of_ones_own_come_last_and_their_header_says_each_by_its_name() {
+    let mut attributes = station();
+    attributes.push(view("tool_wear", Some(json!("40%")), ValueFrom::Instance));
+    attributes.push(view("operator", Some(json!("")), ValueFrom::Class("Press".into())));
+    let groups = grouped(&attributes, "Station");
+    let (group, views) = groups.last().unwrap();
+    assert_eq!((*group, summary(views).as_str()), (Group::Own, "tool_wear 40%, operator none"));
+    // A class's rows, without the name of the attribute they are written in.
+    let declared = view("own_attributes", Some(json!({ "tool_wear": { "type": "Share", "default": "0%" }, "order": { "type": "Int" } })), ValueFrom::Instance);
+    assert_eq!(summary(&[&declared]), "tool_wear Share 0%, order Int");
+    assert_eq!(summary(&[]), "none");
 }
 
 #[test]

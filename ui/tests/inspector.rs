@@ -29,12 +29,13 @@ fn halted_at(secs: u64, id: u32) -> Watched {
 
 /// Sends an intervention as the window does: to the session, and noted in the view.
 fn intervene(watched: &mut Watched, id: u32, intervention: Intervention) {
-    match intervention {
+    match &intervention {
         Intervention::Pause => watched.session.pause(id),
         Intervention::Resume => watched.session.resume(id),
         Intervention::Stop => watched.session.stop_object(id),
         Intervention::EndStop => watched.session.end_stop(id),
-        Intervention::SetProcessTime(time) => watched.session.set_process_time(id, time),
+        Intervention::SetProcessTime(time) => watched.session.set_process_time(id, *time),
+        Intervention::SetOwn(own) => watched.session.set_object_value(id, own.id, own.to.clone()),
     }
     .unwrap();
     let wall = watched.wall();
@@ -208,7 +209,7 @@ fn the_changes_reset_would_keep_are_each_stations_last_process_time_that_differs
     let changed: Vec<u32> = watched.view.changes().iter().map(|change| change.object).collect();
     assert_eq!(changed, [STATION_1]);
     let change = &watched.view.changes()[0];
-    assert_eq!((change.name.as_str(), change.attribute, change.value), ("Station 1", "process_time", secs(25)));
+    assert_eq!((change.name.as_str(), change.attribute.as_str(), &change.value), ("Station 1", "process_time", &serde_json::json!("00:00:25")));
 }
 
 // ---------- Asking for full states ----------

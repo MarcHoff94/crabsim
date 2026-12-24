@@ -9,7 +9,7 @@
 use crate::attributes::{CodeFunction, HookForm};
 use crate::inspector::AttributeChange;
 use crate::pick::Entries;
-use crabsim_model::Applies;
+use crabsim_model::{Applies, CodeUse};
 use serde_json::{json, Value};
 
 /// An attribute a row can observe on what the table is on, with the `Change<T>` it gives, such as
@@ -111,11 +111,9 @@ impl TableRow {
 
     /// The fields back to what the file has, such as after a change was refused.
     pub fn reset(&mut self) {
-        let functions = std::mem::take(&mut self.code.functions);
-        let objects = std::mem::take(&mut self.code.objects);
-        self.code = HookForm::observer(self.given.as_object().map(|_| &self.given));
+        let before = std::mem::replace(&mut self.code, HookForm::observer(self.given.as_object().map(|_| &self.given)));
         self.code.optional = false;
-        self.code.declare(&functions, &objects);
+        self.code.offer(&before);
     }
 }
 
@@ -172,8 +170,8 @@ impl ObserverTable {
     pub fn set_rows(&mut self, rows: Vec<TableRow>) {
         self.rows = rows;
         for place in 0..self.rows.len() {
-            let fitting = self.fitting(&self.rows[place].attribute);
-            self.rows[place].code.declare(&fitting, &self.objects);
+            let taking = self.taking(&self.rows[place].attribute);
+            self.rows[place].code.declare(&taking, &self.objects);
         }
     }
 
@@ -182,9 +180,15 @@ impl ObserverTable {
         self.observable.iter().find(|observable| observable.attribute == attribute).map(|observable| observable.change.as_str())
     }
 
-    /// The functions a row on `attribute` can call: those taking its `Change<T>`. Without what
-    /// can be observed known, every function that observes something.
+    /// The functions a row on `attribute` can call: those taking its `Change<T>` that give back
+    /// nothing. Without what can be observed known, every such function that observes something.
     pub fn fitting(&self, attribute: &str) -> Vec<CodeFunction> {
+        self.taking(attribute).into_iter().filter(|function| function.fits(CodeUse::OnChange)).collect()
+    }
+
+    /// Those taking its `Change<T>`, whatever they give back: its fields offer the ones that fit
+    /// and say why another named there doesn't.
+    fn taking(&self, attribute: &str) -> Vec<CodeFunction> {
         let change = self.change_of(attribute);
         self.functions.iter().filter(|function| function.observes.is_some() && (change.is_none() || function.observes.as_deref() == change)).cloned().collect()
     }
@@ -198,11 +202,10 @@ impl ObserverTable {
     /// Begins a row on `attribute`, offered the functions that fit it, the only one chosen at
     /// once.
     pub fn add(&mut self, attribute: &str) {
-        let fitting = self.fitting(attribute);
         let mut code = HookForm::observer(None);
         code.optional = false;
-        code.declare(&fitting, &self.objects);
-        if let [only] = fitting.as_slice() {
+        code.declare(&self.taking(attribute), &self.objects);
+        if let [only] = self.fitting(attribute).as_slice() {
             code.choose(&only.function);
         }
         self.adding = Some(NewRow { attribute: attribute.to_string(), code });
@@ -218,14 +221,14 @@ impl ObserverTable {
             match self.rows.iter_mut().find(|row| row.attribute == old.attribute && row.applies == old.applies && row.given == old.given) {
                 Some(row) => {
                     let fresh = std::mem::replace(&mut row.code, old.code);
-                    row.code.declare(&fresh.functions, &fresh.objects);
+                    row.code.offer(&fresh);
                 }
                 None => lost.push((old.attribute, old.code)),
             }
         }
         if let Some(mut adding) = typed.adding {
             if self.addable().iter().any(|observable| observable.attribute == adding.attribute) {
-                adding.code.declare(&self.fitting(&adding.attribute), &self.objects);
+                adding.code.declare(&self.taking(&adding.attribute), &self.objects);
                 self.adding = Some(adding);
             } else {
                 lost.push((adding.attribute, adding.code));

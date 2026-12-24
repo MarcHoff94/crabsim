@@ -11,27 +11,44 @@ use crabsim_model::{Type, BUILT_IN_MU_CLASS};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
-/// An attribute MUs have (ADR 0036): its name, its type, an enum's words and what it is unless a
-/// Source or code says otherwise, as a field shows it.
+/// An attribute of one's own that an object, a class or an MU has (ADR 0044): its name, its type,
+/// the words or objects it can be, what it is unless something says otherwise, as a field shows
+/// it, and the class that declares it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MuField {
+pub struct OwnField {
     pub name: String,
     pub kind: Type,
-    pub words: Vec<String>,
+    /// An enum's words, or the objects one of type Object can be. Empty for the other types.
+    pub offers: Entries,
     pub default: String,
+    pub declared_by: String,
 }
 
-impl MuField {
+impl OwnField {
     /// A field for a value of it, showing `value`.
     pub fn part(&self, label: impl Into<String>, value: Option<&Value>) -> Part {
-        of_type(label, &self.kind, &self.words, value)
+        of_type(label, &self.kind, &self.offers, value)
     }
 }
 
-/// A field of the type of an attribute of one's own, an enum with its words.
-fn of_type(label: impl Into<String>, kind: &Type, words: &[String], value: Option<&Value>) -> Part {
+/// A field of the type of an attribute of one's own, with the words or objects it can be.
+fn of_type(label: impl Into<String>, kind: &Type, offers: &Entries, value: Option<&Value>) -> Part {
     let part = Part::new(label, kind.clone(), value);
-    if words.is_empty() { part } else { part.offering(&Arc::new(words.iter().map(|word| Entry::from(word.as_str())).collect())) }
+    if offers.is_empty() { part } else { part.offering(offers) }
+}
+
+/// What an attribute of one's own is where nothing gives it a value, in words.
+pub fn nothing_given(kind: &Type, first_word: Option<&str>) -> String {
+    match kind {
+        Type::Int | Type::Float | Type::Length | Type::Speed | Type::Angle => "0",
+        Type::Share => "0%",
+        Type::Object(_) => "no object",
+        Type::Bool => "false",
+        Type::Time => "0s",
+        Type::Enum(_) => first_word.unwrap_or_default(),
+        _ => "no text",
+    }
+    .to_string()
 }
 
 /// What a list's entries are.
@@ -39,7 +56,7 @@ fn of_type(label: impl Into<String>, kind: &Type, words: &[String], value: Optio
 pub enum Of {
     Parts,
     Unload,
-    MuAttributes,
+    OwnAttributes,
     Places,
 }
 
@@ -48,7 +65,7 @@ impl Of {
         Some(match name {
             "parts" => Of::Parts,
             "unload" => Of::Unload,
-            "own_attributes" => Of::MuAttributes,
+            "own_attributes" => Of::OwnAttributes,
             "places" => Of::Places,
             _ => return None,
         })
@@ -59,7 +76,7 @@ impl Of {
         match self {
             Of::Parts => "part",
             Of::Unload => "entry",
-            Of::MuAttributes => "attribute",
+            Of::OwnAttributes => "attribute",
             Of::Places => "place",
         }
     }
@@ -69,7 +86,7 @@ impl Of {
         match self {
             Of::Parts => "No parts: nothing is put on the main MU.",
             Of::Unload => "No entries: nothing is taken off.",
-            Of::MuAttributes => "None of its own.",
+            Of::OwnAttributes => "None of its own.",
             Of::Places => "No places.",
         }
     }
@@ -82,20 +99,37 @@ pub struct EntryRows {
     pub rows: Vec<Vec<Part>>,
     classes: Entries,
     /// Every attribute an MU of the model has.
-    attributes: Arc<Vec<MuField>>,
+    attributes: Arc<Vec<OwnField>>,
     attribute_names: Entries,
-    /// The model's own enums, each with its words, which an MU attribute can be of.
-    enums: Arc<Vec<(String, Vec<String>)>>,
+    /// The model's own enums, each with its words, which an attribute of one's own can be of.
+    enums: Arc<Vec<(String, Entries)>>,
+    /// The model's object classes, each with its objects, which one of type Object can be of.
+    object_classes: Arc<Vec<(String, Entries)>>,
+    objects: Entries,
+}
+
+/// What a type of an attribute of one's own is, in a few words beside it, where its name alone
+/// doesn't say it.
+fn type_says(name: &str) -> &'static str {
+    match name {
+        "Int" => "a whole number",
+        "Float" => "a number",
+        "Bool" => "true or false",
+        "Share" => "a percentage",
+        "String" => "any text",
+        "Object" => "any object of the model",
+        _ => "",
+    }
 }
 
 impl EntryRows {
     /// The rows of a value as a model file writes it: none without one.
     pub fn from_value(of: Of, value: Option<&Value>, names: &Names) -> EntryRows {
         let attribute_names = names.known_attributes.iter().map(|field| Entry::new(field.name.clone(), field.kind.to_string())).collect();
-        let mut rows = EntryRows { of, rows: Vec::new(), classes: names.mu_classes.clone(), attributes: names.known_attributes.clone(), attribute_names: Arc::new(attribute_names), enums: names.enums.clone() };
+        let mut rows = EntryRows { of, rows: Vec::new(), classes: names.mu_classes.clone(), attributes: names.known_attributes.clone(), attribute_names: Arc::new(attribute_names), enums: names.enums.clone(), object_classes: names.object_classes.clone(), objects: names.instances.clone() };
         rows.rows = match value {
             Some(Value::Array(entries)) => entries.iter().map(|entry| rows.row(entry)).collect(),
-            Some(Value::Object(declared)) if of == Of::MuAttributes => declared.iter().map(|(name, declared)| rows.declared(name, declared)).collect(),
+            Some(Value::Object(declared)) if of == Of::OwnAttributes => declared.iter().map(|(name, declared)| rows.declared(name, declared)).collect(),
             _ => Vec::new(),
         };
         rows
@@ -122,7 +156,7 @@ impl EntryRows {
                     field("exit", Type::Int),
                 ]
             }
-            Of::MuAttributes => self.declared("", entry),
+            Of::OwnAttributes => self.declared("", entry),
             Of::Places => vec![field("process_time", Type::Time)],
         }
     }
@@ -137,8 +171,11 @@ impl EntryRows {
     }
 
     fn declared(&self, name: &str, declared: &Value) -> Vec<Part> {
-        let types = OWN_ATTRIBUTE_TYPES.into_iter().map(Entry::from).chain(self.enums.iter().map(|(name, words)| Entry::new(name.clone(), words.join(", "))));
-        // A menu, as a type is one of a few.
+        let words = |words: &Entries| words.iter().map(|word| word.value.as_str()).collect::<Vec<_>>().join(", ");
+        let enums = self.enums.iter().map(|(name, offers)| Entry::new(name.clone(), words(offers)));
+        let of_classes = self.object_classes.iter().map(|(class, _)| Entry::new(Type::Object(Some(class.clone())).to_string(), "an object of this class"));
+        // One of a few in a menu, or picked by typing where the model has many enums and classes.
+        let types = OWN_ATTRIBUTE_TYPES.into_iter().map(|name| Entry::new(name, type_says(name))).chain(enums).chain(of_classes);
         let mut kind = Part::new("type", Type::Enum("type".into()), declared.get("type")).offering(&Arc::new(types.collect()));
         if kind.is_empty() {
             kind.text = "String".to_string();
@@ -147,29 +184,26 @@ impl EntryRows {
         vec![Part::new("name", Type::String, Some(&json!(name))), kind, default]
     }
 
-    /// The field for what an MU attribute of the type called `kind` is by default.
+    /// The field for what an attribute of the type called `kind` is by default.
     fn default_field(&self, kind: &str, value: Option<&Value>) -> Part {
         let own = self.enums.iter().find(|(name, _)| name == kind);
         let read = Type::read(kind, &|_| own.map(|(name, _)| name.clone())).unwrap_or(Type::String);
-        let nothing = match &read {
-            Type::Int | Type::Float | Type::Length | Type::Speed | Type::Angle => "0",
-            Type::Share => "0%",
-            Type::Object(_) => "no object",
-            Type::Bool => "false",
-            Type::Time => "0s",
-            Type::Enum(_) => own.and_then(|(_, words)| words.first()).map_or("", String::as_str),
-            _ => "no text",
+        let offers = match &read {
+            Type::Object(None) => self.objects.clone(),
+            Type::Object(Some(of)) => self.object_classes.iter().find(|(class, _)| class == of).map_or_else(Entries::default, |(_, objects)| objects.clone()),
+            _ => own.map_or_else(Entries::default, |(_, words)| words.clone()),
         };
-        of_type("default", &read, own.map_or(&[], |(_, words)| words), value).or_empty(nothing)
+        let nothing = nothing_given(&read, own.and_then(|(_, words)| words.first()).map(|word| word.value.as_str()));
+        of_type("default", &read, &offers, value).or_empty(nothing)
     }
 
-    /// Gives a field that goes by another its type again, as when an MU attribute's type or the
+    /// Gives a field that goes by another its type again, as when an attribute's type or the
     /// attribute an entry goes by was chosen. What was typed stays only where it still reads.
     pub fn follow(&mut self, row: usize) {
         let Some(fields) = self.rows.get(row) else { return };
         let (place, fresh) = match self.of {
             Of::Unload => (2, self.compared(fields[1].text.trim(), None)),
-            Of::MuAttributes => (2, self.default_field(&fields[1].text, None)),
+            Of::OwnAttributes => (2, self.default_field(&fields[1].text, None)),
             _ => return,
         };
         let field = &mut self.rows[row][place];
@@ -185,7 +219,7 @@ impl EntryRows {
     pub fn add(&mut self) {
         let mut row = self.row(&Value::Null);
         // A new attribute has a name of its own to start from.
-        if self.of == Of::MuAttributes {
+        if self.of == Of::OwnAttributes {
             row[0].text.clear();
         }
         self.rows.push(row);
@@ -212,10 +246,12 @@ impl EntryRows {
 
     /// Takes the names offered from `fresh`, made for the same value.
     pub(crate) fn offer(&mut self, fresh: EntryRows) {
+        let types = (self.of == Of::OwnAttributes).then(|| fresh.declared("", &Value::Null)[1].offers.clone());
         for field in self.rows.iter_mut().flatten() {
             match field.label.as_str() {
                 "class" => field.offers = fresh.classes.clone(),
                 "where" | "match" => field.offers = fresh.attribute_names.clone(),
+                "type" => field.offers = types.clone().unwrap_or_default(),
                 _ => {}
             }
         }
@@ -254,7 +290,7 @@ impl EntryRows {
                         _ => return Err(wrong("give its class, or the attribute it goes by, one of them".to_string())),
                     }
                 }
-                Of::MuAttributes => {
+                Of::OwnAttributes => {
                     let name = fields.remove("name").and_then(|name| name.as_str().map(str::to_string)).unwrap_or_default();
                     if declared.contains_key(&name) {
                         return Err(format!("two attributes are named `{name}`"));
@@ -268,7 +304,7 @@ impl EntryRows {
         }
         Ok(match self.of {
             _ if self.rows.is_empty() => Value::Null,
-            Of::MuAttributes => Value::Object(declared),
+            Of::OwnAttributes => Value::Object(declared),
             _ => Value::Array(list),
         })
     }

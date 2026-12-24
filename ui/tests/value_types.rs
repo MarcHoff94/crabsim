@@ -4,7 +4,7 @@
 
 use crabsim_model::{Attribute, Type};
 use crabsim_ui::attributes::{mu_values_summary, Form, Names};
-use crabsim_ui::entry_rows::MuField;
+use crabsim_ui::entry_rows::OwnField;
 use crabsim_ui::pick::{Entries, Entry};
 use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows};
 use crabsim_ui::value_types::{read, shown, type_label, Drawn, Part};
@@ -15,8 +15,8 @@ fn named(names: &[&str]) -> Entries {
     Arc::new(names.iter().map(|&name| Entry::from(name)).collect())
 }
 
-fn own(name: &str, kind: Type, words: &[&str], default: &str) -> MuField {
-    MuField { name: name.into(), kind, words: words.iter().map(|word| word.to_string()).collect(), default: default.into() }
+fn own(name: &str, kind: Type, words: &[&str], default: &str) -> OwnField {
+    OwnField { name: name.into(), kind, offers: named(words), default: default.into(), declared_by: "Frame".into() }
 }
 
 /// A model with two MU classes, an enum and two MU attributes.
@@ -28,7 +28,9 @@ fn names(built_in: &str) -> Names {
         destinations: named(&["Mill", "Paint"]),
         mu_attributes: declared.clone(),
         known_attributes: Arc::new(declared),
-        enums: Arc::new(vec![("Colour".into(), vec!["red".into(), "blue".into()])]),
+        enums: Arc::new(vec![("Colour".into(), named(&["red", "blue"]))]),
+        object_classes: Arc::new(vec![("Press".into(), named(&["Mill"]))]),
+        instances: named(&["Mill", "Paint"]),
         ..Names::default()
     }
 }
@@ -163,6 +165,22 @@ fn parts_unload_and_mu_attributes_are_rows_that_go_round() {
     assert_eq!((rows.rows[0][2].drawn(), rows.rows[0][2].text.as_str()), (Drawn::Menu, ""));
     rows.rows[2][0].text = "doors".into();
     assert!(form.value().unwrap_err().contains("two attributes are named `doors`"));
+}
+
+/// Any of the types an attribute of one's own can have is chosen in its row, an object of one class
+/// too, and its default is then a field of that type.
+#[test]
+fn an_attribute_of_ones_own_can_be_an_object_of_one_class() {
+    let mut form = whole("own_attributes", "Station", json!({ "next": { "type": "Object<Press>", "default": "Mill" }, "any": { "type": "Object" } }));
+    let rows = form.entries.as_mut().unwrap();
+    let offered = |part: &Part| part.offers.iter().map(|entry| entry.value.clone()).collect::<Vec<_>>();
+    let types = offered(&rows.rows[0][1]);
+    for kind in ["Int", "Float", "Bool", "Time", "Length", "Speed", "Share", "Angle", "String", "Object", "Colour", "Object<Press>"] {
+        assert!(types.iter().any(|known| known == kind), "{kind} in {types:?}");
+    }
+    assert_eq!(offered(&rows.rows[0][2]), ["Mill"], "only the objects of its class");
+    assert_eq!(offered(&rows.rows[1][2]), ["Mill", "Paint"]);
+    assert_eq!(rows.rows[1][2].empty.as_deref(), Some("no object"));
 }
 
 #[test]

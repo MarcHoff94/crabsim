@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// What the tab asks of the window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatusAsk {
-    Act(StatusAction),
+    Act(Box<StatusAction>),
     /// Esc: the keys go back to the canvas.
     GiveBack,
     /// Its question answered: go ahead, or not.
@@ -72,7 +72,7 @@ pub fn status_in_dock(root: &mut egui::Ui, open: Open, state: &mut StatusTab) ->
     let escaped = state.had_keyboard && root.input(|input| input.key_pressed(egui::Key::Escape));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(root, |inside| {
         if let Some(action) = contents(inside, open, state) {
-            asked = Some(StatusAsk::Act(action));
+            asked = Some(StatusAsk::Act(Box::new(action)));
         }
     });
     if let Some(question) = state.asking.clone() {
@@ -1146,10 +1146,8 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
                 None => {}
             });
         }
-        if !writing {
-            if row.small_button(PENCIL).on_hover_text("Change this draft before you answer: its agent is told what you changed").clicked() {
-                state.edit_draft(&request.id, draft);
-            }
+        if !writing && row.small_button(PENCIL).on_hover_text("Change this draft before you answer: its agent is told what you changed").clicked() {
+            state.edit_draft(&request.id, draft);
         }
         if row.small_button(REMOVE).on_hover_text("Take this draft out of the request before you answer: its agent is told").clicked() {
             acted = Some(StatusAction::RemoveDraft { request: request.id.clone(), id: draft.id.clone(), was: draft.text.clone() });
@@ -1211,8 +1209,8 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
 fn now_says(now: &str, draft: &str) -> String {
     use crabsim_ui::expecting::Said;
     match (Said::of(now), Said::of(draft)) {
-        (Said::Columns { subject, figure, expected, .. }, Said::Columns { subject: of, figure: other, .. }) if subject == of && figure == other => expected,
-        (Said::Columns { subject, figure, expected, .. }, _) => format!("{subject} {} {expected}", figure.name()),
+        (Said::Columns { subject, figure, own, expected, .. }, Said::Columns { subject: of, figure: other, own: its, .. }) if (&subject, figure, &own) == (&of, other, &its) => expected,
+        (Said::Columns { subject, figure, own, expected, .. }, _) => format!("{subject} {} {expected}", crabsim_ui::expecting::measured(figure, &own)),
         (Said::Text(text), _) => text,
     }
 }

@@ -2,27 +2,30 @@
 //! its own log, which these mirror: going back drops the interventions after the time gone back
 //! to, and Reset drops them all.
 
+use crate::own_values::OwnSet;
 use crabsim::{Occurrence, OccurrenceKind, SimTime, Interruption};
 
 /// Something the user does to an object during a run, at shown time.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Intervention {
     Pause,
     Resume,
     Stop,
     EndStop,
     SetProcessTime(SimTime),
+    /// An attribute of one's own (ADR 0044).
+    SetOwn(OwnSet),
 }
 
 impl Intervention {
     /// The occurrence that says when it took effect, if it records one.
-    fn shows_as(self) -> Option<(bool, Interruption)> {
+    fn shows_as(&self) -> Option<(bool, Interruption)> {
         match self {
             Intervention::Pause => Some((true, Interruption::Paused)),
             Intervention::Resume => Some((false, Interruption::Paused)),
             Intervention::Stop => Some((true, Interruption::Stopped)),
             Intervention::EndStop => Some((false, Interruption::Stopped)),
-            Intervention::SetProcessTime(_) => None,
+            Intervention::SetProcessTime(_) | Intervention::SetOwn(_) => None,
         }
     }
 }

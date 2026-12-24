@@ -493,7 +493,7 @@ pub struct BuiltModule {
     pub built: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wasm: Option<String>,
-    /// As hooks name them, with their parameters.
+    /// As hooks name them, with their parameters and what they give back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -548,7 +548,8 @@ pub(crate) fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path:
                 .iter()
                 .map(|signature| {
                     let parameters: Vec<String> = signature.parameters.iter().map(crate::code::parameter_written).collect();
-                    format!("{module}.{}({})", signature.name, parameters.join(", "))
+                    let gives = crate::code::gives_written(&signature.gives).map(|gives| format!(" -> {gives}")).unwrap_or_default();
+                    format!("{module}.{}({}){gives}", signature.name, parameters.join(", "))
                 })
                 .collect()
         })

@@ -55,6 +55,11 @@ pub struct CodeFunction {
     /// for `Change<Bool>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observes: Option<String>,
+    /// What it gives back (ADR 0044): `Answer`, which a distribution needs, `Time`, which a process
+    /// time needs, or `unknown` for a module built before functions said so, which build_code
+    /// builds again. Left out for one that gives nothing, as every other hook needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gives: Option<String>,
 }
 
 /// A code module in the models folder.
@@ -111,7 +116,7 @@ pub struct GetCodeOutput {
 
 impl Operation for GetCode {
     const NAME: &'static str = "get_code";
-    const DESCRIPTION: &'static str = "Gives the user code in `code/`: each WebAssembly module with its SHA-256, its hook functions with their parameters, why crabsim can't run it if so, and its source files. With `module` and `file`, a source file's text, 64 KB at a time from `from_line`. With `path`, a model file, its own code first (`own`), read only by the user and the agent holding its claim, and the code of the libraries it uses last, with their `version`. Writing it: model_file_format topic `code`.";
+    const DESCRIPTION: &'static str = "Gives the user code in `code/`: each WebAssembly module with its SHA-256, its hook functions with their parameters and what each gives back (`gives`), why crabsim can't run it if so, and its source files. With `module` and `file`, a source file's text, 64 KB at a time from `from_line`. With `path`, a model file, its own code first (`own`), read only by the user and the agent holding its claim, and the code of the libraries it uses last, with their `version`. Writing it: model_file_format topic `code`.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetCodeInput;
     type Output = GetCodeOutput;
@@ -294,6 +299,18 @@ pub(crate) fn parameter_written(parameter: &crabsim_model::crabsim_code::Paramet
     format!("{}: {ty}", parameter.name)
 }
 
+/// What a function gives back, as `get_code` and `build_code` say it: a type by its name, none for
+/// one that gives nothing.
+pub(crate) fn gives_written(gives: &crabsim_model::crabsim_code::Gives) -> Option<String> {
+    use crabsim_model::crabsim_code::Gives;
+    match gives {
+        Gives::Nothing => None,
+        Gives::Answer => Some("Answer".to_string()),
+        Gives::Value(kind) => Some(kind.to_string()),
+        Gives::Unknown => Some("unknown".to_string()),
+    }
+}
+
 fn describe_module(folder: &Path, name: &str) -> CodeModule {
     let mut library = Library::new();
     let (hash, functions, problem) = match library.load_from(folder, name) {
@@ -307,6 +324,7 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
                     parameters: signature.parameters.iter().map(parameter_written).collect(),
                     // A module built before observers gave old and new values can't be one's.
                     observes: signature.observes().filter(|_| module.addition() >= crabsim_model::crabsim_code::OBSERVERS_ADDITION).map(crabsim_model::observe::change_type_written),
+                    gives: gives_written(&signature.gives),
                 })
                 .collect();
             (Some(module.hash().to_string()), functions, None)

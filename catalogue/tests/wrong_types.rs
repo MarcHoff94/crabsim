@@ -300,7 +300,7 @@ fn an_agent_reads_an_attributes_type_its_ways_and_its_words() {
     setup.ok("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "failures", "value": [] }] }));
     assert_eq!(attribute(&of(json!({ "instance": "Work" }), false), "failures")["type"], "List<{name, stream, time_basis, availability, repair_time, time_between_failures}>");
     let part = of(json!({ "class": "Part" }), false);
-    assert_eq!(part["enums"], json!({ "Colour": ["red", "blue"] }), "{part}");
+    assert_eq!((&part["own"][0]["type"], &part["own"][0]["words"]), (&json!("Colour"), &json!(["red", "blue"])), "{part}");
     let described = setup.ok("describe_model", json!({ "path": "line.json" }));
     assert_eq!(described["enums"], json!([{ "name": "Colour", "words": ["red", "blue"] }]));
 }
@@ -321,7 +321,7 @@ fn a_library_s_draft_defines_enums_and_takes_no_value_of_a_wrong_type() {
     let library = || user.call("get_library", json!({ "path": "line.json", "library": "robots" })).unwrap();
     assert_eq!(library()["enums"], json!({ "robots/Colour": ["red", "blue"] }));
     let part = user.call("get_attributes", json!({ "path": "line.json", "target": { "class": "robots/Part" } })).unwrap();
-    assert_eq!(part["enums"], json!({ "robots/Colour": ["red", "blue"] }));
+    assert_eq!((&part["own"][0]["type"], &part["own"][0]["words"]), (&json!("robots/Colour"), &json!(["red", "blue"])), "{part}");
 
     let refused = user.call("set_enums", json!({ "path": "line.json", "enums": [{ "name": "robots/Colour", "words": ["red"] }] })).unwrap_err();
     assert!(refused.message.contains("set_enums with `library` \"robots\" and the name `Colour`"), "{refused}");

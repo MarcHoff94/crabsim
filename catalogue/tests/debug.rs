@@ -228,3 +228,48 @@ fn a_line_breakpoint_needs_code_with_debug_information() {
     let moved = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "line": answer_line() - 7 }] }));
     assert!(moved["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("has no code, so the breakpoint stops at line")), "{moved}");
 }
+
+/// The routing example's model, Left's process time by code: 20 s, and 30 s of setup before an MU
+/// of another class than the last.
+fn with_process_time(name: &str) -> Setup {
+    let setup = with_routing(Setup::new(name));
+    let mut model: Value = serde_json::from_str(&setup.folder.read("every-nth.json")).unwrap();
+    model["instances"][2]["attributes"]["process_time"] = json!({ "code": { "function": "routing.with_setup", "with": { "setup": "30s" } }, "default": "0:20" });
+    setup.folder.write("every-nth.json", &model.to_string());
+    setup
+}
+
+#[test]
+fn a_breakpoint_stops_before_a_process_time_by_code_and_shows_the_time_it_gives() {
+    let setup = with_process_time("debug-process-time");
+    let stop = setup.ok("debug_start", json!({ "path": "every-nth.json", "breakpoints": [{ "hook": "process_time" }] }));
+    let call = &stop["call"];
+    assert_eq!((&call["function"], &call["hook"], &call["object"]), (&json!("routing.with_setup"), &json!("process_time"), &json!("Left")), "{stop}");
+    assert!(call["mu"]["id"].is_u64(), "{stop}");
+    assert!(stop["outcome"]["answer"].as_str().unwrap().contains("00:00:20"), "{stop}");
+    // Another function that gives a time, and one that doesn't, which no process time can name.
+    let tried = setup.ok("debug_try", json!({ "function": "routing.own_time" }));
+    assert!(tried["answer"].as_str().unwrap().contains("00:00:20"), "{tried}");
+    let refused = setup.err("debug_try", json!({ "function": "routing.shortest_queue" }));
+    assert_eq!(refused["kind"], "invalid_input", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("a process time needs a Time"), "{refused}");
+    // The same check at a distribution.
+    setup.ok("debug_continue", json!({ "breakpoints": [{ "hook": "distribution" }] }));
+    let refused = setup.err("debug_try", json!({ "function": "routing.own_time" }));
+    assert!(refused["message"].as_str().unwrap().contains("a distribution needs an Answer"), "{refused}");
+    // A hook that isn't one names those there are.
+    let refused = setup.err("debug_continue", json!({ "breakpoints": [{ "hook": "on_time" }] }));
+    assert!(refused["message"].as_str().unwrap().contains("process_time"), "{refused}");
+}
+
+#[test]
+fn a_model_with_a_process_time_by_code_is_summed_up_and_its_decisions_say_so() {
+    let setup = with_process_time("debug-summed-up");
+    let described = setup.ok("describe_model", json!({ "path": "every-nth.json" }));
+    assert_eq!(described["code"]["process_times"], json!({ "count": 1, "names": ["Left"] }), "{described}");
+    let run = setup.ok("start_run", json!({ "model": "every-nth.json", "length": "10min", "observations": 1 }));
+    setup.catalogue.wait_for_runs();
+    let decisions = setup.ok("get_decisions", json!({ "run": run["run"], "object": "Left" }));
+    let decisions = decisions["decisions"].as_array().unwrap();
+    assert!(decisions.iter().any(|decision| decision["by"] == "process_time_code"), "{decisions:?}");
+}

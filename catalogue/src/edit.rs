@@ -2841,6 +2841,27 @@ pub struct AttributeValue {
     pub class: Option<String>,
 }
 
+/// An attribute of the user's own as an instance or class has it (ADR 0044): read as
+/// `this.<attribute>`, set by its name like any other.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OwnAttributeValue {
+    pub attribute: String,
+    #[serde(rename = "type")]
+    pub value_type: String,
+    /// The words of its enum, when its type is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+    /// The value it starts a run with: `""` for a text or an object is none.
+    pub value: Value,
+    /// `built_in` when no class gives one, so it is its type's own, such as 0 or false.
+    pub from: ComesFrom,
+    /// The class it comes from, when `from` is class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// The class whose `own_attributes` declares it, where its type is changed.
+    pub declared_by: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct GetAttributesOutput {
     pub path: String,
@@ -2858,9 +2879,9 @@ pub struct GetAttributesOutput {
     pub chain: Vec<String>,
     /// Every attribute its built-in class has, in a fixed order.
     pub attributes: Vec<AttributeValue>,
-    /// The words of each enum its attributes of its own have as their type.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub enums: std::collections::BTreeMap<String, Vec<String>>,
+    /// The attributes of the user's own its classes declare, an MU class's too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<OwnAttributeValue>,
     /// An instance's stream, which with a run's seed gives its random numbers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<u64>,
@@ -2894,7 +2915,8 @@ pub struct GetAttributesOutput {
 /// One row of an observer as it applies to an instance or class.
 #[derive(Serialize, JsonSchema)]
 pub struct ObserverRowOutput {
-    /// The attribute it observes, such as `failed`, `mus` or an MU class's `quality`.
+    /// The attribute it observes, such as `failed` or `mus`, or one of the user's own, an object's
+    /// or an MU's.
     pub attribute: String,
     /// The row as a model file writes it: `{"function": …, "with": …}`, or "off".
     pub value: Value,
@@ -3021,7 +3043,7 @@ fn path_geometry(resolved: &crabsim_model::Resolved, position: Option<crabsim::P
 
 impl Operation for GetAttributes {
     const NAME: &'static str = "get_attributes";
-    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its type, its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, the file's file_hash, and the model_hash runs of it record when it differs.";
+    const DESCRIPTION: &'static str = "Shows every attribute of an instance or class that is set, with its type, its value as a model file writes it and where it comes from: `from` is instance (set on it), class (inherited, the class named) or built_in; `all: true` adds those set nowhere (not_set). It also gives the chain of classes, nearest first, an instance's stream, position, successors (by exit) and predecessors (by entrance), for a Conveyor its path's geometry (ends, length, bounds, tightest bend, steepest incline), for a CrossConveyor its sides with what each connects and lists, `on_change` rows with their sources, attributes of the user's own (`own`), the file's file_hash, and the model_hash runs of it record when it differs.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetAttributesInput;
     type Output = GetAttributesOutput;
@@ -3093,6 +3115,34 @@ impl Operation for GetAttributes {
             // An observer's rows come in `on_change`, each with where it comes from, rather than
             // as the rows that call, all said to come from where the nearest was written.
             .filter(|value: &AttributeValue| input.all || value.attribute != Attribute::OnChange.name())
+            // Attributes of the user's own come in `own`: this is every class's declarations as
+            // one, and what an instance of its own gives as their defaults.
+            .filter(|value: &AttributeValue| value.attribute != Attribute::OwnAttributes.name() || (input.all && matches!(input.target, Target::Class(_))))
+            .collect();
+        // Their values as a file writes them.
+        let given = crabsim_model::Attributes { own_values: resolved.own.iter().map(|own| (own.name.clone(), own.value.clone())).collect(), ..Default::default() }.to_json();
+        let own = resolved
+            .own
+            .iter()
+            .map(|own| {
+                let (from, class) = match &own.origin {
+                    Origin::Instance => (ComesFrom::Instance, None),
+                    Origin::Class(class) => (ComesFrom::Class, Some(class.clone())),
+                    Origin::BuiltIn => (ComesFrom::BuiltIn, None),
+                };
+                OwnAttributeValue {
+                    attribute: own.name.clone(),
+                    value_type: own.kind.to_string(),
+                    words: match &own.kind {
+                        crabsim_model::Type::Enum(name) => model.enum_words(name).unwrap_or_default(),
+                        _ => Vec::new(),
+                    },
+                    value: given.get(&own.name).cloned().unwrap_or_default(),
+                    from,
+                    class,
+                    declared_by: own.declared_by.clone(),
+                }
+            })
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
@@ -3104,14 +3154,7 @@ impl Operation for GetAttributes {
             built_in_class: built_in.to_string(),
             chain,
             attributes,
-            enums: resolved
-                .own
-                .iter()
-                .filter_map(|attribute| match &attribute.kind {
-                    crabsim_model::Type::Enum(name) => Some((name.clone(), model.enum_words(name)?)),
-                    _ => None,
-                })
-                .collect(),
+            own,
             position: instance.and_then(|instance| instance.position).map(|position| {
                 if position.z == 0.0 { json!({ "x": position.x, "y": position.y }) } else { json!({ "x": position.x, "y": position.y, "z": position.z }) }
             }),

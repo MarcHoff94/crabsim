@@ -395,6 +395,9 @@ pub struct CodeSummary {
     pub modules: Vec<String>,
     /// The instances whose distribution is code's.
     pub distributions: Listed,
+    /// The Stations whose process time is code's.
+    #[serde(default, skip_serializing_if = "Listed::is_empty")]
+    pub process_times: Listed,
     /// The instances with a hook on entry or on exit.
     pub on_entry_or_exit: Listed,
     /// The model's own hooks around Init and Reset that are set, such as `after_init`.
@@ -432,10 +435,16 @@ pub struct ClassCount {
 }
 
 /// How many there are, and the first 10 by name, in file order.
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, JsonSchema, Default)]
 pub struct Listed {
     pub count: usize,
     pub names: Vec<String>,
+}
+
+impl Listed {
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
 }
 
 /// How many there are, and the 10 widest, equally wide ones in file order.
@@ -574,6 +583,7 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
     let code = model.has_code().then(|| CodeSummary {
         modules: model.code_modules(),
         distributions: some(has(&|attributes| matches!(attributes.distribution, Some(crabsim_model::DistributionStrategy::Code(_))))),
+        process_times: some(has(&|attributes| attributes.process_time_code.is_some())),
         on_entry_or_exit: some(has(&|attributes| attributes.on_entry.is_some() || attributes.on_exit.is_some())),
         model_hooks: model.hooks.each().iter().filter(|(_, _, call)| call.is_some()).map(|(name, _, _)| name.to_string()).collect(),
     });
@@ -1713,6 +1723,54 @@ enum Wanted {
     Time(SimTime),
     Number(u64),
     Exactly(Value),
+    /// A value of an attribute of the user's own, by its type.
+    Own(crabsim_model::OwnValue),
+}
+
+/// An attribute a question names: one of crabsim's, or one of the user's own by its name.
+#[derive(Clone, PartialEq)]
+enum Asked {
+    BuiltIn(Attribute),
+    Own(String),
+}
+
+impl Asked {
+    fn name(&self) -> &str {
+        match self {
+            Asked::BuiltIn(attribute) => attribute.name(),
+            Asked::Own(name) => name,
+        }
+    }
+}
+
+/// What a condition on the attribute of the user's own `name`, of type `kind`, compares with:
+/// `value` read as a model file's is. An order is only for a number, a measure or a time.
+fn wanted_of_own(name: &str, kind: &crabsim_model::Type, op: Op, value: &Value) -> Result<Wanted, OperationError> {
+    use crabsim_model::OwnValue;
+    let raw = match value {
+        Value::Number(number) => number.as_f64().map(OwnValue::Number),
+        Value::Bool(value) => Some(OwnValue::Bool(*value)),
+        Value::String(text) => Some(OwnValue::Text(text.clone())),
+        _ => None,
+    };
+    let Some(read) = raw.and_then(|raw| crabsim_model::coerce(&raw, kind)) else {
+        return Err(OperationError::invalid_input(format!("`{name}` is of type {kind}, which {value} isn't: syntax, kind `types`, gives how it is written")));
+    };
+    if op != Op::Equal && matches!(read, OwnValue::Bool(_) | OwnValue::Text(_)) {
+        return Err(OperationError::invalid_input(format!("`{name}`, of type {kind}, can only be compared with =")));
+    }
+    Ok(Wanted::Own(read))
+}
+
+/// How `own` compares with `wanted`, both values of one type; none where they have no order and
+/// differ.
+fn compared(own: &crabsim_model::OwnValue, wanted: &crabsim_model::OwnValue) -> Option<std::cmp::Ordering> {
+    use crabsim_model::OwnValue;
+    match (own, wanted) {
+        (OwnValue::Number(own), OwnValue::Number(wanted)) | (OwnValue::Share(own), OwnValue::Share(wanted)) => own.partial_cmp(wanted),
+        (OwnValue::Time(own), OwnValue::Time(wanted)) => Some(own.cmp(wanted)),
+        (own, wanted) => (own == wanted).then_some(std::cmp::Ordering::Equal),
+    }
 }
 
 fn find_instances(
@@ -1725,15 +1783,26 @@ fn find_instances(
     set_on_instance: Option<String>,
 ) -> Result<QueryModelOutput, OperationError> {
     let model = graph.model;
+    let table = model.attribute_table();
     let attribute = |name: &str| {
-        Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).ok_or_else(|| {
-            let known: Vec<&str> = Attribute::ALL.iter().map(|attribute| attribute.name()).collect();
+        let built_in = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).map(Asked::BuiltIn);
+        built_in.or_else(|| table.kind(name).map(|_| Asked::Own(name.to_string()))).ok_or_else(|| {
+            let known: Vec<&str> = Attribute::ALL.iter().map(|attribute| attribute.name()).chain(table.names.iter().map(String::as_str)).collect();
             OperationError::invalid_input(format!("there is no attribute `{name}`: there are {}", known.join(", ")))
         })
     };
     let mut wanted = Vec::new();
     for condition in &conditions {
-        let attribute = attribute(&condition.attribute)?;
+        let asked = attribute(&condition.attribute)?;
+        let attribute = match &asked {
+            Asked::BuiltIn(attribute) => *attribute,
+            Asked::Own(name) => {
+                let kind = table.kind(name).expect("found by its type");
+                let value = wanted_of_own(name, kind, condition.op, &condition.value)?;
+                wanted.push((asked, condition.op, value));
+                continue;
+            }
+        };
         let unlimited = condition.value.as_str() == Some("unlimited") || condition.value.as_i64() == Some(-1);
         let value = match attribute {
             Attribute::Capacity if unlimited && condition.op == Op::Equal => Wanted::Exactly(serde_json::json!("unlimited")),
@@ -1750,7 +1819,7 @@ fn find_instances(
             _ if condition.op == Op::Equal => Wanted::Exactly(condition.value.clone()),
             _ => return Err(OperationError::invalid_input(format!("`{}` can only be compared with =", attribute.name()))),
         };
-        wanted.push((attribute, condition.op, value));
+        wanted.push((asked, condition.op, value));
     }
     let set_on_instance = set_on_instance.map(|name| attribute(&name)).transpose()?;
     if let Some(class) = &class
@@ -1777,11 +1846,23 @@ fn find_instances(
         if description_contains.as_ref().is_some_and(|part| !resolved.attributes.description.as_ref().is_some_and(|d| d.to_lowercase().contains(part))) {
             continue;
         }
-        if set_on_instance.is_some_and(|attribute| !instance.attributes.is_set(attribute)) {
+        let set_here = match &set_on_instance {
+            None => true,
+            Some(Asked::BuiltIn(attribute)) => instance.attributes.is_set(*attribute),
+            Some(Asked::Own(name)) => instance.attributes.own_values.iter().any(|(set, _)| set == name),
+        };
+        if !set_here {
             continue;
         }
-        let values = resolved.attributes.to_json();
-        let meets = |&(attribute, op, ref value): &(Attribute, Op, Wanted)| {
+        // With its values of attributes of the user's own by their names, as a file writes them.
+        let own_values = resolved.own.iter().map(|own| (own.name.clone(), own.value.clone())).collect();
+        let values = crabsim_model::Attributes { own_values, ..resolved.attributes.clone() }.to_json();
+        let meets = |(asked, op, value): &(Asked, Op, Wanted)| {
+            let attribute = match (asked, value) {
+                (Asked::BuiltIn(attribute), _) => *attribute,
+                (Asked::Own(name), Wanted::Own(value)) => return resolved.own.iter().any(|own| own.name == *name && compared(&own.value, value).is_some_and(|order| op.holds(order))),
+                (Asked::Own(_), _) => return false,
+            };
             if !attribute.applies_to(built_in) {
                 return false;
             }
@@ -1801,13 +1882,14 @@ fn find_instances(
                     own.is_some_and(|own| op.holds(own.cmp(number)))
                 }
                 Wanted::Exactly(value) => values.get(attribute.name()) == Some(value),
+                Wanted::Own(_) => false,
             }
         };
         if !wanted.iter().all(meets) {
             continue;
         }
         let mut shown = Map::new();
-        for attribute in wanted.iter().map(|(attribute, _, _)| *attribute).chain(set_on_instance) {
+        for attribute in wanted.iter().map(|(attribute, _, _)| attribute).chain(&set_on_instance) {
             if let Some(value) = values.get(attribute.name()) {
                 shown.insert(attribute.name().to_string(), value.clone());
             }

@@ -20,7 +20,7 @@ use crabsim::time::{format_time_exact, parse_time};
 use crabsim::{Breakpoint, CallKind, Decision, HookCall, HookFunction, HookPoint, HookRun, RunError, SimTime, SimulationRun};
 use crabsim_model::crabsim_code::debug::{CodeLine, Debugger, Debugging, LineStop, Resume};
 use crabsim_model::crabsim_code::{Code, Library, Options};
-use crabsim_model::{DecisionNames, Model};
+use crabsim_model::{CodeUse, DecisionNames, Model};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -253,7 +253,7 @@ pub struct LineOutput {
 pub struct CallOutput {
     /// `<module>.<function>`.
     pub function: String,
-    /// `on_entry`, `on_exit`, `distribution`, `on_change` or `timer`.
+    /// `on_entry`, `on_exit`, `distribution`, `process_time`, `on_change` or `timer`.
     pub hook: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
@@ -276,8 +276,8 @@ pub struct CallOutput {
 /// What changed, for an observer: its row's attribute, from what to what.
 #[derive(Serialize, JsonSchema)]
 pub struct ChangedOutput {
-    /// The row's attribute: `state`, a state such as `failed`, `mus`, `process_time` or an MU
-    /// attribute.
+    /// The row's attribute: `state`, a state such as `failed`, `mus`, `process_time` or one
+    /// of the user's own, the object's or the MU's.
     pub attribute: String,
     /// The old and new value, as the attribute is written: a state by its name, true or false,
     /// `mus` as a count, a time as times are written.
@@ -298,7 +298,7 @@ pub struct MuOutput {
 #[derive(Serialize, JsonSchema, Default)]
 pub struct Outcome {
     pub function: String,
-    /// A distribution's answer.
+    /// A distribution's answer, or the process time a process time by code gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
     /// What it read, with what it found.
@@ -332,7 +332,7 @@ pub struct ObjectOutput {
     pub work_left: Option<String>,
 }
 
-const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, on_change, timer), an on_change row's `attribute`, nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
+const START: &str = "Debugs user code: a run paused before a hook call or at a line of code, ended by debug_stop or 10 min unused. A breakpoint narrows calls by `function`, `object`, `hook` (on_entry, on_exit, distribution, process_time, on_change, timer), an on_change row's `attribute`, nth `call` or first `after` a time (`{}`: every call), or is a `line` of a `file` (src/lib.rs) of a `module`. A stop before a call gives the call, objects near it and its `outcome` on a copy; at a line, the source around it, stack and variables. Own code: claim holder only.";
 
 impl Operation for DebugStart {
     const NAME: &'static str = "debug_start";
@@ -700,9 +700,10 @@ impl Shared {
                 Some("on_entry") => Some(HookPoint::Entry),
                 Some("on_exit") => Some(HookPoint::Exit),
                 Some("distribution") => Some(HookPoint::Distribution),
+                Some("process_time") => Some(HookPoint::ProcessTime),
                 Some("timer") => Some(HookPoint::Timer),
                 Some("on_change") => Some(HookPoint::Changed),
-                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution, on_change or timer, not `{other}`"))),
+                Some(other) => return Err(OperationError::invalid_input(format!("`hook` is on_entry, on_exit, distribution, process_time, on_change or timer, not `{other}`"))),
             };
             let attribute = match &input.attribute {
                 None => None,
@@ -1059,6 +1060,21 @@ impl Runner {
         let mut copy = self.run.clone();
         let model = &self.shared.model;
         let code = code_of(&mut copy)?;
+        // What the hook needs back, as a model naming the function there is checked (ADR 0044). A
+        // timer calls back whatever started it.
+        let used = match &pending.kind {
+            CallKind::Entry { .. } => Some(CodeUse::OnEntry),
+            CallKind::Exit { .. } => Some(CodeUse::OnExit),
+            CallKind::Distribution { .. } => Some(CodeUse::Distribution),
+            CallKind::ProcessTime { .. } => Some(CodeUse::ProcessTime),
+            CallKind::Changed { .. } => Some(CodeUse::OnChange),
+            CallKind::Lifecycle(_) => Some(CodeUse::Lifecycle),
+            CallKind::Timer { .. } => None,
+        };
+        let signature = function.split_once('.').and_then(|(module, function)| code.library().module(module)?.function(function));
+        if let Some(problem) = used.zip(signature).and_then(|(used, signature)| used.gives_problem(&function, signature)) {
+            return Err(OperationError::invalid_input(problem));
+        }
         let binding = code
             .library()
             .bind(&function, &crabsim_model::values_as_read(code.library(), &function, &with), &|name| model.instances.iter().position(|instance| instance.name == name).map(|id| id as u32))

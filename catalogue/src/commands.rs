@@ -10,7 +10,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::parse_time;
 use crabsim::SimTime;
-use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Model, Type, BUILT_IN_CLASSES};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -91,11 +91,16 @@ struct Names {
     /// Each instance's failure profiles as the line has set them so far, as a model file writes
     /// them.
     failures: std::collections::HashMap<String, Vec<Value>>,
+    /// For each class the line has made or renamed, the class of the model whose attributes it has.
+    made_of: std::collections::HashMap<String, String>,
+    /// Attributes of the user's own the line has declared so far, with their types.
+    declared: Vec<(String, Type)>,
 }
 
 #[derive(Clone)]
 struct Placed {
     name: String,
+    class: String,
     x: f64,
     y: f64,
     length: f64,
@@ -110,12 +115,12 @@ impl Names {
             .map(|(index, instance)| {
                 let position = instance.position.unwrap_or(crabsim::Position { x: 0.0, y: 0.0, z: 0.0 });
                 let length = model.resolve(index).and_then(|resolved| resolved.attributes.dimensions).map_or(1.0, |size| size.length);
-                Placed { name: instance.name.clone(), x: position.x, y: position.y, length }
+                Placed { name: instance.name.clone(), class: instance.class.clone(), x: position.x, y: position.y, length }
             })
             .collect();
         let mut classes: Vec<String> = BUILT_IN_CLASSES.iter().map(|name| name.to_string()).collect();
         classes.extend(model.classes.iter().filter(|class| !class.refines_built_in()).map(|class| class.name.clone()));
-        Names { instances, classes, failures: std::collections::HashMap::new() }
+        Names { instances, classes, failures: Default::default(), made_of: Default::default(), declared: Vec::new() }
     }
 
     fn instance(&self, wanted: &str) -> Result<String, String> {
@@ -130,6 +135,36 @@ impl Names {
 
     fn placed(&self, name: &str) -> Option<&Placed> {
         self.instances.iter().find(|placed| placed.name == name)
+    }
+
+    /// The class of the model that `class`, which the line may have made or renamed, takes its
+    /// attributes from.
+    fn in_model<'n>(&'n self, class: &'n str) -> &'n str {
+        self.made_of.get(class).map_or(class, String::as_str)
+    }
+
+    /// Notes that the line made `class` of `of`, or renamed `of` to it.
+    fn make_class(&mut self, class: &str, of: &str) {
+        let of = self.in_model(of).to_string();
+        self.made_of.insert(class.to_string(), of);
+    }
+
+    /// The attributes of the user's own `target` has, with their types (ADR 0044): those its
+    /// classes declare, and those the line has declared, whichever class it did on.
+    fn own_attributes(&self, target: &Value, model: &Model) -> Vec<(String, Type)> {
+        let class = match target["instance"].as_str() {
+            Some(name) => self.placed(name).map(|placed| placed.class.as_str()),
+            None => target["class"].as_str(),
+        };
+        let resolved = class.and_then(|class| model.resolve_class(self.in_model(class)));
+        let mut own: Vec<(String, Type)> = resolved.into_iter().flat_map(|resolved| resolved.own).map(|own| (own.name, own.kind)).collect();
+        for (name, kind) in &self.declared {
+            match own.iter_mut().find(|(known, _)| known == name) {
+                Some(known) => known.1 = kind.clone(),
+                None => own.push((name.clone(), kind.clone())),
+            }
+        }
+        own
     }
 }
 
@@ -159,40 +194,78 @@ pub fn find(names: &[&str], wanted: &str, what: &str) -> Result<String, String> 
     }
 }
 
-/// The attribute `wanted` names: exactly, or by a part only one attribute's name holds,
-/// ignoring case, spaces and underscores, such as `proc` for `process_time`. Where several hold
-/// it but only one begins with it, that one: `dwell` is `dwelling_time`, not
-/// `stop_freezes_dwelling`.
-pub fn attribute(wanted: &str) -> Result<Attribute, String> {
+/// An attribute a command names: one of crabsim's, or one of the user's own with its type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Named {
+    BuiltIn(Attribute),
+    Own(String, Type),
+}
+
+impl Named {
+    fn name(&self) -> &str {
+        match self {
+            Named::BuiltIn(attribute) => attribute.name(),
+            Named::Own(name, _) => name,
+        }
+    }
+}
+
+/// The attribute `wanted` names, of crabsim's own or of `own`, the user's: exactly, or by a part
+/// only one attribute's name holds, ignoring case, spaces and underscores, such as `proc` for
+/// `process_time`. Where several hold it but only one begins with it, that one: `dwell` is
+/// `dwelling_time`, not `stop_freezes_dwelling`.
+pub fn attribute(wanted: &str, own: &[(String, Type)]) -> Result<Named, String> {
     let plain = |text: &str| text.to_lowercase().replace([' ', '_'], "");
     let typed = wanted.trim().to_lowercase().replace(' ', "_");
-    let wanted = plain(wanted);
-    if let Some(exact) = Attribute::ALL.into_iter().find(|attribute| plain(attribute.name()) == wanted) {
-        return Ok(exact);
+    let known: Vec<Named> = Attribute::ALL.into_iter().map(Named::BuiltIn).chain(own.iter().map(|(name, kind)| Named::Own(name.clone(), kind.clone()))).collect();
+    if let Some(exact) = known.iter().find(|attribute| attribute.name() == wanted.trim()) {
+        return Ok(exact.clone());
     }
-    let holding: Vec<Attribute> = Attribute::ALL.into_iter().filter(|attribute| !wanted.is_empty() && plain(attribute.name()).contains(&wanted)).collect();
-    let beginning: Vec<Attribute> = holding.iter().copied().filter(|attribute| plain(attribute.name()).starts_with(&wanted)).collect();
+    let wanted = plain(wanted);
+    if let Some(exact) = known.iter().find(|attribute| plain(attribute.name()) == wanted) {
+        return Ok(exact.clone());
+    }
+    let holding: Vec<&Named> = known.iter().filter(|attribute| !wanted.is_empty() && plain(attribute.name()).contains(&wanted)).collect();
+    let beginning: Vec<&Named> = holding.iter().copied().filter(|attribute| plain(attribute.name()).starts_with(&wanted)).collect();
     if let ([_, _, ..], [only]) = (holding.as_slice(), beginning.as_slice()) {
-        return Ok(*only);
+        return Ok((*only).clone());
     }
     // Several begin with it, but only one has it as a whole word: `exit` is `exit_strategy`, not
     // `exits`.
-    let whole_word: Vec<Attribute> = beginning
+    let whole_word: Vec<&Named> = beginning
         .iter()
         .copied()
-        .filter(|attribute| attribute.name().strip_prefix(typed.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('_')))
+        .filter(|attribute| attribute.name().to_lowercase().strip_prefix(typed.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('_')))
         .collect();
     if let ([_, _, ..], [only]) = (beginning.as_slice(), whole_word.as_slice()) {
-        return Ok(*only);
+        return Ok((*only).clone());
     }
+    let listed = |attributes: &mut dyn Iterator<Item = &Named>| attributes.map(Named::name).collect::<Vec<_>>().join(", ");
     match holding.as_slice() {
-        [only] => Ok(*only),
-        [] => Err(format!(
-            "no attribute is called anything like `{wanted}`: there are {}",
-            Attribute::ALL.iter().map(|attribute| attribute.name()).collect::<Vec<_>>().join(", ")
-        )),
-        several => Err(format!("`{wanted}` could be {}", several.iter().map(|attribute| attribute.name()).collect::<Vec<_>>().join(", "))),
+        [only] => Ok((*only).clone()),
+        [] => Err(format!("no attribute is called anything like `{wanted}`: there are {}", listed(&mut known.iter()))),
+        several => Err(format!("`{wanted}` could be {}", listed(&mut several.iter().copied()))),
     }
+}
+
+/// A value of an attribute of the user's own of type `kind` as a model file writes it, from what
+/// was typed: an object by its name, matched as names are, or `""` for none, an enum's word in any
+/// case, a text as it is or in quotes, a time, a share or a length with its unit, a number, or
+/// true or false. What fits no such form stays as typed, and is refused as of the wrong type.
+fn own_value(kind: &Type, typed: &str, names: &Names, model: &Model) -> Result<Value, String> {
+    let typed = typed.trim();
+    let json = serde_json::from_str::<Value>(typed).ok();
+    let text = json.as_ref().and_then(Value::as_str).unwrap_or(typed);
+    Ok(match kind {
+        Type::Object(_) if text.is_empty() => json!(""),
+        Type::Object(_) => json!(names.instance(text)?),
+        Type::Enum(name) => {
+            let words = model.enum_words(name).unwrap_or_default();
+            json!(words.iter().find(|word| *word == text).or_else(|| words.iter().find(|word| word.eq_ignore_ascii_case(text))).map_or(text, String::as_str))
+        }
+        Type::String | Type::Time => json!(text),
+        _ => json.unwrap_or_else(|| json!(typed)),
+    })
 }
 
 /// A value as a model file writes it, from what was typed: a time as text, a path in its short
@@ -581,7 +654,7 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
                 add["attributes"] = values;
             }
             changes.push(add);
-            names.instances.push(Placed { name: name.clone(), x, y, length });
+            names.instances.push(Placed { name: name.clone(), class, x, y, length });
             *last_placed = Some(name.clone());
             Ok(Planned { placed: Some(name), ..planned(changes) })
         }
@@ -650,12 +723,20 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
             Ok(planned(vec![change]))
         }
         "set" | "restore" => {
-            let (target, attribute, typed) = address(rest, names)?;
+            let (target, attribute, typed) = address(rest, names, model)?;
             let change = if verb == "set" {
                 if typed.trim().is_empty() {
                     return Err(format!("set it to what? Write it as set {}.{} 0:45", target_name(&target), attribute.name()));
                 }
-                let value = if attribute == Attribute::ProcessTime { process_time(&typed, &target, model)? } else { value(attribute, &typed, names)? };
+                let value = match &attribute {
+                    Named::BuiltIn(Attribute::ProcessTime) => process_time(&typed, &target, model)?,
+                    Named::BuiltIn(attribute) => value(*attribute, &typed, names)?,
+                    Named::Own(_, kind) => own_value(kind, &typed, names, model)?,
+                };
+                if attribute == Named::BuiltIn(Attribute::OwnAttributes) {
+                    let declared = value.as_object().into_iter().flatten();
+                    names.declared.extend(declared.filter_map(|(name, declared)| Some((name.clone(), model.own_attribute_type(declared.get("type")?.as_str()?).ok()?))));
+                }
                 json!({ "change": "set_attribute", "target": target, "attribute": attribute.name(), "value": value })
             } else {
                 json!({ "change": "restore_inheritance", "target": target, "attribute": attribute.name() })
@@ -689,6 +770,7 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
                 add["attributes"] = values;
             }
             changes.push(add);
+            names.make_class(&name, &parent);
             names.classes.push(name);
             Ok(planned(changes))
         }
@@ -698,12 +780,17 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
             if let Some(class) = names.classes.iter_mut().find(|class| **class == name) {
                 *class = to.clone();
             }
+            names.make_class(&to, &name);
+            for placed in names.instances.iter_mut().filter(|placed| placed.class == name) {
+                placed.class = to.clone();
+            }
             Ok(planned(vec![json!({ "change": "rename_class", "name": name, "to": to })]))
         }
         "class duplicate" => {
             let (name, to) = split(rest, "as")?;
             let name = names.class(&name)?;
             names.classes.push(to.clone());
+            names.make_class(&to, &name);
             Ok(planned(vec![json!({ "change": "duplicate_class", "name": name, "to": to })]))
         }
         "class remove" => {
@@ -718,7 +805,12 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
             for attribute in Attribute::ALL.into_iter().filter(|&attribute| found.attributes.is_set(attribute)) {
                 changes.push(json!({ "change": "restore_inheritance", "target": { "instance": instance }, "attribute": attribute.name() }));
             }
+            // Its values of attributes of the user's own go to the class with the others.
+            for (attribute, _) in &found.attributes.own_values {
+                changes.push(json!({ "change": "restore_inheritance", "target": { "instance": instance }, "attribute": attribute }));
+            }
             changes.push(json!({ "change": "set_class", "name": instance, "class": name }));
+            names.make_class(&name, &found.class);
             names.classes.push(name);
             Ok(planned(changes))
         }
@@ -1013,21 +1105,23 @@ fn failure_command(what: &str, rest: &str, model: &Model, names: &mut Names) -> 
 /// `Station 3.process_time 0:45` as the instance (or else class) it names, the attribute, and
 /// what follows. The name may hold spaces and dots, so each dot is tried until one is followed
 /// by an attribute and preceded by a name.
-fn address(text: &str, names: &Names) -> Result<(Value, Attribute, String), String> {
-    let mut last = Err("write it as name.attribute, such as Station 3.process_time".to_string());
+fn address(text: &str, names: &Names, model: &Model) -> Result<(Value, Named, String), String> {
+    // Why nothing was found, the likeliest first: an attribute of nobody, somebody without the
+    // attribute, neither.
+    let (mut no_name, mut no_attribute, mut neither) = (None, None, None);
     for (at, _) in text.match_indices('.') {
         let (name, rest) = (text[..at].trim(), &text[at + 1..]);
         let (wanted, typed) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(attribute, typed)| (attribute, typed));
-        let Ok(attribute) = attribute(wanted) else { continue };
-        match names.instance(name) {
-            Ok(instance) => return Ok((json!({ "instance": instance }), attribute, typed.to_string())),
-            Err(why) => match names.class(name) {
-                Ok(class) => return Ok((json!({ "class": class }), attribute, typed.to_string())),
-                Err(_) => last = Err(why),
+        match target_of(name, names) {
+            Ok(target) => match attribute(wanted, &names.own_attributes(&target, model)) {
+                Ok(attribute) => return Ok((target, attribute, typed.to_string())),
+                Err(why) => no_attribute = no_attribute.or(Some(why)),
             },
+            Err(why) if attribute(wanted, &names.declared).is_ok() => no_name = Some(why),
+            Err(why) => neither = neither.or(Some(why)),
         }
     }
-    last
+    Err(no_name.or(no_attribute).or(neither).unwrap_or_else(|| "write it as name.attribute, such as Station 3.process_time".to_string()))
 }
 
 /// An end of a connection: an instance's name, and for a cross conveyor the side after a dot, as
@@ -1206,6 +1300,25 @@ pub fn complete(line: &str, model: &Model, macros: &[String]) -> Vec<String> {
         pool.extend(names.classes.iter().map(String::as_str).filter(|class| !model.is_mu_class(class)));
         return pool.iter().filter(|name| !lower.is_empty() && name.to_lowercase().starts_with(&lower) && **name != piece).map(|name| format!("{lead}{before}{kept}{name}")).collect();
     }
+    // A value after `set object.attribute ` of an attribute of the user's own: an enum's word, an
+    // object's name, or true or false.
+    let own_of = |name: &str| target_of(name.trim(), &names).map(|target| names.own_attributes(&target, model)).unwrap_or_default();
+    if *verb == "set"
+        && let Some((name, kind, typed)) = partial.match_indices('.').find_map(|(dot, _)| {
+            let (attribute, typed) = partial[dot + 1..].split_once(' ')?;
+            let (name, kind) = own_of(&partial[..dot]).into_iter().find(|(name, _)| name == attribute)?;
+            Some((format!("{}.{name}", &partial[..dot]), kind, typed.trim_start()))
+        })
+    {
+        let choices: Vec<String> = match &kind {
+            Type::Bool => vec!["true".to_string(), "false".to_string()],
+            Type::Enum(name) => model.enum_words(name).unwrap_or_default(),
+            Type::Object(_) => names.instances.iter().map(|placed| placed.name.clone()).filter(|_| !typed.is_empty()).collect(),
+            _ => Vec::new(),
+        };
+        let lower = typed.to_lowercase();
+        return choices.iter().filter(|choice| choice.to_lowercase().starts_with(&lower) && *choice != typed).map(|choice| format!("{lead}{before}{name} {choice}")).collect();
+    }
     // A value after `set object.attribute `: a direction, or a word of a path's short form.
     let value_typed = partial.match_indices('.').find_map(|(dot, _)| {
         let (attribute, typed) = partial[dot + 1..].split_once(' ')?;
@@ -1250,10 +1363,13 @@ pub fn complete(line: &str, model: &Model, macros: &[String]) -> Vec<String> {
         && matches!(*verb, "set" | "restore")
     {
         let typed = &partial[dot + 1..];
+        let own = own_of(&partial[..dot]);
         return Attribute::ALL
             .iter()
-            .filter(|attribute| attribute.name().starts_with(typed))
-            .map(|attribute| format!("{lead}{before}{}.{} ", &partial[..dot], attribute.name()))
+            .map(|attribute| attribute.name())
+            .chain(own.iter().map(|(name, _)| name.as_str()))
+            .filter(|attribute| attribute.starts_with(typed))
+            .map(|attribute| format!("{lead}{before}{}.{attribute} ", &partial[..dot]))
             .collect();
     }
     let classes_first = matches!(*verb, "add" | "derive" | "class rename" | "class duplicate" | "class remove") && start == verb.len() + 1;

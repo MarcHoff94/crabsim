@@ -2,7 +2,7 @@
 //! and the fields a row turns into, or its text. What a row says and what fields offer and write is
 //! worked out in `crabsim_ui::expecting`.
 
-use crate::pick_field::{pick_field, PickField};
+use crate::pick_field::{pick_in_a_row, PickField};
 use crate::{c32, figures, focus_if_wanted, line_code, pal, prose_in, want_focus};
 use bevy_egui::egui;
 use crabsim::figures::{Figure, ScopeKind, Unit};
@@ -133,15 +133,19 @@ pub struct Writing<'a> {
 pub struct Written {
     /// Whether it can be saved, or why not yet.
     pub ready: Result<(), String>,
+    /// Why not is said under the fields already.
+    pub said: bool,
     /// Enter was pressed in a field that is typed in.
     pub entered: bool,
 }
 
 /// Where what an expectation says is entered: fields that write its line, or the line itself as
-/// text, checked as it is typed. `wanted` gives its first field the keyboard.
+/// text, checked as it is typed. `wanted` gives its first field the keyboard, and whatever is chosen
+/// in it gives it to the next one: with none, what is typed would go to the canvas as commands.
 pub fn writing(ui: &mut egui::Ui, salt: &str, line: &mut Writing, model: &Model, hash: Option<&str>, checks: &mut LineChecks, wanted: bool) -> Written {
     let mut entered = false;
     let mut said = None;
+    let as_text_key = format!("{salt} text");
     if let Some(fields) = line.fields {
         let mut as_text = false;
         ui.horizontal_wrapped(|row| {
@@ -154,23 +158,28 @@ pub fn writing(ui: &mut egui::Ui, salt: &str, line: &mut Writing, model: &Model,
         said = written.err();
         if as_text {
             *line.fields = None;
+            want_focus(ui.ctx(), &as_text_key);
         }
     } else {
-        let field = ui.add(egui::TextEdit::singleline(line.text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text("Press.working_share since start >= 60%").desired_width(f32::INFINITY));
         if wanted {
-            field.request_focus();
-            field.scroll_to_me(Some(egui::Align::Center));
+            want_focus(ui.ctx(), &as_text_key);
         }
+        let field = ui.add(egui::TextEdit::singleline(line.text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text("such as Press.working_share since start >= 60%").desired_width(f32::INFINITY));
+        focus_if_wanted(ui, &field, &as_text_key);
         entered = enter(ui, &field);
         // An empty line has fields too, all of them empty.
         let fields = if line.text.trim().is_empty() { Ok(Fields::default()) } else { Fields::of(line.text) };
         let why_not = fields.as_ref().err().cloned().unwrap_or_default();
         let back = ui.add_enabled(fields.is_ok(), egui::Button::new("Edit in fields").small()).on_hover_text("Choose it from lists instead").on_disabled_hover_ui(|hover| drop(prose_in(hover, &why_not, hover.visuals().text_color())));
-        if back.clicked() {
-            *line.fields = fields.ok();
+        if back.clicked()
+            && let Ok(fields) = fields
+        {
+            want_next(ui.ctx(), salt, &fields);
+            *line.fields = Some(fields);
         }
     }
     let red = c32(pal().problem);
+    let missing = matches!(said, Some(Unready::Missing(_))) || (said.is_none() && line.text.trim().is_empty());
     let ready = match said {
         Some(Unready::Missing(what)) => Err(what.to_string()),
         Some(Unready::Wrong(why)) => {
@@ -180,7 +189,25 @@ pub fn writing(ui: &mut egui::Ui, salt: &str, line: &mut Writing, model: &Model,
         None if line.text.trim().is_empty() => Err("Write what the model must do first".to_string()),
         None => checks.check(line.text, model, hash).inspect_err(|why| drop(prose_in(ui, why, red))),
     };
-    Written { ready, entered }
+    Written { said: ready.is_err() && !missing, ready, entered }
+}
+
+/// What the greyed Add or Save beside it waits for, at the row's end, where nothing moves as it
+/// comes and goes.
+pub fn says_why_not(row: &mut egui::Ui, why_not: &str) {
+    row.add(egui::Label::new(egui::RichText::new(why_not).weak()).wrap());
+}
+
+/// What `want_focus` calls the fields of a line.
+fn key(salt: &str, field: &str) -> String {
+    format!("{salt} {field}")
+}
+
+/// Gives the keyboard to the field that comes next: the first one still to be chosen, or in a line
+/// that has them all its value, which is what changes most.
+pub fn want_next(ctx: &egui::Context, salt: &str, fields: &Fields) {
+    let next = if fields.subject.is_empty() { "subject" } else if fields.figure.is_none() { "figure" } else { "value" };
+    want_focus(ctx, &key(salt, next));
 }
 
 fn enter(ui: &egui::Ui, field: &egui::Response) -> bool {
@@ -191,17 +218,19 @@ fn enter(ui: &egui::Ui, field: &egui::Response) -> bool {
 /// pressed in one that is typed in.
 fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool, subjects: &Entries, model: &Model, wanted: bool) -> bool {
     let mut entered = false;
-    let (first, second, value) = (format!("{salt} subject"), format!("{salt} figure"), format!("{salt} value"));
+    let (first, second, value, last) = (key(salt, "subject"), key(salt, "figure"), key(salt, "value"), key(salt, "last"));
     if wanted {
-        // The first one still to be chosen, or in a line that is changed its value, which is what
-        // changes most.
-        want_focus(row.ctx(), if fields.subject.is_empty() { &first } else if fields.figure.is_none() { &second } else { &value });
+        want_next(row.ctx(), salt, fields);
     }
     if !settled {
         let shown = expecting::shown(&fields.subject);
         let field = PickField { value: &fields.subject, shown: &shown, hint: "Object or class", hover: "What it is about: an object, a class, or the model as a whole. Type to narrow the list", width: 200.0, height: HEIGHT, focus: Some(&first) };
-        if let Some(subject) = pick_field(row, (salt, "subject"), &field, || subjects.clone()) {
+        let picked = pick_in_a_row(row, (salt, "subject"), &field, || subjects.clone());
+        if let Some(subject) = picked.value {
             fields.choose_subject(subject, model);
+        }
+        if picked.done {
+            want_next(row.ctx(), salt, fields);
         }
     }
     let name = fields.figure.map(Figure::name).unwrap_or_default();
@@ -214,11 +243,14 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             if fields.subject.is_empty() {
                 inside.disable();
             }
-            pick_field(inside, (salt, "figure"), &field, offered)
+            pick_in_a_row(inside, (salt, "figure"), &field, offered)
         })
         .inner;
-    if let Some(figure) = picked.and_then(|name| Figure::named(&name)) {
+    if let Some(figure) = picked.value.and_then(|name| Figure::named(&name)) {
         fields.choose_figure(figure, model);
+    }
+    if picked.done {
+        want_next(row.ctx(), salt, fields);
     }
     egui::ComboBox::from_id_salt((salt, "comparison")).width(96.0).selected_text(expecting::in_words(fields.comparison)).show_ui(row, |menu| {
         for &comparison in fields.comparisons() {
@@ -226,21 +258,24 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             let choice = menu.add_enabled(why_not.is_none(), egui::Button::selectable(fields.comparison == comparison, expecting::in_words(comparison)));
             if choice.on_disabled_hover_text(why_not.unwrap_or_default()).clicked() {
                 fields.comparison = comparison;
+                want_next(menu.ctx(), salt, fields);
             }
         }
     });
     if fields.figure.is_some_and(|figure| figure.unit() == Unit::State) {
         let shown = if fields.value.is_empty() { "Choose a state" } else { &fields.value };
-        egui::ComboBox::from_id_salt((salt, "state")).width(120.0).selected_text(shown.to_string()).show_ui(row, |menu| {
+        let menu = egui::ComboBox::from_id_salt((salt, "state")).width(120.0).selected_text(shown.to_string()).show_ui(row, |menu| {
             for state in expecting::states_of(&fields.subject, model) {
                 if menu.selectable_label(fields.value == state.name(), state.name()).clicked() {
                     fields.value = state.name().to_string();
+                    want_next(menu.ctx(), salt, fields);
                 }
             }
         });
+        focus_if_wanted(row, &menu.response, &value);
     } else {
-        let hint = if fields.figure.is_some() { fields.hint() } else { "" };
-        entered |= typed(row, &value, &mut fields.value, hint, 74.0, "The value it is compared with. A number alone has the unit beside the field");
+        // Not an example: a grey "60" reads as a value that is set already.
+        entered |= typed(row, &value, &mut fields.value, "Value", 74.0, "The value it is compared with. A number alone has the unit beside the field");
         let unit = fields.unit_beside();
         if !unit.is_empty() {
             row.weak(unit);
@@ -248,7 +283,7 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
     }
     if fields.takes_tolerance() {
         row.weak("±");
-        entered |= typed(row, &format!("{salt} tolerance"), &mut fields.tolerance, "none", 48.0, "How far off it may be, either way. Empty means exactly this value");
+        entered |= typed(row, &key(salt, "tolerance"), &mut fields.tolerance, "none", 48.0, "How far off it may be, either way. Empty means exactly this value");
         let unit = fields.tolerance_beside();
         if !unit.is_empty() {
             row.weak(unit);
@@ -268,6 +303,7 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
                     let choice = menu.add_enabled(why_not.is_none(), egui::Button::selectable(fields.over == over, words));
                     if choice.on_disabled_hover_text(why_not.unwrap_or_default()).clicked() {
                         fields.over = over;
+                        if over == ScopeKind::Last { want_focus(menu.ctx(), &last) } else { want_next(menu.ctx(), salt, fields) }
                     }
                 }
             });
@@ -275,7 +311,7 @@ fn fields_row(row: &mut egui::Ui, salt: &str, fields: &mut Fields, settled: bool
             row.weak(expecting::over_in_words(fields.over));
         }
         if fields.over == ScopeKind::Last {
-            entered |= typed(row, &format!("{salt} last"), &mut fields.last, "8h", 56.0, "How long before the run's end it begins, such as 8h or 1d");
+            entered |= typed(row, &last, &mut fields.last, "How long", 74.0, "How long before the run's end it begins, such as 8h or 1d");
         }
     }
     entered

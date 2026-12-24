@@ -127,9 +127,11 @@ fn scenario(ui: &mut egui::Ui, shown: &Shown, running: bool) -> Option<Ask> {
     asked
 }
 
-/// The section, whose rows have `values`. `running` says those are the run's on the canvas.
+/// The section, whose rows have `values`. `running` says those are the run's on the canvas, which
+/// come first then: the window opens no higher than its sections before this one leave room for a
+/// few rows, and the figures are what a run is watched for. The scenario stands under them.
 pub fn section(ui: &mut egui::Ui, shown: &mut Shown, kind: Option<crabsim::ObjectKind>, values: Values, running: bool) -> Option<Ask> {
-    let mut asked = scenario(ui, shown, running);
+    let mut asked = if running { None } else { scenario(ui, shown, running) };
     let named = shown.in_which.name().is_some();
     // Whether the canvas' run is this scenario: the last check's verdicts say nothing of another.
     let judged = !running || matches!(shown.in_which, InWhich::Played(_));
@@ -143,7 +145,12 @@ pub fn section(ui: &mut egui::Ui, shown: &mut Shown, kind: Option<crabsim::Objec
             // The verdict isn't on the values of a run on the canvas.
             let verdict = if running && judged { "Last check" } else { "" };
             for (words, width) in [("Figure", columns.figure), (value, columns.value), ("Expected", columns.expected), ("For", columns.whom), (verdict, VERDICT_WIDTH)] {
-                cell(row, width, |inside| inside.weak(words));
+                let head = cell(row, width, |inside| inside.weak(words));
+                if words == "Expected"
+                    && let Some(name) = shown.in_which.name()
+                {
+                    head.on_hover_text(format!("In scenario \"{name}\""));
+                }
             }
         });
     }
@@ -177,6 +184,10 @@ pub fn section(ui: &mut egui::Ui, shown: &mut Shown, kind: Option<crabsim::Objec
         if ui.link("+ Add an expectation").on_hover_text("On any of its figures, chosen from a list").clicked() {
             asked = Some(Ask::Set(None));
         }
+    }
+    if running {
+        ui.add_space(4.0);
+        asked = asked.take().or(scenario(ui, shown, running));
     }
     asked
 }
@@ -340,6 +351,7 @@ fn form(ui: &mut egui::Ui, shown: &mut Shown) -> Option<Ask> {
 fn fields(frame: &mut egui::Ui, setting: &mut Setting, of: &About, model: &Model, hash: Option<&str>, scenarios: &[String], checks: &mut LineChecks, wanted: bool) -> Option<Ask> {
     let mut asked = None;
     let edit = &mut setting.edit;
+    let salt = format!("expected of {}", of.name());
     if let Some(fields) = &mut edit.fields {
         frame.horizontal_wrapped(|row| {
             row.label("For");
@@ -349,12 +361,12 @@ fn fields(frame: &mut egui::Ui, setting: &mut Setting, of: &About, model: &Model
                 for (subject, said) in subjects {
                     if menu.selectable_label(subject == fields.subject, said).clicked() && subject != fields.subject {
                         fields.choose_subject(subject, model);
+                        expectation_rows::want_next(menu.ctx(), &salt, fields);
                     }
                 }
             });
         });
     }
-    let salt = format!("expected of {}", of.name());
     let mut line = Writing { text: &mut edit.text, fields: &mut edit.fields, subjects: Arc::default(), settled: true };
     let written = expectation_rows::writing(frame, &salt, &mut line, model, hash, checks, wanted);
     if scenarios.len() > 1 {
@@ -377,7 +389,7 @@ fn fields(frame: &mut egui::Ui, setting: &mut Setting, of: &About, model: &Model
             (Some(_), _) => "Save",
             (None, _) => "Add",
         };
-        if row.add_enabled(ready, egui::Button::new(words)).on_disabled_hover_text(why_not).clicked() || (written.entered && ready) {
+        if row.add_enabled(ready, egui::Button::new(words)).on_disabled_hover_text(&why_not).clicked() || (written.entered && ready) {
             asked = Some(Ask::Save { take_over: held });
         }
         if row.button("Cancel").clicked() {
@@ -385,6 +397,9 @@ fn fields(frame: &mut egui::Ui, setting: &mut Setting, of: &About, model: &Model
         }
         if setting.removable && row.button("Remove\u{2026}").clicked() {
             (setting.removing, setting.refused) = (true, None);
+        }
+        if !ready && !written.said {
+            expectation_rows::says_why_not(row, &why_not);
         }
     });
     asked

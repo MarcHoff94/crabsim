@@ -15840,6 +15840,173 @@ pub(crate) mod tests {
         assert_eq!(state.lines["mine"].text, "Press.entering_mu.class = MU", "and it stays as typed");
     }
 
+    /// The fields of an expectation with a pointer and a keyboard. A key pressed while nothing has
+    /// the keyboard fails the test: the canvas would read it as a command.
+    struct Typing {
+        ctx: egui::Context,
+        time: f64,
+        status: Result<Status, String>,
+        model: crabsim_model::Model,
+        state: StatusTab,
+        drawn: Vec<(String, egui::Rect)>,
+    }
+
+    impl Typing {
+        /// The fields of a new expectation, just opened.
+        fn new() -> Typing {
+            let mut state = StatusTab::new();
+            state.want_line("With breakdowns");
+            let mut typing = Typing { ctx: styled(), time: 0.0, status: Ok(waiting_status()), model: waiting_model(), state, drawn: Vec::new() };
+            for _ in 0..4 {
+                typing.frame(Vec::new());
+            }
+            typing
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.02;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 3000.0))), time: Some(self.time), events, ..Default::default() };
+            let output = self.ctx.clone().run_ui(input, |root| drop(status_frame(root, &self.status, &self.model, &mut self.state)));
+            self.drawn = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.galley.rect.translate(shape.pos.to_vec2()))),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        fn types(&mut self, text: &str) {
+            for letter in text.chars() {
+                assert!(self.ctx.memory(|memory| memory.focused().is_some()), "{letter:?} of {text:?} would go to the canvas");
+                self.frame(vec![egui::Event::Text(letter.to_string())]);
+            }
+        }
+
+        fn enter(&mut self) {
+            assert!(self.ctx.memory(|memory| memory.focused().is_some()), "Enter would go to the canvas");
+            let press = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![press(true), press(false)]);
+        }
+
+        /// Clicks `words`, drawn last where they are drawn more than once.
+        fn click(&mut self, words: &str) {
+            let at = self.drawn.iter().rev().find(|(drawn, _)| drawn == words).unwrap_or_else(|| panic!("no {words:?} in {:?}", self.drawn)).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            // What it opens is drawn a frame or two later.
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        fn line(&self) -> &str {
+            &self.state.new_line.as_ref().expect("a line being written").text
+        }
+
+        fn sees(&self, words: &str) -> bool {
+            self.drawn.iter().any(|(drawn, _)| drawn.contains(words))
+        }
+    }
+
+    /// With the keyboard nowhere, what is typed after a choice runs as the canvas's keys, some of
+    /// which change the model. So each choice gives it to the field that comes next.
+    #[test]
+    fn an_expectation_is_typed_from_its_first_field_to_its_last_without_the_mouse() {
+        let mut typing = Typing::new();
+        typing.types("Press");
+        // The object, not `every Station` and the like.
+        while typing.state.new_line.as_ref().unwrap().fields.as_ref().unwrap().subject.is_empty() {
+            typing.enter();
+        }
+        // A name no figure has: the list says so, and it is put right there.
+        typing.types("blockade");
+        typing.enter();
+        assert!(typing.sees("Nothing is called `blockade`"));
+        let back = |pressed| egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        for _ in 0.."ade".len() {
+            typing.frame(vec![back(true), back(false)]);
+        }
+        typing.types("ed_share");
+        typing.enter();
+        assert!(typing.sees("Type a value, such as 80"), "why Add is greyed stands beside it");
+        typing.types("5");
+        assert_eq!(typing.line(), "Press.blocked_share since start >= 5%");
+        assert!(!typing.sees("Type a value"));
+    }
+
+    /// The same with the mouse: a click in a list or a menu, and on the buttons between fields and
+    /// text.
+    #[test]
+    fn a_click_that_chooses_gives_the_keyboard_to_the_field_that_comes_next() {
+        let mut typing = Typing::new();
+        typing.click("Press");
+        typing.click("blocked_share");
+        typing.types("5");
+        typing.click("at least");
+        typing.click("at most");
+        typing.types("0");
+        assert_eq!(typing.line(), "Press.blocked_share since start <= 50%");
+        typing.click("over the whole run");
+        typing.click("in the last \u{2026}");
+        typing.types("8h");
+        assert_eq!(typing.line(), "Press.blocked_share last 8h <= 50%");
+        typing.click("Edit as text");
+        typing.types(" ");
+        assert_eq!(typing.line(), "Press.blocked_share last 8h <= 50% ");
+        typing.click("Edit in fields");
+        typing.types("1");
+        assert_eq!(typing.line(), "Press.blocked_share last 8h <= 501%");
+        // A state is chosen, not typed: its menu has the keyboard.
+        typing.click("blocked_share");
+        typing.types("state");
+        typing.click("state");
+        assert!(typing.sees("Choose a state"));
+        assert!(typing.ctx.memory(|memory| memory.focused().is_some()));
+    }
+
+    /// During a run the figures come first in Statistics, with the scenario and what is said of it
+    /// under them: above, they pushed a Drain's count of MUs out of its window. Before one the
+    /// scenario stands on top, since it says which check the figures are of.
+    #[test]
+    fn during_a_run_the_figures_stand_above_the_scenario() {
+        use crabsim_ui::at_object::{InWhich, Values, What};
+        let ctx = styled();
+        let model = waiting_model();
+        let of = About::Object("Out".to_string());
+        let scenarios: Vec<String> = model.scenarios.iter().map(|scenario| scenario.name.clone()).collect();
+        for running in [true, false] {
+            let mut checks = crabsim_ui::status::LineChecks::default();
+            let mut drawn = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0))), ..Default::default() };
+                let output = ctx.run_ui(input, |root| {
+                    let in_which = if running { InWhich::Unsaid } else { InWhich::Chosen(scenarios[0].clone()) };
+                    let mut shown = expected_section::Shown {
+                        of: &of, in_which, scenarios: scenarios.clone(), block: None, lines: Arc::default(), checked: None, unread: None, model: &model, hash: None,
+                        setting: None, wanted: false, checks: &mut checks, starting: false,
+                    };
+                    let live = |_| None;
+                    let values = if running { Values::Live(vec![(What::Figure(crabsim::figures::Figure::MusIn), "12".to_string())], &live) } else { Values::Check(None) };
+                    expected_section::section(root, &mut shown, Some(crabsim::ObjectKind::Drain), values, running);
+                });
+                drawn = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.pos.y)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+            }
+            let at = |words: &str| drawn.iter().find(|(text, _)| text.starts_with(words)).unwrap_or_else(|| panic!("no {words:?} in {drawn:?}")).1;
+            assert_eq!(at("mus_in") < at("In scenario"), running, "{drawn:?}");
+            if running {
+                assert!(at("mus_in") < at("Choose one to see") && at("mus_in") < 60.0, "{drawn:?}");
+            }
+        }
+    }
+
     /// Measures what an object window and an MU class's window cost: made when it opens, and drawn
     /// each frame with every group open, over every object of a model. On demand:
     /// `CRABSIM_MEASURE=<model file> cargo test -p crabsim-ui --profile ui -- --ignored --nocapture what_the_fields_cost`.

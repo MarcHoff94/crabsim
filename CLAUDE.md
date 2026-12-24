@@ -105,6 +105,9 @@ cargo run -p crabsim-ui --profile ui -- --models models
 # Run the UI's tests, which builds Bevy (about 5 minutes the first time)
 cargo test -p crabsim-ui --profile ui
 
+# What crabsim draws of a DXF drawing: what it holds, how long reading took, and a picture of it
+cargo run --release -p crabsim-dxf --example look -- hall.dxf hall.svg
+
 # Run the benchmark for one scenario, with more repetitions
 cargo bench --bench reference -- --reps 9 --scenario demo-dropped
 
@@ -131,7 +134,7 @@ The design already agreed for this, including what isn't built yet, is in `docs/
 
 ## Architecture
 
-This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`), the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat is one, since it brings neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
+This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`) with its reader of DXF drawings (`ui/dxf/`, `crabsim-dxf`), the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat and the DXF reader are, since they bring neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
 
 ### Borders
 

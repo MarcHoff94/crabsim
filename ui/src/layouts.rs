@@ -789,7 +789,7 @@ impl Layouts {
         };
         let Some(adding) = &mut self.adding else { return };
         adding.typed = typed.to_string();
-        adding.source = Some(source).filter(|_| refused.is_none() && !typed.is_empty());
+        adding.source = (refused.is_none() && !typed.is_empty()).then_some(source);
         adding.refused = refused;
         (adding.unit, adding.confirmed, adding.replace) = (None, false, false);
     }
@@ -864,9 +864,13 @@ impl Layouts {
     /// What adds the drawing, once `adding_step` says that nothing is left to ask. With `connect`
     /// the open model stands in the layout from then on, if it is a new one.
     pub fn add(&mut self, connect: bool) -> Option<LayoutChange> {
-        let contents = self.adding_contents()?.clone();
         let path = self.adding_path()?;
         let adding = self.adding.clone()?;
+        let ready = self.files.ready(&path)?;
+        if adding.confirmed || adding.replace {
+            ready.answered();
+        }
+        let contents = ready.contents.clone();
         let source = adding.source.as_ref()?;
         // Windows takes names differing only in capitals for one file, so the one there keeps its own.
         let name = self.file_there(&source.name()).unwrap_or_else(|| source.name());

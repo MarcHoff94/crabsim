@@ -28,6 +28,20 @@ It reads in one pass, text and binary files from R12 to today's, and keeps only 
 
 ## In the window
 
-- **Reading** happens on a thread of each file (`ui/src/drawing_files.rs`), which also cuts the lines and fills into parts of 65,536 corners. The canvas gives three parts a frame to the graphics card (`ui/src/drawing_scene.rs`), after which the window's memory holds none of them. A file saved again in CAD is noticed within a second and read again, and the canvas shows it as it was until all of the new one is there.
+- **Reading** happens on a thread of each file (`ui/src/drawing_files.rs`), which also cuts the lines and fills into parts of 65,536 corners. The canvas gives the graphics card three parts' worth of corners a frame (`ui/src/drawing_scene.rs`), so that many small layers don't take a frame each, and the window's memory holds none of them after that. A file saved again in CAD is noticed within a second and read again, and the canvas shows it as it was until all of the new one is there.
 - **Drawing** is one entity a part, lines a pixel wide, below every object. Moving, turning, fading and switching a layer changes those entities only, never a mesh, so they cost the same however large the drawing is. A layer is drawn as one, those with large fills lowest, so that a hatch covers no text.
 - **The drawing thread** looks at the files' times four times a second and otherwise does nothing for a drawing that stays as it is.
+- **How long it took** is told by the panel: hovering a drawing's size says how many lines it has and how long after asking for it all of it was on the canvas.
+
+Measured in the real window in the cloud container (software rendering, so a frame's drawing itself is far slower than on a PC, 2026-12-24), on a made drawing of 100,000 lines in 40 layers, 14 MB:
+
+| | |
+|---|---|
+| On the canvas after opening the demo model that stands in it | 0.17 s |
+| The same with the trial network of 197 objects and 3.6 MB | 0.23 s |
+| The drawing thread's work a frame while zooming and panning, demo without and with the drawing | 6.5 and 7.5 ms (median) |
+| The same, the trial network | 7.6 and 8.4 ms |
+| The longest frame's work while the strength is dragged | 24 ms |
+| The longest frame's work while a drawing of 1,000,000 lines is read, copied and shown | 37 ms |
+
+What a graphics card makes of it, the time to the first picture and how smooth moving around is, has to be seen on a PC.

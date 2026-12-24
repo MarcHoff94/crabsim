@@ -5,7 +5,7 @@ A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a fi
 ## Where layouts are
 
 - A layout is `layouts/<name>.json` in the models folder. Its name is its file's, so a file isn't renamed without the models that name it.
-- Its drawings are DXF files in `layouts/drawings/`, which layouts can share. crabsim never changes them.
+- Its drawings are DXF files in `layouts/drawings/`, which layouts can share. crabsim never changes them. How the window reads and draws them is in [drawings.md](drawings.md).
 - A layout is told from a model by its content: it has a `layout_version`, and a model a `format_version`. So an older model file in a folder that happens to be called `layouts` stays a model (`is_layout`). Reading one as the other gives one problem, saying which it is.
 
 ## The file

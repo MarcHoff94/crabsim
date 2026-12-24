@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How many corners a part has at most, but for a fill that has more on its own: few enough that
@@ -65,12 +65,32 @@ pub struct Ready {
     /// The layers in the order they are drawn, the lowest first.
     pub order: Vec<usize>,
     parts: Mutex<Vec<Part>>,
+    /// How long reading it took, and when it was asked for, less the time a question about it
+    /// stood open.
+    took: Duration,
+    asked: Mutex<Instant>,
+    shown: OnceLock<Duration>,
 }
 
 impl Ready {
     /// Its parts, for the canvas to take once.
     pub fn take_parts(&self) -> Vec<Part> {
         std::mem::take(&mut self.parts.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The user answered what the file left open, so waiting for it goes on from here.
+    pub fn answered(&self) {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() - self.took;
+    }
+
+    /// All of it is on the canvas now.
+    pub fn is_shown(&self) {
+        self.shown.get_or_init(|| self.asked.lock().unwrap_or_else(PoisonError::into_inner).elapsed());
+    }
+
+    /// How long it took from asking for it until all of it was on the canvas, once it is.
+    pub fn shown_after(&self) -> Option<Duration> {
+        self.shown.get().copied()
     }
 }
 
@@ -224,16 +244,17 @@ fn start(path: PathBuf, metres: Option<f64>, number: u64, waker: Option<Waker>) 
 }
 
 fn read(path: &Path, metres: Option<f64>, number: u64, cancel: &AtomicBool) -> Result<Ready, String> {
+    let asked = Instant::now();
     let file = std::fs::File::open(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => "there is no such file".to_string(),
         _ => format!("it can't be read: {error}"),
     })?;
     let picture = crabsim_dxf::read(std::io::BufReader::with_capacity(1 << 20, file), Reading { metres, cancel: Some(cancel) })?;
-    Ok(prepare(picture, number))
+    Ok(prepare(picture, number, asked))
 }
 
 /// The picture as the panel and the canvas take it.
-fn prepare(picture: Picture, number: u64) -> Ready {
+fn prepare(picture: Picture, number: u64, asked: Instant) -> Ready {
     let lines = picture.lines();
     let mut contents = Contents {
         unit: picture.unit.and_then(LengthUnit::from_name),
@@ -274,7 +295,7 @@ fn prepare(picture: Picture, number: u64) -> Ready {
     // that a hatch drawn late covers no text.
     let mut order: Vec<usize> = (0..contents.layers.len()).collect();
     order.sort_by(|a, b| sizes[*b].total_cmp(&sizes[*a]));
-    Ready { contents, number, order, parts: Mutex::new(parts) }
+    Ready { contents, number, order, parts: Mutex::new(parts), took: asked.elapsed(), asked: Mutex::new(asked), shown: OnceLock::new() }
 }
 
 /// An sRGB value as a linear one.
@@ -348,7 +369,7 @@ mod tests {
             triangles: vec![0, 1, 2],
             ..Default::default()
         };
-        let ready = prepare(Picture { layers: vec![layer("Texts", 1.0), layer("Areas", 50.0)], ..Picture::default() }, 1);
+        let ready = prepare(Picture { layers: vec![layer("Texts", 1.0), layer("Areas", 50.0)], ..Picture::default() }, 1, Instant::now());
         assert_eq!(ready.order, [1, 0]);
         assert_eq!(ready.take_parts().len(), 2);
         assert!(ready.take_parts().is_empty(), "taken once");

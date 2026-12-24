@@ -3219,7 +3219,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                         library_asked = panel.scope(|tree| libraries_tree(tree, ui, building)).inner;
                         macros_asked = macros_panel(panel, &ui.macros);
                     }
-                    Place::Layout => layout_asked = layout_windows::panel(panel, ui),
+                    Place::Layout => {
+                        // The scroll bar lies beside its fields rather than over them.
+                        let beside = egui::Frame::new().inner_margin(egui::Margin { right: 8, ..Default::default() });
+                        layout_asked = beside.show(panel, |panel| layout_windows::panel(panel, ui)).inner;
+                    }
                     Place::History if ui.workspace.opened().is_some() => {
                         history_clicked = history_section(panel, ui.history.as_ref(), &mut ui.history_open, building);
                     }

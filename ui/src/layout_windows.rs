@@ -138,7 +138,11 @@ pub fn settled(ui: &mut Ui, change: &LayoutChange, refused: Option<String>) -> O
 
 /// The open model's name as the panel gives it.
 fn model_name(ui: &Ui) -> Option<String> {
-    ui.workspace.opened().map(|path| path.strip_suffix(".json").unwrap_or(path).to_string())
+    ui.workspace.opened().map(|path| short(path).to_string())
+}
+
+fn short(model: &str) -> &str {
+    model.strip_suffix(".json").unwrap_or(model)
 }
 
 /// Which models stand in a layout, in a few words.
@@ -267,7 +271,7 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
         if let Some(description) = &row.description {
             panel.label(description.as_str());
         }
-        let others: Vec<&str> = row.used_by.iter().filter(|model| Some(model.as_str()) != opened.as_deref()).map(String::as_str).collect();
+        let others: Vec<&str> = row.used_by.iter().filter(|model| Some(model.as_str()) != opened.as_deref()).map(|model| short(model)).collect();
         match others.as_slice() {
             [] => {}
             [one] => {
@@ -358,6 +362,7 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
     let mut asked = None;
     let drawing = layouts.shown()?.ok()?.drawings.iter().find(|drawing| drawing.file == file)?.clone();
     section.add(egui::Label::new(egui::RichText::new(file).strong()).truncate());
+    let shown_after;
     let contents: Contents = match layouts.standing(file) {
         None | Some(Standing::Reading(_)) => {
             section.horizontal(|row| {
@@ -370,7 +375,10 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
             prose_in(section, &format!("It can't be shown: {why}."), c32(pal().problem));
             return remove_button(section, layouts, file);
         }
-        Some(Standing::Ready(ready)) => ready.contents.clone(),
+        Some(Standing::Ready(ready)) => {
+            shown_after = ready.shown_after();
+            ready.contents.clone()
+        }
     };
     let unit = drawing.unit.or(contents.unit);
     match (unit, contents.bounds) {
@@ -378,7 +386,10 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
             let size = size_words(bounds.size().map(|side| side * unit.metres() * drawing.scale.times()));
             let from = if drawing.unit.is_some() { "given" } else { "from the file" };
             let scale = if drawing.scale.times() == 1.0 { String::new() } else { format!(", drawn {}", drawing.scale.written()) };
-            section.weak(format!("{size}, unit {} {from}{scale}", unit.name()));
+            let line = section.weak(format!("{size}, unit {} {from}{scale}", unit.name()));
+            if let Some(after) = shown_after {
+                line.on_hover_text(format!("{} lines, on the canvas {:.2} s after asking for it.", contents.lines, after.as_secs_f64()));
+            }
         }
         (None, _) => drop(prose_in(section, "Its file names no unit, so it can't be shown yet: choose one below.", c32(pal().note))),
         (_, None) => drop(prose_in(section, "There is nothing in it that crabsim can draw.", c32(pal().note))),

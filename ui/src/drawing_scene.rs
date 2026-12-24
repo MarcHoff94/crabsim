@@ -8,7 +8,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use crabsim_ui::drawing_files::Part;
+use crabsim_ui::drawing_files::{Part, PART};
 use crabsim_ui::layouts::OnCanvas;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,8 +27,9 @@ const APART: f32 = 0.05;
 const LAYERS_APART: f32 = 1e-4;
 const LINES_ABOVE: f32 = 0.02;
 
-/// How many parts are given to the graphics card in one frame: about two million bytes each.
-const PARTS_A_FRAME: usize = 3;
+/// How many corners are given to the graphics card in one frame, 28 bytes each: three full parts,
+/// or the many small ones of a drawing with many layers.
+const CORNERS_A_FRAME: usize = 3 * PART;
 
 /// A drawing's file in the scene.
 struct InScene {
@@ -102,7 +103,7 @@ pub fn draw_drawings(
     let shown = ui.layouts.on_canvas();
     // A file read again takes the place of what it was once all of it is there.
     let mut files: HashMap<PathBuf, InScene> = HashMap::new();
-    let mut budget = PARTS_A_FRAME;
+    let mut budget = CORNERS_A_FRAME;
     for OnCanvas { file, ready, .. } in &shown {
         if files.contains_key(file) {
             continue;
@@ -115,9 +116,12 @@ pub fn draw_drawings(
         while budget > 0
             && let Some(part) = there.waiting.pop()
         {
-            budget -= 1;
+            budget = budget.saturating_sub(part.corners.len().max(1));
             let (layer, lines) = (part.layer, part.triangles.is_none());
             there.meshes.push((layer, lines, meshes.add(mesh(part))));
+        }
+        if there.waiting.is_empty() {
+            ready.is_shown();
         }
         files.insert(file.clone(), there);
     }

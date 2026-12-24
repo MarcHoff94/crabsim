@@ -153,6 +153,25 @@ fn a_step_or_detour_must_name_a_place_in_the_model() {
 }
 
 #[test]
+fn every_step_naming_the_same_wrong_place_is_a_problem_of_its_own() {
+    // Each place is looked up once for the whole plan, but the user mends the steps one by one.
+    let text = file(
+        json!([{ "name": "Housing", "parent": "MU", "attributes": { "work_plan": [
+            { "at": "Saww" }, { "at": "Saw", "process_time": "5" }, { "at": "Out", "process_time": "5" },
+            { "at": "Saww", "process_time": "5" }, { "at": "Out" }, { "at": "Out", "process_time": "5" }
+        ] } }]),
+        json!([
+            { "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Housing" }, "successors": ["Saw"] },
+            { "name": "Saw", "class": "Station", "successors": ["Out"] },
+            { "name": "Out", "class": "Drain" }
+        ]),
+    );
+    let pointers: Vec<String> = problems(&text).iter().map(|problem| problem.split(": ").next().unwrap_or_default().to_string()).collect();
+    let plan = "/classes/0/attributes/work_plan";
+    assert_eq!(pointers, [format!("{plan}/0/at"), format!("{plan}/2/process_time"), format!("{plan}/3/at"), format!("{plan}/5/process_time")]);
+}
+
+#[test]
 fn only_a_step_that_can_be_a_station_has_a_process_time() {
     let text = file(
         json!([{ "name": "Housing", "parent": "MU", "attributes": { "work_plan": [{ "at": "Saw", "process_time": "5" }, { "at": "Out", "process_time": "5" }] } }]),

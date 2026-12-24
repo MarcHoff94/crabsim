@@ -11558,18 +11558,22 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
         ChatAsk::FoldContext => ui.chat.fold_context(),
         ChatAsk::Fold => ui.chat.fold(),
         ChatAsk::OpenEarlier(id) => {
-            // Refused only while the agent works, which the list shows.
-            if ui.workspace.chat_mut().is_some_and(|chat| chat.open_earlier(&id).is_ok()) {
+            // While the agent works the list offers none, so what is refused here has a reason to say.
+            match ui.workspace.open_earlier(&id) {
+                Ok(()) => {
+                    ui.chat.chose_conversation();
+                    ui.chat.want_keyboard();
+                }
+                Err(why) => ui.build_error = Some(why),
+            }
+        }
+        ChatAsk::NewConversation => match ui.workspace.new_conversation() {
+            Ok(()) => {
                 ui.chat.chose_conversation();
                 ui.chat.want_keyboard();
             }
-        }
-        ChatAsk::NewConversation => {
-            if ui.workspace.chat_mut().is_some_and(|chat| chat.new_conversation().is_ok()) {
-                ui.chat.chose_conversation();
-                ui.chat.want_keyboard();
-            }
-        }
+            Err(why) => ui.build_error = Some(why),
+        },
         ChatAsk::MoreConversations => {
             let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
             ui.chat.listed = shown + crabsim_ui::chat::LISTED;
@@ -15184,7 +15188,7 @@ pub(crate) mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
         workspace.chat_mut().unwrap().list_more();
         until(&mut workspace, &|conversation| conversation.earlier().len() == 3);
-        workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+        workspace.open_earlier("sess-2").unwrap();
         panel.chose_conversation();
         until(&mut workspace, &|conversation| !conversation.loading());
         let drawn = frame(&workspace, &mut panel);

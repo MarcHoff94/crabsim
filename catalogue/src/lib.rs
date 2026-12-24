@@ -12,7 +12,8 @@
 //!
 //! What crabsim's operations touch: only `.json` model files inside one models folder, and
 //! crabsim's own `.crabsim` folder there, which holds the results store. Never crabsim's code,
-//! never commands, never the network.
+//! never commands, never the network. The exceptions are the user's: installing Rust, building
+//! code, and trying an MCP server the user added for agents (`mcp_servers`).
 //!
 //! The user works through the UI or the CLI, and only one at a time changes a folder's models: a
 //! UI's catalogue holds an OS lock on `.crabsim/user.lock` while it lives, a second UI is refused,
@@ -43,6 +44,8 @@ mod graph;
 mod history;
 mod jobs;
 mod libraries;
+mod mcp_servers;
+mod mcp_trial;
 mod model_files;
 mod process;
 mod profiles;
@@ -74,7 +77,8 @@ pub use crate::defaults::{
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,
 };
 pub use crate::reading::ReadText;
-pub use crate::profiles::{parse_header, profile, profiles, McpServer, Operations, Profile, ProfileOrigin, DEFAULT_PROFILE, PROFILES_FOLDER};
+pub use crate::mcp_servers::{hide_values, MCP_SERVERS_FILE};
+pub use crate::profiles::{parse_header, profile, profiles, McpServer, NamedServer, Operations, Profile, ProfileOrigin, DEFAULT_PROFILE, PROFILES_FOLDER};
 pub use crate::model_files::{write_format_files, FORMAT_FOLDER, FORMAT_INDEX_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};

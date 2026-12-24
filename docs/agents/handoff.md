@@ -520,6 +520,18 @@ Done on 2026-12-23, on S4: the last step of the spec.
 - **What changed:** the seat line's model is in format version 4 with its two scenarios, as crabsim converts it, but without the link to a `seat_marriage` library that crabsim adds on its first change, so the task still opens with its code in `code/`. The answer files of tasks 2, 3, 5 and 6 say what is right, what misleads and the shortest way on scenarios, and name the bugs of the earlier rounds as fixed. Tasks 5 and 6 and the failure profile of task 3 were done again in the window by hand. No user test was run.
 - **Found on the way,** and fixed the same day at the owner's yes: Add an expectation beside Next put the expectation into the first scenario, "Without breakdowns", where a target meant with breakdowns is met, and now asks in which scenario (`which_scenario` in `must_do.rs`); and a check's results named the likely bottleneck without a doubt, so they and the Results tab now list the objects next in line with their shares, from `find_bottleneck`'s ranking.
 
+### Other MCP servers for agents (spec issue 417, PR M1)
+
+Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, the frontend's.
+- **The list** (`catalogue/src/mcp_servers.rs`) is `mcp-servers.json` in crabsim's home, written in one step under a lock and readable by the user alone on Unix. The user's operations: `list_mcp_servers`, `add_mcp_server`, `set_mcp_server`, `remove_mcp_server`, `try_mcp_server`. An agent is refused each.
+- **Environment values** are never given back. A variable given without a `value` keeps the saved one, so the page can send back what it shows. The chat's recording has `*` in their place, whichever side says them; elsewhere than in `mcpServers`, values under six characters stay, since they are ordinary words.
+- **Trying** starts the server in the models folder, as an agent's harness does, and waits at most 3 minutes, since `npx` first downloads one it hasn't got. The page has to call it away from the drawing thread, with `call_cancellable` for its Cancel.
+- **Who gets it:** an agent on crabsim's own profile gets every server switched on. A profile of the user's names it, `- mcp: <name>` with no `command`, its `tools` narrowing those chosen in Settings further. A profile naming one that is off or gone can't be used, and says so. A user's own `crabsim.md` counts as the user's.
+- **The tools left out** are refused when the agent asks for one, and Claude's adapter is told of those the last try found, so its agent never sees them.
+- **New conversations** get the servers as they are then (`Workspace::new_conversation`, `open_earlier`), refused, with the open one going on, when the chat's profile can't be used any more. `Chat::set_other_servers` makes the open one say, once, that it keeps its tools: M2 calls it after each change.
+- **Performance:** none on runs; the list is read when a conversation starts.
+- **Tests:** `catalogue/tests/mcp_servers.rs`; `chat/tests/mcp_servers.rs` with `crabsim-fake-mcp`; `ui/tests/chat.rs`.
+
 ### The validated mark and quick runs (spec issue 353, PR E5)
 
 Built on 2026-12-22, stacked on E4.

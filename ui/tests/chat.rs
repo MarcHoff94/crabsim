@@ -538,7 +538,7 @@ fn an_earlier_conversation_opens_through_the_workspace_and_the_list_shrinks_to_t
     let generation = workspace.chat().unwrap().conversation().generation();
     panel.follow(generation);
     panel.comments.insert(1, "typed on a card".to_string());
-    workspace.chat_mut().unwrap().open_earlier("sess-2").unwrap();
+    workspace.open_earlier("sess-2").unwrap();
     panel.chose_conversation();
     assert_eq!(panel.list(), chat::List::Side, "chosen, the list shrinks to the sidebar");
     until(&mut workspace, |chat| !chat.conversation().loading() && chat.conversation().entries().len() == 7);
@@ -655,4 +655,54 @@ fn the_chat_starts_its_agent_with_the_profile_chosen() {
     std::fs::write(profiles.join("reader.md"), "---\ntools:\n  - crabsim: [fly]\n---\n").unwrap();
     assert!(!workspace.restart_chat(no_waker()));
     assert!(workspace.profile_refused().is_some_and(|why| why.contains("fly")), "{:?}", workspace.profile_refused());
+}
+
+/// A new conversation starts with the MCP servers of Settings as they are then (spec issue 417),
+/// and is refused, saying why, once the chat's profile can't be used any more.
+#[test]
+fn a_new_conversation_starts_with_the_mcp_servers_switched_on_by_then() {
+    let folder = Folder::new("mcp-servers");
+    let models = folder.0.join("models");
+    let profiles = models.join("agent").join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(profiles.join("planner.md"), "---\ntools:\n  - Read\n  - crabsim: all\n  - mcp: cad\n---\nPlan.\n").unwrap();
+    let mut settings = crabsim_catalogue::Settings::new(&models, crabsim_catalogue::Source::Ui);
+    settings.home = Some(folder.0.join("home"));
+    let mut user = settings.clone();
+    user.source = crabsim_catalogue::Source::Cli;
+    let user = crabsim_catalogue::Catalogue::open(user).unwrap();
+    let mut workspace = Workspace::open_with(settings);
+    workspace.set_agent_starter(
+        "fake agent",
+        Box::new(|setup, waker| {
+            let text = concat!(
+                r#"-> {"jsonrpc":"2.0","id":1,"method":"initialize"}"#, "\n",
+                r#"<- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}"#, "\n",
+                r#"-> {"jsonrpc":"2.0","id":2,"method":"session/new"}"#, "\n",
+                r#"<- {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#, "\n",
+                r#"-> {"jsonrpc":"2.0","id":3,"method":"session/new"}"#, "\n",
+                r#"<- {"jsonrpc":"2.0","id":3,"result":{"sessionId":"s2"}}"#, "\n",
+                r#"-> {"jsonrpc":"2.0","id":4,"method":"session/new"}"#, "\n",
+            );
+            Chat::on(FakeAgent::start(Recording::parse(text).unwrap(), waker).1, setup)
+        }),
+    );
+    let ready = |chat: &Chat| *chat.conversation().phase() == Phase::Ready;
+    let servers = |workspace: &Workspace| workspace.chat().unwrap().conversation().mcp_servers().as_array().unwrap().iter().map(|server| server["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(workspace.open_chat(no_waker()));
+    until(&mut workspace, ready);
+    assert_eq!(servers(&workspace), ["crabsim"]);
+    user.call("add_mcp_server", serde_json::json!({ "name": "cad", "command": "cad-server" })).unwrap();
+    user.call("set_mcp_server", serde_json::json!({ "name": "cad", "on": true })).unwrap();
+    workspace.new_conversation().unwrap();
+    assert_eq!(servers(&workspace), ["crabsim", "cad"]);
+
+    workspace.set_profile("planner", no_waker()).unwrap();
+    until(&mut workspace, ready);
+    assert_eq!(servers(&workspace), ["crabsim", "cad"], "a profile of the user's gets it by naming it");
+    user.call("set_mcp_server", serde_json::json!({ "name": "cad", "on": false })).unwrap();
+    let refused = workspace.new_conversation().unwrap_err();
+    assert!(refused.contains("cad is switched off in Settings"), "{refused}");
+    assert_eq!(servers(&workspace), ["crabsim", "cad"], "the open conversation goes on as it was");
+    assert_eq!(*workspace.chat().unwrap().conversation().phase(), Phase::Ready);
 }

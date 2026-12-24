@@ -17,6 +17,7 @@
 //!     command: npx
 //!     args: [-y, "@modelcontextprotocol/server-github"]
 //!     tools: [list_issues]
+//!   - mcp: layout-reader
 //! defaults: crabsim
 //! ---
 //! You read models and results for the user and change nothing.
@@ -24,6 +25,11 @@
 //!
 //! The header is a small part of YAML: `key: value`, a list as `[a, b]` or one `- item` a line,
 //! and an item of keys, indented under its `- `.
+//!
+//! An `mcp` entry without a `command` names a server the user added in Settings
+//! (`crate::mcp_servers`, spec issue 417), its own `tools` narrowing those agents get of it. An
+//! agent working with crabsim's own profile gets every server switched on there; one working with
+//! a profile of the user's only those it names.
 
 use crate::defaults::{first_message, FirstMessage, Skill, SkillOrigin, AGENT_FOLDER};
 use serde_json::{Map, Value};
@@ -70,6 +76,17 @@ pub struct McpServer {
     pub env: Vec<(String, String)>,
     /// Which of its tools the agent may use; all of them when left out.
     pub tools: Option<Vec<String>>,
+    /// The tools it is known to have, from when the user last tried it in Settings, so an agent
+    /// that can be told so never sees those left out.
+    pub known: Vec<String>,
+}
+
+/// An MCP server a profile names without its command: one of those in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedServer {
+    pub name: String,
+    /// Which of its tools the profile gives, of those agents get.
+    pub tools: Option<Vec<String>>,
 }
 
 /// Where a profile comes from.
@@ -88,8 +105,11 @@ pub struct Profile {
     pub builtin_tools: Option<Vec<String>>,
     /// crabsim's operations it has: all unless its `tools` narrow them.
     pub operations: Operations,
-    /// Other MCP servers.
+    /// Other MCP servers: those it gives with their commands, and once `profiles` found it, those
+    /// of Settings it gets.
     pub mcp_servers: Vec<McpServer>,
+    /// The servers of Settings it names.
+    pub named_servers: Vec<NamedServer>,
     /// `defaults: none`: nothing of crabsim's, its first message or its skills.
     pub without_defaults: bool,
     /// Its body: the first message, crabsim's when empty and it keeps crabsim's defaults.
@@ -137,7 +157,7 @@ impl Profile {
                 false
             }
         };
-        let (mut builtin_tools, mut operations, mut mcp_servers) = (None, Operations::All, Vec::new());
+        let (mut builtin_tools, mut operations, mut mcp_servers, mut named_servers) = (None, Operations::All, Vec::new(), Vec::new());
         match header.get("tools") {
             None => {}
             Some(Value::Array(entries)) => {
@@ -158,7 +178,8 @@ impl Profile {
                             }
                         }
                         Value::Object(fields) if fields.contains_key("mcp") => match McpServer::read(fields) {
-                            Ok(server) => mcp_servers.push(server),
+                            Ok(Entry::Server(server)) => mcp_servers.push(server),
+                            Ok(Entry::Named(server)) => named_servers.push(server),
                             Err(why) => problems.push(why),
                         },
                         _ => problems.push(format!("a `tools` entry is a built-in tool's name, `crabsim: …` or `mcp: <name>` with its command, not {entry}")),
@@ -185,6 +206,7 @@ impl Profile {
             builtin_tools,
             operations,
             mcp_servers,
+            named_servers,
             without_defaults,
             body: body.trim().to_string(),
             origin,
@@ -238,6 +260,33 @@ impl Profile {
             .collect()
     }
 
+    /// Gives it the MCP servers of Settings it gets, from crabsim's home: those switched on for
+    /// crabsim's own profile, and for the user's those it names, each of which must be there and
+    /// switched on.
+    fn add_servers(&mut self, home: &Path) {
+        if self.origin == SkillOrigin::Crabsim {
+            self.mcp_servers.extend(crate::mcp_servers::switched_on(home));
+            return;
+        }
+        if self.named_servers.is_empty() {
+            return;
+        }
+        let kept = match crate::mcp_servers::kept(home) {
+            Ok(kept) => kept,
+            Err(why) => {
+                self.problems.push(why);
+                return;
+            }
+        };
+        for named in &self.named_servers {
+            match kept.iter().find(|server| server.name == named.name) {
+                Some(server) if server.on => self.mcp_servers.push(server.for_agents(named.tools.as_deref())),
+                Some(_) => self.problems.push(format!("its MCP server {} is switched off in Settings", named.name)),
+                None => self.problems.push(format!("the MCP server {} has no `command`, and there is none of that name in Settings", named.name)),
+            }
+        }
+    }
+
     /// The `--operations` argument `crabsim-mcp` is narrowed with, if it is narrowed.
     pub fn operations_argument(&self) -> Option<String> {
         match &self.operations {
@@ -247,13 +296,30 @@ impl Profile {
     }
 }
 
+/// An `mcp` entry of a profile's `tools`.
+enum Entry {
+    /// A server with its command.
+    Server(McpServer),
+    /// One of those in Settings.
+    Named(NamedServer),
+}
+
 impl McpServer {
-    fn read(fields: &Map<String, Value>) -> Result<McpServer, String> {
+    fn read(fields: &Map<String, Value>) -> Result<Entry, String> {
         let name = fields["mcp"].as_str().filter(|name| !name.is_empty()).ok_or("`mcp` in `tools` names the server")?.to_string();
         if name == "crabsim" {
             return Err("`mcp: crabsim` is crabsim's own server: narrow it with `crabsim: […]` instead".to_string());
         }
-        let command = fields.get("command").and_then(Value::as_str).ok_or_else(|| format!("the MCP server {name} has no `command`"))?.to_string();
+        let tools = match fields.get("tools") {
+            None => None,
+            Some(value) => Some(strings(value).ok_or_else(|| format!("the MCP server {name}'s `tools` is a list of its tools"))?),
+        };
+        let Some(command) = fields.get("command").and_then(Value::as_str).map(str::to_string) else {
+            return match ["command", "args", "env"].iter().any(|key| fields.contains_key(*key)) {
+                true => Err(format!("the MCP server {name} has no `command`")),
+                false => Ok(Entry::Named(NamedServer { name, tools })),
+            };
+        };
         let args = match fields.get("args") {
             None => Vec::new(),
             Some(value) => strings(value).ok_or_else(|| format!("the MCP server {name}'s `args` is a list"))?,
@@ -263,11 +329,7 @@ impl McpServer {
             Some(Value::Object(env)) => env.iter().map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_string())).collect(),
             Some(_) => return Err(format!("the MCP server {name}'s `env` is its variables, one `NAME: value` a line under it")),
         };
-        let tools = match fields.get("tools") {
-            None => None,
-            Some(value) => Some(strings(value).ok_or_else(|| format!("the MCP server {name}'s `tools` is a list of its tools"))?),
-        };
-        Ok(McpServer { name, command, args, env, tools })
+        Ok(Entry::Server(McpServer { name, command, args, env, tools, known: Vec::new() }))
     }
 
     /// As ACP's `session/new` gives an MCP server over stdio.
@@ -282,7 +344,8 @@ impl McpServer {
 }
 
 /// The profiles an agent on the models folder `models` can have, by name: crabsim's, the user's in
-/// their crabsim folder `home`, and the models folder's, each replacing one of the same name.
+/// their crabsim folder `home`, and the models folder's, each replacing one of the same name, with
+/// the MCP servers of Settings each gets.
 pub fn profiles(models: &Path, home: &Path) -> Vec<Profile> {
     let mut profiles = vec![Profile::crabsims()];
     for (folder, origin) in [(home, SkillOrigin::User), (models, SkillOrigin::Folder)] {
@@ -304,6 +367,7 @@ pub fn profiles(models: &Path, home: &Path) -> Vec<Profile> {
     }
     let skills = crate::defaults::skills(models, home);
     for profile in &mut profiles {
+        profile.add_servers(home);
         let problems = profile.skill_problems(&skills);
         profile.problems.extend(problems);
     }
@@ -439,6 +503,7 @@ mod tests {
                 args: vec!["-y".to_string(), "@modelcontextprotocol/server-github".to_string()],
                 env: vec![("GITHUB_HOST".to_string(), "github.com".to_string())],
                 tools: Some(vec!["list_issues".to_string()]),
+                known: Vec::new(),
             }]
         );
         assert_eq!(profile.body, "You read models and change nothing.");

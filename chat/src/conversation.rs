@@ -10,6 +10,7 @@ use crate::login::{Login, LoginCard, LoginKind, LoginState, TerminalLogin};
 use crate::permissions::{self, option_of, AgentOption, Choice, Decision, Operations, Whose};
 use crate::requests::{self, Answer, RequestCard, Standing};
 use crate::words;
+use crabsim_catalogue::McpServer;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -38,8 +39,9 @@ pub struct Setup {
     /// it offers that, and otherwise sent with the user's first message, after crabsim's note.
     pub first_message: String,
     /// The agent profile chosen (ADR 0035, spec issue 254, PR 3): which built-in tools, which of
-    /// crabsim's operations and which other MCP servers the agent has. `None` is crabsim's own,
-    /// which leaves the agent all of its tools and crabsim's.
+    /// crabsim's operations and which other MCP servers the agent has, those of Settings with them
+    /// (spec issue 417). `None` is crabsim's own without any, which leaves the agent all of its
+    /// tools and crabsim's.
     pub profile: Option<crabsim_catalogue::Profile>,
 }
 
@@ -370,6 +372,9 @@ const TOOL_CHOOSING_AGENTS: [&str; 2] = STEERING_AGENTS;
 /// so a profile's list of built-in tools never leaves crabsim out.
 const CLAUDE_PLUMBING: [&str; 1] = ["ToolSearch"];
 
+/// What the chat says when the MCP servers in Settings changed while a conversation is open.
+pub const SERVERS_CHANGED: &str = "The MCP servers in Settings changed. This conversation keeps the tools it started with; a new one gets the change.";
+
 /// What the chat says when a profile names built-in tools and the agent doesn't let crabsim choose them.
 pub const TOOLS_NOT_CHOSEN: &str = "This agent doesn't let crabsim choose its built-in tools. Only its MCP tools follow the profile.";
 
@@ -488,6 +493,12 @@ struct Offers {
 #[derive(Debug)]
 pub struct Conversation {
     setup: Setup,
+    /// The other MCP servers the open session started with, which it keeps while Settings change.
+    servers: Vec<McpServer>,
+    /// The chat has said that those in Settings changed since.
+    servers_changed: bool,
+    /// Every environment value an MCP server was given, for `without_values`.
+    values: Vec<String>,
     /// The name the agent goes by, given to the `crabsim-mcp` it starts (ADR 0033): set for an
     /// agent crabsim started, so it is the name in the agent's `CRABSIM_AGENT`.
     agent_name: Option<String>,
@@ -613,6 +624,9 @@ impl Conversation {
     pub fn new(setup: Setup) -> Conversation {
         let mut conversation = Conversation {
             setup,
+            servers: Vec::new(),
+            servers_changed: false,
+            values: Vec::new(),
             agent_name: None,
             next_id: 1,
             asked: HashMap::new(),
@@ -925,6 +939,12 @@ impl Conversation {
             }
             params["_meta"]["claudeCode"]["options"]["tools"] = json!(tools);
         }
+        // The tools of other MCP servers that agents don't get, as far as crabsim knows them, so
+        // the agent never sees them; any other is refused as it is asked for.
+        let left_out: Vec<String> = self.other_servers().iter().flat_map(permissions::left_out).collect();
+        if self.header.chooses_tools && !left_out.is_empty() {
+            params["_meta"]["claudeCode"]["options"]["disallowedTools"] = json!(left_out);
+        }
         params
     }
 
@@ -948,8 +968,66 @@ impl Conversation {
 
     /// Every MCP server the agent starts: crabsim's, then the profile's others.
     pub fn mcp_servers(&self) -> Value {
-        let others = self.setup.profile.iter().flat_map(|profile| profile.mcp_servers.iter().map(crabsim_catalogue::McpServer::to_acp));
-        Value::Array(std::iter::once(self.mcp_server()).chain(others).collect())
+        Value::Array(std::iter::once(self.mcp_server()).chain(self.other_servers().iter().map(McpServer::to_acp)).collect())
+    }
+
+    /// The MCP servers beside crabsim's that the next session starts with.
+    fn other_servers(&self) -> &[McpServer] {
+        self.setup.profile.as_ref().map_or(&[], |profile| &profile.mcp_servers)
+    }
+
+    /// The MCP servers beside crabsim's as they are now (spec issue 417): the next session,
+    /// another conversation's, starts with them. The open one keeps those it has, and says so
+    /// once when they differ.
+    pub fn set_other_servers(&mut self, servers: Vec<McpServer>) {
+        let profile = self.setup.profile.get_or_insert_with(crabsim_catalogue::Profile::crabsims);
+        profile.mcp_servers = servers;
+        let given = |servers: &[McpServer]| servers.iter().map(|server| McpServer { known: Vec::new(), ..server.clone() }).collect::<Vec<_>>();
+        let differ = given(self.other_servers()) != given(&self.servers);
+        let open = self.session.is_some() && !matches!(self.phase, Phase::Ended(_));
+        if differ && open && !self.servers_changed {
+            self.servers_changed = true;
+            self.info(SERVERS_CHANGED);
+        }
+    }
+
+    /// The session about to open starts with the MCP servers as they are now.
+    fn start_servers(&mut self) {
+        self.servers = self.other_servers().to_vec();
+        self.servers_changed = false;
+        let values: Vec<String> = self.servers.iter().flat_map(|server| server.env.iter().map(|(_, value)| value.clone())).filter(|value| !value.is_empty()).collect();
+        for value in values {
+            if !self.values.contains(&value) {
+                self.values.push(value);
+            }
+        }
+    }
+
+    /// A line to or from the agent as a recording may keep it: without the environment values its
+    /// MCP servers were given, which can hold a password or key. Those crabsim gives go whatever
+    /// they are, as `*`, which a replay takes for anything; elsewhere, such as in what the agent
+    /// says of a server, all but the shortest do (`crabsim_catalogue::hide_values`).
+    pub fn without_values(&self, line: &str) -> String {
+        if self.values.is_empty() {
+            return line.to_string();
+        }
+        let hide = |text: &str| crabsim_catalogue::hide_values(text, self.values.iter().map(String::as_str));
+        let Ok(mut message) = serde_json::from_str::<Value>(line) else { return hide(line) };
+        for server in message["params"]["mcpServers"].as_array_mut().into_iter().flatten() {
+            for variable in server["env"].as_array_mut().into_iter().flatten() {
+                variable["value"] = json!("*");
+            }
+        }
+        fn each(value: &mut Value, hide: &dyn Fn(&str) -> String) {
+            match value {
+                Value::String(text) => *text = hide(text),
+                Value::Array(items) => items.iter_mut().for_each(|item| each(item, hide)),
+                Value::Object(fields) => fields.values_mut().for_each(|field| each(field, hide)),
+                _ => {}
+            }
+        }
+        each(&mut message, &hide);
+        message.to_string()
     }
 
     /// The models folder, the agent's working directory.
@@ -961,6 +1039,7 @@ impl Conversation {
 
     /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
+        self.start_servers();
         let models = self.setup.models.display().to_string();
         let servers = self.mcp_servers();
         let params = self.session_params(json!({ "cwd": models, "mcpServers": servers }));
@@ -1273,10 +1352,10 @@ impl Conversation {
         let whose = known.as_ref().map_or_else(|| permissions::whose(call, &self.setup.operations), |known| known.whose.clone());
         let input = if call["rawInput"].is_null() { known.as_ref().map_or(Value::Null, |known| known.input.clone()) } else { call["rawInput"].clone() };
         let options = AgentOption::list(params);
-        // A tool of another MCP server that the profile doesn't give the agent: refused, saying why.
-        let outside = match (&whose, &self.setup.profile) {
-            (Whose::Agent, Some(profile)) => permissions::outside_profile(call, &profile.mcp_servers),
-            _ => None,
+        // A tool of another MCP server that agents don't get: refused, saying why.
+        let outside = match &whose {
+            Whose::Agent => permissions::outside_profile(call, &self.servers),
+            Whose::Crabsim { .. } => None,
         };
         if let Some(why) = outside {
             let outcome = match option_of(&options, "reject_once") {
@@ -1700,6 +1779,7 @@ impl Conversation {
         self.fresh = false;
         self.opening = true;
         self.header.title = Some(earlier.name());
+        self.start_servers();
         let models = self.setup.models.display().to_string();
         let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": self.mcp_servers() }));
         if self.offers.load {

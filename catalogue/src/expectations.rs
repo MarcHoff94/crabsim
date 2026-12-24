@@ -3,7 +3,7 @@
 
 use crate::error::OperationError;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use crabsim::figures::{Figure, Subject, Unit};
+use crabsim::figures::{Figure, Subject};
 use crabsim::time::format_time_exact;
 use crabsim::{ObjectKind, SimTime};
 use crabsim_model::expect::{self, Aggregate, CheckSubject, Observed, Verdict, Violation};
@@ -259,19 +259,22 @@ pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, det
 pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &expect::Judgement) -> ExpectationResults {
     let expectation = model.line(bound.index);
     let check = &bound.check;
-    let unit = check.figure.unit();
-    let show = |value: f64| match unit {
-        Unit::State => format!("{value}"),
-        // Which MUs an object takes: how many broke it.
-        _ if check.on_entry() => format!("{value} {} broke it", if value == 1.0 { "MU" } else { "MUs" }),
-        _ => check.written_value(value),
+    let show = |value: f64| {
+        if check.word().is_some() {
+            format!("{value}")
+        } else if check.on_entry() {
+            // Which MUs an object takes: how many broke it.
+            format!("{value} {} broke it", if value == 1.0 { "MU" } else { "MUs" })
+        } else {
+            check.written_value(value)
+        }
     };
     let name_of = |subject: Option<u32>| subject.map_or_else(String::new, |id| model.instances[id as usize].name.clone());
     let subject_verdict = |judged: &expect::SubjectJudgement| SubjectVerdict {
         name: name_of(judged.subject),
         verdict: judged.verdict,
         // A limit's extreme says it all.
-        mean: judged.mean.filter(|_| unit != Unit::State && judged.extreme.is_none()).map(show),
+        mean: judged.mean.filter(|_| check.word().is_none() && judged.extreme.is_none()).map(show),
         ci95: judged.ci95.map(|[low, high]| [show(low), show(high)]),
         extreme: judged.extreme.map(show),
         why: judged.why.clone(),
@@ -285,8 +288,8 @@ pub fn expectation_results(model: &Model, bound: &expect::Bound, judgement: &exp
             CheckSubject::Model => "model".into(),
         },
         aggregate: check.aggregate,
-        // What a line about each entering MU reads: its figure, an attribute's name or its load.
-        figure: if check.on_entry() { check.read_name() } else { check.figure.name().into() },
+        // What the line reads: its figure, an attribute's name or an MU's load.
+        figure: check.read_name(),
         scope: check.scope_text(),
         comparison: check.comparison,
         value: check.value_text().to_string(),

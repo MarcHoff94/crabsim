@@ -216,6 +216,17 @@ pub struct NotRenamed {
 /// problem of its own, the first is renamed, and what names them follows it, as a view draws
 /// their connections at the first.
 pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> Vec<NotRenamed> {
+    rename_in(file, what, from, to, &[])
+}
+
+/// Renames the instance `from` as [`rename_in_file`] does, in a file whose libraries' classes
+/// declare the attributes `held` holding objects ([`Model::library_object_attributes`]), which the
+/// file itself doesn't say.
+pub fn rename_instance_in_file(file: &mut Value, from: &str, to: &str, held: &[String]) -> Vec<NotRenamed> {
+    rename_in(file, Renamed::Instance, from, to, held)
+}
+
+fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[String]) -> Vec<NotRenamed> {
     if from == to {
         return Vec::new();
     }
@@ -238,7 +249,7 @@ pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> 
     // instance has the name, which the line is then about.
     let instances: HashSet<String> = items(file, "instances").filter_map(|(_, instance)| Some(instance.get("name")?.as_str()?.to_owned())).collect();
     // The attributes of the user's own holding objects (ADR 0044), whose values name instances.
-    let mut objects: HashSet<String> = HashSet::new();
+    let mut objects: HashSet<String> = held.iter().cloned().collect();
     for (_, owner) in items(file, "classes").filter(|_| !class) {
         objects.extend(own_attributes(owner).filter(|(_, declared)| declared.get("type").and_then(Value::as_str).is_some_and(|kind| object_of(kind).is_some())).map(|(name, _)| name.clone()));
     }

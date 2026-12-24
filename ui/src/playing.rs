@@ -170,9 +170,8 @@ fn value_words(value: &str) -> String {
 
 fn live(bound: &Bound, observed: &Observed, results: &Results) -> Live {
     let check = &bound.check;
-    if let (Target::State(state), [(_, Some(value))]) = (&check.target, observed.values.as_slice()) {
-        let state = state.name();
-        return Live::Read(if *value == 1.0 { state.to_string() } else { format!("not {state}") });
+    if let (Some(word), [(_, Some(value))]) = (check.word(), observed.values.as_slice()) {
+        return Live::Read(if *value == 1.0 { word.to_string() } else { format!("not {word}") });
     }
     // A Drain's throughput says how sure it is, as its row under Drains does.
     if check.figure.name() == "throughput_per_hour"
@@ -190,22 +189,8 @@ fn live(bound: &Bound, observed: &Observed, results: &Results) -> Live {
             if read.is_empty() {
                 return Live::NotYet;
             }
-            Live::Read(format!("{} of {} so far", read.iter().filter(|&&value| holds(check, value)).count(), several.len()))
+            Live::Read(format!("{} of {} so far", read.iter().filter(|&&value| check.holds(value)).count(), several.len()))
         }
-    }
-}
-
-/// Whether one object's value meets the line.
-fn holds(check: &Check, value: f64) -> bool {
-    if let Some((low, high)) = check.accepted() {
-        let above = low.is_none_or(|(low, included)| value > low || (included && value == low));
-        let below = high.is_none_or(|(high, included)| value < high || (included && value == high));
-        return above && below;
-    }
-    match &check.target {
-        Target::State(_) => (value == 1.0) == (check.comparison != Comparison::NotEqual),
-        Target::Number { value: limit, .. } => check.comparison.holds(value, *limit),
-        _ => false,
     }
 }
 
@@ -216,7 +201,7 @@ fn limit_words(check: &Check) -> Option<String> {
         return None;
     }
     let text = check.text();
-    let (_, limit) = text.split_once(&format!(".{} {} ", check.figure.name(), check.scope_text()))?;
+    let (_, limit) = text.split_once(&format!(".{} {} ", check.read_name(), check.scope_text()))?;
     let limit = limit.strip_suffix("/h").unwrap_or(limit);
     Some(limit.replace(">=", "≥").replace("<=", "≤").replace("!=", "≠"))
 }

@@ -711,9 +711,10 @@ struct Draft {
     /// The classes of the libraries the model uses, by their paths in it, with their library's
     /// name and version: read-only here (ADR 0040).
     library_classes: Vec<LibraryClass>,
-    /// The file had problems before the changes: renames go through the model crate's renaming of
-    /// a file with problems, which names the lines it couldn't carry them into (ADR 0041).
-    with_problems: bool,
+    /// The attributes holding objects those classes declare, whose values a renamed instance is
+    /// carried into (ADR 0044).
+    library_objects: Vec<String>,
+    /// The lines a rename couldn't be carried into (ADR 0041).
     not_renamed: Vec<crabsim_model::NotRenamed>,
     /// The classes renamed, in the order they were, each from its name to its new one.
     renamed: Vec<(String, String)>,
@@ -858,36 +859,6 @@ impl Draft {
         self.model["instances"].as_array_mut().expect("a loaded model has instances")
     }
 
-    /// Every work plan step, detour and cross conveyor exit that names `name`, an instance or a
-    /// class, names `to` instead (ADR 0025), so a rename keeps where MUs go.
-    fn rename_destination(&mut self, name: &str, to: &str) {
-        // Only what is there is touched: indexing a missing key mutably would add it.
-        let rename_steps = |plan: Option<&mut Value>| {
-            for step in plan.and_then(Value::as_array_mut).into_iter().flatten() {
-                if step.get("at").is_some_and(|at| at == name) {
-                    step["at"] = json!(to);
-                }
-            }
-        };
-        let rename = |owner: &mut Value| {
-            let Some(attributes) = owner.get_mut("attributes").and_then(Value::as_object_mut) else { return };
-            if attributes.get("detour").is_some_and(|detour| detour == name) {
-                attributes.insert("detour".into(), json!(to));
-            }
-            rename_steps(attributes.get_mut("work_plan"));
-            rename_steps(attributes.get_mut("mu_values").and_then(|values| values.get_mut("work_plan")));
-            for names in attributes.get_mut("exits").and_then(Value::as_object_mut).into_iter().flat_map(|exits| exits.values_mut()) {
-                for listed in names.as_array_mut().into_iter().flatten() {
-                    if listed == name {
-                        *listed = json!(to);
-                    }
-                }
-            }
-        };
-        self.instances().iter_mut().for_each(rename);
-        self.classes().iter_mut().for_each(rename);
-    }
-
     fn expectations(&mut self) -> &mut Vec<Value> {
         let fields = self.model.as_object_mut().expect("a model is an object");
         fields.entry("expectations").or_insert_with(|| json!([])).as_array_mut().expect("expectations are a list")
@@ -980,27 +951,6 @@ impl Draft {
         }
         input.into_scenario().put_into(&mut fields)?;
         Ok(Value::Object(fields))
-    }
-
-    /// Renames an instance, or with `class` a class, in the rows of scenarios naming it, the
-    /// model's and those waiting requests propose, an answered request keeping its record.
-    fn rename_in_scenarios(&mut self, name: &str, to: &str, class: bool) {
-        let list = if class { "classes" } else { "objects" };
-        let rename = |scenario: &mut Value| {
-            for row in scenario.get_mut("changes").and_then(Value::as_array_mut).into_iter().flatten() {
-                for at in [format!("/{list}"), format!("/except/{list}")] {
-                    for named in row.pointer_mut(&at).and_then(Value::as_array_mut).into_iter().flatten().filter(|named| **named == name) {
-                        *named = json!(to);
-                    }
-                }
-            }
-        };
-        if self.model.get("scenarios").is_some() {
-            self.scenarios().iter_mut().for_each(rename);
-        }
-        for request in self.requests().iter_mut().filter(|request| request.get("state").is_none()) {
-            request.get_mut("scenarios").and_then(Value::as_array_mut).into_iter().flatten().for_each(rename);
-        }
     }
 
     /// The scenarios a new line counts in, at least one, or a refusal naming those there are.
@@ -1104,64 +1054,6 @@ impl Draft {
                 let known: Vec<String> = drafts.iter().filter_map(|draft| draft["id"].as_str().or(draft["removes"].as_str()).map(str::to_owned)).collect();
                 if known.is_empty() { format!("`{request}` has no drafts") } else { format!("`{request}` has no draft `{id}`: there are {}", known.join(", ")) }
             })
-    }
-
-    /// Renames an instance, or with `class` a class, in the lines naming it, agreed and drafts
-    /// of waiting requests alike, as their subject or among the classes or steps they list, so a
-    /// rename never breaks one. An answered request's drafts are its record, kept as they were. A
-    /// line that doesn't read is left for the model's own check.
-    fn rename_in_expectations(&mut self, name: &str, to: &str, class: bool) {
-        // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless an
-        // instance has the name, which the line is then about.
-        let mu_class = class && !self.instances().iter().any(|instance| instance["name"] == name);
-        let rename = |line: &mut Value| {
-            let Some(check) = line["text"].as_str().and_then(|text| crabsim_model::expect::Check::parse(text).ok()) else { return };
-            let renamed = check.renamed(name, to, class);
-            let renamed = match (mu_class, renamed) {
-                (true, Some(renamed)) => Some(renamed.renamed_mu_class(name, to).unwrap_or(renamed)),
-                (true, None) => check.renamed_mu_class(name, to),
-                (false, renamed) => renamed,
-            };
-            if let Some(renamed) = renamed {
-                line["text"] = json!(renamed.text());
-            }
-        };
-        self.expectations().iter_mut().for_each(rename);
-        for request in self.requests().iter_mut().filter(|request| request.get("state").is_none()) {
-            for draft in request.get_mut("drafts").and_then(Value::as_array_mut).into_iter().flatten() {
-                if draft.get("text").is_some() {
-                    rename(draft);
-                }
-            }
-        }
-    }
-
-    /// Renames an instance, or with `class` a class, in every rule line naming it (ADR 0030),
-    /// distributions' and process times': a destination or a step is either, so it is renamed
-    /// both ways. A line that doesn't read is left for
-    /// the model's own check.
-    fn rename_in_rules(&mut self, name: &str, to: &str, class: bool) {
-        let rename = |owner: &mut Value| {
-            if let Some(lines) = owner.pointer_mut("/attributes/distribution/rules").and_then(Value::as_array_mut) {
-                for line in lines.iter_mut() {
-                    let Some(read) = line.as_str().and_then(|text| crabsim_model::rules::Line::parse(text).ok()) else { continue };
-                    if let Some(renamed) = read.renamed(name, to, class) {
-                        *line = json!(renamed.text());
-                    }
-                }
-            }
-            // A Station's process time by MU, the same way.
-            if let Some(lines) = owner.pointer_mut("/attributes/process_time/rules").and_then(Value::as_array_mut) {
-                for line in lines.iter_mut() {
-                    let Some(read) = line.as_str().and_then(|text| crabsim_model::rules::TimeLine::parse(text).ok()) else { continue };
-                    if let Some(renamed) = read.renamed(name, to, class) {
-                        *line = json!(renamed.text());
-                    }
-                }
-            }
-        };
-        self.instances().iter_mut().for_each(rename);
-        self.classes().iter_mut().for_each(rename);
     }
 
     fn classes(&mut self) -> &mut Vec<Value> {
@@ -1549,25 +1441,10 @@ impl Draft {
                 self.remove_instance(index);
             }
             Change::RenameInstance { name, to } => {
-                let index = self.instance(&name)?;
+                self.instance(&name)?;
                 self.new_instance_name(&to)?;
-                if self.with_problems {
-                    let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Instance, &name, &to);
-                    self.not_renamed.extend(missed);
-                    return Ok(());
-                }
-                self.instances()[index]["name"] = json!(to);
-                for connection in self.connections().iter_mut() {
-                    for end in ["from", "to"] {
-                        if connection[end] == name.as_str() {
-                            connection[end] = json!(to);
-                        }
-                    }
-                }
-                self.rename_destination(&name, &to);
-                self.rename_in_expectations(&name, &to, false);
-                self.rename_in_scenarios(&name, &to, false);
-                self.rename_in_rules(&name, &to, false);
+                let missed = crabsim_model::rename_instance_in_file(&mut self.model, &name, &to, &self.library_objects);
+                self.not_renamed.extend(missed);
             }
             Change::MoveInstance { name, position } => {
                 let index = self.instance(&name)?;
@@ -1653,53 +1530,11 @@ impl Draft {
                 self.also.classes.extend(derived);
             }
             Change::RenameClass { name, to } => {
-                let index = self.class(&name)?;
+                self.class(&name)?;
                 self.new_class_name(&to)?;
                 self.renamed.push((name.clone(), to.clone()));
-                if self.with_problems {
-                    let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Class, &name, &to);
-                    self.not_renamed.extend(missed);
-                    return Ok(());
-                }
-                self.classes()[index]["name"] = json!(to);
-                for class in self.classes().iter_mut() {
-                    if class["parent"] == name.as_str() {
-                        class["parent"] = json!(to);
-                    }
-                }
-                for instance in self.instances().iter_mut() {
-                    if instance["class"] == name.as_str() {
-                        instance["class"] = json!(to);
-                    }
-                }
-                // Sources, and classes of them, that make MUs of it.
-                // Assembly and Disassembly stations, and classes of them, that choose MUs of it
-                // (ADR 0036).
-                let rename = |owner: &mut Value| {
-                    if owner["attributes"]["mu_class"] == name.as_str() {
-                        owner["attributes"]["mu_class"] = json!(to);
-                    }
-                    let Some(attributes) = owner.get_mut("attributes").and_then(Value::as_object_mut) else { return };
-                    let mut entries: Vec<&mut Value> = Vec::new();
-                    for (key, value) in attributes.iter_mut() {
-                        match key.as_str() {
-                            "main" => entries.push(value),
-                            "parts" | "unload" => entries.extend(value.as_array_mut().into_iter().flatten()),
-                            _ => {}
-                        }
-                    }
-                    for entry in entries {
-                        if entry.get("class").is_some_and(|class| class == name.as_str()) {
-                            entry["class"] = json!(to);
-                        }
-                    }
-                };
-                self.instances().iter_mut().for_each(rename);
-                self.classes().iter_mut().for_each(rename);
-                self.rename_destination(&name, &to);
-                self.rename_in_expectations(&name, &to, true);
-                self.rename_in_scenarios(&name, &to, true);
-                self.rename_in_rules(&name, &to, true);
+                let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Class, &name, &to);
+                self.not_renamed.extend(missed);
             }
             Change::SetParent { name, parent } => {
                 let index = self.class(&name)?;
@@ -2423,7 +2258,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
     let kept = changes.clone();
     let with_problems = !start.problems.is_empty();
-    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), with_problems, changes: &kept[..count], labels: &labels[..count] };
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), library_objects: start.read.library_object_attributes(), changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems, |text| match crabsim_model::load_with_libraries(text, &places) {
@@ -2624,7 +2459,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), with_problems: !start.problems.is_empty(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
+    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_objects: start.read.library_object_attributes(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2743,7 +2578,7 @@ pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<L
         path,
         places: places.clone(),
         library_classes,
-        with_problems: false,
+        library_objects: Vec::new(),
         not_renamed: Vec::new(),
         renamed: Vec::new(),
         in_library: Some(library.to_string()),
@@ -2837,7 +2672,7 @@ struct Replay<'a> {
     places: &'a LibraryPlaces,
     path: &'a str,
     library_classes: Vec<LibraryClass>,
-    with_problems: bool,
+    library_objects: Vec<String>,
     changes: &'a [Change],
     /// How a refusal names each change, as `changes/2 (connect)`.
     labels: &'a [String],
@@ -2850,7 +2685,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), with_problems: self.with_problems, not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
+        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_objects: self.library_objects.clone(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();

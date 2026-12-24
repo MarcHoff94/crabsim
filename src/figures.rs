@@ -166,7 +166,8 @@ pub enum Figure {
     Load,
     /// The MU's value of one of its attributes, read by the attribute's own name (ADR 0036).
     MuAttribute,
-    /// An object's value of one of its own attributes, read by the attribute's own name (ADR 0044).
+    /// An object's value of one of its own attributes, read by the attribute's own name (ADR 0044):
+    /// from `RunState::object_attributes`, not by [`Figure::value`].
     OwnAttribute,
 }
 

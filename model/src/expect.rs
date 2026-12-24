@@ -585,6 +585,27 @@ impl Check {
         self.scope == Scope::Always
     }
 
+    /// Whether a value meets the line, as it is judged: a state's or a word's is 1 where it is the
+    /// line's, 0 otherwise.
+    pub fn holds(&self, value: f64) -> bool {
+        if let Some((low, high)) = self.accepted() {
+            let above = low.is_none_or(|(low, included)| value > low || (included && value == low));
+            let below = high.is_none_or(|(high, included)| value < high || (included && value == high));
+            return above && below;
+        }
+        self.judged_by().holds(value, self.limit())
+    }
+
+    /// The word a line compares with, where its figure is it or isn't rather than more or less: a
+    /// state, or the value of an own attribute that is a Bool, a String, an enum or an object.
+    pub fn word(&self) -> Option<&str> {
+        match &self.target {
+            Target::State(state) => Some(state.name()),
+            Target::Own(own) if own.is_one_of() => Some(&own.written),
+            _ => None,
+        }
+    }
+
     /// How its value is written in the line's own unit, such as `62.5%`.
     pub fn written_value(&self, value: f64) -> String {
         if let Target::Own(own) = &self.target { own.written_value(value) } else { written(self.figure.unit(), value) }
@@ -608,6 +629,17 @@ impl Check {
     /// `mean`, as a line about an instance does, so only its caller can tell them apart.
     pub fn renamed_mu_class(&self, from: &str, to: &str) -> Option<Check> {
         (self.named() == Some(from) && self.aggregate == Aggregate::One && !self.is_needed() && !self.on_entry()).then(|| self.with_subject(CheckSubject::Named(to.to_string())))
+    }
+
+    /// The same line comparing with the instance `to` where it compared with `from`, for a rename,
+    /// for a line that compares with an object ([`Model::compares_object`]).
+    pub fn renamed_value(&self, from: &str, to: &str) -> Option<Check> {
+        let written = match &self.target {
+            Target::Typed(written) => written,
+            Target::Own(own) => &own.written,
+            _ => return None,
+        };
+        (written == from).then(|| Check { target: Target::Typed(to.to_string()), ..self.clone() })
     }
 
     /// The same line naming `to` where it named the instance `from`, or with `class` the class
@@ -1332,6 +1364,20 @@ pub(crate) enum EnteringValue {
 }
 
 impl Model {
+    /// Whether a line compares an attribute of the user's own that holds an object (ADR 0044), so
+    /// that its value names an instance.
+    pub fn compares_object(&self, check: &Check) -> bool {
+        matches!(check.figure, Figure::OwnAttribute | Figure::MuAttribute)
+            && check.read.as_deref().is_some_and(|name| self.classes.iter().flat_map(|class| class.attributes.own_attributes.iter().flatten()).any(|own| own.name == name && matches!(own.kind, crate::Type::Object(_))))
+    }
+
+    /// The attributes holding objects that the classes of the model's libraries declare, by name,
+    /// which its file doesn't say ([`crate::rename_instance_in_file`]).
+    pub fn library_object_attributes(&self) -> Vec<String> {
+        let declared = self.classes.iter().filter(|class| class.library.is_some()).flat_map(|class| class.attributes.own_attributes.iter().flatten());
+        declared.filter(|own| matches!(own.kind, crate::Type::Object(_))).map(|own| own.name.clone()).collect()
+    }
+
     /// The value a line about an object's own attribute (ADR 0044) compares it with, read by the
     /// attribute's type, or why it can't be: the subject's class declares no such attribute, or the
     /// value isn't one of its type.

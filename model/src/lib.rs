@@ -41,7 +41,7 @@ pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod library;
 mod rename;
-pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, NotRenamed, Renamed};
+pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, rename_instance_in_file, NotRenamed, Renamed};
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;

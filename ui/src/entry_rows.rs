@@ -1,5 +1,5 @@
 //! Attributes that are a list of entries, each a few fields: an Assembly station's `parts`, a
-//! Disassembly station's `unload`, an class's `own_attributes` and an Indexing table's `places`.
+//! Disassembly station's `unload`, a class's `own_attributes` and an Indexing table's `places`.
 //! An entry's fields are named as in the model file, each fitting its type. Plain Rust with no
 //! egui types, so it is tested without a window.
 
@@ -152,7 +152,9 @@ impl EntryRows {
         let own = self.enums.iter().find(|(name, _)| name == kind);
         let read = Type::read(kind, &|_| own.map(|(name, _)| name.clone())).unwrap_or(Type::String);
         let nothing = match &read {
-            Type::Int | Type::Float => "0",
+            Type::Int | Type::Float | Type::Length | Type::Speed | Type::Angle => "0",
+            Type::Share => "0%",
+            Type::Object(_) => "no object",
             Type::Bool => "false",
             Type::Time => "0s",
             Type::Enum(_) => own.and_then(|(_, words)| words.first()).map_or("", String::as_str),

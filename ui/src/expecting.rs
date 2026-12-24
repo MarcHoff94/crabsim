@@ -84,6 +84,9 @@ impl Fields {
         if check.is_needed() {
             return Err("There are no fields for how many Stations a rate needs: it is written as text".to_string());
         }
+        if check.figure == Figure::OwnAttribute {
+            return Err("There are no fields yet for an attribute of your own: it is written as text".to_string());
+        }
         let unit = check.figure.unit();
         let bare = |written: &str, unit: &str| written.strip_suffix(unit).filter(|number| is_number(number)).unwrap_or(written).to_string();
         Ok(Fields {
@@ -422,7 +425,7 @@ pub enum Said {
 impl Said {
     pub fn of(text: &str) -> Said {
         match Check::parse(text) {
-            Ok(check) if !check.about_entering() && !check.is_needed() => Said::Columns {
+            Ok(check) if !check.about_entering() && !check.is_needed() && check.figure != Figure::OwnAttribute => Said::Columns {
                 subject: subject_text(&check),
                 named: check.named().filter(|_| check.aggregate == Aggregate::One).map(str::to_string),
                 figure: check.figure,
@@ -568,7 +571,7 @@ mod tests {
         assert_eq!(said("every Press.availability last 8h > 93%"), columns("every Press", None, Figure::Availability, "more than 93%, in the last 8h"));
         assert_eq!(said("model.throughput_per_hour since start = 4100/d ± 3%"), columns("model", None, Figure::ThroughputPerHour, "equal to 4100/d ± 3%"));
         assert_eq!(said("Oven.state now != failed"), columns("Oven", Some("Oven"), Figure::State, "not equal to failed, at the end"));
-        for text in ["Weld 1.entering_mu.class = Frame", "Weld.count = needed for 60/h, 30% Frame", "not a line"] {
+        for text in ["Weld 1.entering_mu.class = Frame", "Weld.count = needed for 60/h, 30% Frame", "Press 1.tool_wear now <= 80%", "not a line"] {
             assert_eq!(said(text), Said::Text(text.into()));
             assert!(Fields::of(text).is_err());
         }

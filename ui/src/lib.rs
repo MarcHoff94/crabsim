@@ -19,6 +19,7 @@ pub mod fetch;
 pub mod figures;
 pub mod flaws;
 pub mod groups;
+pub mod hall;
 pub mod help;
 pub mod history;
 pub mod inspector;

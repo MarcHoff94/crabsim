@@ -3,122 +3,22 @@
 //! the open model, and what changes beside the window. The drawings are the reader's own
 //! test files.
 
-use crabsim_catalogue::{Settings, Source};
 use crabsim_model::layout::{LengthUnit, Scale};
-use crabsim_model::{Drawing, LayoutUse};
+use crabsim_model::LayoutUse;
 use crabsim_ui::drawing_files::Standing;
-use crabsim_ui::layouts::{read, size_words, Answered, LayoutChange, Layouts, Moving, Naming, Step};
+use crabsim_ui::layouts::{size_words, Moving, Naming, Step};
 use crabsim_ui::view::Point;
-use crabsim_ui::workspace::{Came, Refusal, Workspace};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const MODEL: &str = r#"{ "format_version": 5, "instances": [
-    { "name": "Source", "class": "Source", "position": { "x": 5, "y": 5 }, "exits": ["Drain"] },
-    { "name": "Drain", "class": "Drain", "position": { "x": 15, "y": 5 } }
-] }"#;
+#[path = "common/desk.rs"]
+mod desk;
+
+use desk::Desk;
 
 fn dxf(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files").join(name)
-}
-
-/// The window's part of the panel, without a window.
-struct Desk {
-    folder: PathBuf,
-    workspace: Workspace,
-    layouts: Layouts,
-    longest: Duration,
-}
-
-impl Desk {
-    fn new(name: &str) -> Desk {
-        let folder = std::env::temp_dir().join(format!("crabsim-ui-layouts-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("models")).unwrap();
-        std::fs::write(folder.join("models/line.json"), MODEL).unwrap();
-        let mut settings = Settings::new(folder.join("models"), Source::Ui);
-        settings.home = Some(folder.join("home"));
-        let mut workspace = Workspace::open_with(settings);
-        workspace.open_model("line.json");
-        // Written by hand here, so taken as it is first, as the window offers.
-        workspace.adopt().unwrap();
-        Desk { folder, workspace, layouts: Layouts::default(), longest: Duration::ZERO }
-    }
-
-    /// One frame of the window with the panel open.
-    fn frame(&mut self) {
-        let from = Instant::now();
-        self.workspace.check();
-        let use_ = self.workspace.latest().layout.clone();
-        self.layouts.stand(self.workspace.root(), use_.as_ref());
-        while let Some(next) = self.layouts.next(true) {
-            self.workspace.read_results_behind(move |catalogue| Box::new(read(catalogue, &next)));
-        }
-        for came in self.workspace.came() {
-            if let Came::Read(answer) = came {
-                self.layouts.came(*answer.downcast::<Answered>().unwrap());
-            }
-        }
-        self.layouts.read_drawings(None);
-        self.longest = self.longest.max(from.elapsed());
-        std::thread::sleep(Duration::from_millis(2));
-    }
-
-    /// Frames until `done`.
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Layouts) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !done(&mut self.layouts) {
-            assert!(Instant::now() < deadline, "timed out: {what}");
-            self.frame();
-        }
-    }
-
-    /// Makes a change as the window does, and what follows from it.
-    fn make(&mut self, change: LayoutChange) -> Result<(), Refusal> {
-        let made = self.workspace.change_layout(&change, false);
-        match &made {
-            Ok(()) => {
-                self.layouts.made(&change);
-                if change.connects {
-                    self.workspace.use_layout(Some(&LayoutUse::new(change.layout.clone())), false)?;
-                }
-            }
-            Err(refusal) => self.layouts.not_made(&change, Some(&refusal.to_string())),
-        }
-        made
-    }
-
-    /// Adds a DXF by its path, as far as it goes without asking anything.
-    fn choose(&mut self, path: &std::path::Path) -> Step {
-        self.until("the list", |layouts| layouts.listed().is_some());
-        self.layouts.begin_adding();
-        self.layouts.choose_path(&format!("\"{}\"", path.display()));
-        self.until("reading", |layouts| !matches!(layouts.adding_step(), Some(Step::Reading(_))));
-        self.layouts.adding_step().unwrap()
-    }
-
-    fn add(&mut self, path: &std::path::Path) {
-        assert_eq!(self.choose(path), Step::Add);
-        let connect = self.layouts.model_use().is_none();
-        let change = self.layouts.add(connect).unwrap();
-        self.make(change).unwrap();
-        self.until("it shows", |layouts| layouts.on_canvas().iter().any(|drawing| drawing.shows) && layouts.adding.is_none());
-    }
-
-    fn drawing(&self) -> Drawing {
-        self.layouts.shown().unwrap().unwrap().drawings[0].clone()
-    }
-
-    fn file(&self, path: &str) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.folder.join("models").join(path)).unwrap()).unwrap()
-    }
-}
-
-impl Drop for Desk {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
 }
 
 #[test]
@@ -197,7 +97,7 @@ fn what_is_set_shows_at_once_and_is_saved_as_one_change() {
     desk.until("the file is read again", |layouts| layouts.shown().is_some_and(|shown| shown.is_ok_and(|layout| layout.drawings[0].position.x == 1.0)));
     assert_eq!(desk.drawing().strength, 0.4);
     // Undo takes the last of them back.
-    let undo = desk.layouts.step(true).unwrap();
+    let undo = desk.layouts.step(true, 1).unwrap();
     desk.make(undo).unwrap();
     desk.until("undone", |layouts| layouts.shown().is_some_and(|shown| shown.is_ok_and(|layout| layout.drawings[0].position.x == 0.0)));
     assert_eq!(desk.drawing().strength, 0.4);
@@ -223,7 +123,7 @@ fn another_layout_shows_alone_until_the_model_is_put_in_it() {
     let mut desk = Desk::new("alone");
     desk.add(&dxf("hall_r2018.dxf"));
     desk.layouts.naming = Some(Naming { copy_of: Some("hall_r2018".to_string()), typed: "Hall_R2018".to_string() });
-    assert!(desk.layouts.naming_problem().unwrap().contains("already"), "names know no capitals");
+    desk.until("the list with it, and names know no capitals", |layouts| layouts.naming_problem().is_some_and(|problem| problem.contains("already")));
     desk.layouts.naming.as_mut().unwrap().typed = "hall 7".to_string();
     let copy = desk.layouts.name_it().unwrap();
     desk.make(copy).unwrap();

@@ -90,6 +90,15 @@ A hall has at most 10,000 pillars, and an outline or area at most 1,000 corners.
 
 It is a warning on the object, never a problem, and the model runs all the same.
 
+### In the window
+
+The Layout panel's Hall section (`ui/src/hall_section.rs`, spec issue 416, L6) sets all of it, under the open model or in a layout shown alone:
+
+- **Typed:** the outline's length and width as a rectangle and where its lower left corner lies, the clearance, the wall height, and the values of each entry in the list of pillars and areas. An outline or area of another shape shows how many corners it has, and is changed in the file or by an agent; an area of any shape can still be moved.
+- **Add pillars** asks for their size and the distance between them, and fills the hall with a grid that starts one distance from its lower left corner and leaves the walls free: 72 by 48 m with one every 12 m gives 5 by 3. Without a distance it is a single pillar. Without an outline it fills what the model takes.
+- **Move on the canvas** has a press take hold of a pillar, a whole grid or an area; an object on it is not in the way. In a layout shown alone that needs no button. Meanwhile `u` and Ctrl+R step through the layout's history and Delete takes out the entry chosen.
+- **What doesn't fit** has a red outline on the canvas, says why on hover, and is listed in the section. Objects are judged where they are drawn, so an object, a pillar or the whole layout being dragged shows it at once (`OutOfPlace` in `ui/src/hall.rs`).
+
 ### The layout figures
 
 `Model::layout_figures` works out what describes a model's layout without a run: `floor_space_m2`, `floor_length_m` (along x) and `floor_width_m` (along y) of the rectangle around all objects along the model's axes; `cross_conveyors`; `curves`, the segments of conveyors' paths that bend; `overlaps`, the pairs of objects taking the same floor, also where one passes under the other; and `out_of_place`, the objects that don't fit in the hall, or none when no hall is known. Objects without a position count for no figure about places.

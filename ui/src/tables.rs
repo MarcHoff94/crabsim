@@ -39,10 +39,6 @@ pub struct Opened {
     pub nested: bool,
     pub columns: Columns,
     pub rows: Rows,
-    /// The CSV file its rows lie in, which crabsim never writes.
-    pub file: Option<String>,
-    /// What is wrong with that file.
-    pub file_problems: Vec<String>,
     pub rows_from: Origin,
     /// Where its columns, or the type of a list's values, are given: none for a table in a cell.
     pub columns_from: Option<Origin>,
@@ -60,7 +56,7 @@ impl Opened {
         let resolved = if table.instance { place().and_then(|index| model.resolve(index)) } else { model.resolve_class(&table.owner) };
         let nested = !table.within.is_empty();
         let own = table.attribute != Attribute::Rows.name();
-        let (mut columns_from, mut reset_to_default, mut file_problems) = (None, true, Vec::new());
+        let (mut columns_from, mut reset_to_default) = (None, true);
         if let Some(resolved) = &resolved {
             if own {
                 let declared = resolved.own(&table.attribute);
@@ -69,9 +65,6 @@ impl Opened {
             } else {
                 columns_from = Some(resolved.origin(if table.is_list() { Attribute::ValueType } else { Attribute::Columns }).clone());
                 reset_to_default = resolved.attributes.reset_to_default.unwrap_or(true);
-                if let Some(crabsim_model::tables::Rows::File { read: Some(read), .. }) = &resolved.attributes.rows {
-                    file_problems.clone_from(&read.problems);
-                }
             }
         }
         let above = if table.instance { place().map(|index| model.instances[index].class.as_str()) } else { model.class(&table.owner).map(|class| class.parent.as_str()) };
@@ -87,12 +80,10 @@ impl Opened {
             columns_from: columns_from.filter(|_| !nested).map(here),
             class_gives,
             reset_to_default,
-            file_problems,
             owner: table.owner,
             attribute: table.attribute,
             columns: table.columns,
             rows: table.rows,
-            file: table.file,
         })
     }
 
@@ -1004,8 +995,6 @@ pub enum TableChange {
     Columns { table: String, columns: Columns, from: Vec<Option<usize>>, rows: Option<Rows> },
     /// The type of a list's values, with those it has of its own.
     ValueType { table: String, kind: Type, rows: Option<Rows> },
-    /// The rows of its CSV file, from now on the model's.
-    TakeIn { table: String, file: String },
     /// What code made of these tables, where they keep it.
     Keep { tables: Vec<(String, Rows)> },
 }
@@ -1017,7 +1006,6 @@ impl TableChange {
             TableChange::Rows { table, .. } | TableChange::Replace { table, .. } => format!("Changing {table}"),
             TableChange::Columns { table, .. } => format!("Changing the columns of {table}"),
             TableChange::ValueType { table, .. } => format!("Changing the type of {table}"),
-            TableChange::TakeIn { table, file } => format!("Taking the rows of {file} into {table}"),
             TableChange::Keep { tables } => match &tables[..] {
                 [(table, _)] => format!("Keeping what the run wrote to {table}"),
                 tables => format!("Keeping what the run wrote to {} tables", tables.len()),

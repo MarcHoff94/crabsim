@@ -1990,7 +1990,7 @@ fn take_saved(ui: &mut Ui) -> bool {
 
 /// Whether the user is asked about a change that was refused, the ones after it waiting.
 fn asked_about_a_change(ui: &Ui) -> bool {
-    ui.confirm_move.is_some() || ui.confirm_building.is_some() || matches!(ui.confirm_reset, Some(ResetAsk::Keep(..))) || !ui.tables.in_files.is_empty()
+    ui.confirm_move.is_some() || ui.confirm_building.is_some() || matches!(ui.confirm_reset, Some(ResetAsk::Keep(..)))
 }
 
 /// Closes a window the user closes: the chat's own at once, and the main one, with which crabsim
@@ -2983,7 +2983,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         || ui.duplicating.is_some()
         || ui.confirm_line.is_some()
         || ui.confirm_undo.is_some()
-        || !ui.tables.in_files.is_empty()
         || ui.layouts.adding.is_some()
         || ui.layouts.naming.is_some()
         || ui.layouts.deleting.is_some();
@@ -3531,7 +3530,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || !ui.tables.in_files.is_empty() || ui.layouts.alone().is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
     // While the hall's pillars and areas are moved, it is the one chosen of them.
     if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         remove_from_the_hall(ui);
@@ -3645,7 +3644,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     object_windows(&ctx, ui, &session, windows_room, wall);
     code_windows(&ctx, ui, windows_room);
     server_windows::windows(&ctx, ui, windows_room);
-    table_window::confirm_files(&ctx, ui);
     table_window::windows(&ctx, ui, &session, windows_room, wall);
     if let Some(asked) = finding_window::window(&ctx, ui, windows_room) {
         layout_windows::does(&ctx, ui, asked);

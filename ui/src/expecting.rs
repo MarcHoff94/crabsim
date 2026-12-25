@@ -388,12 +388,20 @@ fn last_text(check: &Check) -> Option<String> {
 /// What a line can be about: the model, then each class with objects as `every` and `mean`, then
 /// the objects, then the MU classes. `counts` gives how many objects each class has.
 pub fn subjects(model: &Model, counts: &[(String, usize)]) -> Vec<Entry> {
+    // Tables and lists have no figures. Asked of each class once, however many objects it has.
+    let mut known: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+    let instances: Vec<Entry> = model
+        .instances
+        .iter()
+        .filter(|instance| !*known.entry(instance.class.as_str()).or_insert_with(|| model.is_table_class(&instance.class)))
+        .map(|instance| Entry::new(instance.name.clone(), own_name(&instance.class)))
+        .collect();
+    let counts: Vec<&(String, usize)> = counts.iter().filter(|(class, _)| !model.is_table_class(class)).collect();
     let paths: Vec<&str> = counts.iter().map(|(class, _)| class.as_str()).collect();
-    let classes: Vec<_> = counts.iter().zip(crate::libraries::names_apart(model, &paths)).collect();
+    let classes: Vec<_> = counts.into_iter().zip(crate::libraries::names_apart(model, &paths)).collect();
     let of_classes = |word: &'static str, says: &'static str| {
         classes.iter().map(move |((class, count), name)| Entry::shown(format!("{word}{class}"), format!("{word}{name}"), if *count == 1 { "its 1 object".to_string() } else { format!("{says} {count} objects") }))
     };
-    let instances = model.instances.iter().map(|instance| Entry::new(instance.name.clone(), own_name(&instance.class)));
     let names: std::collections::HashSet<&str> = model.instances.iter().map(|instance| instance.name.as_str()).collect();
     let mu_classes = model.mu_classes().into_iter().filter(|class| !names.contains(class)).map(|class| Entry::new(class, "MU class"));
     std::iter::once(Entry::new(MODEL, "every Drain together")).chain(of_classes(EVERY, "each of its")).chain(of_classes(MEAN, "the mean of its")).chain(instances).chain(mu_classes).collect()

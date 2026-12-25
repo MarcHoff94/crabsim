@@ -226,16 +226,14 @@ pub enum DraftRefusal {
     Refused(Refusal),
 }
 
-/// The files the model at `path` is read with beside its own: those its drafts of the libraries it
-/// names have, or would have once one is made, each one's `library.json` and built module, and the
-/// CSV files its tables' rows lie in.
+/// The files the model at `path`'s drafts of the libraries it names have, or would have once one
+/// is made: each one's `library.json` and built module.
 fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<PathBuf> {
     let files = |(library, _): &(String, u32)| {
         let folder = catalogue.draft_folder(path, library);
         [folder.join(crabsim_model::LIBRARY_FILE), folder.join(format!("{library}.wasm"))]
     };
-    let tables = model.table_files().into_iter().map(|file| catalogue.folder().root().join(file));
-    model.libraries.iter().flat_map(files).chain(tables).collect()
+    model.libraries.iter().flat_map(files).collect()
 }
 
 /// A refusal of the catalogue's in the window's words.
@@ -2666,13 +2664,6 @@ impl Workspace {
                 let mut set = vec![("value_type", json!(kind.to_string()))];
                 set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
                 return self.set_on_owner(&opened, set, take_over).map(|()| 0);
-            }
-            TableChange::TakeIn { table, .. } => {
-                let opened = open(self, table)?;
-                if !opened.file_problems.is_empty() {
-                    return Err(Refusal::Invalid(opened.file_problems.join("; ")));
-                }
-                return self.set_on_owner(&opened, vec![("rows", rows_json(&opened.rows))], take_over).map(|()| 0);
             }
             TableChange::Keep { tables } => {
                 let mut calls = Vec::new();

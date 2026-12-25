@@ -50,7 +50,6 @@ pub enum Ask {
     ValueType { table: String, kind: Type, sure: bool },
     /// The rows, columns or type of its class again.
     Restore { table: String, attribute: Attribute },
-    TakeIn { table: String, file: String },
     /// A window of its own.
     Open(String),
     OpenClass(String),
@@ -132,9 +131,6 @@ pub struct TableViews {
     raise: Option<u64>,
     /// The grid that had the keyboard last.
     keyboard: Option<egui::Id>,
-    /// What code made of tables that keep it and have their rows in a CSV file, which waits for the
-    /// user to say whether the model takes them: each table with its rows and that file.
-    pub in_files: Vec<(String, Rows, String)>,
 }
 
 impl TableViews {
@@ -268,9 +264,8 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
         Some(Ok(opened)) => {
             where_from(ui, &mut view, source, name, &opened, locked, &mut asked);
             let shown = view.shown(source);
-            let in_file = opened.file.is_some().then_some("Its rows lie in a CSV file");
             let names = Names::new(source.model(view.in_run.is_some()));
-            let what = Drawn { name, opened: &opened, shown: &shown, names: &names, locked: locked.or(in_file), source, in_run: view.in_run };
+            let what = Drawn { name, opened: &opened, shown: &shown, names: &names, locked, source, in_run: view.in_run };
             if opened.columns.columns.is_empty() {
                 no_columns(ui, views, &mut view, &what, &mut asked);
             } else {
@@ -304,8 +299,8 @@ fn said(ui: &mut egui::Ui, view: &TableView) {
     }
 }
 
-/// Where its columns and rows come from, with what brings back its class's, the CSV file its rows
-/// lie in, and the form of its columns.
+/// Where its columns and rows come from, with what brings back its class's, and the form of
+/// its columns.
 fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &str, opened: &Opened, locked: Locked, asked: &mut Vec<Ask>) {
     let from = |ui: &mut egui::Ui, what: &str, origin: &Origin, asked: &mut Vec<Ask>| match origin {
         Origin::Instance => {
@@ -344,31 +339,15 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
     // One in a cell has its rows with the cell.
     if !opened.nested {
         ui.horizontal_wrapped(|row| {
-            match &opened.file {
-                Some(file) => {
-                    row.label("Rows in");
-                    row.label(egui::RichText::new(file).strong());
-                }
-                None if opened.rows_from == Origin::BuiltIn && opened.rows.is_empty() => {
-                    row.label("No rows yet");
-                }
-                None => from(row, "Rows", &opened.rows_from, asked),
+            if opened.rows_from == Origin::BuiltIn && opened.rows.is_empty() {
+                row.label("No rows yet");
+            } else {
+                from(row, "Rows", &opened.rows_from, asked);
             }
             if opened.class_gives && opened.rows_from == Origin::Instance && restores(row, "Take its class's rows again. Undo brings back these") {
                 asked.push(Ask::Restore { table: name.to_string(), attribute: Attribute::Rows });
             }
         });
-    }
-    if let Some(file) = &opened.file {
-        let more = if opened.reset_to_default { "" } else { " So what code changes isn't kept there either." };
-        prose_in(ui, &format!("crabsim reads {file} and never writes it, so its rows can't be changed here.{more} Change the file, or take its rows into the model."), c32(pal().note));
-        let take = ui.add_enabled(locked.is_none(), egui::Button::new("Take the rows into the model")).on_hover_text("The rows are the model's own from then on, and the file is left as it is").on_disabled_hover_text(locked.unwrap_or_default());
-        if take.clicked() {
-            asked.push(Ask::TakeIn { table: name.to_string(), file: file.clone() });
-        }
-        for problem in &opened.file_problems {
-            prose_in(ui, &format!("{file}{problem}"), c32(pal().problem));
-        }
     }
     if let Some(why) = locked {
         ui.label(egui::RichText::new(why).weak());
@@ -1250,7 +1229,6 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
         Ask::Edit { table, edit, run: Some((id, seen)) } => edit_in_run(ui, session, table, edit, (id, seen), wall),
         Ask::Edit { table, edit, run: None } => save_edit(ui, table, edit),
         Ask::Make { table, made } => change(ui, table.clone(), move |_| Ok(Some(TableChange::Columns { table, from: vec![None; made.columns.columns.len()], columns: made.columns, rows: Some(made.rows) }))),
-        Ask::TakeIn { table, file } => change(ui, table.clone(), move |_| Ok(Some(TableChange::TakeIn { table, file }))),
         Ask::Restore { table, attribute } => restore(ui, &table, attribute),
         Ask::Columns { table, columns, from, sure } => {
             if let Some(view) = ui.tables.views.get_mut(&table) {
@@ -1259,8 +1237,7 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
             let of = table.clone();
             change(ui, table, move |workspace| {
                 let opened = Opened::read(workspace.latest(), &of).map_err(Refusal::Invalid)?;
-                // Rows in a file are read by the new columns' headings.
-                if opened.rows.is_empty() || opened.file.is_some() {
+                if opened.rows.is_empty() {
                     return Ok(Some(TableChange::Columns { table: of, columns, from, rows: None }));
                 }
                 let carried = tables::carry(&opened.rows, &opened.columns, &columns, &from, &Names::new(workspace.latest()));
@@ -1274,7 +1251,7 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
             let of = table.clone();
             change(ui, table, move |workspace| {
                 let opened = Opened::read(workspace.latest(), &of).map_err(Refusal::Invalid)?;
-                if opened.rows.is_empty() || opened.file.is_some() {
+                if opened.rows.is_empty() {
                     return Ok(Some(TableChange::ValueType { table: of, kind, rows: None }));
                 }
                 let (rows, emptied) = tables::values_as(&opened.rows, &opened.columns.columns[0].kind, &kind, &Names::new(workspace.latest()));
@@ -1430,14 +1407,11 @@ pub fn may_have_changed(ui: &Ui) -> bool {
 pub fn reset_and_keep(ui: &mut Ui, session: &Session, wall: Duration) -> bool {
     let playing = ui.workspace.playing().is_some();
     let kept = if playing { Vec::new() } else { kept_by_the_run(ui, session, wall) };
-    let state_of_files = |table: &str| Opened::read(ui.workspace.latest(), table).ok().and_then(|opened| opened.file);
-    let (in_files, own): (Vec<_>, Vec<_>) = kept.into_iter().map(|(table, rows)| (state_of_files(&table), table, rows)).partition(|(file, ..)| file.is_some());
-    let keeps = !in_files.is_empty() || !own.is_empty();
+    let keeps = !kept.is_empty();
     ui.workspace.apply_pending();
     crate::replace_session(ui, session, false, wall);
-    ui.tables.in_files = in_files.into_iter().filter_map(|(file, table, rows)| Some((table, rows, file?))).collect();
-    if !own.is_empty() {
-        crate::build(ui, Building::Table(TableChange::Keep { tables: own.into_iter().map(|(_, table, rows)| (table, rows)).collect() }));
+    if keeps {
+        crate::build(ui, Building::Table(TableChange::Keep { tables: kept }));
     }
     keeps
 }
@@ -1468,28 +1442,6 @@ fn kept_by_the_run(ui: &mut Ui, session: &Session, wall: Duration) -> Vec<(Strin
     let Some(state) = last else { return Vec::new() };
     let run = Run { model: ui.workspace.model(), texts: ui.workspace.attribute_table(), state: &state };
     run.to_save(ui.workspace.latest())
-}
-
-/// Asks whether the model takes the rows that code made of tables whose rows lie in a CSV file,
-/// which crabsim doesn't write.
-pub fn confirm_files(ctx: &egui::Context, ui: &mut Ui) {
-    let Some((table, _, file)) = ui.tables.in_files.first() else { return };
-    let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("table rows in a file")).show(ctx, |modal| {
-        modal.set_max_width(460.0);
-        modal.heading(format!("Keep what code wrote to {table}?"));
-        modal.label(format!("The table keeps its changes, but its rows lie in {file}, which crabsim reads and never writes. The model can take the rows, as they are now, in place of the file's."));
-        modal.add_space(8.0);
-        answer = crate::answers(modal, &["Take the rows into the model", "Leave the file's rows"]).map(|chosen| chosen == 0);
-    });
-    if modal.should_close() && answer.is_none() {
-        answer = Some(false);
-    }
-    let Some(takes) = answer else { return };
-    let (table, rows, _) = ui.tables.in_files.remove(0);
-    if takes {
-        crate::build(ui, Building::Table(TableChange::Keep { tables: vec![(table, rows)] }));
-    }
 }
 
 /// The value of an attribute of the user's own that is a table: how many rows it has, a click on

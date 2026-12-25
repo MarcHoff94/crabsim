@@ -122,10 +122,25 @@ fn standing(catalogue: &Catalogue) -> Result<Vec<(String, String)>, OperationErr
     Ok(found)
 }
 
+/// The models that stand in the layout at `path`.
+fn standing_in(catalogue: &Catalogue, path: &str) -> Result<Vec<String>, OperationError> {
+    let name = name_at(catalogue, path)?.to_lowercase();
+    Ok(standing(catalogue)?.into_iter().filter(|(_, layout)| layout.to_lowercase() == name).map(|(model, _)| model).collect())
+}
+
+/// Those of them that have a layout rule the user agreed, which keeps the layout from agents.
+pub(crate) fn agreed_standing_in(catalogue: &Catalogue, path: &str) -> Result<Vec<String>, OperationError> {
+    let mut models = standing_in(catalogue, path)?;
+    models.retain(|model| {
+        let text = crate::model_files::read_file(catalogue, model).map(|(_, text)| text).unwrap_or_default();
+        crabsim_model::load_what_can_be_read(&text).0.expectations.iter().any(|line| line.is_layout_rule())
+    });
+    Ok(models)
+}
+
 /// Before the layout at `path` is deleted: refused while a model stands in it.
 pub(crate) fn before_delete(catalogue: &Catalogue, path: &str) -> Result<(), OperationError> {
-    let name = name_at(catalogue, path)?.to_lowercase();
-    let models: Vec<String> = standing(catalogue)?.into_iter().filter(|(_, layout)| layout.to_lowercase() == name).map(|(model, _)| model).collect();
+    let models = standing_in(catalogue, path)?;
     match models.is_empty() {
         true => Ok(()),
         false => Err(OperationError::invalid_input(format!("{} in this layout: have {} stand in another or in none first, with use_layout", stand(&models), if models.len() == 1 { "it" } else { "them" }))),
@@ -415,7 +430,7 @@ pub struct SetLayoutOutput {
 
 impl Operation for SetLayout {
     const NAME: &'static str = "set_layout";
-    const DESCRIPTION: &'static str = "Makes a layout, or changes one for every model that stands in it: its description, its CAD drawings and its hall. Needs your claim on its path (claim_model), also for a new one.";
+    const DESCRIPTION: &'static str = "Makes a layout, or changes one for every model that stands in it: its description, its CAD drawings and its hall. Needs your claim on its path (claim_model), also for a new one. Once a model in it has an agreed layout rule, only the user changes it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = SetLayoutInput;
@@ -454,7 +469,9 @@ impl Operation for SetLayout {
         let edited = changed(catalogue, &text, &input, &coming)?;
         for coming in &coming {
             coming.check()?;
+            coming.keep_agreed(catalogue)?;
         }
+        crate::layout_rules::guard_layout(catalogue, &path, before.as_deref(), Some(&edited))?;
         for coming in &mut coming {
             coming.place()?;
         }
@@ -648,6 +665,24 @@ impl Coming {
             ErrorKind::AlreadyExists,
             format!("there is another `{}` in `{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/`: give `replace: true` to put this one in its place for every layout showing it, or another `file` name. Nothing was changed", self.file),
         ))
+    }
+
+    /// Refused to an agent if it would replace a drawing of a layout that is kept from agents, as
+    /// `layout_rules::guard_layout` says, whichever layout the call is about.
+    fn keep_agreed(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
+        if catalogue.source().is_user() || !self.target.exists() || same_content(&self.copy, &self.target) {
+            return Ok(());
+        }
+        for other in layout_names(catalogue).iter().map(|name| path_of(name)) {
+            let Ok((_, text)) = crate::model_files::read_file(catalogue, &other) else { continue };
+            if load_layout_what_can_be_read(&text).0.drawings.iter().any(|drawing| drawing.file.to_lowercase() == self.file.to_lowercase()) {
+                crate::layout_rules::guard_layout(catalogue, &other, Some(&text), None).map_err(|mut error| {
+                    error.message = format!("this would replace `{}`, which the layout `{other}` shows: {}", self.file, error.message);
+                    error
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn place(&mut self) -> Result<(), OperationError> {

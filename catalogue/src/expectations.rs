@@ -7,7 +7,7 @@ use crabsim::figures::{Figure, Subject};
 use crabsim::time::format_time_exact;
 use crabsim::{ObjectKind, SimTime};
 use crabsim_model::expect::{self, Aggregate, CheckSubject, Observed, Verdict, Violation};
-use crabsim_model::Model;
+use crabsim_model::{LayoutFigure, LayoutUnit, Model};
 use rusqlite::{params, Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,8 @@ pub struct ListFigures;
 pub struct ListFiguresInput {
     /// Only the figures of this built-in class: Source, Station, Buffer, Drain, Conveyor or
     /// CrossConveyor, or `model` for the model's own, `MU class` for an MU class's, with the
-    /// scopes it reads them over, or `MU` for an MU's. Left out, every figure.
+    /// scopes it reads them over, `MU` for an MU's, or `layout` for a layout rule's. Left out, every
+    /// figure.
     pub of: Option<String>,
 }
 
@@ -38,13 +39,16 @@ pub struct FigureInfo {
     pub meaning: String,
     /// What its value is counted in, and how an expectation writes it: count and MUs plainly
     /// (`20`), share as a percentage (`60%`), per hour with its rate (`4000/h`), time with its
-    /// unit (`90s`, `1:30`), state by its name (`busy`), name for an MU's class or destination.
+    /// unit (`90s`, `1:30`), state by its name (`busy`), name for an MU's class or destination, m²
+    /// plainly (`2000`), length with its unit (`1.8 m`).
     pub unit: String,
     /// The built-in classes it is a figure of, `model` when the model as a whole has it, `MU class`
-    /// when an MU class has it, or `MU`.
+    /// when an MU class has it, or `MU`. `layout` marks a layout rule's figure, read from the model
+    /// itself without a run.
     pub of: Vec<String>,
     /// The time scopes it can be read over: `since start` (after the warm-up), `now` (when read,
     /// at a run's end), `last <time>` (the stretch before) and `always` (at every moment: a limit).
+    /// None for a layout rule's figure, whose line has no scope word.
     pub scopes: Vec<String>,
 }
 
@@ -62,6 +66,29 @@ fn class_name(kind: ObjectKind) -> &'static str {
         ObjectKind::Conveyor => "Conveyor",
         ObjectKind::CrossConveyor => "CrossConveyor",
     }
+}
+
+/// A layout rule's figure (ADR 0046), under `layout` and what a line names before it.
+fn layout_figure(figure: LayoutFigure) -> FigureInfo {
+    let meaning = match figure {
+        LayoutFigure::FloorSpace => "The area of the rectangle around all objects, along the model's axes.",
+        LayoutFigure::FloorLength => "How long that rectangle is, along x.",
+        LayoutFigure::FloorWidth => "How wide that rectangle is, along y.",
+        LayoutFigure::CrossConveyors => "The cross conveyors.",
+        LayoutFigure::Curves => "The segments of conveyors' paths that bend: arcs, helices and transition curves.",
+        LayoutFigure::Overlaps => "The pairs of objects taking the same floor, also where one passes under the other.",
+        LayoutFigure::Collisions => "The pairs of objects that would run into each other: the overlaps but for one passing under the other.",
+        LayoutFigure::OutOfPlace => "The objects that don't fit in the hall of the model's layout: outside its walls, on a pillar, in an area to keep clear or closer than its clearance.",
+        LayoutFigure::Length => "How long the class's MUs are, those of the classes derived from it and those Sources give a length included.",
+        LayoutFigure::Width => "How wide they are.",
+    };
+    let unit = match figure.unit() {
+        LayoutUnit::Area => "m²",
+        LayoutUnit::Length => "length",
+        LayoutUnit::Count => "count",
+    };
+    let of = vec!["layout".to_string(), if figure.of_mu_class() { "MU class" } else { "model" }.to_string()];
+    FigureInfo { name: figure.name().to_string(), meaning: meaning.to_string(), unit: unit.to_string(), of, scopes: Vec::new() }
 }
 
 impl Operation for ListFigures {
@@ -86,7 +113,7 @@ impl Operation for ListFigures {
             of
         };
         if let Some(wanted) = &input.of {
-            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "model", "MU", "MU class"];
+            let known = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "model", "MU", "MU class", "layout"];
             if !known.contains(&wanted.as_str()) {
                 return Err(OperationError::invalid_input(format!("`of` is one of {}, not `{wanted}`", known.join(", "))));
             }
@@ -101,6 +128,7 @@ impl Operation for ListFigures {
                 of: of(figure),
                 scopes: if input.of.as_deref() == Some("MU class") { figure.mu_class_scopes() } else { figure.scopes() }.iter().map(|scope| scope.written().to_string()).collect(),
             })
+            .chain(LayoutFigure::ALL.into_iter().map(layout_figure).filter(|figure| input.of.as_ref().is_none_or(|wanted| figure.of.contains(wanted))))
             .collect();
         Ok(ListFiguresOutput { figures })
     }

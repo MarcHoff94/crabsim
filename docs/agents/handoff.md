@@ -564,6 +564,16 @@ Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is i
 - **Not tried:** a real DXF. The tests' files are made with ezdxf (`ui/dxf/tests/files/make.py`): the hall of L3, and a plant whose walls, pillars and areas are drawn in every way thought common.
 - **Tests:** `catalogue/tests/drawings.rs`, `ui/dxf/tests/files.rs`.
 
+### Holding agents to layout rules (spec issue 416, PR L8)
+
+Built on 2026-12-25 on L7's judging, for ADR 0046. The rules are in `docs/design/model-file.md`, "Layout rules", and what they keep from agents in `docs/design/layout-file.md`, "Operations".
+- **One guard, `layout_rules::guard`,** stands wherever an agent's change is saved, beside the one for agreed lines: change operations, `run_commands`, `write_model`, class drafts, undo, redo and adopting. `guard_layout` does the same for a layout's file.
+- **Any agreed layout rule keeps the layout,** as the ADR says, not only `model.out_of_place`, and only once the layout has a hall. Proposing another hall is a copy the user has the model stand in, not a new kind of request.
+- **The status judges the rules as it is read,** kept for the last 8 models by the text of the model and its layout. A rule is met or not met yet, never broken, since it has no check to be compared with.
+- **Budget:** 88,150 (from 87,850): the words that a layout rule has no scenarios, what `list_figures` gives of it, and what `get_status` and `set_layout` say of it. There is no new operation.
+- **Not there:** undoing or redoing a step of a library's draft is judged with the draft as it is before the step. The status shows the rule not met afterwards.
+- **Tests:** `catalogue/tests/layout_rules.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

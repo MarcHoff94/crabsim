@@ -38,6 +38,8 @@ pub enum SyntaxKind {
     Types,
     // A layout's hall: walls, pillars, areas kept clear.
     Hall,
+    // An expectation about the model itself, such as `model.curves = 0`.
+    LayoutRule,
 }
 
 impl SyntaxKind {
@@ -54,6 +56,7 @@ impl SyntaxKind {
             SyntaxKind::Scenario => "scenario",
             SyntaxKind::Types => "types",
             SyntaxKind::Hall => "hall",
+            SyntaxKind::LayoutRule => "layout_rule",
         }
     }
 
@@ -117,7 +120,8 @@ pub struct Syntax;
 #[serde(deny_unknown_fields)]
 pub struct SyntaxInput {
     /// `on_change` is an observer's `when`, `types` the types attributes' values have, enums among
-    /// them, `hall` a layout's walls, pillars and areas kept clear.
+    /// them, `hall` a layout's walls, pillars and areas kept clear, `layout_rule` an expectation
+    /// about the model itself, such as no curves.
     pub kind: SyntaxKind,
 }
 
@@ -174,7 +178,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "The comparison is >=, <=, >, <, = or !=; a state takes only = or !=.",
                 "The value has its unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time (`300s`, `30min`, `2h`, `1:30`, or a bare number of seconds, saved as `300s`; kind `time`), MUs and counts plainly (`20`), a state by its name (busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused). A bare number for a share or a rate is refused.",
                 "A tolerance follows an `=` value after `±` (or `+-`, `+/-`), for a reference figure measured on the real line, with its `source`: in the figure's unit, or a percentage of the value for a figure not in shares.",
-                "A line about each MU entering an object, its class, step, orientation or lead time, has a form of its own: kind `entering_mu`.",
+                "A line about each MU entering an object, its class, step, orientation or lead time, has a form of its own: kind `entering_mu`. So has one about the model itself, which needs no run and counts in no scenario, such as `model.curves = 0`: kind `layout_rule`.",
                 "A needed line, `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, sizes a class of Stations: needed is the rate times the mix's mean process time (the class's time lines on class, a work plan step's own time first) divided by capacity, rounded up, failures not counted; the share left over is the other MU classes reaching them. A run counts the classes entering them, and the line isn't met when a share drifts from the line's by more than the tolerance, 5 points by default. query_model's `mix` works out the mix the model sends there without a run.",
                 "A line that doesn't read is refused saying at which character, and saved in its canonical form once it reads.",
             ]),
@@ -394,6 +398,27 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "`outline` and `area` list their corners in order, going round once, either way, at most 1,000. A hall has at most 10,000 pillars. No two areas share a name.",
                 "`clearance` counts for walls and pillars, not for areas or between objects.",
                 "An object that doesn't fit is a warning of validate_model, never a problem. draw_model shows the hall with the model in it.",
+            ]),
+        ),
+        SyntaxKind::LayoutRule => (
+            "A layout rule (ADR 0046): an expectation about the model itself, not a run, such as what the user says about curves, floor space or a pallet's size. It stands among a model file's `expectations` and is proposed as a request's draft (add_request) like any line, but names no `scenarios`. crabsim judges it at each change, without a run.",
+            "model.<figure> <comparison> <value>, or <MU class>.<length or width> <comparison> <value>",
+            vec![
+                example("model.curves = 0", "no conveyor bends: only straight ones and cross conveyors"),
+                example("model.overlaps = 0", "no object takes another's floor, nor crosses over or under it"),
+                example("model.collisions = 0", "no two objects run into each other, but one may pass under another"),
+                example("model.out_of_place = 0", "everything stands inside the hall of the model's layout, clear of its pillars and the areas to keep clear"),
+                example("model.floor_space_m2 <= 2000", "the rectangle around all objects takes at most 2,000 square metres"),
+                example("model.floor_length_m <= 60 m", "and is at most 60 m long, along x"),
+                example("model.cross_conveyors <= 4", "there are at most four cross conveyors"),
+                example("Pallet.length = 1.8 m", "every MU of the class Pallet, or of one derived from it, is 1.8 m long, whatever its class or Source says"),
+            ],
+            notes(&[
+                "`list_figures` with `of` `layout` says what each figure counts. floor_space_m2 is in square metres, written plainly; floor_length_m, floor_width_m, length and width take a unit (`1.8 m`, `1800 mm`); the others are whole numbers.",
+                "The comparison is >=, <=, >, <, = or !=. There is no scope word, no `every` or `mean` and no tolerance.",
+                "get_status gives each with its verdict in `layout_rule`, and a change's answer names the agreed ones the model doesn't meet.",
+                "Once agreed, an agent's change is refused if it adds a curve against a rule on curves, or gives an MU a size against one on its size. The others are only judged, since moving objects one by one can break them for a moment.",
+                "While a model has an agreed layout rule, only the user changes the layout it stands in, once that has a hall, or where the model stands in it.",
             ]),
         ),
     };

@@ -410,6 +410,9 @@ pub struct WriteModelOutput {
     /// Alike problems were grouped: how to get every one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grouped: Option<&'static str>,
+    /// The agreed layout rules the model doesn't meet, each with what was found and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_rules: Vec<String>,
     /// For an agent, while nothing is agreed about the model and no request waits: what to do
     /// next, which is to read get_status and propose a request.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -461,6 +464,11 @@ impl Operation for WriteModel {
         };
         let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
         crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
+        let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+        let model = read(&text);
+        if let Some(before) = before.as_deref().filter(|_| !catalogue.source().is_user()) {
+            crate::layout_rules::guard(catalogue, &input.path, &read(before), &model, |_| None)?;
+        }
         write(&file, &text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         given.written();
         editing.record(&text);
@@ -472,8 +480,9 @@ impl Operation for WriteModel {
             // A new file starts with no history, whatever was at its path before.
             None => crate::history::forget(catalogue, &input.path),
         }
-        let next = crate::agreeing::next_step(catalogue, &crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), &text).0);
-        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), next })
+        let next = crate::agreeing::next_step(catalogue, &model);
+        let layout_rules = if problems.is_empty() { crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&text)) } else { Vec::new() };
+        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), layout_rules, next })
     }
 }
 

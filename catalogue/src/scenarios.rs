@@ -15,6 +15,7 @@
 use crate::edit::quoted;
 use crate::error::OperationError;
 use crate::expectations::ExpectationResults;
+use crate::layout_rules::LayoutRuleStatus;
 use crate::jobs::{launch_run, prepare, prepare_model, Launch, Prepared, RanScenario};
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, ModelProblem, Operation};
@@ -497,8 +498,11 @@ pub struct ExpectationStatus {
     pub verdict: Option<Verdict>,
     /// Every verdict is of its scenario as it is now, the line unchanged.
     pub current: bool,
-    /// The scenarios it counts in, with its verdict in each.
+    /// The scenarios it counts in, with its verdict in each: none for a layout rule.
     pub scenarios: Vec<LineInScenario>,
+    /// Of a layout rule, a line about the model itself, judged as it is now without a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_rule: Option<LayoutRuleStatus>,
     /// Where it comes from; for a reference figure, where it was measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -652,7 +656,7 @@ pub struct GetStatusOutput {
     pub path: String,
     /// How many scenarios are met, such as "2 of 3 scenarios met", from the latest checks, which
     /// may be of an earlier version: see `current` in each. One in which no agreed line counts
-    /// isn't counted.
+    /// isn't counted. Then how many agreed layout rules are met, if there are any.
     pub summary: String,
     /// The model has no problems, so it can be checked.
     pub valid: bool,
@@ -725,19 +729,33 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
     }
     let counted: Vec<&ScenarioStatus> = scenarios.iter().filter(|scenario| model.expectations.iter().any(|line| line.scenarios.contains(&scenario.name))).collect();
     let met = counted.iter().filter(|scenario| scenario.met()).count();
-    let summary = match counted.len() {
-        0 => "nothing agreed yet".to_string(),
-        1 => format!("{met} of 1 scenario met"),
-        count => format!("{met} of {count} scenarios met"),
+    // The layout rules are judged now, on a model without problems.
+    let rules = match &hash {
+        Some(hash) if problems.is_empty() => crate::layout_rules::judged(catalogue, &model, hash),
+        _ => Default::default(),
     };
+    let agreed_rules: Vec<usize> = (0..model.expectations.len()).filter(|&index| model.expectations[index].is_layout_rule()).collect();
+    let rules_met = agreed_rules.iter().filter(|&&index| rules.at(LinePlace::Agreed(index)).is_some_and(|judged| judged.verdict == Verdict::Met)).count();
+    let told = |met: usize, count: usize, what: &str| (count > 0).then(|| format!("{met} of {count} {what}{} met", if count == 1 { "" } else { "s" }));
+    let parts: Vec<String> = [told(met, counted.len(), "scenario"), told(rules_met, agreed_rules.len(), "layout rule")].into_iter().flatten().collect();
+    let summary = if parts.is_empty() { "nothing agreed yet".to_string() } else { parts.join(", ") };
     let is_current = |name: &str| scenarios.iter().any(|scenario| scenario.name == name && scenario.current);
     // A line's verdict in a scenario's latest check, if that judged it as it reads now.
     let result_in = |line: &Expectation, name: &str| -> Option<&ExpectationResults> {
         checked.get(name)?.finished.as_ref()?.verdicts.get(&line.id).filter(|result| result.text == line.text)
     };
     // Its verdict over its scenarios, once each judged it.
-    let result_of = |line: &Expectation| -> Option<Verdict> { overall(line.scenarios.iter().map(|name| result_in(line, name).map(|result| result.verdict))) };
-    let line_status = |line: &Expectation, judged: bool, replaces: Option<String>, request: Option<&Request>| {
+    let result_of = |line: &Expectation| -> Option<Verdict> {
+        if line.is_layout_rule() {
+            let index = model.expectations.iter().position(|agreed| agreed.id == line.id)?;
+            return rules.at(LinePlace::Agreed(index)).map(|judged| judged.verdict);
+        }
+        overall(line.scenarios.iter().map(|name| result_in(line, name).map(|result| result.verdict)))
+    };
+    // `place` is where a line crabsim judges is in the file, none for one that is only a record.
+    let line_status = |line: &Expectation, place: Option<LinePlace>, replaces: Option<String>, request: Option<&Request>| {
+        let judged = place.is_some();
+        let rule = place.and_then(|place| rules.at(place));
         let bounds_of = |name: &str, proposed: bool| -> Option<String> {
             if proposed {
                 return worked.proposed.get(&request?.id)?.bounds.get(&line.id).cloned();
@@ -771,9 +789,10 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
         ExpectationStatus {
             id: line.id.clone(),
             text: line.text.clone(),
-            verdict: overall(scenarios.iter().map(|inside| inside.verdict)),
-            current: !scenarios.is_empty() && scenarios.iter().all(|inside| inside.current),
+            verdict: rule.map(|judged| judged.verdict).or_else(|| overall(scenarios.iter().map(|inside| inside.verdict))),
+            current: rule.is_some() || !scenarios.is_empty() && scenarios.iter().all(|inside| inside.current),
             scenarios,
+            layout_rule: line.is_layout_rule().then(|| rule.map(|judged| LayoutRuleStatus { found: judged.found.clone(), why: judged.why.clone() }).unwrap_or_default()),
             source: line.source.clone(),
             assumptions: line.assumptions.clone(),
             band,
@@ -781,13 +800,14 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
             replaces,
         }
     };
-    let expectations: Vec<ExpectationStatus> = model.expectations.iter().map(|expectation| line_status(expectation, true, None, None)).collect();
+    let expectations: Vec<ExpectationStatus> = model.expectations.iter().enumerate().map(|(index, expectation)| line_status(expectation, Some(LinePlace::Agreed(index)), None, None)).collect();
     // The scenarios requests propose are shown as the file writes them.
     let file: serde_json::Value = if model.requests.iter().any(|request| !request.scenarios.is_empty()) { serde_json::from_str(&model.save()).expect("a saved model is JSON") } else { serde_json::Value::Null };
     let requests: Vec<RequestStatus> = model
         .requests
         .iter()
-        .map(|request| {
+        .enumerate()
+        .map(|(at, request)| {
             let waiting = request.state == RequestState::Waiting;
             let met_before = |line: &Expectation| line.scenarios.iter().any(|name| checked.get(name.as_str()).is_some_and(|checks| checks.met_earlier(catalogue, &line.id, &line.text)));
             let state = model.standing(&request.id, result_of, met_before);
@@ -803,7 +823,12 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 import_library: request.import_library.clone(),
                 state,
                 waiting_for: request.waiting_for(),
-                drafts: request.drafts.iter().filter_map(|draft| draft.line.as_ref().map(|line| line_status(line, waiting, draft.replaces.clone(), Some(request)))).collect(),
+                drafts: request
+                    .drafts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(draft, given)| Some(line_status(given.line.as_ref()?, waiting.then_some(LinePlace::Draft { request: at, draft }), given.replaces.clone(), Some(request))))
+                    .collect(),
                 removes: request.drafts.iter().filter(|draft| draft.line.is_none()).filter_map(|draft| draft.replaces.clone()).collect(),
                 scenarios: request
                     .scenarios
@@ -981,6 +1006,10 @@ impl ExpectationStatus {
     /// A line in one line: `e4: Drain.mus_in since start >= 1440; met in "Without breakdowns":
     /// 1440, met in "With breakdowns": 1432`.
     fn one_line(&self) -> String {
+        if let Some(rule) = &self.layout_rule {
+            let found = rule.found.as_ref().map(|found| format!(": {found}")).unwrap_or_default();
+            return format!("{}: {}; {}{found}", self.id, self.text, self.verdict.map_or("not checked", Verdict::name));
+        }
         let each: Vec<String> = self
             .scenarios
             .iter()
@@ -1013,6 +1042,9 @@ pub enum NextKind {
     Answer,
     /// Changed values of `scenarios` are wrong, so these can't run: correct them.
     FixScenario,
+    /// The model breaks the agreed layout rules `lines`, or can't be judged by them, as their
+    /// `layout_rule` says: change it until it meets them.
+    LayoutRules,
     /// Checks of `scenarios` are going.
     WaitForCheck,
     /// Validate the model before running `scenarios`: it changed since validate_model last found
@@ -1201,6 +1233,16 @@ fn next_step(
         let author = for_agent.first().and_then(|request| request.agent.as_deref());
         return (next, NextStep::of(NextKind::Revise, Whose::Agent).by(author).requests(&these));
     }
+    // Known without a run, and mending one changes what a run would find.
+    let rules: Vec<&ExpectationStatus> = expectations.iter().filter(|line| line.layout_rule.is_some() && line.verdict != Some(Verdict::Met)).collect();
+    if let Some(first) = rules.first() {
+        let lines: Vec<&str> = rules.iter().map(|line| line.id.as_str()).collect();
+        let (is, it) = if lines.len() == 1 { ("is", "it") } else { ("are", "them") };
+        let rule = first.layout_rule.as_ref().expect("filtered above");
+        let otherwise = if agent { format!("propose a request replacing {it}, saying why") } else { format!("change {it}") };
+        let next = format!("change the model until the layout rule{} {} {is} met, or if that can't be, {otherwise}. {}", if lines.len() == 1 { "" } else { "s" }, ids(&lines), crate::layout_rules::unmet(&first.text, rule.found.as_deref(), rule.why.as_deref()));
+        return (next, NextStep::of(NextKind::LayoutRules, Whose::Anyone).lines(&lines));
+    }
     // Only the scenarios an agreed line counts in hold the model back.
     let counted: Vec<&ScenarioStatus> = scenarios.iter().filter(|scenario| model.expectations.iter().any(|line| line.scenarios.contains(&scenario.name))).collect();
     let names_of = |of: &[&ScenarioStatus]| -> Vec<String> { of.iter().map(|scenario| scenario.name.clone()).collect() };
@@ -1273,7 +1315,8 @@ fn next_step(
         let next = format!("every line is met in {}, but on a library draft, which can still change: publish it, then run them again", named(&on_draft));
         return (next, NextStep::of(NextKind::PublishDraft, Whose::Anyone).at(&on_draft));
     }
-    ("nothing: every agreed expectation is met in every scenario it counts in".to_string(), NextStep::of(NextKind::Done, Whose::Nobody))
+    let everywhere = if counted.is_empty() { "" } else { " in every scenario it counts in" };
+    (format!("nothing: every agreed expectation is met{everywhere}"), NextStep::of(NextKind::Done, Whose::Nobody))
 }
 
 // --- run_scenarios ---
@@ -1401,7 +1444,7 @@ pub struct GetStatusInput {
 
 impl Operation for GetStatus {
     const NAME: &'static str = "get_status";
-    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: how many of its scenarios are met, each scenario (ADR 0043) with its verdict, its latest check's run, whether that was of the scenario as it is now or `not_checked_since` which change, and how it runs, every request with its state (waiting, for the user or for its agent to revise it; declined; superseded; or once accepted met, broken or not_met_yet), its drafts with their verdicts, the scenarios it proposes and its thread of the user's answers, every agreed expectation with its verdict in each of its scenarios and, for lines and drafts alike, where crabsim works out without running it that one can't be met there or contradicts another, `cannot_be_met` with why, and `next`, what to do next. What is finished comes folded, one line each: a declined or accepted request in `folded_requests`, an agreed expectation met in `folded_expectations`; `show` gives the ones it names whole, and `full` every one. Reading the status counts as reading the model again after someone else changed it.";
+    const DESCRIPTION: &'static str = "Says where a model file stands (ADR 0030), in one call to start a session with: how many of its scenarios are met, each scenario (ADR 0043) with its verdict, its latest check's run, whether that was of the scenario as it is now or `not_checked_since` which change, and how it runs, every request with its state (waiting, for the user or for its agent to revise it; declined; superseded; or once accepted met, broken or not_met_yet), its drafts with their verdicts, the scenarios it proposes and its thread of the user's answers, every agreed expectation with its verdict in each of its scenarios, a layout rule's of the model itself, and, for lines and drafts alike, where crabsim works out without running it that one can't be met there or contradicts another, `cannot_be_met` with why, and `next`, what to do next. What is finished comes folded, one line each: a declined or accepted request in `folded_requests`, an agreed expectation met in `folded_expectations`; `show` gives the ones it names whole, and `full` every one. Reading the status counts as reading the model again after someone else changed it.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetStatusInput;
     type Output = GetStatusOutput;

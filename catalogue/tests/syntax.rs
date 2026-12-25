@@ -7,9 +7,10 @@ mod common;
 use common::Setup;
 use crabsim_model::expect::{Check, Target};
 use crabsim_model::rules::{Line, TimeLine};
+use crabsim_model::LayoutRule;
 use serde_json::{json, Value};
 
-const KINDS: [&str; 11] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types", "hall"];
+const KINDS: [&str; 12] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types", "hall", "layout_rule"];
 
 fn examples(setup: &Setup, kind: &str) -> Vec<(String, String)> {
     let syntax = setup.ok("syntax", json!({ "kind": kind }));
@@ -49,6 +50,10 @@ fn every_line_it_gives_as_an_example_reads_as_written() {
             assert_eq!(check.text(), text, "{kind}: the example is written canonical");
             assert_eq!(check.about_entering(), kind == "entering_mu", "{kind}: {text}");
         }
+    }
+    for (text, _) in examples(&setup, "layout_rule") {
+        let rule = LayoutRule::parse(&text).unwrap_or_else(|| panic!("{text}")).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(rule.text(), text);
     }
     for (text, _) in examples(&setup, "distribution_rules") {
         let line = Line::parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));

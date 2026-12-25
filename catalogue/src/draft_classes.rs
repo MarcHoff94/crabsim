@@ -102,13 +102,20 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     }
     let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
     let at = crate::editing::iso(editing.now());
+    let mut layout_rules = Vec::new();
+    // A class of the draft changes the model without its text, so its hash says nothing.
+    let keep_rules = |after: &Model| if for_user { Ok(()) } else { crate::layout_rules::guard(catalogue, path, &start.read, after, |_| None) };
     let (edited, next, problems) = match loaded {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
-            (model.save(), crate::agreeing::next_step(catalogue, &model), Vec::new())
+            keep_rules(&model).map_err(put_back)?;
+            let edited = model.save();
+            layout_rules = crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&edited));
+            (edited, crate::agreeing::next_step(catalogue, &model), Vec::new())
         }
         Err(problems) => {
             let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &model_text);
+            keep_rules(&read).map_err(put_back)?;
             let mut json = model_json;
             crate::edit::assign_streams(&mut json);
             (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
@@ -134,7 +141,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let mut also = model_also;
     also.classes.splice(0..0, applied.also.classes.into_iter().map(in_model));
     also.mu_classes_from.extend(applied.also.mu_classes_from.into_iter().map(in_model));
-    Ok(Changed { file_hash: crate::edit::hash(&edited), also, also_added: Vec::new(), not_renamed, next, problems, scenario_problems: Vec::new() })
+    Ok(Changed { file_hash: crate::edit::hash(&edited), also, also_added: Vec::new(), not_renamed, next, problems, scenario_problems: Vec::new(), layout_rules })
 }
 
 /// The name the class `name` ends with after `renamed`, followed in order.

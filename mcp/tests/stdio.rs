@@ -442,8 +442,10 @@ fn the_tool_lists_size() {
 /// and functions (spec issue 403, T7) added to descriptions, under 100, with no operation of
 /// their own. The hall in `set_layout` and `draw_model` (spec issue 416, L5) went 2,600 over and
 /// were paid for the same way, a third of it by `syntax`, whose kinds had a description each. `read_drawing` (spec issue 416, L10) raised it by 800, what it
-/// measures, there being no words left that are said twice. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 87_850;
+/// measures, there being no words left that are said twice. Layout rules (spec issue 416, L8) raised
+/// it by 300 without an operation of their own: which lines have no scenarios, their figures, and
+/// that they keep a layout from agents. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 88_150;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

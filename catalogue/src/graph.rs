@@ -406,6 +406,8 @@ pub struct FloorSummary {
     pub curves: usize,
     /// Pairs of objects on the same floor, also where one passes under the other.
     pub overlaps: usize,
+    /// Those of them that would run into each other.
+    pub collisions: usize,
     /// Objects that don't fit in the layout's hall, each a warning of validate_model. Left out
     /// when no hall is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,6 +586,7 @@ fn floor(catalogue: &Catalogue, model: &Model) -> Option<FloorSummary> {
         cross_conveyors: figures.cross_conveyors,
         curves: figures.curves,
         overlaps: figures.overlaps,
+        collisions: figures.collisions,
         out_of_place: figures.out_of_place,
     })
 }

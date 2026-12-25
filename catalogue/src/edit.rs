@@ -75,7 +75,7 @@ pub struct DraftInput {
     /// The line, such as `every Press.working_share since start >= 60%`.
     pub text: Option<String>,
     /// The scenarios it counts in, by name, at least one: the model's or this request's own. Left
-    /// out with `replaces`, those of the line it replaces.
+    /// out with `replaces`, those of the line it replaces. None for a layout rule.
     pub scenarios: Option<Vec<String>>,
     /// What it takes for granted, such as "two shifts a day".
     pub assumptions: Option<String>,
@@ -963,10 +963,17 @@ impl Draft {
         Ok(Value::Object(fields))
     }
 
-    /// The scenarios a new line counts in, at least one, or a refusal naming those there are.
-    fn counting_in(&mut self, scenarios: Option<Vec<String>>) -> Result<Vec<String>, Refusal> {
+    /// The scenarios the new line `text` counts in, at least one, or a refusal naming those there
+    /// are: `None` for a layout rule, which counts in none.
+    fn counting_in(&mut self, text: &str, scenarios: Option<Vec<String>>) -> Result<Option<Vec<String>>, Refusal> {
+        if is_layout_rule(text) {
+            return match scenarios {
+                Some(scenarios) if !scenarios.is_empty() => Err(format!("`{text}` is a layout rule, judged on the model itself without a run, so it counts in no scenario: leave `scenarios` out")),
+                _ => Ok(None),
+            };
+        }
         match scenarios {
-            Some(scenarios) if !scenarios.is_empty() => Ok(scenarios),
+            Some(scenarios) if !scenarios.is_empty() => Ok(Some(scenarios)),
             _ => {
                 let names = self.scenario_names();
                 let there = if names.is_empty() { "The model has none yet: add one first, or propose one in the same request".to_string() } else { format!("The model has {}", quoted(&names)) };
@@ -1034,11 +1041,12 @@ impl Draft {
         };
         // A line that takes another's place counts where that did, unless it says otherwise.
         let replaced = input.replaces.as_deref().and_then(|out| self.expectation(out).ok()).map(|at| self.expectations()[at]["scenarios"].clone());
-        let scenarios = match (input.scenarios, replaced.and_then(|scenarios| serde_json::from_value(scenarios).ok())) {
-            (None, Some(kept)) => kept,
-            (given, _) => self.counting_in(given)?,
-        };
-        let mut draft = json!({ "id": id, "text": text, "scenarios": scenarios });
+        let kept = replaced.filter(|_| !is_layout_rule(&text)).and_then(|scenarios| serde_json::from_value(scenarios).ok());
+        let scenarios = self.counting_in(&text, input.scenarios.or(kept))?;
+        let mut draft = json!({ "id": id, "text": text });
+        if let Some(scenarios) = scenarios {
+            draft["scenarios"] = json!(scenarios);
+        }
         for (key, value) in [("assumptions", input.assumptions), ("source", input.source), ("replaces", input.replaces)] {
             if let Some(value) = value {
                 draft[key] = json!(value);
@@ -1752,7 +1760,7 @@ impl Draft {
                 if !self.user {
                     // Shown the change that proposes it, filled from the line (spec issue 251).
                     let mut draft = json!({ "text": text });
-                    if let Some(scenarios) = &scenarios {
+                    if let Some(scenarios) = scenarios.as_ref().filter(|_| !is_layout_rule(&text)) {
                         draft["scenarios"] = json!(scenarios);
                     }
                     for (field, value) in [("assumptions", &assumptions), ("source", &source)] {
@@ -1773,7 +1781,10 @@ impl Draft {
                     }
                     None => (1..).map(|n| format!("e{n}")).find(|id| !ids.contains(id)).expect("a free id"),
                 };
-                let mut expectation = json!({ "id": id, "text": text, "scenarios": self.counting_in(scenarios)? });
+                let mut expectation = json!({ "id": id, "text": text });
+                if let Some(scenarios) = self.counting_in(&text, scenarios)? {
+                    expectation["scenarios"] = json!(scenarios);
+                }
                 for (key, value) in [("assumptions", assumptions), ("source", source)] {
                     if let Some(value) = value {
                         expectation[key] = json!(value);
@@ -2063,11 +2074,15 @@ fn observer_row(attribute: &str) -> Result<Option<&str>, String> {
 /// Sets what is given of an expectation's or a draft's line, `""` removing its assumptions or
 /// source.
 fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, scenarios: Option<Vec<String>>, assumptions: Option<String>, source: Option<String>) -> Result<(), Refusal> {
-    if let Some(scenarios) = scenarios {
-        if scenarios.is_empty() {
-            return Err("a line counts in one scenario at least: to take it out, remove it".to_string());
-        }
-        fields.insert("scenarios".into(), json!(scenarios));
+    let rule = is_layout_rule(text.as_deref().or(fields.get("text").and_then(Value::as_str)).unwrap_or_default());
+    match scenarios {
+        Some(scenarios) if rule && !scenarios.is_empty() => return Err("a layout rule is judged on the model itself without a run, so it counts in no scenario: leave `scenarios` out".to_string()),
+        // A line about a run that becomes one no longer counts where it did.
+        _ if rule => drop(fields.remove("scenarios")),
+        Some(scenarios) if scenarios.is_empty() => return Err("a line counts in one scenario at least: to take it out, remove it".to_string()),
+        Some(scenarios) => drop(fields.insert("scenarios".into(), json!(scenarios))),
+        None if text.is_some() && !fields.contains_key("scenarios") => return Err("it was a layout rule, which counts in no scenario: name those the new line counts in, in `scenarios`".to_string()),
+        None => {}
     }
     for (key, value) in [("text", text), ("assumptions", assumptions), ("source", source)] {
         match value {
@@ -2081,6 +2096,11 @@ fn set_line_fields(fields: &mut Map<String, Value>, text: Option<String>, scenar
         }
     }
     Ok(())
+}
+
+/// Whether `text` is a layout rule rather than a line about a run (ADR 0046).
+fn is_layout_rule(text: &str) -> bool {
+    crabsim_model::LayoutRule::parse(text).is_some()
 }
 
 /// Names in backquotes, with commas between.
@@ -2263,6 +2283,8 @@ pub(crate) struct Changed {
     pub problems: Vec<crabsim_model::Problem>,
     /// Of a valid model whose scenarios the changes touched: what keeps those from running.
     pub scenario_problems: Vec<crabsim_model::Problem>,
+    /// Of a valid model: the agreed layout rules it doesn't meet, as `layout_rules::not_met` says.
+    pub layout_rules: Vec<String>,
 }
 
 /// Applies `labelled`, changes each with how a refusal names it (`instances/3 (Mill 2)`), to the
@@ -2340,30 +2362,43 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     let at = crate::editing::iso(editing.now());
     let about_scenarios = kept.iter().any(Change::about_scenarios);
     let mut scenario_problems = Vec::new();
+    let mut layout_rules = Vec::new();
     let mut saved = None;
+    let keep_rules = |after: &crabsim_model::Model| match for_user {
+        true => Ok(()),
+        false => crate::layout_rules::guard(catalogue, path, &start.read, after, |breaks| replay(count).first(breaks)),
+    };
     let (edited, next, problems) = match applied.model {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
             if about_scenarios {
                 scenario_problems = model.scenario_problems();
             }
+            keep_rules(&model)?;
             let next = crate::agreeing::next_step(catalogue, &model);
             let spliced = start.from.as_ref().filter(|_| applied.json.is_none()).and_then(|from| from.saved_with_folders(&model.folders));
             debug_assert!(spliced.as_ref().is_none_or(|spliced| *spliced == model.save()), "a save with other folders is the save of the model with them");
+            let not_met = |edited: &str| crate::layout_rules::not_met(catalogue, &model, &hash(edited));
             let edited = match spliced {
                 // The model read from the last save, with the folders this one has, is what
                 // reading this one gives. After any other change it needn't be: a save leaves out
                 // values that equal their default and sorts some lists.
                 Some(edited) => {
+                    layout_rules = not_met(&edited);
                     saved = Some(model);
                     edited
                 }
-                None => model.save(),
+                None => {
+                    let edited = model.save();
+                    layout_rules = not_met(&edited);
+                    edited
+                }
             };
             (edited, next, Vec::new())
         }
         Err(problems) => {
             let mut json = applied.json.expect("changes that leave problems give the file's JSON");
+            keep_rules(&crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places).0)?;
             assign_streams(&mut json);
             // What changed in a waiting request is noted in its thread as on a valid file, while
             // the requests read.
@@ -2395,7 +2430,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     if let Some(model) = saved {
         catalogue.last_read.keep_saved(&edited, model, &file_hash);
     }
-    Ok(Changed { file_hash, also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems })
+    Ok(Changed { file_hash, also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems, layout_rules })
 }
 
 impl Catalogue {
@@ -2746,6 +2781,13 @@ impl Replay<'_> {
         }
     }
 
+    /// For a batch of several changes: the first after which the model `breaks` something.
+    fn first(&self, breaks: &dyn Fn(&crabsim_model::Model) -> bool) -> Option<String> {
+        let models = if self.changes.len() > 1 { self.models()? } else { return None };
+        let broken = |model: &String| breaks(&crabsim_model::load_with_libraries_what_can_be_read(model, self.places).0);
+        models.iter().position(broken).map(|place| self.named(place))
+    }
+
     /// For a batch refused for touching what the user agreed: the first change that touches
     /// each thing, as words to add to the refusal.
     fn agreed(&self, before: &crabsim_model::Model, me: &str) -> String {
@@ -2777,7 +2819,10 @@ fn revised_since(model: &crabsim_model::Model, change: &Change) -> Result<(), Op
     let Some(now) = model.request(request).and_then(|found| found.drafts.iter().find(|draft| draft.id() == Some(id.as_str()))).and_then(|draft| draft.line.as_ref()) else {
         return Ok(());
     };
-    let canonical = |text: &str| crabsim_model::expect::Check::parse(text).map_or_else(|_| text.trim().to_string(), |check| check.text());
+    let canonical = |text: &str| match crabsim_model::LayoutRule::parse(text) {
+        Some(Ok(rule)) => rule.text(),
+        _ => crabsim_model::expect::Check::parse(text).map_or_else(|_| text.trim().to_string(), |check| check.text()),
+    };
     if canonical(&now.text) == canonical(was) {
         return Ok(());
     }

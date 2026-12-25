@@ -69,8 +69,11 @@ fn list_figures_gives_the_vocabulary_with_units_and_scopes() {
     assert_eq!(throughput["unit"], "per hour");
     assert_eq!(throughput["scopes"], json!(["since start", "last <time>"]));
     assert!(throughput["of"].as_array().unwrap().contains(&json!("model")));
+    // The model's own are three of a run, with scopes, and those a layout rule reads without one.
     let model = setup.ok("list_figures", json!({ "of": "model" }));
-    assert_eq!(model["figures"].as_array().unwrap().len(), 3);
+    let of_a_run = |figure: &&Value| !figure["scopes"].as_array().unwrap().is_empty();
+    assert_eq!(model["figures"].as_array().unwrap().iter().filter(of_a_run).count(), 3);
+    assert_eq!(model["figures"].as_array().unwrap().len(), 11);
     let mu = setup.ok("list_figures", json!({ "of": "MU" }));
     assert!(mu["figures"].as_array().unwrap().iter().any(|figure| figure["name"] == "next_destination"));
     let wrong = setup.err("list_figures", json!({ "of": "Robot" }));

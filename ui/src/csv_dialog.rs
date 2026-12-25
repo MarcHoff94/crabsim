@@ -1,8 +1,7 @@
 //! Asks which CSV file to read into a table or write of one, and does it away from the drawing
 //! thread. What the files hold and what stands in the way is `crabsim_ui::table_files`.
 
-use crate::theme::{c32, pal};
-use crate::{built, prose_in, save_change, Building, Session, Ui};
+use crate::{built, c32, pal, prose_in, save_change, Building, Session, Ui};
 use bevy_egui::egui;
 use crabsim_ui::run_tables::Run;
 use crabsim_ui::table_files::{CsvForm, SEPARATORS};

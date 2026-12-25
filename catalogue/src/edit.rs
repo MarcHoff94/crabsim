@@ -3240,6 +3240,11 @@ impl Operation for GetAttributes {
         if chain.last().map(String::as_str) != Some(built_in) {
             chain.push(built_in.to_string());
         }
+        let mut resolved = resolved;
+        let long = resolved.attributes.rows.as_deref().and_then(crate::tables::folded_unwritten);
+        if long.is_some() {
+            resolved.attributes.rows = None;
+        }
         let values = resolved.attributes.to_json();
         let attributes = Attribute::ALL
             .into_iter()
@@ -3253,7 +3258,7 @@ impl Operation for GetAttributes {
                     (Origin::BuiltIn, None) => (ComesFrom::NotSet, None),
                 };
                 let kind = attribute.value_type(built_in);
-                let count = value.as_ref().filter(|_| attribute == Attribute::Rows).and_then(crate::tables::folded);
+                let count = if attribute == Attribute::Rows { long.or_else(|| value.as_ref().and_then(crate::tables::folded)) } else { None };
                 AttributeValue {
                     attribute: attribute.name().to_string(),
                     value_type: if input.all { kind.gives.to_string() } else { short_type(&kind.gives) },
@@ -3277,7 +3282,11 @@ impl Operation for GetAttributes {
             .filter(|value: &AttributeValue| value.attribute != Attribute::OwnAttributes.name() || (input.all && matches!(input.target, Target::Class(_))))
             .collect();
         // Their values as a file writes them.
-        let given = crabsim_model::Attributes { own_values: resolved.own.iter().map(|own| (own.name.clone(), own.value.clone())).collect(), ..Default::default() }.to_json();
+        let long = |own: &crabsim_model::OwnResolved| match &own.value {
+            crabsim_model::OwnValue::List(rows) if own.table.is_some() => crate::tables::folded_unwritten(rows),
+            _ => None,
+        };
+        let given = crabsim_model::Attributes { own_values: resolved.own.iter().filter(|own| long(own).is_none()).map(|own| (own.name.clone(), own.value.clone())).collect(), ..Default::default() }.to_json();
         let own = resolved
             .own
             .iter()
@@ -3288,7 +3297,7 @@ impl Operation for GetAttributes {
                     Origin::BuiltIn => (ComesFrom::BuiltIn, None),
                 };
                 let value = given.get(&own.name).cloned().unwrap_or_default();
-                let count = own.table.as_ref().and_then(|_| crate::tables::folded(&value));
+                let count = long(own).or_else(|| own.table.as_ref().and_then(|_| crate::tables::folded(&value)));
                 OwnAttributeValue {
                     attribute: own.name.clone(),
                     value_type: own.kind.to_string(),

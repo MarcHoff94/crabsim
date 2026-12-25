@@ -11,6 +11,7 @@ use crabsim_model::{Origin, OwnValue, Type};
 use crabsim_ui::attributes::{Form, GivenBy};
 use crabsim_ui::run_tables::{Run, Shown};
 use crabsim_ui::table_columns::{types_offered, ColumnsForm};
+use crabsim_ui::table_files::{no_csv, CsvForm};
 use crabsim_ui::tables::{self, carry, cells_of, copied, copy, kept_columns, made_of, paste, read, refused, shown, Cell, Edit, Go, Names, Opened, RowPlaces, Row, Seen, Selection, TableChange};
 use crabsim_ui::view::ViewState;
 use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
@@ -728,4 +729,131 @@ fn a_long_table_keeps_the_window_smooth() {
     if !cfg!(debug_assertions) {
         assert!(open < 30.0 && frame < 2.0 && cell < 2.0 && optimistic < 30.0 && names_new < 10.0, "the drawing thread waits");
     }
+}
+
+// ---------- CSV files ----------
+
+/// The file `table` would be written to or read from by the form as the window opens it.
+fn csv_form(workspace: &Workspace, table: &str, writes: bool) -> CsvForm {
+    CsvForm::new(workspace, table, &opened(workspace, table), writes)
+}
+
+/// Written and read back, each only when asked, a table has the rows it had, and remembers the file.
+#[test]
+fn a_table_is_written_to_a_csv_file_and_read_back() {
+    let (folder, mut workspace) = open("csv");
+    let mut form = csv_form(&workspace, "Cycle times", true);
+    assert_eq!((form.file.as_str(), form.separator, form.is_there()), ("Cycle times.csv", ',', false), "named after the table");
+    form.file = "times".into();
+    form.separator = ';';
+    form.look(&workspace);
+    let (file, said) = workspace.write_csv("Cycle times", &form, None).unwrap();
+    assert_eq!((file.as_str(), said.as_str()), ("times.csv", "Wrote 2 rows to times.csv"));
+    workspace.remember_csv("Cycle times", &file).unwrap();
+    workspace.check();
+    workspace.apply_pending();
+    assert_eq!(opened(&workspace, "Cycle times").file.as_deref(), Some("times.csv"));
+    let text = std::fs::read_to_string(folder.0.join("times.csv")).unwrap();
+    assert!(text.trim_start_matches('\u{feff}').starts_with("MU class;Weld 1;Weld 2"), "{text}");
+    // Asked again it begins from that file, and says it would be replaced.
+    let again = csv_form(&workspace, "Cycle times", true);
+    assert_eq!((again.file.as_str(), again.separator, again.is_there()), ("times.csv", ';', true));
+    assert_eq!(csv_form(&workspace, "Cycle times", false).file, "times.csv");
+    // One that came meanwhile isn't replaced unasked.
+    std::fs::write(folder.0.join("new.csv"), "x").unwrap();
+    form.file = "new.csv".into();
+    assert!(workspace.write_csv("Cycle times", &form, None).unwrap_err().contains("There is a new.csv by now"));
+    // Changed in Excel, its headings in another order.
+    std::fs::write(folder.0.join("times.csv"), "Weld 2;MU class;Weld 1\n47,5;Frame;0:00:52\n;Left door;60\n").unwrap();
+    let before = grid(&workspace, "Cycle times");
+    assert_eq!(grid(&workspace, "Cycle times"), before, "nothing reads it by itself");
+    let read = workspace.read_csv("Cycle times", "times.csv").unwrap();
+    assert_eq!(read.said, "Read 2 rows from times.csv");
+    make(&mut workspace, read.change).unwrap();
+    assert_eq!(grid(&workspace, "Cycle times"), ["Frame | 52 s | 47.5 s", "Left door | 60 s | "]);
+    workspace.undo(1, false).unwrap();
+    workspace.check();
+    workspace.apply_pending();
+    assert_eq!(grid(&workspace, "Cycle times"), before, "one step of undo");
+}
+
+#[test]
+fn a_file_with_problems_changes_nothing_and_names_its_lines() {
+    let (folder, mut workspace) = open("csv-wrong");
+    let read = |file: &str, text: &str| {
+        std::fs::write(folder.0.join(file), text).unwrap();
+        workspace.read_csv("Cycle times", file).unwrap_err()
+    };
+    let wrong = read("wrong.csv", "MU class,Weld 1,Weld 2\nFrame,soon,5\nDoor,1,later\n");
+    assert!(wrong.starts_with("wrong.csv, line 2") && wrong.contains("\nwrong.csv, line 3"), "{wrong}");
+    let many = read("many.csv", &format!("MU class,Weld 1,Weld 2\n{}", "Frame,soon,5\n".repeat(9)));
+    assert!(many.lines().count() == 6 && many.contains("\nand "), "{many}");
+    assert!(workspace.read_csv("Cycle times", "none").unwrap_err().starts_with("There is no none.csv."));
+    // What the model doesn't have is a problem of the model's, which refuses it.
+    std::fs::write(folder.0.join("class.csv"), "MU class,Weld 1,Weld 2\nWindow,1,2\n").unwrap();
+    let read = workspace.read_csv("Cycle times", "class.csv").unwrap();
+    assert!(workspace.change_table(&read.change, false).unwrap_err().to_string().contains("Window"));
+    // A table with tables in its cells has no CSV file.
+    assert!(no_csv(&opened(&workspace, "Plans")).is_some() && no_csv(&opened(&workspace, "Pauses")).is_none());
+}
+
+/// A table without columns has them made of the file, as of a paste.
+#[test]
+fn a_csv_file_makes_the_columns_of_an_empty_table() {
+    let (folder, mut workspace) = open("csv-makes");
+    std::fs::write(folder.0.join("orders.csv"), "Number;Part;Due\n1;Frame;0:45:00\n2;Door;0:50:00\n").unwrap();
+    assert_eq!(csv_form(&workspace, "Empty", false).file, "orders.csv", "the one there is");
+    let read = workspace.read_csv("Empty", "orders.csv").unwrap();
+    assert!(read.said.starts_with("Made 3 columns and 2 rows"), "{}", read.said);
+    make(&mut workspace, read.change).unwrap();
+    assert_eq!(grid(&workspace, "Empty"), ["1 | Frame | 00:45:00", "2 | Door | 00:50:00"]);
+    let table = opened(&workspace, "Empty");
+    assert_eq!((table.file.as_deref(), table.columns.columns[1].kind.to_string().as_str()), (Some("orders.csv"), "Class<MU>"));
+}
+
+/// An object that has its class's rows gets its own with the file, and one that is an attribute has
+/// nowhere to remember it.
+#[test]
+fn a_csv_file_is_read_into_an_inherited_table_and_into_an_attribute() {
+    let (folder, mut workspace) = open("csv-inherits");
+    std::fs::write(folder.0.join("seats.csv"), "Part,Time\nDoor,30\n").unwrap();
+    for (table, file) in [("Seats", Some("seats.csv")), ("Weld 1.times", None), ("Seat times", Some("seats.csv"))] {
+        let read = workspace.read_csv(table, "seats.csv").unwrap();
+        make(&mut workspace, read.change).unwrap();
+        assert_eq!((grid(&workspace, table), opened(&workspace, table).file.as_deref()), (vec!["Door | 30 s".to_string()], file), "{table}");
+    }
+    let form = csv_form(&workspace, "Weld 1.times", true);
+    workspace.write_csv("Weld 1.times", &form, None).unwrap();
+    workspace.remember_csv("Weld 1.times", "x.csv").unwrap();
+    assert_eq!(std::fs::read_to_string(folder.0.join("Weld 1.times.csv")).unwrap().lines().count(), 2);
+    // Values of a list stand under no heading.
+    let list = csv_form(&workspace, "Pauses", true);
+    workspace.write_csv("Pauses", &list, None).unwrap();
+    assert_eq!(std::fs::read_to_string(folder.0.join("Pauses.csv")).unwrap().lines().count(), 2);
+    assert_eq!(workspace.read_csv("Pauses", "Pauses").unwrap().said, "Read 2 values from Pauses.csv");
+}
+
+/// During a run the run's rows are written, and a file read goes into the run as well.
+#[test]
+fn a_csv_file_is_written_of_a_run_and_read_into_it() {
+    let (folder, workspace) = line_with_code(true);
+    let mut watched = run(&workspace, 12);
+    let in_run = |watched: &Watched, work: &dyn Fn(&Run, u32) -> Option<crabsim::tables::TableEdit>| {
+        let run = Run { model: workspace.model(), texts: workspace.attribute_table(), state: watched.view.full_state().unwrap() };
+        let id = run.find("Orders").unwrap();
+        (id, work(&run, id))
+    };
+    let form = csv_form(&workspace, "Orders", true);
+    in_run(&watched, &|run, id| {
+        workspace.write_csv("Orders", &form, Some(&run.rows(run.table(id)?))).unwrap();
+        None
+    });
+    let text = std::fs::read_to_string(folder.0.join("Orders.csv")).unwrap();
+    assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), ["2,6,b", "3,7,c", "4,7,new"], "one MU left");
+    std::fs::write(folder.0.join("Orders.csv"), "Order,Pieces,Kind\n8,1,x\n9,,y\n").unwrap();
+    let TableChange::Read { rows, .. } = workspace.read_csv("Orders", "Orders.csv").unwrap().change else { panic!("a file read") };
+    let (id, edit) = in_run(&watched, &|run, id| Some(run.whole(&run.table(id)?.rows, &rows)));
+    watched.session.edit_table(id, edit.unwrap()).unwrap();
+    watched.details();
+    assert_eq!(grid_in(&workspace, &watched, "Orders"), ["8 | 1 | x", "9 |  | y"]);
 }

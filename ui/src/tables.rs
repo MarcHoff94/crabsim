@@ -59,7 +59,6 @@ impl Opened {
         let nested = !table.within.is_empty();
         let own = table.attribute != Attribute::Rows.name();
         let (mut columns_from, mut reset_to_default) = (None, true);
-        let file = resolved.as_ref().filter(|_| !own && !nested).and_then(|resolved| resolved.attributes.csv_file.clone());
         if let Some(resolved) = &resolved {
             if own {
                 let declared = resolved.own(&table.attribute);
@@ -83,7 +82,7 @@ impl Opened {
             columns_from: columns_from.filter(|_| !nested).map(here),
             class_gives,
             reset_to_default,
-            file,
+            file: table.csv_file,
             owner: table.owner,
             attribute: table.attribute,
             columns: table.columns,

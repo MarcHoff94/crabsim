@@ -2698,7 +2698,8 @@ impl Workspace {
                     set.extend(columns.row_index.as_ref().map(|index| ("row_index", json!(index))));
                 }
                 set.push(("rows", rows_json(rows)));
-                set.extend((opened.file.as_ref() != Some(file)).then(|| ("csv_file", json!(file))));
+                // It belongs to the rows, so one of the class's doesn't last.
+                set.push(("csv_file", json!(file)));
                 return self.set_on_owner(&opened, set, take_over).map(|()| 0);
             }
             TableChange::File { table, file } => {

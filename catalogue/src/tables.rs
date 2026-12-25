@@ -33,6 +33,12 @@ pub(crate) fn folded(value: &Value) -> Option<usize> {
     (rows.len() > FOLDED_FROM / 2 || value.to_string().len() > FOLDED_FROM).then_some(rows.len())
 }
 
+/// The same of rows not written yet, where their number alone says so: writing 100,000 takes longer
+/// than all else a front-end asks of a table.
+pub(crate) fn folded_unwritten(rows: &[Option<crabsim_model::OwnValue>]) -> Option<usize> {
+    (rows.len() > FOLDED_FROM / 2).then_some(rows.len())
+}
+
 // --- get_rows ---
 
 pub struct GetRows;

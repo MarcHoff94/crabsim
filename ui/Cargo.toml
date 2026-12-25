@@ -14,6 +14,8 @@ crabsim-catalogue = { path = "../catalogue" }
 crabsim-model = { path = "../model" }
 # The DXF drawings a layout shows, read into lines and fills (ADR 0046, spec issue 416, L3).
 crabsim-dxf = { path = "dxf" }
+# What the canvas draws of a model, which agents are shown too (spec issue 416, L5).
+crabsim-top-view = { path = "top-view" }
 serde_json = "1"
 clap = { version = "4.5", features = ["derive"] }
 # Where the models folder goes when none is given: the user's Documents, as the OS has it.

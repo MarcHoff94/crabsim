@@ -144,9 +144,13 @@ impl Server {
                     Effect::Additive => ToolAnnotations::new().read_only(false).destructive(false).open_world(false),
                     Effect::Destructive => ToolAnnotations::new().read_only(false).destructive(true).open_world(false),
                 };
-                Tool::new(operation.name, operation.description, Arc::new(object(&operation.agent_input_schema)))
-                    .with_raw_output_schema(Arc::new(object(&operation.output_schema)))
-                    .with_annotations(annotations)
+                let tool = Tool::new(operation.name, operation.description, Arc::new(object(&operation.agent_input_schema))).with_annotations(annotations);
+                // One with an image answers with content alone (`answer`), which an output schema
+                // would have a client refuse.
+                match operation.gives_image {
+                    true => tool,
+                    false => tool.with_raw_output_schema(Arc::new(object(&operation.output_schema))),
+                }
             })
             .collect();
         // The files the first message points at, written for an agent with file tools (issue 58).
@@ -224,17 +228,30 @@ impl ServerHandler for Server {
             return Ok(CallToolResult::error(vec![ContentBlock::text(refused.to_json().to_string())]).into());
         }
         let catalogue = Arc::clone(&self.catalogue);
+        let gives_image = catalogue.operations().any(|operation| operation.name == name && operation.gives_image);
         let input = Value::Object(request.arguments.unwrap_or_default());
         let cancelled = context.ct.clone();
         let outcome = tokio::task::spawn_blocking(move || catalogue.call_cancellable(&name, input, &|| cancelled.is_cancelled()))
             .await
             .map_err(|error| ErrorData::internal_error(format!("the operation stopped: {error}"), None))?;
         Ok(match outcome {
-            Ok(output) => CallToolResult::structured(output),
+            Ok(output) => answer(output, gives_image),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_json().to_string())]),
         }
         .into())
     }
+}
+
+/// An operation's output as a tool's result. An image comes as one, beside the rest as text and
+/// never as structured content: Claude Code passes over a result's images when it has any.
+fn answer(mut output: Value, gives_image: bool) -> CallToolResult {
+    if !gives_image {
+        return CallToolResult::structured(output);
+    }
+    let image = crabsim_catalogue::take_image(&mut output);
+    let mut content = vec![ContentBlock::text(output.to_string())];
+    content.extend(image.map(|image| ContentBlock::image(image, "image/png")));
+    CallToolResult::success(content)
 }
 
 fn main() -> ExitCode {

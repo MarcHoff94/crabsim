@@ -66,7 +66,7 @@ fn a_conveyor_is_empty_until_an_mu_enters_and_its_arrow_points_from_start_to_end
     let watched = halted_at(5_000);
     assert_eq!(watched.view.inspection_of(BELT).unwrap().state, "Empty");
     // About one arrow every 4 m along its 10 m.
-    let arrows = watched.view.belt_directions();
+    let arrows = watched.view.top().belt_directions();
     assert_eq!(arrows.len(), 3);
     assert!(arrows.iter().all(|(start, end)| start.x < end.x), "it goes from its start at x = 5 towards its end at x = 15: {arrows:?}");
     assert!(arrows.windows(2).all(|pair| pair[0].0.x < pair[1].0.x), "spread along it: {arrows:?}");
@@ -283,10 +283,10 @@ fn a_curved_conveyor_is_found_on_its_band_connects_at_its_ends_and_points_its_wa
     let handle = building.handle_of(BELT).unwrap();
     assert!(near(handle, Point { x: 4.0, y: 2.0 + crabsim_ui::view::HANDLE_GAP }, 1e-9), "{handle:?}");
     // One arrow along its 5.1 m, across its middle, pointing up and to the right.
-    let [(from, to)] = view.belt_directions()[..] else { panic!("one arrow") };
+    let [(from, to)] = view.top().belt_directions()[..] else { panic!("one arrow") };
     assert!(to.x > from.x && to.y > from.y, "{from:?} {to:?}");
     // The arc's rise is labelled at its middle, and its end's height.
-    let labels: Vec<&str> = view.path_labels().iter().map(|(_, text)| *text).collect();
+    let labels: Vec<&str> = view.top().path_labels().iter().map(|(_, text)| *text).collect();
     assert_eq!(labels, ["+0.5 m", "0.5 m high"]);
     // Its outline is its band: 0.3 m out from its end, across the way it heads.
     let outline = view.objects()[BELT as usize].outline(0.0);

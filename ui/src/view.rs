@@ -13,163 +13,10 @@ use crabsim_model::{NoKind, State};
 use crabsim::{
     ModelDescription, ObjectKind, ObjectStatistics, SessionOutput, Picture, ProcessState, RunState, SessionStatus,
     SimTime, Spread, Interruption, TimeMode, FillStatistics, Side};
+pub use crabsim_top_view::{Connection, ObjectView, PlaceRole, Point, Rect, Shape, ShapePoint, SideUse, TableLayout, TopView};
+use crabsim_top_view::{distance, distance_to_segment, look, side_heading, side_local};
 use std::collections::VecDeque;
 use std::time::Duration;
-
-/// A point on the floor in metres, or on screen in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub min: Point,
-    pub max: Point,
-}
-
-/// One material-flow object as the 2D view draws it: a rectangle on the floor, seen from above.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ObjectView {
-    pub id: u32,
-    pub kind: ObjectKind,
-    pub name: String,
-    /// The instance's stream, which a model file keeps through every edit (ADR 0012), so it
-    /// names the instance across renames, moves and the ids shifting when another is removed.
-    pub stream: u64,
-    pub centre: Point,
-    /// Along the object's own x axis, before rotation.
-    pub length: f64,
-    pub width: f64,
-    /// Counterclockwise, seen from above.
-    pub rotation_degrees: f64,
-    /// How high it stands, in metres, from its position.
-    pub z: f64,
-    /// A conveyor's path, which it is drawn along, and which places its MUs, its ends and where a
-    /// click finds it. Nothing for any other object.
-    pub shape: Option<Shape>,
-    /// A cross conveyor's four sides, by `Side::index`: what each is for. Nothing for any other
-    /// object.
-    pub sides: Option<[SideUse; 4]>,
-    /// An Indexing table's places (ADR 0034), drawn round it. Nothing for any other object.
-    pub table: Option<TableLayout>,
-}
-
-/// An Indexing table's places as the view draws them: how many, and where it loads and unloads,
-/// each counted from 0. Place 1 is at the left, the places following it clockwise, the way the
-/// table turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TableLayout {
-    pub places: u16,
-    pub load: u16,
-    pub unload: u16,
-}
-
-/// What a place of an Indexing table is for, as drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceRole {
-    Load,
-    Unload,
-    /// Loaded and unloaded at the same place.
-    LoadAndUnload,
-    Work,
-}
-
-/// What a cross conveyor's side is for (spec issue 148): nothing, MUs coming in from `from`, or
-/// MUs leaving to `to`, with the destinations the side lists, which MUs going there turn to.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum SideUse {
-    #[default]
-    Free,
-    Entry { from: u32 },
-    Exit { to: u32, destinations: Vec<String> },
-}
-
-/// A conveyor's path as the view draws it (spec issue 141): points along its centreline, in the
-/// order its MUs travel, relative to its centre so they move with it, and labels for its rises,
-/// helices and heights.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Shape {
-    pub width: f64,
-    pub points: Vec<ShapePoint>,
-    pub labels: Vec<(Point, String)>,
-}
-
-/// One point along a conveyor's centreline.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ShapePoint {
-    /// How far along it from where its MUs enter, in metres in 3D, as an MU's place on it is.
-    pub along: f64,
-    /// Relative to the conveyor's centre.
-    pub at: Point,
-    /// The way its MUs head there, counterclockwise from the x axis.
-    pub heading_degrees: f64,
-    pub z: f64,
-}
-
-impl Shape {
-    /// A straight conveyor of `length` and `width`, turned by `rotation_degrees`, centred on its
-    /// middle: what a conveyor is without a drawing of its path.
-    pub fn straight(length: f64, width: f64, rotation_degrees: f64) -> Shape {
-        let end = |x: f64, along: f64| ShapePoint { along, at: rotate(Point { x, y: 0.0 }, rotation_degrees), heading_degrees: rotation_degrees, z: 0.0 };
-        Shape { width, points: vec![end(-length / 2.0, 0.0), end(length / 2.0, length)], labels: Vec::new() }
-    }
-
-    /// Its length, along it in 3D.
-    pub fn length(&self) -> f64 {
-        self.points.last().map_or(0.0, |point| point.along)
-    }
-
-    /// Where a place `along` it is, relative to its centre, and the way MUs head there, between
-    /// the two points around it. Clamped to its ends.
-    pub fn at(&self, along: f64) -> (Point, f64) {
-        let Some(first) = self.points.first() else { return (Point::default(), 0.0) };
-        let after = self.points.partition_point(|point| point.along < along);
-        if after == 0 {
-            return (first.at, first.heading_degrees);
-        }
-        let Some(&next) = self.points.get(after) else {
-            let last = self.points[self.points.len() - 1];
-            return (last.at, last.heading_degrees);
-        };
-        let previous = self.points[after - 1];
-        let share = if next.along > previous.along { (along - previous.along) / (next.along - previous.along) } else { 0.0 };
-        let at = Point { x: previous.at.x + (next.at.x - previous.at.x) * share, y: previous.at.y + (next.at.y - previous.at.y) * share };
-        // Between two points the heading turns evenly, the short way round.
-        let turn = (next.heading_degrees - previous.heading_degrees + 540.0).rem_euclid(360.0) - 180.0;
-        (at, previous.heading_degrees + turn * share)
-    }
-
-    /// The band it covers, `half` metres to each side of its centreline, going round: along its
-    /// left side, then back along its right, relative to its centre.
-    pub fn band(&self, half: f64) -> Vec<Point> {
-        let side = |point: &ShapePoint, sign: f64| {
-            let (sin, cos) = point.heading_degrees.to_radians().sin_cos();
-            Point { x: point.at.x - sin * half * sign, y: point.at.y + cos * half * sign }
-        };
-        let mut band: Vec<Point> = self.points.iter().map(|point| side(point, 1.0)).collect();
-        band.extend(self.points.iter().rev().map(|point| side(point, -1.0)));
-        band
-    }
-}
-
-/// A connection drawn from the edge of one object to the edge of its successor, or from and to
-/// the middle of a cross conveyor's side.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Connection {
-    pub from: u32,
-    pub to: u32,
-    pub start: Point,
-    pub end: Point,
-    /// The side of `from` it leaves by, where `from` is a cross conveyor.
-    pub from_side: Option<Side>,
-    /// The side of `to` it comes in by, where `to` is a cross conveyor.
-    pub to_side: Option<Side>,
-}
-
-/// About how long a dash of a placeholder's outline is, and the gap after it, in metres.
-const DASH: f64 = 0.2;
 
 /// What a mark of the problems of a model is on (spec issue 353, PR E3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -413,8 +260,6 @@ pub fn wall_time_roughly(wall: Duration) -> String {
 /// How far past an object's outgoing side its connect handle sits, in metres.
 pub const HANDLE_GAP: f64 = 0.3;
 
-/// Space between objects placed by the fallback, for objects the model hasn't placed.
-const FALLBACK_SPACING: f64 = 3.0;
 
 /// How long an object an agent changed stays lit, fading.
 pub const LIT_FOR: Duration = Duration::from_millis(2500);
@@ -424,8 +269,8 @@ pub struct ViewState {
     end_fits: Vec<(u32, Vec<EndFit>)>,
     /// Objects an agent changed, each with when it stops being lit (spec issue 174, PR 2).
     lit: Vec<(u32, Duration)>,
-    objects: Vec<ObjectView>,
-    connections: Vec<Connection>,
+    /// The model as seen from above: its objects and connections.
+    top: TopView,
     /// The model's kinds of MU, for an MU's size on a conveyor (ADR 0021).
     mu_kinds: Vec<crabsim::MuKind>,
     /// How each MU kind that carries arranges its places, x along, y across and z layers, by
@@ -507,15 +352,6 @@ impl Deletion {
 /// How one end of a conveyor sits against a neighbour connected there, as the model works it
 /// out (`crabsim_model::Model::end_fits`), which `validate_model` warns of too (issue 242).
 pub use crabsim_model::EndFit;
-
-/// How far `point` is from the segment from `start` to `end`.
-fn distance_to_segment(point: Point, start: Point, end: Point) -> f64 {
-    let (dx, dy) = (end.x - start.x, end.y - start.y);
-    let length_squared = dx * dx + dy * dy;
-    let along = if length_squared == 0.0 { 0.0 } else { (((point.x - start.x) * dx + (point.y - start.y) * dy) / length_squared).clamp(0.0, 1.0) };
-    let (x, y) = (start.x + along * dx, start.y + along * dy);
-    ((point.x - x).powi(2) + (point.y - y).powi(2)).sqrt()
-}
 
 /// What the inspector says about the selected object.
 #[derive(Debug, Clone, PartialEq)]
@@ -990,50 +826,9 @@ impl ViewState {
     /// A view of `model`, before any output. An object the model hasn't named is called by
     /// its type and id, and one it hasn't placed stands in a row below the origin.
     pub fn new(model: &ModelDescription) -> ViewState {
-        let mut objects: Vec<ObjectView> = (0..model.object_count())
-            .map(|id| {
-                let kind = model.kind(id);
-                let size = model.dimensions(id);
-                let centre = match model.position(id) {
-                    Some(position) => Point { x: position.x, y: position.y },
-                    None => Point { x: id as f64 * FALLBACK_SPACING, y: -FALLBACK_SPACING },
-                };
-                ObjectView {
-                    id,
-                    kind,
-                    name: model.name(id).map_or_else(|| format!("{kind:?} {id}"), str::to_owned),
-                    stream: model.stream(id),
-                    centre,
-                    length: size.length,
-                    width: size.width,
-                    rotation_degrees: size.rotation_degrees,
-                    z: model.position(id).map_or(0.0, |position| position.z),
-                    shape: (kind == ObjectKind::Conveyor).then(|| Shape::straight(size.length, size.width, size.rotation_degrees)),
-                    sides: (kind == ObjectKind::CrossConveyor).then(Default::default),
-                    table: model.indexing(id).map(|indexing| TableLayout { places: indexing.times.len() as u16, load: indexing.load, unload: indexing.unload }),
-                }
-            })
-            .collect();
-        let mut connections: Vec<Connection> = (0..model.object_count())
-            .flat_map(|from| model.successors(from).iter().map(move |&to| (from, to)))
-            .map(|(from, to)| {
-                let (from_side, to_side) = model.connection_sides(from, to);
-                Connection { from, to, start: Point::default(), end: Point::default(), from_side, to_side }
-            })
-            .collect();
-        for connection in &connections {
-            if let Some(side) = connection.from_side {
-                objects[connection.from as usize].set_side(side, SideUse::Exit { to: connection.to, destinations: Vec::new() });
-            }
-            if let Some(side) = connection.to_side {
-                objects[connection.to as usize].set_side(side, SideUse::Entry { from: connection.from });
-            }
-        }
-        place_connections(&objects, &mut connections);
         ViewState {
             end_fits: Vec::new(),
-            objects,
-            connections,
+            top: TopView::new(model),
             mu_kinds: model.mu_kinds().to_vec(),
             carrier_places: {
                 let places: Vec<_> = (0..model.mu_kinds().len()).map(|kind| model.carrier_places(kind as crabsim::MuKindId)).collect();
@@ -1078,25 +873,7 @@ impl ViewState {
     pub fn set_flaws(&mut self, flaws: &Flaws) {
         self.problems = flaws.issues.len();
         self.placeholders = flaws.placeholders.iter().map(|placeholder| (placeholder.id, placeholder.why.clone())).collect();
-        self.connections.clear();
-        for object in &mut self.objects {
-            object.sides = object.sides.as_ref().map(|_| Default::default());
-        }
-        let count = self.objects.len() as u32;
-        for found in flaws.connections.iter().filter(|found| found.from < count && found.to < count && found.from != found.to) {
-            // Two between the same objects lie on one line.
-            if self.connections.iter().any(|known| (known.from, known.to) == (found.from, found.to)) {
-                continue;
-            }
-            if let Some(side) = found.from_side {
-                self.objects[found.from as usize].set_side(side, SideUse::Exit { to: found.to, destinations: Vec::new() });
-            }
-            if let Some(side) = found.to_side {
-                self.objects[found.to as usize].set_side(side, SideUse::Entry { from: found.from });
-            }
-            self.connections.push(Connection { from: found.from, to: found.to, start: Point::default(), end: Point::default(), from_side: found.from_side, to_side: found.to_side });
-        }
-        place_connections(&self.objects, &mut self.connections);
+        self.top.set_connections(&flaws.connections);
         self.problem_marks.clear();
         for issue in &flaws.issues {
             let on = match (issue.connection, issue.instance) {
@@ -1123,9 +900,9 @@ impl ViewState {
             .iter()
             .filter_map(|mark| {
                 let at = match mark.on {
-                    MarkedOn::Object(id) => self.objects.get(id as usize)?.top_left(),
+                    MarkedOn::Object(id) => self.top.objects.get(id as usize)?.top_left(),
                     MarkedOn::Connection(from, to) => {
-                        let line = self.connections.iter().find(|line| (line.from, line.to) == (from, to))?;
+                        let line = self.top.connections.iter().find(|line| (line.from, line.to) == (from, to))?;
                         Point { x: (line.start.x + line.end.x) / 2.0, y: (line.start.y + line.end.y) / 2.0 }
                     }
                 };
@@ -1184,32 +961,30 @@ impl ViewState {
     /// Draws each conveyor named along its path, as the model file lays it, rather than straight
     /// along its rotation, and its connections from and to its ends.
     pub fn set_shapes(&mut self, shapes: Vec<(u32, Shape)>) {
-        for (id, shape) in shapes {
-            if let Some(object) = self.objects.get_mut(id as usize).filter(|object| object.kind == ObjectKind::Conveyor) {
-                object.shape = Some(shape);
-            }
-        }
-        place_connections(&self.objects, &mut self.connections);
+        self.top.set_shapes(shapes);
     }
 
     /// Labels each cross conveyor's exit sides with the destinations they list, as the model file
     /// names them: for each cross conveyor by id, each side's names.
     pub fn set_exit_lists(&mut self, lists: Vec<(u32, Vec<(Side, Vec<String>)>)>) {
-        for (id, sides) in lists {
-            let Some(uses) = self.objects.get_mut(id as usize).and_then(|object| object.sides.as_mut()) else { continue };
-            for (side, names) in sides {
-                if let SideUse::Exit { destinations, .. } = &mut uses[side.index()] {
-                    *destinations = names;
-                }
-            }
-        }
+        self.top.set_exit_lists(lists);
+    }
+
+    /// The model as seen from above: its arrows, rings and labels, whatever a run does.
+    pub fn top(&self) -> &TopView {
+        &self.top
+    }
+
+    /// The smallest rectangle on the floor holding every object whole.
+    pub fn bounds(&self) -> Rect {
+        self.top.bounds()
     }
 
     /// Of the cross conveyor `id`'s free sides, the one whose middle is nearest `floor`, which a
     /// connection dragged to or from it is made at. `None` for any other object, or when every
     /// side has a connection.
     pub fn free_side_near(&self, id: u32, floor: Point) -> Option<Side> {
-        let object = self.objects.get(id as usize)?;
+        let object = self.top.objects.get(id as usize)?;
         let sides = object.sides.as_ref()?;
         Side::ALL
             .into_iter()
@@ -1217,84 +992,6 @@ impl ViewState {
             .map(|side| (distance(object.side_middle(side), floor), side))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, side)| side)
-    }
-
-    /// The arrows drawn on each cross conveyor: at each entry side one pointing in, and at each
-    /// exit side one pointing out, from and to the side's middle, inside its footprint.
-    pub fn side_arrows(&self) -> Vec<(Point, Point)> {
-        let mut arrows = Vec::new();
-        for object in &self.objects {
-            let Some(sides) = &object.sides else { continue };
-            let reach = 0.3 * object.length.min(object.width);
-            for side in Side::ALL {
-                let edge = object.side_middle(side);
-                let inside = object.local_to_world(scaled(side_local(side, object.length, object.width), 1.0 - 2.0 * reach / object.across(side)));
-                match sides[side.index()] {
-                    SideUse::Entry { .. } => arrows.push((edge, inside)),
-                    SideUse::Exit { .. } => arrows.push((inside, edge)),
-                    SideUse::Free => {}
-                }
-            }
-        }
-        arrows
-    }
-
-    /// Each Indexing table's ring: its centre and radius, on the floor.
-    pub fn table_rings(&self) -> Vec<(Point, f64)> {
-        self.objects.iter().filter(|object| object.table.is_some()).map(|object| (object.centre, object.table_radius())).collect()
-    }
-
-    /// Each place of every Indexing table: where it is, how big it is drawn and what it is for.
-    pub fn table_places(&self) -> Vec<(Point, f64, PlaceRole)> {
-        let mut places = Vec::new();
-        for object in &self.objects {
-            let Some(table) = object.table else { continue };
-            let size = object.place_radius(table.places);
-            for place in 0..table.places {
-                let role = match (place == table.load, place == table.unload) {
-                    (true, true) => PlaceRole::LoadAndUnload,
-                    (true, false) => PlaceRole::Load,
-                    (false, true) => PlaceRole::Unload,
-                    (false, false) => PlaceRole::Work,
-                };
-                places.push((object.place_spot(place, table.places), size, role));
-            }
-        }
-        places
-    }
-
-    /// The straight ways across each cross conveyor: from each entry side's middle to the
-    /// opposite side's, where that side is an exit, the way MUs no exit lists go.
-    pub fn straight_ways(&self) -> Vec<(Point, Point)> {
-        let mut ways = Vec::new();
-        for object in &self.objects {
-            let Some(sides) = &object.sides else { continue };
-            for side in Side::ALL {
-                if matches!(sides[side.index()], SideUse::Entry { .. }) && matches!(sides[side.opposite().index()], SideUse::Exit { .. }) {
-                    ways.push((object.side_middle(side), object.side_middle(side.opposite())));
-                }
-            }
-        }
-        ways
-    }
-
-    /// Each cross conveyor's exit sides that list destinations, labelled with them just outside
-    /// the side, such as "Mill, Rework".
-    pub fn exit_labels(&self) -> Vec<(Point, String)> {
-        let mut labels = Vec::new();
-        for object in &self.objects {
-            let Some(sides) = &object.sides else { continue };
-            for side in Side::ALL {
-                if let SideUse::Exit { destinations, .. } = &sides[side.index()]
-                    && !destinations.is_empty()
-                {
-                    let (sin, cos) = (object.rotation_degrees + side_heading(side)).to_radians().sin_cos();
-                    let edge = object.side_middle(side);
-                    labels.push((Point { x: edge.x + cos * EXIT_LABEL_GAP, y: edge.y + sin * EXIT_LABEL_GAP }, destinations.join(", ")));
-                }
-            }
-        }
-        labels
     }
 
     /// A view of `model` that keeps the window's settings from `old`: its speed, time mode, end
@@ -1546,11 +1243,11 @@ impl ViewState {
 
     /// Every object, indexed by id.
     pub fn objects(&self) -> &[ObjectView] {
-        &self.objects
+        &self.top.objects
     }
 
     pub fn connections(&self) -> &[Connection] {
-        &self.connections
+        &self.top.connections
     }
 
     pub fn picture(&self) -> &Picture {
@@ -1578,21 +1275,6 @@ impl ViewState {
     /// How fast the run computes, and how much of it is code's, while the Performance window asks.
     pub fn performance(&self) -> &crate::performance::PerformanceView {
         &self.performance
-    }
-
-    /// The smallest rectangle on the floor holding every object whole.
-    pub fn bounds(&self) -> Rect {
-        let mut bounds = Rect { min: Point { x: f64::MAX, y: f64::MAX }, max: Point { x: f64::MIN, y: f64::MIN } };
-        for corner in self.objects.iter().flat_map(ObjectView::corners) {
-            bounds.min.x = bounds.min.x.min(corner.x);
-            bounds.min.y = bounds.min.y.min(corner.y);
-            bounds.max.x = bounds.max.x.max(corner.x);
-            bounds.max.y = bounds.max.y.max(corner.y);
-        }
-        if self.objects.is_empty() {
-            bounds = Rect { min: Point::default(), max: Point::default() };
-        }
-        bounds
     }
 
     pub fn shade(&self, id: u32) -> Shade {
@@ -1625,7 +1307,7 @@ impl ViewState {
 
     /// Whether there is a model to run: the window shows none until one is chosen.
     pub fn has_model(&self) -> bool {
-        !self.objects.is_empty()
+        !self.top.objects.is_empty()
     }
 
     /// Whether there is a run that opening another model would end: from Init, or a run error,
@@ -1676,7 +1358,7 @@ impl ViewState {
     pub fn light_up(&mut self, names: &[String], wall: Duration) {
         self.lit.retain(|&(_, until)| wall < until);
         for name in names {
-            if let Some(id) = self.objects.iter().find(|object| &object.name == name).map(|object| object.id) {
+            if let Some(id) = self.top.objects.iter().find(|object| &object.name == name).map(|object| object.id) {
                 self.lit.retain(|&(lit, _)| lit != id);
                 self.lit.push((id, wall + LIT_FOR));
             }
@@ -1714,7 +1396,7 @@ impl ViewState {
         let size = |mu: u32| self.mu_kinds.get(usize::from(self.picture.kind_of(mu))).copied().unwrap_or_default();
         let mut markers = Vec::new();
         for pictured in self.picture.objects().iter().filter(|pictured| !pictured.contents().is_empty() && pictured.kind() != ObjectKind::Buffer) {
-            let holder = &self.objects[pictured.id() as usize];
+            let holder = &self.top.objects[pictured.id() as usize];
             if let Some(shape) = holder.shape.as_ref().filter(|_| pictured.kind() == ObjectKind::Conveyor) {
                 for motion in pictured.motion() {
                     let kind = self.mu_kinds.get(usize::from(motion.kind)).copied().unwrap_or_default();
@@ -1857,38 +1539,6 @@ impl ViewState {
         }
     }
 
-    /// Which way each conveyor goes, as arrows along it: one about every 4 m, each across the
-    /// middle of its stretch, the way its MUs travel.
-    pub fn belt_directions(&self) -> Vec<(Point, Point)> {
-        let mut arrows = Vec::new();
-        for belt in self.objects.iter() {
-            let Some(shape) = &belt.shape else { continue };
-            let length = shape.length();
-            let count = (length / 4.0).round().max(1.0);
-            let stretch = length / count;
-            let half = (stretch * 0.3).min(0.6);
-            let world = |along: f64| {
-                let at = shape.at(along).0;
-                Point { x: belt.centre.x + at.x, y: belt.centre.y + at.y }
-            };
-            for piece in 0..count as usize {
-                let middle = (piece as f64 + 0.5) * stretch;
-                arrows.push((world(middle - half), world(middle + half)));
-            }
-        }
-        arrows
-    }
-
-    /// The labels drawn along each conveyor, on the floor: its rises, its helices' turns and
-    /// rises, and its ends' heights where they aren't 0.
-    pub fn path_labels(&self) -> Vec<(Point, &str)> {
-        self.objects
-            .iter()
-            .filter_map(|object| Some((object, object.shape.as_ref()?)))
-            .flat_map(|(object, shape)| shape.labels.iter().map(move |(at, text)| (Point { x: object.centre.x + at.x, y: object.centre.y + at.y }, text.as_str())))
-            .collect()
-    }
-
     /// How many MUs each object holds, for the objects holding any, where a count can be read:
     /// every object where MUs aren't drawn, and a Buffer always.
     pub fn counts(&self, camera: &Camera) -> Vec<(u32, usize)> {
@@ -1909,16 +1559,16 @@ impl ViewState {
     /// The object whose footprint holds `floor`, if any. Where footprints overlap, the one added
     /// to the model last, which is drawn on top.
     pub fn object_at(&self, floor: Point) -> Option<u32> {
-        self.objects.iter().rev().find(|object| object.holds(floor)).map(|object| object.id)
+        self.top.objects.iter().rev().find(|object| object.holds(floor)).map(|object| object.id)
     }
 
     /// Draws the object with its centre at `centre`, and its connections with it, such as while
     /// the user drags it. The model file changes only when the window saves the move.
     pub fn move_object(&mut self, id: u32, centre: Point) {
-        let Some(object) = self.objects.get_mut(id as usize) else { return };
+        let Some(object) = self.top.objects.get_mut(id as usize) else { return };
         object.centre = centre;
-        let objects = &self.objects;
-        for connection in self.connections.iter_mut().filter(|connection| connection.from == id || connection.to == id) {
+        let objects = &self.top.objects;
+        for connection in self.top.connections.iter_mut().filter(|connection| connection.from == id || connection.to == id) {
             let (from, to) = (&objects[connection.from as usize], &objects[connection.to as usize]);
             connection.start = from.leaving_towards(to.centre);
             connection.end = to.entering_from(from.centre);
@@ -1927,13 +1577,13 @@ impl ViewState {
 
     /// Selects the object, or nothing, which unselects any connection too.
     pub fn select(&mut self, id: Option<u32>) {
-        self.selection = id.filter(|&id| (id as usize) < self.objects.len()).into_iter().collect();
+        self.selection = id.filter(|&id| (id as usize) < self.top.objects.len()).into_iter().collect();
         self.selected_connection = None;
     }
 
     /// Adds the object to the selection, or takes it away if it's there, as Ctrl+click does.
     pub fn toggle(&mut self, id: u32) {
-        if (id as usize) >= self.objects.len() {
+        if (id as usize) >= self.top.objects.len() {
             return;
         }
         match self.selection.iter().position(|&selected| selected == id) {
@@ -1951,7 +1601,7 @@ impl ViewState {
         let (low_x, high_x) = (corner.x.min(opposite.x), corner.x.max(opposite.x));
         let (low_y, high_y) = (corner.y.min(opposite.y), corner.y.max(opposite.y));
         self.selection = self
-            .objects
+            .top.objects
             .iter()
             .filter(|object| (low_x..=high_x).contains(&object.centre.x) && (low_y..=high_y).contains(&object.centre.y))
             .map(|object| object.id)
@@ -1967,7 +1617,7 @@ impl ViewState {
     /// The object after `from` in model order, or before it `backwards`, going round, as Tab
     /// and Shift+Tab step through them. From nothing, the first, or the last.
     pub fn next_object(&self, from: Option<u32>, backwards: bool) -> Option<u32> {
-        let count = self.objects.len() as u32;
+        let count = self.top.objects.len() as u32;
         if count == 0 {
             return None;
         }
@@ -1982,7 +1632,7 @@ impl ViewState {
     /// Selects the connection from and to these objects, or nothing, which unselects any object
     /// too. One the model hasn't selects nothing.
     pub fn select_connection(&mut self, connection: Option<(u32, u32)>) {
-        self.selected_connection = connection.filter(|&(from, to)| self.connections.iter().any(|c| c.from == from && c.to == to));
+        self.selected_connection = connection.filter(|&(from, to)| self.top.connections.iter().any(|c| c.from == from && c.to == to));
         self.selection.clear();
     }
 
@@ -1994,7 +1644,7 @@ impl ViewState {
     /// do, such as for a click on its arrow. The window gives `within` from the zoom, so a line is
     /// as easy to hit however close the view is.
     pub fn connection_at(&self, floor: Point, within: f64) -> Option<(u32, u32)> {
-        self.connections
+        self.top.connections
             .iter()
             .map(|connection| (distance_to_segment(floor, connection.start, connection.end), connection))
             .filter(|(distance, _)| *distance <= within)
@@ -2006,7 +1656,7 @@ impl ViewState {
     /// its own x axis points to. Dragging from it to another object connects the two. `None` for
     /// a Drain, which passes no MU on, and while a run is in progress.
     pub fn handle_of(&self, id: u32) -> Option<Point> {
-        let object = self.objects.get(id as usize).filter(|object| object.kind != ObjectKind::Drain)?;
+        let object = self.top.objects.get(id as usize).filter(|object| object.kind != ObjectKind::Drain)?;
         if !self.allows_building() {
             return None;
         }
@@ -2021,7 +1671,7 @@ impl ViewState {
     /// The object whose connect handle is within `within` metres of `floor`, the nearest if more
     /// are. The window gives `within` from the zoom, as for `connection_at`.
     pub fn handle_at(&self, floor: Point, within: f64) -> Option<u32> {
-        self.objects
+        self.top.objects
             .iter()
             .filter_map(|object| {
                 let handle = self.handle_of(object.id)?;
@@ -2046,12 +1696,12 @@ impl ViewState {
         if !self.allows_building() {
             return None;
         }
-        let name = |id: u32| self.objects[id as usize].name.clone();
+        let name = |id: u32| self.top.objects[id as usize].name.clone();
         if let Some((from, to)) = self.selected_connection {
             return Some(Deletion::Connection { from: name(from), to: name(to) });
         }
         let touching = |c: &&Connection| self.selection.contains(&c.from) || self.selection.contains(&c.to);
-        let connections: Vec<(String, String)> = self.connections.iter().filter(touching).map(|c| (name(c.from), name(c.to))).collect();
+        let connections: Vec<(String, String)> = self.top.connections.iter().filter(touching).map(|c| (name(c.from), name(c.to))).collect();
         match self.selection.as_slice() {
             [] => None,
             [id] => Some(Deletion::Instance { name: name(*id), connections }),
@@ -2065,7 +1715,7 @@ impl ViewState {
 
     /// The id of the object with this stream, if the model has one.
     pub fn id_of_stream(&self, stream: u64) -> Option<u32> {
-        self.objects.iter().find(|object| object.stream == stream).map(|object| object.id)
+        self.top.objects.iter().find(|object| object.stream == stream).map(|object| object.id)
     }
 
     /// The object selected, when exactly one is.
@@ -2079,7 +1729,7 @@ impl ViewState {
     /// What hovering over an object on the canvas says: its name and the state it shows, such as
     /// "Station 5a: Failed".
     pub fn hover_text(&self, id: u32) -> String {
-        let name = self.objects.get(id as usize).map_or("An unknown object", |object| object.name.as_str());
+        let name = self.top.objects.get(id as usize).map_or("An unknown object", |object| object.name.as_str());
         match self.placeholder(id) {
             Some(why) => format!("{name}: {}", why_placeholder(why)),
             None => format!("{name}: {}", self.shade(id).label()),
@@ -2094,7 +1744,7 @@ impl ViewState {
     /// What the inspector says about any object, by id, selected or not. `None` for an id the
     /// model doesn't have.
     pub fn inspection_of(&self, id: u32) -> Option<Inspection> {
-        let object = self.objects.get(id as usize)?;
+        let object = self.top.objects.get(id as usize)?;
         let pictured = self.picture.object(id);
         let state = match pictured {
             None => "No state yet",
@@ -2124,7 +1774,7 @@ impl ViewState {
             let successors: Vec<String> = pictured
                 .successors()
                 .iter()
-                .map(|&successor| format!("{} {}", self.objects[successor as usize].name, doing(self.shade(successor))))
+                .map(|&successor| format!("{} {}", self.top.objects[successor as usize].name, doing(self.shade(successor))))
                 .collect();
             format!("{holding}: {}", successors.join(", "))
         });
@@ -2188,7 +1838,7 @@ impl ViewState {
             as_of: state.time,
             process_time: object.process_time,
             configured_process_time: object.configured_process_time,
-            waiting: object.blocked_predecessors.iter().map(|&id| self.objects[id as usize].name.clone()).collect(),
+            waiting: object.blocked_predecessors.iter().map(|&id| self.top.objects[id as usize].name.clone()).collect(),
             statistics: object.statistics,
             statistics_since: state.statistics_since,
             limited: object.capacity != crabsim::Capacity::Unlimited,
@@ -2221,7 +1871,7 @@ impl ViewState {
     pub fn live_figure(&self, figure: &str) -> Option<Vec<Option<f64>>> {
         let state = self.details.as_ref().filter(|state| state.initialised)?;
         let figure = Figure::named(figure)?;
-        let mut values = vec![None; self.objects.len()];
+        let mut values = vec![None; self.top.objects.len()];
         for object in &state.objects {
             if let Some(slot) = values.get_mut(object.id as usize) {
                 *slot = figure.value(object);
@@ -2262,7 +1912,7 @@ impl ViewState {
         let mut with_handling = false;
         let mut with_plans = false;
         for object in &state.objects {
-            let Some(view) = self.objects.get(object.id as usize) else { continue };
+            let Some(view) = self.top.objects.get(object.id as usize) else { continue };
             let statistics = &object.statistics;
             let measured = statistics.measured_time().as_millis() as f64;
             let share = |time: SimTime| if measured > 0.0 { time.as_millis() as f64 / measured } else { 0.0 };
@@ -2358,9 +2008,9 @@ impl ViewState {
             }
         }
         let connections: Vec<(String, String)> = self
-            .connections
+            .top.connections
             .iter()
-            .map(|connection| (self.objects[connection.from as usize].name.clone(), self.objects[connection.to as usize].name.clone()))
+            .map(|connection| (self.top.objects[connection.from as usize].name.clone(), self.top.objects[connection.to as usize].name.clone()))
             .collect();
         let bottleneck = likely_bottleneck(&shares, &connections);
         let full_or_interrupted = |name: &str| {
@@ -2384,7 +2034,7 @@ impl ViewState {
         let gridlocks = crabsim::findings::gridlocks(state)
             .into_iter()
             .map(|gridlock| GridlockResult {
-                objects: gridlock.objects.iter().filter_map(|&id| Some((id, self.objects.get(id as usize)?.name.clone()))).collect(),
+                objects: gridlock.objects.iter().filter_map(|&id| Some((id, self.top.objects.get(id as usize)?.name.clone()))).collect(),
                 mus: gridlock.mus,
             })
             .collect();
@@ -2462,7 +2112,7 @@ impl ViewState {
         let change = |((object, attribute), changed): ((u32, &str), Option<(serde_json::Value, String)>)| {
             let (value, words) = changed?;
             let attribute = if attribute.is_empty() { "process_time" } else { attribute };
-            Some(Change { object, name: self.objects[object as usize].name.clone(), attribute: attribute.to_string(), value, words })
+            Some(Change { object, name: self.top.objects[object as usize].name.clone(), attribute: attribute.to_string(), value, words })
         };
         last.into_iter().filter_map(change).collect()
     }
@@ -2477,7 +2127,7 @@ impl ViewState {
             Intervention::SetProcessTime(time) => format!("process_time {}", format_time_exact(*time)),
             Intervention::SetOwn(own) => format!("{} {}", own.name, own.words),
         };
-        let name = self.objects.get(mark.object as usize).map_or("an unknown object", |object| object.name.as_str());
+        let name = self.top.objects.get(mark.object as usize).map_or("an unknown object", |object| object.name.as_str());
         format!("{what} on {name}")
     }
 
@@ -2573,7 +2223,7 @@ pub fn rgb(shade: Shade) -> [f32; 3] {
     // well as hue, so the states that matter most (busy, blocked, failed, idle) stay apart for
     // the common colour blindnesses (spec issue 297, PR 1).
     match shade {
-        Shade::Unknown => [0.380, 0.416, 0.459],
+        Shade::Unknown => look::NO_STATE,
         Shade::Idle => [0.557, 0.576, 0.596],
         Shade::Busy => [0.302, 0.725, 0.337],
         Shade::Holding => [0.447, 0.702, 0.867],
@@ -2611,228 +2261,6 @@ fn cause_name(cause: Interruption) -> &'static str {
         Interruption::Stopped => "Stop",
         Interruption::Paused => "Pause",
     }
-}
-
-impl ObjectView {
-    fn corners(&self) -> Vec<Point> {
-        self.outline(0.0)
-    }
-
-    /// The footprint's outline, grown by `margin` metres on every side, going round: a
-    /// conveyor's band along its path, or anything else's rectangle.
-    pub fn outline(&self, margin: f64) -> Vec<Point> {
-        if let Some(shape) = &self.shape {
-            return shape.band(shape.width / 2.0 + margin).into_iter().map(|at| Point { x: self.centre.x + at.x, y: self.centre.y + at.y }).collect();
-        }
-        let (half_length, half_width) = (self.length / 2.0 + margin, self.width / 2.0 + margin);
-        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .map(|(sx, sy)| self.local_to_world(Point { x: sx * half_length, y: sy * half_width }))
-            .to_vec()
-    }
-
-    /// How far down its footprint reaches on the floor, for its name drawn beneath it.
-    pub fn lowest(&self) -> f64 {
-        self.corners().iter().map(|corner| corner.y).fold(f64::MAX, f64::min)
-    }
-
-    /// Its footprint's outline as dashes, each a start and an end, a side beginning and ending with
-    /// one so its corners show.
-    pub fn dashed_outline(&self) -> Vec<(Point, Point)> {
-        let corners = self.outline(0.0);
-        let mut dashes = Vec::new();
-        for (at, &from) in corners.iter().enumerate() {
-            let to = corners[(at + 1) % corners.len()];
-            // An odd number of pieces, every other one drawn.
-            let pieces = ((distance(from, to) / DASH) as usize).clamp(3, 101) | 1;
-            let along = |piece: usize| {
-                let share = piece as f64 / pieces as f64;
-                Point { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }
-            };
-            dashes.extend((0..pieces).step_by(2).map(|piece| (along(piece), along(piece + 1))));
-        }
-        dashes
-    }
-
-    /// Half how wide and how tall its footprint is on the floor, as turned.
-    pub fn half_extent(&self) -> Point {
-        let (sin, cos) = self.rotation_degrees.to_radians().sin_cos();
-        Point { x: (cos.abs() * self.length + sin.abs() * self.width) / 2.0, y: (sin.abs() * self.length + cos.abs() * self.width) / 2.0 }
-    }
-
-    /// The corner of its footprint that lies furthest up and to the left on the floor.
-    pub fn top_left(&self) -> Point {
-        let corners = self.corners();
-        corners.into_iter().max_by(|a, b| (a.y - a.x).total_cmp(&(b.y - b.x))).unwrap_or(self.centre)
-    }
-
-    /// Where its MUs enter and leave a conveyor, on the floor, with the way they head there.
-    pub fn ends(&self) -> Option<((Point, f64), (Point, f64))> {
-        let shape = self.shape.as_ref()?;
-        let (first, last) = (shape.points.first()?, shape.points.last()?);
-        let world = |point: &ShapePoint| (Point { x: self.centre.x + point.at.x, y: self.centre.y + point.at.y }, point.heading_degrees);
-        Some((world(first), world(last)))
-    }
-
-    /// Where `count` MUs sit in the footprint: spread over a grid, in the order held, starting
-    /// at the top left. One sits in the middle.
-    /// How long and wide each place is when it holds `count` MUs, as `mu_spots` lays them out.
-    pub fn mu_cell(&self, count: usize) -> (f64, f64) {
-        let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
-        let rows = count.div_ceil(columns).max(1);
-        (self.length / columns as f64, self.width / rows as f64)
-    }
-
-    pub fn mu_spots(&self, count: usize) -> Vec<Point> {
-        let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
-        let rows = count.div_ceil(columns).max(1);
-        let (step_x, step_y) = (self.length / columns as f64, self.width / rows as f64);
-        (0..count)
-            .map(|index| {
-                let (column, row) = (index % columns, index / columns);
-                self.local_to_world(Point {
-                    x: (column as f64 + 0.5) * step_x - self.length / 2.0,
-                    y: self.width / 2.0 - (row as f64 + 0.5) * step_y,
-                })
-            })
-            .collect()
-    }
-
-    fn holds(&self, floor: Point) -> bool {
-        if let Some(shape) = &self.shape {
-            let local = Point { x: floor.x - self.centre.x, y: floor.y - self.centre.y };
-            // Its band ends square at its start and end, as drawn, rather than round, so a click
-            // on the object it meets there, such as a cross conveyor, finds that object.
-            let last = shape.points.len().saturating_sub(2);
-            return shape.points.windows(2).enumerate().any(|(index, pair)| {
-                let (start, end) = (pair[0].at, pair[1].at);
-                let (dx, dy) = (end.x - start.x, end.y - start.y);
-                let along = (local.x - start.x) * dx + (local.y - start.y) * dy;
-                let beyond = (index == 0 && along < 0.0) || (index == last && along > dx * dx + dy * dy);
-                !beyond && distance_to_segment(local, start, end) <= shape.width / 2.0
-            });
-        }
-        let local = rotate(Point { x: floor.x - self.centre.x, y: floor.y - self.centre.y }, -self.rotation_degrees);
-        local.x.abs() <= self.length / 2.0 && local.y.abs() <= self.width / 2.0
-    }
-
-    /// Where a connection leaves the object: a conveyor's end, otherwise where a line towards
-    /// `target` crosses its outline.
-    fn leaving_towards(&self, target: Point) -> Point {
-        if let Some((_, (end, _))) = self.ends() {
-            return end;
-        }
-        self.edge_towards(target)
-    }
-
-    /// Where a connection arrives at the object: a conveyor's start, otherwise where a line from
-    /// `source` crosses its outline.
-    fn entering_from(&self, source: Point) -> Point {
-        if let Some(((start, _), _)) = self.ends() {
-            return start;
-        }
-        self.edge_towards(source)
-    }
-
-    /// Where a line from the centre towards `target` crosses the object's outline.
-    fn edge_towards(&self, target: Point) -> Point {
-        let along = Point { x: target.x - self.centre.x, y: target.y - self.centre.y };
-        let local = rotate(along, -self.rotation_degrees);
-        let reach = |half: f64, d: f64| if d == 0.0 { f64::INFINITY } else { half / d.abs() };
-        let scale = reach(self.length / 2.0, local.x).min(reach(self.width / 2.0, local.y));
-        if !scale.is_finite() {
-            return self.centre;
-        }
-        Point { x: self.centre.x + along.x * scale, y: self.centre.y + along.y * scale }
-    }
-
-    /// An Indexing table's radius: the circle within its footprint.
-    pub fn table_radius(&self) -> f64 {
-        self.length.min(self.width) / 2.0
-    }
-
-    /// Where an Indexing table's place is, of `places`: on a circle inside its ring, place 1 at
-    /// the left and the others following clockwise, turned with the table.
-    pub fn place_spot(&self, place: u16, places: u16) -> Point {
-        let radius = self.table_radius() - self.place_radius(places);
-        let angle = (180.0 - f64::from(place) * 360.0 / f64::from(places.max(1))).to_radians();
-        self.local_to_world(Point { x: radius * angle.cos(), y: radius * angle.sin() })
-    }
-
-    /// How big a place is drawn: as large as fits between its neighbours and inside the ring.
-    pub fn place_radius(&self, places: u16) -> f64 {
-        let outer = self.table_radius();
-        let apart = std::f64::consts::PI / f64::from(places.max(2));
-        (outer * apart.sin() / (1.0 + apart.sin())).min(outer / 3.0)
-    }
-
-    fn local_to_world(&self, local: Point) -> Point {
-        let turned = rotate(local, self.rotation_degrees);
-        Point { x: self.centre.x + turned.x, y: self.centre.y + turned.y }
-    }
-
-    /// The middle of a cross conveyor's side, on the floor.
-    pub fn side_middle(&self, side: Side) -> Point {
-        self.local_to_world(side_local(side, self.length, self.width))
-    }
-
-    /// How far it is across from `side` to the opposite side.
-    fn across(&self, side: Side) -> f64 {
-        if side.along_length() { self.length } else { self.width }
-    }
-
-    fn set_side(&mut self, side: Side, used: SideUse) {
-        if let Some(sides) = self.sides.as_mut() {
-            sides[side.index()] = used;
-        }
-    }
-}
-
-/// Where each connection starts and ends: at a cross conveyor's side's middle, at a conveyor's
-/// end, or where the line between the two objects crosses an outline.
-fn place_connections(objects: &[ObjectView], connections: &mut [Connection]) {
-    for connection in connections {
-        let (from, to) = (&objects[connection.from as usize], &objects[connection.to as usize]);
-        let leaves = connection.from_side.map(|side| from.side_middle(side));
-        let arrives = connection.to_side.map(|side| to.side_middle(side));
-        connection.start = leaves.unwrap_or_else(|| from.leaving_towards(arrives.unwrap_or(to.centre)));
-        connection.end = arrives.unwrap_or_else(|| to.entering_from(leaves.unwrap_or(from.centre)));
-    }
-}
-
-/// How far outside its side a cross conveyor's exit is labelled, in metres.
-const EXIT_LABEL_GAP: f64 = 0.35;
-
-/// The middle of a side of a footprint `length` long and `width` wide, in its own frame.
-fn side_local(side: Side, length: f64, width: f64) -> Point {
-    match side {
-        Side::Front => Point { x: length / 2.0, y: 0.0 },
-        Side::Back => Point { x: -length / 2.0, y: 0.0 },
-        Side::Left => Point { x: 0.0, y: width / 2.0 },
-        Side::Right => Point { x: 0.0, y: -width / 2.0 },
-    }
-}
-
-/// The way out through a side, counterclockwise from the object's own x axis.
-fn side_heading(side: Side) -> f64 {
-    match side {
-        Side::Front => 0.0,
-        Side::Left => 90.0,
-        Side::Back => 180.0,
-        Side::Right => 270.0,
-    }
-}
-
-fn scaled(point: Point, by: f64) -> Point {
-    Point { x: point.x * by, y: point.y * by }
-}
-
-fn distance(a: Point, b: Point) -> f64 {
-    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
-}
-
-fn rotate(point: Point, degrees: f64) -> Point {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    Point { x: point.x * cos - point.y * sin, y: point.x * sin + point.y * cos }
 }
 
 /// How big names under objects are drawn at this camera's zoom, in pixels, or `None` when they

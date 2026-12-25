@@ -46,10 +46,10 @@ fn halted_at(millis: u64) -> Watched {
 #[test]
 fn a_table_is_drawn_as_a_ring_with_its_places_round_it_place_1_at_the_left() {
     let view = ViewState::new(&model());
-    let rings = view.table_rings();
+    let rings = view.top().table_rings();
     assert_eq!(rings.len(), 1);
     assert_eq!(rings[0].0, Point { x: 10.0, y: 0.0 });
-    let places = view.table_places();
+    let places = view.top().table_places();
     let roles: Vec<PlaceRole> = places.iter().map(|&(_, _, role)| role).collect();
     assert_eq!(roles, [PlaceRole::Load, PlaceRole::Work, PlaceRole::Work, PlaceRole::Unload]);
     let first = places[0].0;
@@ -66,7 +66,7 @@ fn each_mu_on_a_table_is_drawn_on_its_place() {
     let watched = halted_at(20_000);
     let camera = Camera { centre: Point { x: 10.0, y: 0.0 }, pixels_per_metre: MU_MIN_PIXELS_PER_METRE * 2.0 };
     let markers: Vec<_> = watched.view.mu_markers(&camera).into_iter().filter(|marker| marker.holder == TABLE).collect();
-    let places = watched.view.table_places();
+    let places = watched.view.top().table_places();
     let on = |mu: u32| markers.iter().find(|marker| marker.mu == mu).map(|marker| marker.at);
     assert_eq!(markers.len(), 3, "{markers:?}");
     assert_eq!(on(1), Some(places[2].0));

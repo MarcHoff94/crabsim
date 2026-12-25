@@ -2,7 +2,7 @@
 
 A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value, and `list_figures` the figures.
 
-This is the overview of nine topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
+This is the overview of ten topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
 
 {topics}
 
@@ -29,7 +29,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 - `format_version` is required, and is 5. Versions 2 to 4 are read and saved as 5 on their next change; version 1 is refused.
 - `$schema`, for an editor, is kept and ignored.
 - `description` is the model's, optional.
-- `layout` is where the model stands (`get_layouts`, `use_layout`); no run reads it.
+- `layout` is where the model stands (topic `layouts`); no run reads it.
 - `enums` are fixed lists of words, `{"Colour": ["red", "blue"]}`, types for MU attributes (topic `carriers`).
 - `instances` are the placed objects, in Init order. `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
 - `connections` are the edges MUs move along, in any order (topic `objects`).
@@ -326,6 +326,37 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 - `exits` lists, by side, the destinations each exit side takes, as a work plan's steps name them: `{"left": ["Mill"], "right": ["Rework", "Shipping"]}`, inherited as a whole (`set Cross.exits.left Mill, Rework` in the command language).
 - It carries one MU at a time. An MU whose next destination an exit side's list stands for leaves by that side: it runs to the centre, stands for the switch time and leaves sideways, keeping its orientation, so it lies crosswise on what comes next until a side that `turns` or another cross conveyor turns it again or an object without geometry takes it. Several sides listing it, straight across included, are chosen among by its `distribution` as the MU is let in: the first in its order whose successor would take it then, otherwise the first, which it then waits for. Every MU no exit side lists goes straight across, without stopping. It takes the next MU once the last one's rear has left, and after a turned MU, once the release time is over.
 - `validate_model` warns about an entry side with no exit straight across where MUs can arrive going somewhere no exit lists, exits at a side no connection leaves by, and MUs that fit no way across. `get_attributes` gives its `sides`, each side's way, neighbour and exits.
+
+## Layouts and the hall
+
+A layout is what a model stands in: a file of its own, `layouts/<name>.json`, which several models can stand in. It holds CAD drawings shown under them and the hall crabsim checks their objects against. No run reads it, so it changes no result.
+
+- `get_layouts` reads layouts with the models standing in each. `set_layout` makes or changes one, for every model in it, under your claim on its path; claims, history, undo, copying and deleting take that path as they take a model's.
+- `use_layout` has a model stand in one. A model file's `layout`, `{"name": "hall 3", "position": {"x": 4, "y": 2.5}, "rotation_degrees": 90}`, says where the layout's zero lies in the model and how far it is turned about it, counter-clockwise. The objects stay where they are.
+
+**The hall** is given in metres, or with a unit (`"600 mm"`), in the layout's own coordinates, points and sizes as `[x, y]`. Each part is optional, so a hall of which only the pillars are known has only those. In `set_layout`'s `hall` a part given replaces that part, and `[]` or 0 removes it:
+
+```json
+{
+  "outline": [[0, 0], [72, 0], [72, 48], [0, 48]],
+  "wall_height": 8,
+  "pillars": [
+    { "size": [0.6, 0.6], "every": [12, 12], "from": [12, 12], "to": [60, 36] },
+    { "size": [0.8, 0.8], "at": [66, 6], "height": 5 }
+  ],
+  "keep_clear": [{ "name": "Aisle", "area": [[0, 22], [72, 22], [72, 26], [0, 26]], "up_to": 4 }],
+  "clearance": 0.5
+}
+```
+
+- `outline` is the inside of the walls, corner by corner, any shape that doesn't cross itself.
+- `pillars` are single ones, their middle in `at`, or grids, one `every` so far from `from` to `to`. **`size` is required, and specifications often leave it out: ask the user for it, or write in the layout's `description` what you assume.** A round pillar is the square around it. Without a `height` it reaches the roof.
+- `keep_clear` are named areas where no object may stand, up to `up_to` or all the way.
+- `clearance` is the distance objects keep from walls and pillars, not from areas or each other.
+
+**What doesn't fit** is a warning of `validate_model` on the object, never a problem: it reaches out of the hall, stands in or too close to a pillar, or in an area. What is higher than a pillar or an area's `up_to` passes over it. Where more than ten objects don't fit with the same part, the worst are listed and the rest told in one: then the hall or the layout's place in the model is more often wrong than the objects.
+
+**Look before you show it.** `draw_model` gives a picture from above of the model in its hall, all of it or `around` objects, with a ruler in metres and red outlines around what doesn't fit. Look at it after moving objects and before you tell the user about an arrangement: overlaps, a belt running the wrong way and wasted floor are seen at once. `describe_model`'s `floor` gives the figures to compare arrangements by: floor space, cross conveyors, curves, overlaps and objects out of place.
 
 ## Rules
 

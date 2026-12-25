@@ -62,7 +62,7 @@ fn each_cross_conveyor_s_exits_are_labelled_with_the_destinations_its_file_lists
 
     let mut view = ViewState::new(workspace.description());
     view.set_exit_lists(lists);
-    let labels: Vec<String> = view.exit_labels().into_iter().map(|(_, text)| text).collect();
+    let labels: Vec<String> = view.top().exit_labels().into_iter().map(|(_, text)| text).collect();
     assert_eq!(labels, vec!["Mill", "Out", "Out"]);
 }
 

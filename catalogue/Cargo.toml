@@ -27,6 +27,15 @@ flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", default-features = false }
 dirs = "6"
+# draw_model's picture (ADR 0046, spec issue 416): what the canvas draws and where, a layout's
+# drawings, the pixels, the letters of the window's font, and the PNG, in Base64 as MCP takes it.
+# The versions Bevy and egui bring too, so the tree holds each once.
+crabsim-top-view = { path = "../ui/top-view" }
+crabsim-dxf = { path = "../ui/dxf" }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
+png = "0.18"
+base64 = "0.23"
 
 [dev-dependencies]
 jsonschema = { version = "0.60", default-features = false }

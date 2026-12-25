@@ -101,13 +101,13 @@ fn a_turned_cross_conveyor_meets_its_connections_at_its_turned_sides() {
 #[test]
 fn each_entry_and_exit_has_an_arrow_and_a_way_straight_across_goes_from_an_entry_to_an_exit() {
     let view = ViewState::new(&model());
-    let arrows = view.side_arrows();
+    let arrows = view.top().side_arrows();
     assert_eq!(arrows.len(), 3, "one arrow at each side with a connection: {arrows:?}");
     // In at the back, pointing in from its edge.
     assert!(arrows.iter().any(|&(start, end)| near(start, Point { x: 9.7, y: 0.0 }) && end.x > 9.7 && end.x < 10.0), "{arrows:?}");
     // Out at the left, pointing out to its edge.
     assert!(arrows.iter().any(|&(start, end)| near(end, Point { x: 10.0, y: 0.3 }) && start.y > 0.0 && start.y < 0.3), "{arrows:?}");
-    let ways = view.straight_ways();
+    let ways = view.top().straight_ways();
     assert_eq!(ways.len(), 1);
     assert!(near(ways[0].0, Point { x: 9.7, y: 0.0 }) && near(ways[0].1, Point { x: 10.3, y: 0.0 }), "{ways:?}");
 }
@@ -115,9 +115,9 @@ fn each_entry_and_exit_has_an_arrow_and_a_way_straight_across_goes_from_an_entry
 #[test]
 fn an_exit_side_is_labelled_with_the_destinations_it_lists() {
     let mut view = ViewState::new(&model());
-    assert!(view.exit_labels().is_empty(), "nothing listed yet");
+    assert!(view.top().exit_labels().is_empty(), "nothing listed yet");
     view.set_exit_lists(vec![(CROSS, vec![(Side::Left, vec!["To A".into(), "Rework".into()]), (Side::Right, vec!["Ignored".into()])])]);
-    let labels = view.exit_labels();
+    let labels = view.top().exit_labels();
     // The right side has no exit, so it isn't labelled.
     assert_eq!(labels.len(), 1, "{labels:?}");
     assert_eq!(labels[0].1, "To A, Rework");

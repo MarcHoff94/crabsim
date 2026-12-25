@@ -9,7 +9,7 @@ use crabsim_model::expect::{Check, Target};
 use crabsim_model::rules::{Line, TimeLine};
 use serde_json::{json, Value};
 
-const KINDS: [&str; 10] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types"];
+const KINDS: [&str; 11] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types", "hall"];
 
 fn examples(setup: &Setup, kind: &str) -> Vec<(String, String)> {
     let syntax = setup.ok("syntax", json!({ "kind": kind }));
@@ -100,6 +100,16 @@ fn every_failures_list_and_work_plan_it_gives_as_an_example_is_valid_in_a_model(
         let plan: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
         let checked = setup.ok("validate_model", json!({ "text": model_with(plan, json!([])) }));
         assert_eq!(checked["problems"], json!([]), "{text} ({means})");
+    }
+}
+
+#[test]
+fn every_hall_it_gives_as_an_example_is_one_set_layout_takes() {
+    let setup = Setup::new("syntax-halls");
+    for (text, means) in examples(&setup, "hall") {
+        let hall: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        let set = setup.ok("set_layout", json!({ "path": "layouts/hall.json", "hall": hall }));
+        assert_eq!(set.get("warnings"), None, "{text} ({means})");
     }
 }
 

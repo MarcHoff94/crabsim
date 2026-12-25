@@ -130,7 +130,7 @@ pub struct Cards {
 
 /// The dark theme, from mockup A2 of the UI round.
 pub const DARK: Palette = Palette {
-    window: hex(0x121418),
+    window: crabsim_top_view::look::CANVAS,
     panel: hex(0x181B20),
     raised: hex(0x1F232A),
     hover: hex(0x2A2F37),

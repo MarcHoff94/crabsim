@@ -35,6 +35,7 @@ use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostU
 use clap::Parser;
 use crabsim::figures::Figure;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
+use crabsim_top_view::look;
 use crabsim_ui::camera::Camera as ViewCamera;
 use crabsim_ui::logo;
 use crabsim_ui::theme::{self, Theme};
@@ -123,7 +124,11 @@ const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
 
 /// The canvas's ground, the same in both themes, so a state keeps its colour (`theme::CANVAS`).
 const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], theme::CANVAS[2]);
-const CONNECTION: Color = Color::srgba(0.65, 0.67, 0.75, 0.6);
+const CONNECTION: Color = seen_through(look::CONNECTION);
+
+const fn seen_through([r, g, b, solid]: look::Colour) -> Color {
+    Color::srgba(r, g, b, solid)
+}
 
 fn shade_colour(shade: Shade) -> Color {
     let [r, g, b] = rgb(shade);
@@ -1970,8 +1975,7 @@ enum GoingBack {
 const HANDLE_PIXELS: f64 = 9.0;
 /// How close to a connection's line a click must be to select it, in logical pixels.
 const CLICK_PIXELS: f64 = 6.0;
-/// The dashed outline of an object whose class can't be worked out.
-const PLACEHOLDER: Color = Color::srgba(0.85, 0.87, 0.95, 0.8);
+const PLACEHOLDER: Color = seen_through(look::PLACEHOLDER);
 const HANDLE_COLOUR: Color = Color::srgb(0.45, 0.75, 1.0);
 /// Objects matching a search.
 const SEARCHED: Color = Color::srgb(0.95, 0.85, 0.3);
@@ -1989,10 +1993,8 @@ const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
 /// A press that moves less than this, in logical pixels, is a click rather than a drag.
 const CLICK_SLOP: f32 = 4.0;
 const SELECTION: Color = Color::srgb(1.0, 1.0, 1.0);
-/// The arrow along a conveyor saying which way it goes: faint, under its MUs.
-const BELT_DIRECTION: Color = Color::srgba(1.0, 1.0, 1.0, 0.35);
-/// The way straight across a cross conveyor: fainter still, so its side arrows stand out.
-const STRAIGHT_WAY: Color = Color::srgba(1.0, 1.0, 1.0, 0.18);
+const BELT_DIRECTION: Color = seen_through(look::BELT_DIRECTION);
+const STRAIGHT_WAY: Color = seen_through(look::STRAIGHT_WAY);
 
 /// The model file open and the edit state, which a thread of its own watches while the window is
 /// idle.
@@ -2675,7 +2677,7 @@ fn place_mus(
 }
 fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     // Each conveyor's direction, along its middle.
-    for (start, end) in ui.view.belt_directions() {
+    for (start, end) in ui.view.top().belt_directions() {
         gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(0.3);
     }
     // Each cross conveyor's outline, so it stands out from the conveyors it meets in the same
@@ -2686,20 +2688,20 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     }
     // Each Indexing table as a ring, with its places round it, those it loads or unloads at ringed
     // twice.
-    for (centre, radius) in ui.view.table_rings() {
+    for (centre, radius) in ui.view.top().table_rings() {
         gizmos.circle(Isometry3d::from_translation(Vec3::new(centre.x as f32, centre.y as f32, 0.05)), radius as f32, BELT_DIRECTION);
     }
-    for (spot, radius, role) in ui.view.table_places() {
+    for (spot, radius, role) in ui.view.top().table_places() {
         let at = Vec3::new(spot.x as f32, spot.y as f32, 0.05);
         gizmos.circle(Isometry3d::from_translation(at), radius as f32, STRAIGHT_WAY);
         if role != crabsim_ui::view::PlaceRole::Work {
             gizmos.circle(Isometry3d::from_translation(at), (radius * 0.8) as f32, BELT_DIRECTION);
         }
     }
-    for (start, end) in ui.view.straight_ways() {
+    for (start, end) in ui.view.top().straight_ways() {
         gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.04), Vec3::new(end.x as f32, end.y as f32, 0.04), STRAIGHT_WAY);
     }
-    for (start, end) in ui.view.side_arrows() {
+    for (start, end) in ui.view.top().side_arrows() {
         let tip = (((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() * 0.6) as f32;
         gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(tip);
     }
@@ -11875,13 +11877,13 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
     }
     // Along each conveyor, its rises, helices and heights, smaller than names, when annotations
     // are shown.
-    for (floor, text) in view.path_labels().into_iter().filter(|_| annotations) {
+    for (floor, text) in view.top().path_labels().into_iter().filter(|_| annotations) {
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
         painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), egui::Color32::from_rgb(200, 200, 140));
     }
     // Beside each cross conveyor's exit side, the destinations MUs turn there for.
-    for (floor, text) in view.exit_labels().into_iter().filter(|_| annotations) {
+    for (floor, text) in view.top().exit_labels().into_iter().filter(|_| annotations) {
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
         painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), egui::Color32::from_rgb(150, 200, 230));

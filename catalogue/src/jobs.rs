@@ -661,8 +661,7 @@ pub struct StartRun;
 pub struct StartRunInput {
     /// The model file to run, in the models folder, such as `line.json`.
     pub model: String,
-    /// The experiment's seed. Observation k gets its own seed from it, so this seed alone
-    /// reproduces every observation.
+    /// It alone reproduces every observation.
     #[serde(default)]
     pub seed: u64,
     /// How long each observation runs after the warm-up, in simulated time, such as "8h",
@@ -671,8 +670,7 @@ pub struct StartRunInput {
     /// Simulated time at the start of each observation that its statistics leave out, such as
     /// "1d". None if left out.
     pub warm_up: Option<String>,
-    /// How many observations, from 1 to 10,000. They run in parallel, one per CPU core. Left
-    /// out, 10, or 1 for a deterministic run, whose observations would all be the same.
+    /// Left out, 10, or 1 for a deterministic run, whose observations would all be the same.
     #[schemars(range(min = 1, max = 10_000), extend("default" = 10))]
     pub observations: Option<u32>,
     /// A run without randomness: no object fails, and every random time is its mean.
@@ -691,8 +689,6 @@ pub struct StartRunInput {
     /// Seconds to wait, from 1 to 60, for the run to end before answering, as run_status would.
     /// Left out, the answer comes at once.
     pub wait: Option<u32>,
-    /// Variants of the model to run beside it, each a run of its own with the same seed and
-    /// observations, grouped under this run as an experiment. Never saved.
     #[serde(default)]
     pub variants: Vec<VariantInput>,
     /// Attributes swept over values, each `<name>.<attribute> <values>`: a list, such as
@@ -701,8 +697,8 @@ pub struct StartRunInput {
     #[serde(default)]
     pub sweep: Vec<String>,
     /// A quick try of a model changed since validate_model last found it valid: still refused
-    /// with its problems, 1 observation unless told otherwise, and never a scenario's check
-    /// (spec issue 353, PR E5). Its variants are quick too.
+    /// with its problems, 1 observation unless told otherwise, and never a scenario's check.
+    /// Its variants are quick too.
     #[serde(default)]
     pub quick: bool,
     /// Every problem, rather than alike ones grouped.

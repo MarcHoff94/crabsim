@@ -1,0 +1,15 @@
+[package]
+name = "crabsim-top-view"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# What a view from above draws of a model: where every object, band, connection, arrow and label
+# lies and in which colour. Its own crate, with no Bevy or egui, so that the window's canvas and the
+# catalogue's `draw_model`, what agents look at, draw a model alike (ADR 0046, spec issue 416, L5).
+[dependencies]
+crabsim = { path = "../.." }
+crabsim-model = { path = "../../model" }
+
+[dev-dependencies]
+serde_json = "1"

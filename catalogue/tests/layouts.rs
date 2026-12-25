@@ -289,3 +289,99 @@ fn what_layouts_cost_beside_large_models_and_drawings() {
     timed("set_layout, moving a drawing", "set_layout", json!({ "path": HALL, "drawings": [{ "file": "hall.dxf", "position": { "x": 1, "y": 0 } }] }));
     timed("set_layout, copying the DXF in", "set_layout", json!({ "path": HALL, "drawings": [{ "file": "site.dxf", "from": outside.join("site.dxf").display().to_string() }] }));
 }
+
+/// A model of `count` Stations in a row 4 m apart, in `hall 3`.
+fn row_of_stations(count: usize) -> String {
+    let stations: Vec<Value> = (0..count).map(|at| json!({ "name": format!("S{at}"), "class": "Station", "position": { "x": 4 * at, "y": 0 } })).collect();
+    json!({ "format_version": 5, "layout": { "name": "hall 3" }, "instances": stations, "connections": [] }).to_string()
+}
+
+fn hall() -> Value {
+    json!({
+        "outline": [[-5, -10], [45, -10], [45, 10], [-5, 10]],
+        "wall_height": 8,
+        "pillars": [{ "size": [0.6, 0.6], "at": [8, 0] }, { "size": ["500 mm", 0.5], "every": [12, 12], "from": [2, -6], "to": [26, 6] }],
+        "keep_clear": [{ "name": "Aisle", "area": [[-5, 4], [45, 4], [45, 5], [-5, 5]] }],
+        "clearance": 0.5
+    })
+}
+
+#[test]
+fn a_hall_is_set_part_by_part_and_read_as_it_is_set() {
+    let setup = place("layouts-hall");
+    let read = || setup.ok("get_layouts", json!({ "path": HALL }))["layouts"][0].clone();
+    setup.ok("set_layout", json!({ "path": HALL, "hall": hall() }));
+    let first = read();
+    assert_eq!(first["hall"]["outline"], json!([[-5.0, -10.0], [45.0, -10.0], [45.0, 10.0], [-5.0, 10.0]]));
+    assert_eq!((&first["hall"]["pillars"][1]["size"], &first["hall"]["clearance"], &first["drawings"]), (&json!([0.5, 0.5]), &json!(0.5), &json!([])));
+
+    // What get_layouts gives is what set_layout takes, and what is left out stays.
+    let changed = setup.ok("set_layout", json!({ "path": HALL, "hall": first["hall"] }));
+    assert_eq!(changed["file_hash"], first["file_hash"]);
+    setup.ok("set_layout", json!({ "path": HALL, "hall": { "pillars": [], "clearance": 0, "wall_height": "7 m", "outline": [[-5, -10], [45, -10], [45, 12], [-5, 12]] } }));
+    let second = read();
+    assert_eq!((second["hall"].get("pillars"), second["hall"].get("clearance"), &second["hall"]["wall_height"]), (None, None, &json!(7.0)));
+    assert_eq!((&second["hall"]["outline"], &second["hall"]["keep_clear"]), (&json!([[-5.0, -10.0], [45.0, -10.0], [45.0, 12.0], [-5.0, 12.0]]), &first["hall"]["keep_clear"]));
+    setup.ok("set_layout", json!({ "path": HALL, "hall": { "outline": [], "keep_clear": [], "wall_height": 0 } }));
+    assert_eq!(read().get("hall"), None);
+
+    // The change history words each part, and undo brings it back.
+    let history = setup.ok("get_history", json!({ "path": HALL })).to_string();
+    for says in ["set the hall's outline to -5,-10 45,-10 45,12 -5,12", "remove the hall's pillars", "remove the hall's areas kept clear", "set the hall's wall height to 7 m"] {
+        assert!(history.contains(says), "{says}: {history}");
+    }
+    setup.ok("undo_model", json!({ "path": HALL }));
+    assert_eq!(read()["hall"], second["hall"]);
+}
+
+#[test]
+fn a_pillar_without_a_size_is_refused_saying_to_ask_for_it() {
+    let setup = place("layouts-pillar-size");
+    let refused = setup.err("set_layout", json!({ "path": HALL, "hall": { "pillars": [{ "at": [8, 0] }], "walls": 3 } }));
+    assert_eq!(refused["kind"], "invalid_model");
+    let problems = refused["problems"].as_array().unwrap();
+    let pillar = problems.iter().find(|problem| problem["pointer"] == "/hall/pillars/0").unwrap_or_else(|| panic!("{refused}"));
+    assert!(pillar["message"].as_str().unwrap().contains("Ask for it, or write in the layout's `description` what is assumed"), "{refused}");
+    assert!(problems.iter().any(|problem| problem["pointer"] == "/hall/walls"), "a part there is no such as is a problem: {refused}");
+    assert!(refused["message"].as_str().unwrap().contains("`kind` `hall`"), "{refused}");
+    assert!(!setup.folder.join(HALL).exists());
+}
+
+#[test]
+fn describe_model_gives_the_floor_a_model_takes_and_how_many_objects_are_out_of_place() {
+    let setup = place("layouts-floor");
+    assert_eq!(setup.ok("describe_model", json!({ "path": "line.json" })).get("floor"), None, "nothing has a position and there is no layout");
+    setup.ok("write_model", json!({ "path": "row.json", "text": row_of_stations(6) }));
+    // Its layout isn't there yet, which is a warning of validate_model.
+    let floor = setup.ok("describe_model", json!({ "path": "row.json" }))["floor"].clone();
+    assert_eq!((&floor["layout"], floor.get("out_of_place"), &floor["floor_length_m"]), (&json!("hall 3"), None, &json!(22.0)), "{floor}");
+    setup.ok("set_layout", json!({ "path": HALL, "hall": hall() }));
+    let floor = setup.ok("describe_model", json!({ "path": "row.json" }))["floor"].clone();
+    assert_eq!((&floor["out_of_place"], &floor["overlaps"], floor.get("without_position")), (&json!(1), &json!(0), None), "{floor}");
+    let area = floor["floor_length_m"].as_f64().unwrap() * floor["floor_width_m"].as_f64().unwrap();
+    assert!((floor["floor_space_m2"].as_f64().unwrap() - area).abs() < 0.02, "{floor}");
+}
+
+#[test]
+fn a_hall_in_the_wrong_place_is_told_once_rather_than_for_every_object() {
+    let setup = place("layouts-folded");
+    setup.ok("write_model", json!({ "path": "row.json", "text": row_of_stations(40) }));
+    setup.ok("set_layout", json!({ "path": HALL, "hall": { "outline": [[300, 0], [340, 0], [340, 20], [300, 20]], "pillars": [{ "size": [0.6, 0.6], "at": [8, 0] }] } }));
+    let about_hall = |catalogue: &Catalogue| {
+        let warnings = catalogue.call("validate_model", json!({ "path": "row.json" })).unwrap()["warnings"].clone();
+        warnings.as_array().unwrap().iter().filter(|warning| warning["message"].as_str().unwrap().contains("hall 3")).cloned().collect::<Vec<_>>()
+    };
+    let told = about_hall(&setup.catalogue);
+    assert_eq!(told.len(), 7, "the pillar's, the five worst of the walls and one for the rest: {told:?}");
+    let rest = told.iter().find(|warning| warning["count"] == 35).unwrap_or_else(|| panic!("{told:?}"));
+    assert!(rest["message"].as_str().unwrap().contains("35 more objects don't fit with the walls of `hall 3`. So many are rarely all misplaced"), "{rest}");
+    assert_eq!(rest["names"].as_array().unwrap().len(), 5);
+    // The worst are those furthest out, which here are the first.
+    assert!(told.iter().any(|warning| warning["name"] == "S0" && warning.get("count").is_none()), "{told:?}");
+
+    // The window marks each object, so it gets every warning.
+    let folder = setup.folder.path.clone();
+    drop(setup.catalogue);
+    let window = Catalogue::open(Settings::new(&folder, Source::Ui)).unwrap();
+    assert_eq!(about_hall(&window).len(), 41);
+}

@@ -11,30 +11,33 @@ pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<Syntax>()]
 }
 
-/// A kind of line or value crabsim reads.
+// A kind of line or value crabsim reads. Its meanings are plain comments, since doc comments
+// make schemars write each kind as a schema of its own, in the tool list every agent carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SyntaxKind {
-    /// An expectation, such as `every Press.working_share since start >= 60%`.
+    // An expectation, such as `every Press.working_share since start >= 60%`.
     Expectation,
-    /// A limit on each MU entering an object, such as `Weld 1.entering_mu.class = Frame`.
+    // A limit on each MU entering an object, such as `Weld 1.entering_mu.class = Frame`.
     EnteringMu,
-    /// An object's distribution as when/then rules.
+    // An object's distribution as when/then rules.
     DistributionRules,
-    /// A Station's process time by MU, as when/then lines.
+    // A Station's process time by MU, as when/then lines.
     ProcessTimeRules,
-    /// An object's failure profiles.
+    // An object's failure profiles.
     Failures,
-    /// An MU class's work plan.
+    // An MU class's work plan.
     WorkPlan,
-    /// A length of time, in a model file's values and in lines.
+    // A length of time, in a model file's values and in lines.
     Time,
-    /// An observer's `when`.
+    // An observer's `when`.
     OnChange,
-    /// A scenario, with its rows of changed values.
+    // A scenario, with its rows of changed values.
     Scenario,
-    /// The types values have, an MU attribute's and enums among them.
+    // The types values have, an MU attribute's and enums among them.
     Types,
+    // A layout's hall: walls, pillars, areas kept clear.
+    Hall,
 }
 
 impl SyntaxKind {
@@ -50,6 +53,7 @@ impl SyntaxKind {
             SyntaxKind::OnChange => "on_change",
             SyntaxKind::Scenario => "scenario",
             SyntaxKind::Types => "types",
+            SyntaxKind::Hall => "hall",
         }
     }
 
@@ -60,6 +64,8 @@ impl SyntaxKind {
         let scenario = pointer.starts_with("/scenarios/") || pointer.starts_with("/requests/") && pointer.contains("/scenarios/");
         Some(if line {
             SyntaxKind::Expectation
+        } else if pointer.starts_with("/hall") {
+            SyntaxKind::Hall
         } else if scenario {
             SyntaxKind::Scenario
         } else if pointer.contains("/distribution/rules") {
@@ -110,6 +116,8 @@ pub struct Syntax;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyntaxInput {
+    /// `on_change` is an observer's `when`, `types` the types attributes' values have, enums among
+    /// them, `hall` a layout's walls, pillars and areas kept clear.
     pub kind: SyntaxKind,
 }
 
@@ -368,6 +376,24 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "Prefer a yes/no state to `state`: `failed` calls at failures and repairs only. There are no conditions: compare the new value in the function. `state`, the states and `mus` are read-only: observe them, never set them.",
                 "An instance gets every row of its classes and adds its own; its row on an attribute replaces the class's, and `\"off\"` switches it off. Calls come after the event, object by object in the order they changed; a value that changes and changes back within one event calls nothing, and nothing calls at Init.",
                 "Change one row with set_instance_values or set_class_values, `attribute` `on_change.failed` and `value` the row or \"off\", and take it back with `value` null on `on_change.failed` (on `on_change`, every row of its own); on the : line, `set F03.on_change.failed lines.down_or_up {\"group\": \"F03\"}` and `restore F03.on_change.failed`. get_attributes gives every row that applies, with the class it comes from.",
+            ]),
+        ),
+        SyntaxKind::Hall => (
+            "A layout's hall, what crabsim checks the objects of the models standing in it against: set_layout's `hall`, and `hall` in a file `layouts/<name>.json`. Every part is optional.",
+            "{\"outline\": [[x, y], …][, \"wall_height\": <length>][, \"pillars\": [{\"size\": [x, y], \"at\": [x, y], or \"every\": [x, y], \"from\": [x, y] and \"to\": [x, y][, \"height\": <length>]}, …]][, \"keep_clear\": [{\"name\": \"<name>\", \"area\": [[x, y], …][, \"up_to\": <length>]}, …]][, \"clearance\": <length>]}",
+            vec![
+                example(r#"{"outline": [[0, 0], [72, 0], [72, 48], [0, 48]], "wall_height": 8}"#, "a hall 72 m long and 48 m wide inside its walls"),
+                example(r#"{"pillars": [{"size": [0.6, 0.6], "every": [12, 12], "from": [12, 12], "to": [60, 36]}]}"#, "a grid of 5 by 3 pillars, 60 cm thick, 12 m from middle to middle"),
+                example(r#"{"pillars": [{"size": ["800 mm", "400 mm"], "at": [66, 6], "height": 5}]}"#, "one pillar, 80 cm along x and 40 cm along y, 5 m high"),
+                example(r#"{"keep_clear": [{"name": "Aisle", "area": [[0, 22], [72, 22], [72, 26], [0, 26]], "up_to": 4}], "clearance": 0.5}"#, "an aisle conveyors may cross at 4 m or higher, and half a metre kept from every wall and pillar"),
+            ],
+            notes(&[
+                "Lengths are in metres, or text with a unit (`\"600 mm\"`), from the layout's own zero, which a model's `layout` places in the model (use_layout). Points and sizes are `[x, y]`.",
+                "In set_layout a part given replaces that whole part, one left out stays, and `[]` or 0 removes it: to add a pillar, give all of them.",
+                "A pillar's `size` is required. Specifications often give the grid and not the size: ask the user, or write in the layout's `description` what you assume. A round pillar is the square around it. Without a `height` it reaches the roof.",
+                "`outline` and `area` list their corners in order, going round once, either way, at most 1,000. A hall has at most 10,000 pillars. No two areas share a name.",
+                "`clearance` counts for walls and pillars, not for areas or between objects.",
+                "An object that doesn't fit is a warning of validate_model, never a problem. draw_model shows the hall with the model in it.",
             ]),
         ),
     };
